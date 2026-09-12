@@ -1414,10 +1414,10 @@ void NativeDesktopApp::renderFacultyControlsTab(HDC hdc, int width, int /*height
     SetTextColor(hdc, RGB(51, 65, 85));
     SelectObject(hdc, m_fontRegular);
 
-    TextOutW(hdc, cardX + 30, cardY + 70, L"Rule 1: Cannot Able to Switch App for Student (Active Lab Focus Lock)", 69);
-    TextOutW(hdc, cardX + 30, cardY + 105, L"Rule 2: Copy & Paste will not work (Clipboard Disabled & Locked)", 64);
-    TextOutW(hdc, cardX + 30, cardY + 140, L"Rule 3: Screen Broadcast & Remote Desktop Inspection (30 FPS Stream)", 68);
-    TextOutW(hdc, cardX + 30, cardY + 175, L"Rule 4: Fullscreen Input Lockout / Workstation Blanking & Power Control", 72);
+    TextOutW(hdc, cardX + 30, cardY + 70, L"Rule 1: Focus Lockdown — Planned for Phase 1", 44);
+    TextOutW(hdc, cardX + 30, cardY + 105, L"Rule 2: Clipboard Restriction — Planned", 39);
+    TextOutW(hdc, cardX + 30, cardY + 140, L"Rule 3: Screen Streaming — Planned", 34);
+    TextOutW(hdc, cardX + 30, cardY + 175, L"Rule 4: Workstation Lock / Power Action — Simulation", 52);
 
     // Row 1
     RECT btnLockRc = {cardX + 30, cardY + 230, cardX + 210, cardY + 270};
@@ -1579,12 +1579,12 @@ void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
     std::string stationName = (m_focusStationIndex >= 0 && m_focusStationIndex < (int)m_stations.size())
                                   ? m_stations[m_focusStationIndex].hostname + " (" + m_stations[m_focusStationIndex].studentName + ")"
                                   : "WORKSTATION";
-    std::wstring wTitle = L"HD Live Stream — " + std::wstring(stationName.begin(), stationName.end());
+    std::wstring wTitle = L"Student Screen Preview — " + std::wstring(stationName.begin(), stationName.end());
     TextOutW(hdc, modalX + 20, modalY + 14, wTitle.c_str(), static_cast<int>(wTitle.size()));
 
     SelectObject(hdc, m_fontSmall);
     SetTextColor(hdc, RGB(186, 230, 253));
-    TextOutW(hdc, modalX + modalW - 320, modalY + 16, L"● Ultra-Clarity 60 FPS Stream", 29);
+    TextOutW(hdc, modalX + modalW - 320, modalY + 16, L"● Screen Streaming — Planned", 28);
 
     SelectObject(hdc, m_fontBold);
     SetTextColor(hdc, RGB(255, 255, 255));
@@ -1761,7 +1761,7 @@ void NativeDesktopApp::renderStudentRulesTab(HDC hdc, int width, int /*height*/)
     TextOutW(hdc, cardX + 45, cardY + 80, L"RULE 1: Cannot Able to Switch App for Student When Lab is Active", 64);
     SelectObject(hdc, m_fontRegular);
     SetTextColor(hdc, RGB(127, 29, 29));
-    TextOutW(hdc, cardX + 45, cardY + 105, L"Status: ENFORCED — Alt+Tab and task switching are locked to the approved laboratory environment.", 96);
+    TextOutW(hdc, cardX + 45, cardY + 105, L"Status: PLANNED — Agent-side Alt+Tab/task-switch enforcement is not currently available.", 89);
 
     RECT r2Rc = {cardX + 30, cardY + 155, cardX + cardW - 30, cardY + 225};
     HBRUSH r2Bg = CreateSolidBrush(RGB(254, 242, 242));
@@ -1771,15 +1771,15 @@ void NativeDesktopApp::renderStudentRulesTab(HDC hdc, int width, int /*height*/)
 
     SetTextColor(hdc, RGB(185, 28, 28));
     SelectObject(hdc, m_fontBold);
-    TextOutW(hdc, cardX + 45, cardY + 165, L"RULE 2: Copy & Paste Will Not Work", 34);
+    TextOutW(hdc, cardX + 45, cardY + 165, L"RULE 2: Copy & Paste Restriction — Planned", 42);
     SelectObject(hdc, m_fontRegular);
     SetTextColor(hdc, RGB(127, 29, 29));
-    TextOutW(hdc, cardX + 45, cardY + 190, L"Status: ENFORCED — Clipboard is locked and cleared to ensure academic integrity during evaluations.", 99);
+    TextOutW(hdc, cardX + 45, cardY + 190, L"Status: PLANNED — Agent-side clipboard enforcement is not currently available.", 79);
 
     SetTextColor(hdc, RGB(71, 85, 105));
     SelectObject(hdc, m_fontSmall);
-    TextOutW(hdc, cardX + 30, cardY + 245, L"• USB Storage Lockdown: ACTIVE (Mass storage media access blocked)", 66);
-    TextOutW(hdc, cardX + 30, cardY + 270, L"• Network Whitelist: ACTIVE (Only designated university intranet servers reachable)", 83);
+    TextOutW(hdc, cardX + 30, cardY + 245, L"• USB Storage Lockdown: PLANNED (Mass storage media access enforcement)", 71);
+    TextOutW(hdc, cardX + 30, cardY + 270, L"• Network Whitelist: PLANNED (Only designated university intranet servers reachable)", 84);
 }
 
 void NativeDesktopApp::renderStudentTelemetryTab(HDC hdc, int width, int /*height*/) {

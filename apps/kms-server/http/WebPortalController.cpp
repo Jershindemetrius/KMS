@@ -362,7 +362,7 @@ std::string WebPortalController::getPortalHubHtml() {
             <div>
                 <div class="card-icon">🎓</div>
                 <h3>Student Portal</h3>
-                <p>Access your scheduled laboratory sessions, verify active attendance, view enforced safety rules, and request instant faculty assistance.</p>
+                <p>Access your scheduled laboratory sessions, review configured exam policies, verify attendance information, and review available faculty assistance.</p>
             </div>
             <a href="/student" id="btn-portal-student" class="portal-link">Launch Student Portal &rarr;</a>
         </div>
