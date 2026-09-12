@@ -114,7 +114,9 @@ void test60DeviceScaleConcurrency() {
     }
 
     for (auto& f : futures) {
-        assert(f.get() == true);
+        bool res = f.get();
+        (void)res;
+        assert(res == true);
     }
 
     auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -122,6 +124,7 @@ void test60DeviceScaleConcurrency() {
     ).count();
 
     size_t onlineCount = DeviceRegistryService::instance().getOnlineDeviceCount();
+    (void)onlineCount;
     assert(onlineCount >= NUM_DEVICES);
 
     std::cout << "Successfully processed 60 concurrent lab workstations with heartbeats in "

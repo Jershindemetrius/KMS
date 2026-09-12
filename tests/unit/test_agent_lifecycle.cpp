@@ -36,6 +36,7 @@ void testAgentLifecycleAndServices() {
     auto sysInfo = kms::platform::PlatformFactory::createSystemInfo();
     bool expectedCanCapture = sysInfo ? sysInfo->getCapabilities().canCaptureScreen : false;
     assert(payload["capabilities"]["canCaptureScreen"].asBool() == expectedCanCapture);
+    (void)expectedCanCapture;
 
     // 3. Test Agent Connection State Machine
     AgentConnectionManager connMgr;
