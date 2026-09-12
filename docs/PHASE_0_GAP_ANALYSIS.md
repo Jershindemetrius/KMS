@@ -1,67 +1,92 @@
-# KMS Phase 0 — Comprehensive Gap Analysis (Post-Remediation)
+# KMS Phase 0 — Comprehensive Gap Analysis (Post-Remediation & Freeze)
 
 ## 1. Executive Summary
-This document provides an itemized breakdown of every stub, partial implementation, false success state, architectural gap, and platform limitation across the KMS codebase, updated following Phase 0 remediation.
+This document records all remediated baseline findings from Phase 0 and itemizes all remaining architectural gaps deferred to Phase 1 through Phase 10.
 
-## 2. Itemized Gap Analysis Matrix
+## 2. Fixed in Phase 0
 
-### 2.1 Core Subsystem & Cross-Platform Portability
-- **File**: `core/common/Types.hpp`
-  - **Problem**: Previously contained non-standard `#define _stricmp strcasecmp` macro hack.
-  - **Severity**: **MEDIUM** (Portability Risk)
-  - **Remediation Status**: **REMEDIATED (Phase 0)**. Replaced macro hack with portable inline function `kms::core::iequals(std::string_view, std::string_view)`. All call sites updated.
+| Subsystem / File | Original Issue / Finding | Severity | Phase 0 Fix / Resolution |
+| :--- | :--- | :--- | :--- |
+| `core/common/Types.hpp` | MSVC `#define _stricmp strcasecmp` global macro hack. | MEDIUM | Removed macro hack; implemented `kms::core::iequals(std::string_view, std::string_view)` helper function. Added unit test. |
+| `AuditService.cpp` | Ignored `[[nodiscard]]` database initialization result. | LOW | Handled `initialize()` `Result<void>` return value; returns error status on failure. |
+| `AgentRegistrationService.cpp` | Ignored `[[nodiscard]]` device info collection result. | LOW | Handled `collectDeviceInfo()` `Result<DeviceInfo>` return value; populates info on success only. |
+| `AgentPolicyWatchdog.cpp` | Ignored `[[nodiscard]]` `startCapture()` result. | LOW | Handled `Result<void>` return value; logs warning if capture initialization fails. |
+| `test_server_api.cpp` | Ignored `[[nodiscard]]` `createClass()` result. | LOW | Captured result and asserted success in unit test. |
+| `test_load_60_pcs.cpp` | Range-loop temporary `std::string` compiler warning. | LOW | Converted initializer loop to `const char* uname` iteration. Zero compiler warnings. |
+| `AgentConnectionManager.cpp` | Log claimed successful network transport transmission. | MEDIUM | Reworded logs to explicitly state `"network transport unattached; Phase 1 target"`. |
+| `AgentHeartbeatService.cpp` | Log claimed "Heartbeat sent" without active socket. | MEDIUM | Reworded logs to state `"Heartbeat ping generated (simulated transport loop)"`. |
+| `SessionCoordinatorService.cpp` | Session participant initialized as `deviceId = "auto-assigned"` & `isConnected = true`. | MEDIUM | Corrected default participant state to `deviceId = "unassigned-provisional"` and `isConnected = false`. |
 
-### 2.2 Build Warnings & [[nodiscard]] Result Handling
-- **Files**: `AuditService.cpp`, `AgentRegistrationService.cpp`, `AgentPolicyWatchdog.cpp`, `test_server_api.cpp`, `test_load_60_pcs.cpp`
-  - **Problem**: Compiler warnings from ignored `[[nodiscard]]` return values and range-loop temporary initializer warnings.
-  - **Severity**: **LOW** (Code Quality & Warning Debt)
-  - **Remediation Status**: **REMEDIATED (Phase 0)**. All return values properly captured, checked, and range loop initialization updated. **Zero compiler warnings.**
+---
 
-### 2.3 Agent Connection Lifecycle
-- **File**: `apps/kms-agent/services/AgentConnectionManager.cpp`
-  - **Problem**: Connection state machine transitions `Discovering` -> `Connecting` -> `Authenticating` -> `Online` without active socket transport. Logged false claims of sending payload over network.
-  - **Severity**: **HIGH** (Simulated Transport State)
-  - **Remediation Status**: **REMEDIATED LOGGING (Phase 0)**. Updated state machine logs to state: `"Prepared device registration payload... (network transport unattached; Phase 1 target)"`. Real WebSocket transport deferred to Phase 1.
+## 3. Itemized Gaps Deferred to Future Phases
 
-### 2.4 Agent Heartbeat Telemetry
-- **File**: `apps/kms-agent/services/AgentHeartbeatService.cpp`
-  - **Problem**: Heartbeat lambda logged "Heartbeat sent" without network socket transmission.
-  - **Severity**: **MEDIUM** (Simulated State)
-  - **Remediation Status**: **REMEDIATED LOGGING (Phase 0)**. Updated debug log to `"Heartbeat ping generated (simulated transport loop)"`. Socket transmission deferred to Phase 1.
+### Deferred to Phase 1: Real Agent ↔ Server Transport & Protocol
+- **Subsystem**: Agent Networking & Communication
+- **Files**: `apps/kms-agent/services/AgentConnectionManager.cpp`, `AgentHeartbeatService.cpp`, `apps/kms-server/http/HttpServer.cpp`
+- **Current Behavior**: Simulated state transitions and local heartbeat ping generator without active WebSocket/TLS transport sockets.
+- **Desired Behavior**: Persistent WebSocket/WSS client-server transport over TLS 1.3 with real heartbeat network transmission, challenge-response authentication handshake, and automatic reconnection lifecycle.
+- **Severity**: **HIGH** | **Target Phase**: Phase 1
 
-### 2.5 Session Participant State
-- **File**: `apps/kms-server/services/SessionCoordinatorService.cpp`
-  - **Problem**: Starting a session previously set `deviceId = "auto-assigned"` and `isConnected = true` without active student device registration.
-  - **Severity**: **MEDIUM** (Simulated State)
-  - **Remediation Status**: **REMEDIATED (Phase 0)**. Updated default session participant state to `deviceId = "unassigned-provisional"` and `isConnected = false`. Real device handshake deferred to Phase 2.
+### Deferred to Phase 2: Device Registry & Association
+- **Subsystem**: Device Association & Capability Negotiation
+- **Files**: `apps/kms-server/services/DeviceRegistryService.cpp`, `SessionCoordinatorService.cpp`
+- **Current Behavior**: Session participant state defaults to `"unassigned-provisional"` and `isConnected = false`. Device capabilities hardcoded defaults.
+- **Desired Behavior**: Automatic device discovery association, live socket-backed device registry, dynamic capability negotiation, and online/offline status syncing.
+- **Severity**: **HIGH** | **Target Phase**: Phase 2
 
-### 2.6 Concurrency & Detached Threads
-- **File**: `apps/kms-server/http/HttpServer.cpp:136`
-  - **Problem**: `HttpServer` accepts incoming TCP connections and spawns detached threads (`std::thread(...).detach()`) to process client requests.
-  - **Severity**: **LOW** (Reliability & Lifecycle Consideration)
-  - **Current Behavior**: Request threads run asynchronously until completion.
-  - **Expected Future Behavior**: Managed worker thread pool or async reactor loop in Phase 1.
+### Deferred to Phase 3: Production Windows Platform Controls
+- **Subsystem**: Windows Platform Abstraction Layer (PAL)
+- **Files**: `platform/windows/WindowsPermissions.cpp`, `WindowsSessionManager.cpp`, `WindowsPlatformFactory.cpp`
+- **Current Behavior**: `WindowsPermissions` hardcodes `return true` unconditionally. `WindowsSessionManager` sets an internal boolean `m_isLocked` without OS locking.
+- **Desired Behavior**: Real Win32 API token permission verification (`CheckTokenMembership`, screen recording token), OS-level desktop lock (`LockWorkStation` / custom secure desktop switch), GDI/DXGI capture optimization, and Win32 remote input injection.
+- **Severity**: **HIGH** | **Target Phase**: Phase 3
 
-### 2.7 Windows Platform Permissions
-- **File**: `platform/windows/WindowsPlatformFactory.cpp`
-  - **Problem**: `WindowsPermissions` hardcodes `hasScreenRecordingPermission()`, `hasAccessibilityPermission()`, `isRunningAsAdministrator()` to `true` unconditionally.
-  - **Severity**: **HIGH** (Hardcoded Capability Check)
-  - **Expected Future Behavior**: Real Win32 API token & permission checks in Phase 3.
-
-### 2.8 Windows Session Lock
-- **File**: `platform/windows/WindowsSessionManager.cpp`
-  - **Problem**: Screen locking toggles internal `m_isLocked` boolean flag without invoking Win32 desktop lock APIs.
-  - **Severity**: **HIGH** (Placeholder Security Feature)
-  - **Expected Future Behavior**: Real Win32 desktop lock & curtain integration in Phase 3.
-
-### 2.9 macOS & Linux Platform Factories
+### Deferred to Phase 4: macOS & Linux Platform Implementations
+- **Subsystem**: macOS & Linux Platform Abstraction Layer (PAL)
 - **Files**: `platform/macos/MacOSPlatformFactory.cpp`, `platform/linux/LinuxPlatformFactory.cpp`
-  - **Problem**: All 8 platform interfaces (`IScreenCapture`, `IRemoteInput`, `IClipboardControl`, `IAppRestriction`, `ISystemInfo`, `IProcessManager`, `IPermissions`, `ISessionManager`) return `nullptr`.
-  - **Severity**: **HIGH** (Platform Factory Stubs)
-  - **Expected Future Behavior**: macOS ScreenCaptureKit & CGWindow capture in Phase 2/3; Linux X11/Wayland support in Phase 4.
+- **Current Behavior**: `MacOSPlatformFactory` and `LinuxPlatformFactory` return `nullptr` for all 8 platform interface methods.
+- **Desired Behavior**: Concrete macOS PAL implementation using ScreenCaptureKit, CGWindow, CoreGraphics remote input injection, Accessibility TCC permissions; Linux X11/Wayland display capture and procfs process management.
+- **Severity**: **HIGH** | **Target Phase**: Phase 4
 
-### 2.10 Network Server Transport
-- **File**: `apps/kms-server/http/HttpServer.cpp`
-  - **Problem**: Plaintext HTTP server using raw sockets without TLS 1.3, WebSockets, or WSS.
-  - **Severity**: **HIGH** (Protocol Limitation)
-  - **Expected Future Behavior**: TLS 1.3 / WSS WebSocket agent endpoint in Phase 1.
+### Deferred to Phase 5: Low-Latency Screen Streaming & WebRTC
+- **Subsystem**: Screen Capture & Video Streaming Engine
+- **Files**: `apps/kms-agent/services/AgentPolicyWatchdog.cpp`, `core/` streaming components
+- **Current Behavior**: Local stub frame capture interface without frame encoding or streaming.
+- **Desired Behavior**: Real-time H.264/VP8 screen frame encoding, low-latency WebRTC / RTSP streaming engine for live student screen thumbnails and full-screen view.
+- **Severity**: **MEDIUM** | **Target Phase**: Phase 5
+
+### Deferred to Phase 6: Teacher Dashboard & Live Grid UI
+- **Subsystem**: User Interface & Monitoring Console
+- **Files**: `apps/kms-server/ui/`, Web Portal SPA
+- **Current Behavior**: Static web portal templates (`/admin`, `/faculty`, `/student`) and basic Win32 GUI shell.
+- **Desired Behavior**: Dynamic Veyon-like live student grid view, focused device zoom, remote command trigger UI, and real-time status indicators.
+- **Severity**: **MEDIUM** | **Target Phase**: Phase 6
+
+### Deferred to Phase 7: Exam Lockdown & Policy Enforcement
+- **Subsystem**: Policy Enforcement & Security Constraints
+- **Files**: `apps/kms-agent/services/AgentPolicyWatchdog.cpp`
+- **Current Behavior**: Policy watchdog applies default restriction flags in memory.
+- **Desired Behavior**: Active application process termination by image name, clipboard clearing, website/URL filtering, and kiosk mode exam lockdown.
+- **Severity**: **MEDIUM** | **Target Phase**: Phase 7
+
+### Deferred to Phase 8: Fail-Safe Recovery & Watchdog
+- **Subsystem**: Agent Reliability & Fault Tolerance
+- **Files**: `apps/kms-agent/` agent daemon service
+- **Current Behavior**: Agent process handles network disconnect with local state machine reset.
+- **Desired Behavior**: Background watchdog daemon, auto-restart on process crash, network drop recovery, and un-killable system service deployment.
+- **Severity**: **MEDIUM** | **Target Phase**: Phase 8
+
+### Deferred to Phase 9: Production Security & Audit Hardening
+- **Subsystem**: Production Security & Cryptography
+- **Files**: `apps/kms-server/services/AuthService.cpp`, `database/`
+- **Current Behavior**: Development bootstrap credentials (`admin@karunya.edu` / `admin123`) enabled when DB is empty; JSON file storage.
+- **Desired Behavior**: Mandatory initial admin password change prompt, JWT/HMAC token signing, database encryption at rest, PostgreSQL backend database migration option, and tamper-evident audit logs.
+- **Severity**: **MEDIUM** | **Target Phase**: Phase 9
+
+### Deferred to Phase 10: Multi-Agent Scale & 3-Hour Continuous Soak Validation
+- **Subsystem**: System Validation & Quality Assurance
+- **Files**: `tests/integration/test_load_60_pcs.cpp`
+- **Current Behavior**: In-process load test simulates 60 concurrent worker threads registering and heartbeating in memory (544 ms execution).
+- **Desired Behavior**: Multi-machine physical lab deployment, 60+ real agent connections, 3-hour continuous continuous soak test without memory leaks or dropped frames.
+- **Severity**: **HIGH** | **Target Phase**: Phase 10
