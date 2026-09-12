@@ -757,10 +757,10 @@ void NativeDesktopApp::renderTopNav(HDC hdc, int width) {
         tabs = {L"👥 Faculty Data", L"🎓 Student Data", L"🏫 Classes & Labs", L"💻 Device Registry", L"🛡️ Audit Logs", L"👤 Admin Profile"};
         currentTabIdx = static_cast<int>(m_activeAdminTab);
     } else if (m_userRole == core::UserRole::Faculty) {
-        tabs = {L"🖥️ Live Grid", L"⏱️ Section & Timing", L"👥 Students", L"🎮 Veyon Controls", L"✋ Hand-Raises", L"👤 Profile"};
+        tabs = {L"🖥️ Live Grid", L"⏱️ Section & Timing", L"👥 Students", L"🎮 Remote Controls", L"✋ Hand-Raises", L"👤 Profile"};
         currentTabIdx = static_cast<int>(m_activeFacultyTab);
     } else if (m_userRole == core::UserRole::Student) {
-        tabs = {L"📚 Active Lab Session", L"⚡ Enforced Lab Rules", L"💻 Telemetry", L"👤 Student Profile"};
+        tabs = {L"📚 Active Lab Session", L"⚡ Exam Policy Status", L"💻 Telemetry", L"👤 Student Profile"};
         currentTabIdx = static_cast<int>(m_activeStudentTab);
     }
 
