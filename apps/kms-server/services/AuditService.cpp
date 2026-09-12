@@ -17,7 +17,11 @@ AuditService::AuditService() {
 
 void AuditService::reloadFromDatabase() {
     std::lock_guard<std::mutex> lock(m_mutex);
-    db::DatabaseManager::instance().initialize();
+    auto initRes = db::DatabaseManager::instance().initialize();
+    if (!initRes.isOk()) {
+        KMS_LOG_WARN("AuditService failed to initialize DatabaseManager: " + initRes.error());
+        return;
+    }
     m_events = db::DatabaseManager::instance().getRecentAuditEvents(5000);
     KMS_LOG_INFO("Loaded " + std::to_string(m_events.size()) + " audit events from persistent database");
 }

@@ -268,6 +268,14 @@ void testDatabasePersistence() {
     std::cout << "[PASS] testDatabasePersistence (100% disk persistence verified)" << std::endl;
 }
 
+void testCaseInsensitiveStringEquals() {
+    assert(core::iequals("Karunya", "karunya"));
+    assert(core::iequals("ADMIN@KARUNYA.EDU", "admin@karunya.edu"));
+    assert(!core::iequals("Student1", "Student2"));
+    assert(core::iequals("", ""));
+    std::cout << "[PASS] testCaseInsensitiveStringEquals" << std::endl;
+}
+
 void runAllTests() {
     std::cout << "========================================" << std::endl;
     std::cout << "Running KMS Core Unit Tests (Phase 1)..." << std::endl;
@@ -280,8 +288,9 @@ void runAllTests() {
     testCryptoUtils();
     testCommandsAndDiscovery();
     testDatabasePersistence();
+    testCaseInsensitiveStringEquals();
     std::cout << "========================================" << std::endl;
-    std::cout << "All KMS Phase 1 Unit Tests Passed! (8/8)" << std::endl;
+    std::cout << "All KMS Phase 1 Unit Tests Passed! (9/9)" << std::endl;
     std::cout << "========================================" << std::endl;
 }
 

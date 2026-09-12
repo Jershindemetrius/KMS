@@ -166,8 +166,8 @@ core::Result<core::SessionId> SessionCoordinatorService::startSession(
     for (const auto& stId : it->second.enrolledStudentIds) {
         core::SessionParticipant p;
         p.studentId = stId;
-        p.deviceId = "auto-assigned";
-        p.isConnected = true;
+        p.deviceId = "unassigned-provisional";
+        p.isConnected = false;
         p.joinedAt = sess.startTime;
         sess.participants.push_back(p);
     }

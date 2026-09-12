@@ -1,68 +1,67 @@
-# KMS Phase 0 — Comprehensive Gap Analysis
+# KMS Phase 0 — Comprehensive Gap Analysis (Post-Remediation)
 
 ## 1. Executive Summary
-This document provides a itemized breakdown of every stub, partial implementation, false success state, architectural gap, and platform limitation identified in the KMS codebase during Phase 0.
+This document provides an itemized breakdown of every stub, partial implementation, false success state, architectural gap, and platform limitation across the KMS codebase, updated following Phase 0 remediation.
 
-## 2. Detailed Gap Analysis Matrix
+## 2. Itemized Gap Analysis Matrix
 
-### 2.1 Core Subsystem
+### 2.1 Core Subsystem & Cross-Platform Portability
 - **File**: `core/common/Types.hpp`
   - **Problem**: Previously contained non-standard `#define _stricmp strcasecmp` macro hack.
   - **Severity**: **MEDIUM** (Portability Risk)
-  - **Phase 0 Action**: Resolved. Replaced with portable `kms::core::iequals` standard C++ helper.
+  - **Remediation Status**: **REMEDIATED (Phase 0)**. Replaced macro hack with portable inline function `kms::core::iequals(std::string_view, std::string_view)`. All call sites updated.
 
-### 2.2 Agent Connection Lifecycle
+### 2.2 Build Warnings & [[nodiscard]] Result Handling
+- **Files**: `AuditService.cpp`, `AgentRegistrationService.cpp`, `AgentPolicyWatchdog.cpp`, `test_server_api.cpp`, `test_load_60_pcs.cpp`
+  - **Problem**: Compiler warnings from ignored `[[nodiscard]]` return values and range-loop temporary initializer warnings.
+  - **Severity**: **LOW** (Code Quality & Warning Debt)
+  - **Remediation Status**: **REMEDIATED (Phase 0)**. All return values properly captured, checked, and range loop initialization updated. **Zero compiler warnings.**
+
+### 2.3 Agent Connection Lifecycle
 - **File**: `apps/kms-agent/services/AgentConnectionManager.cpp`
-  - **Problem**: Connection loop transitions `Discovering` -> `Connecting` -> `Authenticating` -> `Online` without sending packets on a network socket. Falsely logged payload transmission.
-  - **Severity**: **HIGH** (False Success)
-  - **Current Behavior**: State machine loop executes simulated transitions for local lifecycle testing.
-  - **Expected Future Behavior**: Phase 1 active WebSocket / TLS socket transport connection to KMS Master.
-  - **Phase 0 Action**: Corrected log output to truthfully reflect simulated state (`Prepared device registration payload... network transport unattached`).
+  - **Problem**: Connection state machine transitions `Discovering` -> `Connecting` -> `Authenticating` -> `Online` without active socket transport. Logged false claims of sending payload over network.
+  - **Severity**: **HIGH** (Simulated Transport State)
+  - **Remediation Status**: **REMEDIATED LOGGING (Phase 0)**. Updated state machine logs to state: `"Prepared device registration payload... (network transport unattached; Phase 1 target)"`. Real WebSocket transport deferred to Phase 1.
 
-### 2.3 Agent Heartbeat Telemetry
+### 2.4 Agent Heartbeat Telemetry
 - **File**: `apps/kms-agent/services/AgentHeartbeatService.cpp`
-  - **Problem**: Heartbeat lambda logged "Heartbeat sent" without network transmission.
-  - **Severity**: **MEDIUM** (False Success)
-  - **Phase 0 Action**: Changed log message to "Heartbeat ping generated (simulated transport loop)".
-
-### 2.4 Session Participant State
-- **File**: `apps/kms-server/services/SessionCoordinatorService.cpp:169-170`
-  - **Problem**: Assigns `deviceId = "auto-assigned"` and `isConnected = true` for students upon session start without verifying active device registration.
+  - **Problem**: Heartbeat lambda logged "Heartbeat sent" without network socket transmission.
   - **Severity**: **MEDIUM** (Simulated State)
-  - **Expected Future Behavior**: Active session joining via agent handshake in Phase 1/3.
+  - **Remediation Status**: **REMEDIATED LOGGING (Phase 0)**. Updated debug log to `"Heartbeat ping generated (simulated transport loop)"`. Socket transmission deferred to Phase 1.
 
-### 2.5 Windows Platform Permissions
-- **File**: `platform/windows/WindowsPlatformFactory.cpp:16-18`
-  - **Problem**: `WindowsPermissions` methods `hasScreenRecordingPermission()`, `hasAccessibilityPermission()`, `isRunningAsAdministrator()` unconditionally return `true`.
-  - **Severity**: **HIGH** (False Capability)
-  - **Expected Future Behavior**: Real Win32 API checks (`OpenProcessToken`, `CheckTokenMembership`).
+### 2.5 Session Participant State
+- **File**: `apps/kms-server/services/SessionCoordinatorService.cpp`
+  - **Problem**: Starting a session previously set `deviceId = "auto-assigned"` and `isConnected = true` without active student device registration.
+  - **Severity**: **MEDIUM** (Simulated State)
+  - **Remediation Status**: **REMEDIATED (Phase 0)**. Updated default session participant state to `deviceId = "unassigned-provisional"` and `isConnected = false`. Real device handshake deferred to Phase 2.
 
-### 2.6 Windows Session Lock
+### 2.6 Concurrency & Detached Threads
+- **File**: `apps/kms-server/http/HttpServer.cpp:136`
+  - **Problem**: `HttpServer` accepts incoming TCP connections and spawns detached threads (`std::thread(...).detach()`) to process client requests.
+  - **Severity**: **LOW** (Reliability & Lifecycle Consideration)
+  - **Current Behavior**: Request threads run asynchronously until completion.
+  - **Expected Future Behavior**: Managed worker thread pool or async reactor loop in Phase 1.
+
+### 2.7 Windows Platform Permissions
+- **File**: `platform/windows/WindowsPlatformFactory.cpp`
+  - **Problem**: `WindowsPermissions` hardcodes `hasScreenRecordingPermission()`, `hasAccessibilityPermission()`, `isRunningAsAdministrator()` to `true` unconditionally.
+  - **Severity**: **HIGH** (Hardcoded Capability Check)
+  - **Expected Future Behavior**: Real Win32 API token & permission checks in Phase 3.
+
+### 2.8 Windows Session Lock
 - **File**: `platform/windows/WindowsSessionManager.cpp`
-  - **Problem**: Screen locking toggles an internal `m_isLocked` boolean flag without invoking Win32 desktop lock APIs.
+  - **Problem**: Screen locking toggles internal `m_isLocked` boolean flag without invoking Win32 desktop lock APIs.
   - **Severity**: **HIGH** (Placeholder Security Feature)
-  - **Expected Future Behavior**: Real Win32 desktop lock / curtain application in Phase 3.
+  - **Expected Future Behavior**: Real Win32 desktop lock & curtain integration in Phase 3.
 
-### 2.7 macOS Platform Interfaces
-- **File**: `platform/macos/MacOSPlatformFactory.cpp`
-  - **Problem**: All 8 platform interfaces return `nullptr`.
-  - **Severity**: **HIGH** (Missing macOS Capabilities)
-  - **Expected Future Behavior**: ScreenCaptureKit, CGWindow, Accessibility TCC, and macOS process management in Phase 2/3.
+### 2.9 macOS & Linux Platform Factories
+- **Files**: `platform/macos/MacOSPlatformFactory.cpp`, `platform/linux/LinuxPlatformFactory.cpp`
+  - **Problem**: All 8 platform interfaces (`IScreenCapture`, `IRemoteInput`, `IClipboardControl`, `IAppRestriction`, `ISystemInfo`, `IProcessManager`, `IPermissions`, `ISessionManager`) return `nullptr`.
+  - **Severity**: **HIGH** (Platform Factory Stubs)
+  - **Expected Future Behavior**: macOS ScreenCaptureKit & CGWindow capture in Phase 2/3; Linux X11/Wayland support in Phase 4.
 
-### 2.8 Linux Platform Interfaces
-- **File**: `platform/linux/LinuxPlatformFactory.cpp`
-  - **Problem**: All 8 platform interfaces return `nullptr`.
-  - **Severity**: **MEDIUM** (Missing Linux Capabilities)
-  - **Expected Future Behavior**: X11/Wayland display capture and procfs process management in Phase 4.
-
-### 2.9 Network Server Transport
+### 2.10 Network Server Transport
 - **File**: `apps/kms-server/http/HttpServer.cpp`
-  - **Problem**: Custom HTTP server uses raw POSIX/Winsock sockets with single `recv` call, basic string parsing, no TLS, no WebSockets, no HTTP/2.
-  - **Severity**: **HIGH** (Protocol & Reliability Limitation)
-  - **Expected Future Behavior**: Upgrade to robust HTTP/WebSocket framework with TLS 1.3 in Phase 1.
-
-### 2.10 Database Engine Documentation Mismatch
-- **File**: `database/src/DatabaseManager.cpp` vs `docs/architecture.md`
-  - **Problem**: Documentation claims PostgreSQL, while runtime implementation uses custom JSON file persistence.
-  - **Severity**: **LOW** (Documentation Mismatch)
-  - **Phase 0 Action**: Resolved. Updated `docs/DATABASE_BASELINE.md` to reconcile documentation with the actual JSON persistence engine.
+  - **Problem**: Plaintext HTTP server using raw sockets without TLS 1.3, WebSockets, or WSS.
+  - **Severity**: **HIGH** (Protocol Limitation)
+  - **Expected Future Behavior**: TLS 1.3 / WSS WebSocket agent endpoint in Phase 1.

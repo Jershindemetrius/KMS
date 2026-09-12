@@ -11,7 +11,7 @@ namespace kms::agent::services {
 AgentRegistrationService::AgentRegistrationService(std::string identityFilePath)
     : m_identityFilePath(std::move(identityFilePath)) {
     m_deviceInfo.deviceId = loadOrCreatePermanentDeviceId();
-    collectDeviceInfo();
+    m_deviceInfo = collectDeviceInfo();
 }
 
 core::DeviceId AgentRegistrationService::loadOrCreatePermanentDeviceId() {

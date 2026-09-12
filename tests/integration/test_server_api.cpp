@@ -73,7 +73,8 @@ void testHttpRouterAndApi() {
     testClass.courseCode = "CS3012";
     testClass.courseName = "OS Lab";
     testClass.section = "Section A";
-    SessionCoordinatorService::instance().createClass(testClass);
+    auto createRes = SessionCoordinatorService::instance().createClass(testClass);
+    assert(createRes.isOk());
 
     HttpRequest classReq;
     classReq.method = HttpMethod::Get;
