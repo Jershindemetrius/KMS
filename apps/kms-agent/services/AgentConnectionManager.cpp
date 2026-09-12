@@ -55,7 +55,11 @@ void AgentConnectionManager::triggerReconnect() {
 void AgentConnectionManager::setState(AgentConnectionState newState) {
     if (m_state != newState) {
         m_state = newState;
-        KMS_LOG_INFO("Agent state -> [" + std::string(agentStateToString(newState)) + "]");
+        std::string stateStr(agentStateToString(newState));
+        if (newState == AgentConnectionState::Online) {
+            stateStr += " (simulation; network transport unattached)";
+        }
+        KMS_LOG_INFO("Agent state -> [" + stateStr + "]");
     }
 }
 

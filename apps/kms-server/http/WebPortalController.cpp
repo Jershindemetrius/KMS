@@ -353,7 +353,7 @@ std::string WebPortalController::getPortalHubHtml() {
             <span>KMS Master Server v1.0.0 Online</span>
         </div>
         <h2>Enterprise University Laboratory Portal</h2>
-        <p>Unified real-time classroom monitoring, student telemetry, academic policy enforcement, and Veyon-style remote workstation management across campus.</p>
+        <p>KMS Phase 0 monitoring console with development/demo telemetry, policy status, and planned remote workstation management.</p>
     </main>
 
     <section class="portals-grid">
@@ -372,7 +372,7 @@ std::string WebPortalController::getPortalHubHtml() {
             <div>
                 <div class="card-icon">👨‍🏫</div>
                 <h3>Faculty Instructor Portal</h3>
-                <p>Live high-clarity 60 FPS multi-workstation monitoring grid, screen broadcasting, Veyon screen locking, and remote student assistance.</p>
+                <p>Faculty monitoring console with Phase 0 demo workstation data. Live screen streaming, remote control, and workstation assistance are planned for later phases.</p>
             </div>
             <a href="/faculty" id="btn-portal-faculty" class="portal-link">Launch Faculty Console &rarr;</a>
         </div>
@@ -400,10 +400,10 @@ std::string WebPortalController::getPortalHubHtml() {
             </div>
             <div class="stat-item">
                 <div class="stat-val">30 / 60 FPS</div>
-                <div class="stat-label">Resampling Engine</div>
+                <div class="stat-label">Target Streaming Rate</div>
             </div>
             <div class="stat-item">
-                <div class="stat-val">Active</div>
+                <div class="stat-val">Configured</div>
                 <div class="stat-label">Security Sandbox</div>
             </div>
         </div>
@@ -644,28 +644,28 @@ std::string WebPortalController::getStudentPortalHtml() {
             </div>
 
             <div class="card-header" style="margin-top: 2rem;">
-                <h2>Enforced Academic & Safety Rules</h2>
+                <h2>Exam Policy Status / Planned Enforcement</h2>
             </div>
             <div class="rules-list">
                 <div class="rule-item">
                     <div class="rule-icon">🔒</div>
                     <div class="rule-text">
                         <h4>Application Switching Lockdown (Rule 1)</h4>
-                        <p>Focus is locked to approved laboratory IDE & browser windows. Alt+Tab is monitored.</p>
+                        <p>Policy configured — agent-side focus lockdown and Alt+Tab monitoring planned for future phase.</p>
                     </div>
                 </div>
                 <div class="rule-item">
                     <div class="rule-icon">📋</div>
                     <div class="rule-text">
                         <h4>Clipboard Restriction (Rule 2)</h4>
-                        <p>Clipboard buffer is locked and cleared during evaluations to prevent plagiarism.</p>
+                        <p>Policy configured — agent-side clipboard restriction planned for future phase.</p>
                     </div>
                 </div>
                 <div class="rule-item">
                     <div class="rule-icon">📺</div>
                     <div class="rule-text">
-                        <h4>High-Clarity Screen Telemetry (Rule 3)</h4>
-                        <p>Live 30/60 FPS encrypted video stream is transmitted directly to the instructor console.</p>
+                        <h4>Screen Telemetry Status (Rule 3)</h4>
+                        <p>Screen streaming planned — not currently available. WebRTC screen streaming is planned for a future implementation phase.</p>
                     </div>
                 </div>
             </div>
@@ -716,7 +716,7 @@ std::string WebPortalController::getFacultyPortalHtml() {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>KMS Faculty Portal - Live Veyon Monitoring & Control</title>
+    <title>KMS Faculty Portal - Phase 0 Demo Monitoring</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Outfit:wght@400;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -912,8 +912,8 @@ std::string WebPortalController::getFacultyPortalHtml() {
 <body>
     <header>
         <div class="brand">
-            <h1>KMS Faculty Live Console</h1>
-            <span class="brand-badge">Veyon Multi-Screen Stream</span>
+            <h1>KMS Faculty Console</h1>
+            <span class="brand-badge">Faculty Monitoring Console — Phase 0 Demo</span>
         </div>
         <div style="display: flex; align-items: center; gap: 1rem;">
             <span style="font-size: 0.85rem; color: var(--text-muted);">Course: <strong>CS3012 Lab</strong></span>
