@@ -4,6 +4,7 @@
 #include <string_view>
 #include <map>
 #include <sstream>
+#include "core/common/Types.hpp"
 #include "core/serialization/JsonSerializer.hpp"
 
 namespace kms::server::http {

@@ -54,28 +54,34 @@ void AgentPolicyWatchdog::applyPolicy(const core::LabSessionPolicy& policy) {
     m_policyActive = true;
 
     // 1. Screen Monitoring Pipeline
-    if (policy.screenMonitoringEnabled) {
-        m_screenCapture->startCapture(2, 320, 180);
-    } else {
-        m_screenCapture->stopCapture();
+    if (m_screenCapture) {
+        if (policy.screenMonitoringEnabled) {
+            m_screenCapture->startCapture(2, 320, 180);
+        } else {
+            m_screenCapture->stopCapture();
+        }
     }
 
     // 2. Clipboard Policy
-    if (policy.clipboardAccess == core::PolicyPermission::Deny) {
-        (void)m_clipboardControl->lockClipboard();
-    } else {
-        (void)m_clipboardControl->unlockClipboard();
+    if (m_clipboardControl) {
+        if (policy.clipboardAccess == core::PolicyPermission::Deny) {
+            (void)m_clipboardControl->lockClipboard();
+        } else {
+            (void)m_clipboardControl->unlockClipboard();
+        }
     }
 
     // 3. Application Lockdown Policy
-    if (policy.appSwitching == core::PolicyPermission::Deny || !policy.blockedProcessNames.empty() || !policy.allowedProcessNames.empty()) {
-        (void)m_appRestriction->applyRestrictions(
-            policy.blockedProcessNames,
-            policy.allowedProcessNames,
-            policy.appSwitching == core::PolicyPermission::Deny
-        );
-    } else {
-        (void)m_appRestriction->clearRestrictions();
+    if (m_appRestriction) {
+        if (policy.appSwitching == core::PolicyPermission::Deny || !policy.blockedProcessNames.empty() || !policy.allowedProcessNames.empty()) {
+            (void)m_appRestriction->applyRestrictions(
+                policy.blockedProcessNames,
+                policy.allowedProcessNames,
+                policy.appSwitching == core::PolicyPermission::Deny
+            );
+        } else {
+            (void)m_appRestriction->clearRestrictions();
+        }
     }
 
     core::Logger::instance().info("Applied active lab session policy to local workstation.");

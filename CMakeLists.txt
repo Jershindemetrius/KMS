@@ -3,8 +3,12 @@ cmake_minimum_required(VERSION 3.20)
 project(KMS
     VERSION 1.0.0
     DESCRIPTION "Karunya Monitoring System - University Laboratory Management Platform"
-    LANGUAGES C CXX RC
+    LANGUAGES C CXX
 )
+
+if(WIN32)
+    enable_language(RC)
+endif()
 
 # Enforce C++20 standard across all targets
 set(CMAKE_CXX_STANDARD 20)
