@@ -7,17 +7,16 @@
 #include <chrono>
 #include <optional>
 
-#ifndef _WIN32
-#include <strings.h>
-#ifndef _stricmp
-#define _stricmp strcasecmp
-#endif
-#ifndef _strnicmp
-#define _strnicmp strncasecmp
-#endif
-#endif
+#include <algorithm>
+#include <cctype>
 
 namespace kms::core {
+
+[[nodiscard]] inline bool iequals(std::string_view a, std::string_view b) noexcept {
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), b.end(), [](char c1, char c2) {
+        return std::tolower(static_cast<unsigned char>(c1)) == std::tolower(static_cast<unsigned char>(c2));
+    });
+}
 
 using DeviceId = std::string;
 using UserId = std::string;

@@ -19,6 +19,13 @@ using namespace kms::agent::services;
 void testBulkCsvImport() {
     std::cout << "Testing Bulk CSV Student/Faculty Importer...\n";
 
+    for (const std::string& uname : {"csv_student1", "csv_student2", "csv_student3", "csv_faculty1"}) {
+        auto uOpt = AuthService::instance().getUserByUsername(uname);
+        if (uOpt) {
+            (void)AuthService::instance().deleteUser(uOpt->userId);
+        }
+    }
+
     std::string sampleCsv =
         "username,password,fullName,email,role,regOrEmpId,department\n"
         "csv_student1,pass123,Alice Smith,alice@karunya.edu,Student,URK21CS101,CSE\n"

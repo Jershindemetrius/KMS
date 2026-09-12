@@ -510,7 +510,7 @@ std::optional<core::UserRecord> DatabaseManager::getUserById(const core::UserId&
 std::optional<core::UserRecord> DatabaseManager::getUserByEmail(const std::string& email) const {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     for (const auto& [_, u] : m_users) {
-        if (_stricmp(u.email.c_str(), email.c_str()) == 0) return u;
+        if (core::iequals(u.email, email)) return u;
     }
     return std::nullopt;
 }
@@ -518,8 +518,8 @@ std::optional<core::UserRecord> DatabaseManager::getUserByEmail(const std::strin
 std::optional<core::UserRecord> DatabaseManager::getUserByUsername(const std::string& username) const {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     for (const auto& [_, u] : m_users) {
-        if (_stricmp(u.username.c_str(), username.c_str()) == 0 ||
-            _stricmp(u.email.c_str(), username.c_str()) == 0) return u;
+        if (core::iequals(u.username, username) ||
+            core::iequals(u.email, username)) return u;
     }
     return std::nullopt;
 }
@@ -527,7 +527,7 @@ std::optional<core::UserRecord> DatabaseManager::getUserByUsername(const std::st
 std::optional<core::UserRecord> DatabaseManager::getUserByRegistrationNumber(const std::string& regNo) const {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     for (const auto& [_, u] : m_users) {
-        if (!u.registrationNumber.empty() && _stricmp(u.registrationNumber.c_str(), regNo.c_str()) == 0) return u;
+        if (!u.registrationNumber.empty() && core::iequals(u.registrationNumber, regNo)) return u;
     }
     return std::nullopt;
 }
@@ -564,7 +564,7 @@ std::vector<core::ClassRecord> DatabaseManager::getClassesForFaculty(const std::
     std::vector<core::ClassRecord> list;
     for (const auto& [_, c] : m_classes) {
         if (c.assignedFacultyId == facultyEmailOrId ||
-            _stricmp(c.assignedFacultyEmail.c_str(), facultyEmailOrId.c_str()) == 0) {
+            core::iequals(c.assignedFacultyEmail, facultyEmailOrId)) {
             list.push_back(c);
         }
     }

@@ -2540,7 +2540,7 @@ void NativeDesktopApp::promptAssignFacultyModal() {
         auto classes = services::SessionCoordinatorService::instance().getAllClasses();
         std::string targetClassId = "";
         for (const auto& c : classes) {
-            if (_stricmp(c.courseCode.c_str(), bufC) == 0 || _stricmp(c.classId.c_str(), bufC) == 0) {
+            if (core::iequals(c.courseCode, bufC) || core::iequals(c.classId, bufC)) {
                 targetClassId = c.classId;
                 break;
             }
@@ -2603,7 +2603,7 @@ void NativeDesktopApp::promptAssignStudentModal() {
         std::string targetClassId = "";
         std::string className = bufC;
         for (const auto& c : classes) {
-            if (_stricmp(c.courseCode.c_str(), bufC) == 0 || _stricmp(c.classId.c_str(), bufC) == 0) {
+            if (core::iequals(c.courseCode, bufC) || core::iequals(c.classId, bufC)) {
                 targetClassId = c.classId;
                 className = c.courseCode + " - " + c.section;
                 break;

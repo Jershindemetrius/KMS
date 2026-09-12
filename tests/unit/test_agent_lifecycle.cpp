@@ -1,6 +1,7 @@
 #include "apps/kms-agent/services/AgentDiscoveryService.hpp"
 #include "apps/kms-agent/services/AgentRegistrationService.hpp"
 #include "apps/kms-agent/services/AgentConnectionManager.hpp"
+#include "platform/interface/PlatformFactory.hpp"
 #include <iostream>
 #include <cassert>
 
@@ -32,8 +33,9 @@ void testAgentLifecycleAndServices() {
     auto payload = regService.createRegistrationPayload();
     assert(payload.isObject());
     assert(payload["deviceId"].asString() == id);
-    assert(payload["capabilities"].isObject());
-    assert(payload["capabilities"]["canCaptureScreen"].asBool() == true);
+    auto sysInfo = kms::platform::PlatformFactory::createSystemInfo();
+    bool expectedCanCapture = sysInfo ? sysInfo->getCapabilities().canCaptureScreen : false;
+    assert(payload["capabilities"]["canCaptureScreen"].asBool() == expectedCanCapture);
 
     // 3. Test Agent Connection State Machine
     AgentConnectionManager connMgr;

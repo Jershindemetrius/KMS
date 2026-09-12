@@ -62,8 +62,8 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
 
     const UserRecord* foundUser = nullptr;
     for (const auto& [_, u] : m_users) {
-        if (_stricmp(u.email.c_str(), emailOrUsername.c_str()) == 0 ||
-            _stricmp(u.username.c_str(), emailOrUsername.c_str()) == 0) {
+        if (core::iequals(u.email, emailOrUsername) ||
+            core::iequals(u.username, emailOrUsername)) {
             foundUser = &u;
             break;
         }
@@ -122,10 +122,10 @@ std::optional<ActiveSession> AuthService::validateToken(const std::string& token
 core::Result<void> AuthService::createUser(const UserRecord& user) {
     std::lock_guard<std::mutex> lock(m_mutex);
     for (const auto& [_, u] : m_users) {
-        if (!user.email.empty() && _stricmp(u.email.c_str(), user.email.c_str()) == 0) {
+        if (!user.email.empty() && core::iequals(u.email, user.email)) {
             return core::Result<void>::err("Email already exists: " + user.email);
         }
-        if (!user.registrationNumber.empty() && _stricmp(u.registrationNumber.c_str(), user.registrationNumber.c_str()) == 0) {
+        if (!user.registrationNumber.empty() && core::iequals(u.registrationNumber, user.registrationNumber)) {
             return core::Result<void>::err("Registration number already exists: " + user.registrationNumber);
         }
     }
@@ -199,7 +199,7 @@ core::Result<void> AuthService::changePassword(const core::UserId& userId, const
 core::Result<void> AuthService::changePasswordByEmail(const std::string& email, const std::string& oldPassword, const std::string& newPassword) {
     std::lock_guard<std::mutex> lock(m_mutex);
     for (auto& [_, u] : m_users) {
-        if (_stricmp(u.email.c_str(), email.c_str()) == 0 || _stricmp(u.username.c_str(), email.c_str()) == 0) {
+        if (core::iequals(u.email, email) || core::iequals(u.username, email)) {
             if (!core::security::CryptoUtils::verifyPassword(oldPassword, u.passwordHash)) {
                 return core::Result<void>::err("Current password is incorrect");
             }
@@ -230,9 +230,9 @@ core::Result<void> AuthService::adminResetPassword(const core::UserId& userId, c
 core::Result<void> AuthService::assignStudentToClass(const std::string& emailOrRegNo, const std::string& classId, const std::string& className) {
     std::lock_guard<std::mutex> lock(m_mutex);
     for (auto& [_, u] : m_users) {
-        if (_stricmp(u.email.c_str(), emailOrRegNo.c_str()) == 0 ||
-            _stricmp(u.registrationNumber.c_str(), emailOrRegNo.c_str()) == 0 ||
-            _stricmp(u.userId.c_str(), emailOrRegNo.c_str()) == 0) {
+        if (core::iequals(u.email, emailOrRegNo) ||
+            core::iequals(u.registrationNumber, emailOrRegNo) ||
+            core::iequals(u.userId, emailOrRegNo)) {
             u.assignedClassId = classId;
             u.assignedClassName = className;
             (void)db::DatabaseManager::instance().saveUser(u);
@@ -274,8 +274,8 @@ std::optional<UserRecord> AuthService::getUserById(const core::UserId& userId) c
 std::optional<UserRecord> AuthService::getUserByUsername(const std::string& username) const {
     std::lock_guard<std::mutex> lock(m_mutex);
     for (const auto& [_, u] : m_users) {
-        if (_stricmp(u.username.c_str(), username.c_str()) == 0 ||
-            _stricmp(u.email.c_str(), username.c_str()) == 0) {
+        if (core::iequals(u.username, username) ||
+            core::iequals(u.email, username)) {
             return u;
         }
     }
@@ -285,7 +285,7 @@ std::optional<UserRecord> AuthService::getUserByUsername(const std::string& user
 std::optional<UserRecord> AuthService::getUserByEmail(const std::string& email) const {
     std::lock_guard<std::mutex> lock(m_mutex);
     for (const auto& [_, u] : m_users) {
-        if (_stricmp(u.email.c_str(), email.c_str()) == 0) {
+        if (core::iequals(u.email, email)) {
             return u;
         }
     }
@@ -295,7 +295,7 @@ std::optional<UserRecord> AuthService::getUserByEmail(const std::string& email) 
 std::optional<UserRecord> AuthService::getUserByRegistrationNumber(const std::string& regNo) const {
     std::lock_guard<std::mutex> lock(m_mutex);
     for (const auto& [_, u] : m_users) {
-        if (_stricmp(u.registrationNumber.c_str(), regNo.c_str()) == 0) {
+        if (core::iequals(u.registrationNumber, regNo)) {
             return u;
         }
     }

@@ -49,7 +49,7 @@ struct HttpRequest {
 
     [[nodiscard]] std::string getHeader(const std::string& name, const std::string& def = "") const {
         for (const auto& [k, v] : headers) {
-            if (_stricmp(k.c_str(), name.c_str()) == 0) {
+            if (core::iequals(k, name)) {
                 return v;
             }
         }

@@ -14,7 +14,7 @@ AgentConnectionManager::AgentConnectionManager() {
         if (m_state != AgentConnectionState::Online && m_state != AgentConnectionState::Registered) {
             return false;
         }
-        KMS_LOG_DEBUG("Heartbeat sent: " + pingData.serialize());
+        KMS_LOG_DEBUG("Heartbeat ping generated (simulated transport loop): " + pingData.serialize());
         return true;
     });
 }
@@ -85,7 +85,7 @@ void AgentConnectionManager::stateMachineLoop() {
             case AgentConnectionState::Authenticating: {
                 // Transmit registration / device credentials
                 auto regPayload = m_registrationService.createRegistrationPayload();
-                KMS_LOG_INFO("Transmitted device registration payload for " + regPayload["hostname"].asString());
+                KMS_LOG_INFO("Prepared device registration payload for " + regPayload["hostname"].asString() + " (network transport unattached; Phase 1 target)");
                 setState(AgentConnectionState::Online);
                 m_backoffMs = 1000;
                 m_heartbeatService->start(core::constants::HEARTBEAT_INTERVAL_SECONDS);

@@ -126,7 +126,7 @@ std::vector<ClassRecord> SessionCoordinatorService::getClassesForFaculty(const s
     std::vector<ClassRecord> list;
     for (const auto& [_, c] : m_classes) {
         if (c.assignedFacultyId == facultyEmailOrId ||
-            _stricmp(c.assignedFacultyEmail.c_str(), facultyEmailOrId.c_str()) == 0) {
+            core::iequals(c.assignedFacultyEmail, facultyEmailOrId)) {
             list.push_back(c);
         }
     }
