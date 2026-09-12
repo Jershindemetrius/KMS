@@ -1,0 +1,68 @@
+cmake_minimum_required(VERSION 3.20)
+
+set(SERVER_SOURCES
+    src/main.cpp
+    src/ServerApplication.hpp
+    src/ServerApplication.cpp
+    config/ServerConfig.hpp
+    config/ServerConfig.cpp
+    http/HttpRequest.hpp
+    http/HttpResponse.hpp
+    http/HttpRouter.hpp
+    http/HttpRouter.cpp
+    http/StaticFileHandler.hpp
+    http/StaticFileHandler.cpp
+    http/WebPortalController.hpp
+    http/WebPortalController.cpp
+    http/HttpServer.hpp
+    http/HttpServer.cpp
+    services/DeviceRegistryService.hpp
+    services/DeviceRegistryService.cpp
+    services/AuthService.hpp
+    services/AuthService.cpp
+    services/SessionCoordinatorService.hpp
+    services/SessionCoordinatorService.cpp
+    services/AuditService.hpp
+    services/AuditService.cpp
+    services/BulkImportService.hpp
+    services/BulkImportService.cpp
+    api/ApiController.hpp
+    api/ApiController.cpp
+)
+
+if(WIN32)
+    list(APPEND SERVER_SOURCES
+        gui/NativeDesktopApp.hpp
+        gui/NativeDesktopApp.cpp
+    )
+endif()
+
+if(WIN32)
+    add_executable(kms-server WIN32 ${SERVER_SOURCES})
+else()
+    add_executable(kms-server ${SERVER_SOURCES})
+endif()
+
+target_include_directories(kms-server PRIVATE
+    ${CMAKE_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+target_link_libraries(kms-server PRIVATE
+    kms_core
+    kms_platform
+    kms_database
+)
+
+if(WIN32)
+    target_link_libraries(kms-server PRIVATE
+        ws2_32
+        iphlpapi
+        gdi32
+        user32
+        shell32
+    )
+endif()
+
+target_compile_features(kms-server PRIVATE cxx_std_20)

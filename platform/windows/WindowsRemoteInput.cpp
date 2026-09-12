@@ -1,0 +1,118 @@
+#ifdef _WIN32
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+
+#include <winsock2.h>
+#include <windows.h>
+
+#ifdef DeviceCapabilities
+#undef DeviceCapabilities
+#endif
+
+#include "WindowsRemoteInput.hpp"
+
+namespace kms::platform::windows {
+
+core::Result<void> WindowsRemoteInput::injectMouseMove(int x, int y) {
+    int screenWidth = GetSystemMetrics(SM_CXSCREEN);
+    int screenHeight = GetSystemMetrics(SM_CYSCREEN);
+
+    if (screenWidth <= 0 || screenHeight <= 0) {
+        return core::Result<void>::error("Invalid screen dimensions");
+    }
+
+    INPUT input{};
+    input.type = INPUT_MOUSE;
+    input.mi.dx = static_cast<LONG>((x * 65535) / (screenWidth - 1));
+    input.mi.dy = static_cast<LONG>((y * 65535) / (screenHeight - 1));
+    input.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
+
+    UINT sent = SendInput(1, &input, sizeof(INPUT));
+    if (sent == 0) {
+        return core::Result<void>::error("SendInput mouse move failed");
+    }
+
+    return core::Result<void>::ok();
+}
+
+core::Result<void> WindowsRemoteInput::injectMouseButton(MouseButton button, KeyState state, int x, int y) {
+    auto moveRes = injectMouseMove(x, y);
+    if (!moveRes.isOk()) {
+        return moveRes;
+    }
+
+    INPUT input{};
+    input.type = INPUT_MOUSE;
+
+    DWORD flags = 0;
+    switch (button) {
+        case MouseButton::Left:
+            flags = (state == KeyState::Down) ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP;
+            break;
+        case MouseButton::Right:
+            flags = (state == KeyState::Down) ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP;
+            break;
+        case MouseButton::Middle:
+            flags = (state == KeyState::Down) ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP;
+            break;
+    }
+
+    input.mi.dwFlags = flags;
+    UINT sent = SendInput(1, &input, sizeof(INPUT));
+    if (sent == 0) {
+        return core::Result<void>::error("SendInput mouse button failed");
+    }
+
+    return core::Result<void>::ok();
+}
+
+core::Result<void> WindowsRemoteInput::injectKey(uint32_t virtualKey, KeyState state) {
+    INPUT input{};
+    input.type = INPUT_KEYBOARD;
+    input.ki.wVk = static_cast<WORD>(virtualKey);
+    input.ki.wScan = static_cast<WORD>(MapVirtualKeyW(virtualKey, MAPVK_VK_TO_VSC));
+    input.ki.dwFlags = (state == KeyState::Up) ? KEYEVENTF_KEYUP : 0;
+
+    UINT sent = SendInput(1, &input, sizeof(INPUT));
+    if (sent == 0) {
+        return core::Result<void>::error("SendInput key event failed");
+    }
+
+    return core::Result<void>::ok();
+}
+
+core::Result<void> WindowsRemoteInput::injectText(std::string_view text) {
+    if (text.empty()) {
+        return core::Result<void>::ok();
+    }
+
+    int wideLen = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    if (wideLen <= 0) {
+        return core::Result<void>::error("UTF-8 text conversion failed");
+    }
+
+    std::wstring wideStr(wideLen, 0);
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wideStr.data(), wideLen);
+
+    for (wchar_t ch : wideStr) {
+        INPUT inputs[2]{};
+        // Key down
+        inputs[0].type = INPUT_KEYBOARD;
+        inputs[0].ki.wScan = ch;
+        inputs[0].ki.dwFlags = KEYEVENTF_UNICODE;
+
+        // Key up
+        inputs[1].type = INPUT_KEYBOARD;
+        inputs[1].ki.wScan = ch;
+        inputs[1].ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+
+        SendInput(2, inputs, sizeof(INPUT));
+    }
+
+    return core::Result<void>::ok();
+}
+
+} // namespace kms::platform::windows
+#endif

@@ -1,0 +1,103 @@
+cmake_minimum_required(VERSION 3.20)
+
+project(KMS
+    VERSION 1.0.0
+    DESCRIPTION "Karunya Monitoring System - University Laboratory Management Platform"
+    LANGUAGES C CXX RC
+)
+
+# Enforce C++20 standard across all targets
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Enable Hot Reload & standard debug formats for MSVC
+if(POLICY CMP0141)
+    cmake_policy(SET CMP0141 NEW)
+    set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<IF:$<AND:$<C_COMPILER_ID:MSVC>,$<CXX_COMPILER_ID:MSVC>>,$<$<CONFIG:Debug,RelWithDebInfo>:EditAndContinue>,$<$<CONFIG:Debug,RelWithDebInfo>:ProgramDatabase>>")
+endif()
+
+# Global Warning Level and Static Runtime Configuration (/MT for zero DLL dependencies)
+if(MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    add_compile_options(/W4 /permissive- /utf-8)
+else()
+    add_compile_options(-Wall -Wextra -Wpedantic)
+endif()
+
+# Global Options
+option(KMS_BUILD_TESTS "Build KMS unit and integration tests" ON)
+
+# Optional Qt6 search with status reporting
+find_package(Qt6 6.2 COMPONENTS Core Network Sql QUIET)
+if(Qt6_FOUND)
+    message(STATUS "[KMS] Qt6 found: ${Qt6_DIR}")
+else()
+    message(STATUS "[KMS] Qt6 not found in default paths - using modern C++20 fallback modules for Phase 0")
+endif()
+
+# Include Core Components
+add_subdirectory(core)
+add_subdirectory(platform)
+add_subdirectory(database)
+
+# Include Applications
+add_subdirectory(apps/kms-server)
+add_subdirectory(apps/kms-agent)
+add_subdirectory(apps/kms-tools)
+
+# Include Tests
+if(KMS_BUILD_TESTS)
+    include(CTest)
+    add_subdirectory(tests)
+endif()
+
+# ==========================================
+# Packaging & Installation Configuration (Like VS Code)
+# ==========================================
+install(TARGETS kms-server kms-agent kms-certgen
+    RUNTIME DESTINATION bin
+)
+
+install(FILES README.md
+    DESTINATION share/kms
+)
+
+# CPack configuration
+set(CPACK_PACKAGE_NAME "KMS")
+set(CPACK_PACKAGE_VENDOR "Karunya Institute of Technology and Sciences")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Karunya Monitoring System - Enterprise Laboratory Management & Academic Security Platform")
+set(CPACK_PACKAGE_VERSION_MAJOR 1)
+set(CPACK_PACKAGE_VERSION_MINOR 0)
+set(CPACK_PACKAGE_VERSION_PATCH 0)
+set(CPACK_PACKAGE_VERSION "1.0.0")
+set(CPACK_PACKAGE_CONTACT "support@karunya.edu")
+set(CPACK_PACKAGE_HOMEPAGE_URL "https://www.karunya.edu")
+
+# Platform-specific packaging
+if(WIN32)
+    set(CPACK_GENERATOR "ZIP;NSIS")
+    set(CPACK_NSIS_DISPLAY_NAME "Karunya Monitoring System")
+    set(CPACK_NSIS_PACKAGE_NAME "KMS")
+    set(CPACK_NSIS_HELP_LINK "https://www.karunya.edu")
+    set(CPACK_NSIS_URL_INFO_ABOUT "https://www.karunya.edu")
+    set(CPACK_NSIS_CONTACT "admin@karunya.edu")
+    set(CPACK_NSIS_MODIFY_PATH ON)
+    set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL ON)
+    set(CPACK_NSIS_MENU_LINKS
+        "bin/kms-server.exe" "Karunya Monitoring System"
+        "bin/kms-agent.exe" "KMS Workstation Agent"
+    )
+elseif(APPLE)
+    set(CPACK_GENERATOR "DragNDrop;TGZ")
+    set(CPACK_DMG_VOLUME_NAME "Karunya Monitoring System")
+elseif(UNIX)
+    set(CPACK_GENERATOR "DEB;RPM;TGZ")
+    set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Karunya IT Services <support@karunya.edu>")
+    set(CPACK_DEBIAN_PACKAGE_SECTION "utils")
+    set(CPACK_DEBIAN_PACKAGE_DEPENDS "libc6 (>= 2.31), libstdc++6 (>= 10)")
+    set(CPACK_RPM_PACKAGE_LICENSE "Proprietary")
+    set(CPACK_RPM_PACKAGE_GROUP "Applications/System")
+endif()
+
+include(CPack)

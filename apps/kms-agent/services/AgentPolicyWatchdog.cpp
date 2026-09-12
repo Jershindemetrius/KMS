@@ -1,0 +1,122 @@
+#include "AgentPolicyWatchdog.hpp"
+#include "core/logging/Logger.hpp"
+
+namespace kms::agent::services {
+
+AgentPolicyWatchdog& AgentPolicyWatchdog::instance() {
+    static AgentPolicyWatchdog inst;
+    return inst;
+}
+
+AgentPolicyWatchdog::AgentPolicyWatchdog()
+    : m_lastServerContact(std::chrono::steady_clock::now())
+{
+    m_screenCapture = platform::PlatformFactory::createScreenCapture();
+    m_remoteInput = platform::PlatformFactory::createRemoteInput();
+    m_clipboardControl = platform::PlatformFactory::createClipboardControl();
+    m_appRestriction = platform::PlatformFactory::createAppRestriction();
+    m_sessionManager = platform::PlatformFactory::createSessionManager();
+}
+
+AgentPolicyWatchdog::~AgentPolicyWatchdog() {
+    stop();
+    resetToDefaultState();
+}
+
+void AgentPolicyWatchdog::start() {
+    if (m_running) return;
+
+    m_running = true;
+    m_lastServerContact = std::chrono::steady_clock::now();
+    m_watchdogThread = std::thread(&AgentPolicyWatchdog::watchdogLoop, this);
+    core::Logger::instance().info("Fail-safe Policy Restoration Watchdog started.");
+}
+
+void AgentPolicyWatchdog::stop() {
+    if (!m_running) return;
+
+    m_running = false;
+    if (m_watchdogThread.joinable()) {
+        m_watchdogThread.join();
+    }
+
+    resetToDefaultState();
+    core::Logger::instance().info("Fail-safe Policy Restoration Watchdog stopped.");
+}
+
+void AgentPolicyWatchdog::recordServerHeartbeat() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_lastServerContact = std::chrono::steady_clock::now();
+}
+
+void AgentPolicyWatchdog::applyPolicy(const core::LabSessionPolicy& policy) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_policyActive = true;
+
+    // 1. Screen Monitoring Pipeline
+    if (policy.screenMonitoringEnabled) {
+        m_screenCapture->startCapture(2, 320, 180);
+    } else {
+        m_screenCapture->stopCapture();
+    }
+
+    // 2. Clipboard Policy
+    if (policy.clipboardAccess == core::PolicyPermission::Deny) {
+        (void)m_clipboardControl->lockClipboard();
+    } else {
+        (void)m_clipboardControl->unlockClipboard();
+    }
+
+    // 3. Application Lockdown Policy
+    if (policy.appSwitching == core::PolicyPermission::Deny || !policy.blockedProcessNames.empty() || !policy.allowedProcessNames.empty()) {
+        (void)m_appRestriction->applyRestrictions(
+            policy.blockedProcessNames,
+            policy.allowedProcessNames,
+            policy.appSwitching == core::PolicyPermission::Deny
+        );
+    } else {
+        (void)m_appRestriction->clearRestrictions();
+    }
+
+    core::Logger::instance().info("Applied active lab session policy to local workstation.");
+}
+
+void AgentPolicyWatchdog::resetToDefaultState() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_policyActive) return;
+
+    m_policyActive = false;
+
+    // Safe zero-residual restoration
+    if (m_screenCapture) m_screenCapture->stopCapture();
+    if (m_clipboardControl) (void)m_clipboardControl->unlockClipboard();
+    if (m_appRestriction) (void)m_appRestriction->clearRestrictions();
+    if (m_sessionManager) (void)m_sessionManager->unlockScreen();
+
+    core::Logger::instance().info("Restored workstation to normal default state (Zero residual policy lock).");
+}
+
+bool AgentPolicyWatchdog::isPolicyActive() const noexcept {
+    return m_policyActive;
+}
+
+void AgentPolicyWatchdog::watchdogLoop() {
+    using namespace std::chrono_literals;
+
+    while (m_running) {
+        std::this_thread::sleep_for(1s);
+
+        std::unique_lock<std::mutex> lock(m_mutex);
+        if (m_policyActive) {
+            auto elapsed = std::chrono::steady_clock::now() - m_lastServerContact;
+            // If disconnected for > 15 seconds, fail-safe trigger
+            if (elapsed > 15s) {
+                core::Logger::instance().warn("Server heartbeat timeout (>15s) - triggering fail-safe policy reset.");
+                lock.unlock();
+                resetToDefaultState();
+            }
+        }
+    }
+}
+
+} // namespace kms::agent::services

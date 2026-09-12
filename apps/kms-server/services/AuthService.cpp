@@ -1,0 +1,305 @@
+#include "AuthService.hpp"
+#include "database/src/DatabaseManager.hpp"
+#include "core/security/CryptoUtils.hpp"
+#include "core/common/Uuid.hpp"
+#include "core/logging/Logger.hpp"
+
+namespace kms::server::services {
+
+AuthService& AuthService::instance() {
+    static AuthService s_instance;
+    return s_instance;
+}
+
+AuthService::AuthService() {
+    seedInitialUsers();
+}
+
+void AuthService::reloadFromDatabase() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    (void)db::DatabaseManager::instance().initialize();
+    auto users = db::DatabaseManager::instance().getAllUsers();
+    m_users.clear();
+    for (const auto& u : users) {
+        m_users[u.userId] = u;
+    }
+}
+
+void AuthService::seedInitialUsers() {
+    m_users.clear();
+
+    // 1. Initialize persistent database manager
+    (void)db::DatabaseManager::instance().initialize();
+    auto dbUsers = db::DatabaseManager::instance().getAllUsers();
+
+    if (!dbUsers.empty()) {
+        for (const auto& u : dbUsers) {
+            m_users[u.userId] = u;
+        }
+        KMS_LOG_INFO("Loaded " + std::to_string(m_users.size()) + " users from persistent database");
+        return;
+    }
+
+    // 2. Master University System Administrator (Only initial account if fresh)
+    UserRecord admin;
+    admin.userId = "admin-001";
+    admin.username = "admin@karunya.edu";
+    admin.email = "admin@karunya.edu";
+    admin.passwordHash = core::security::CryptoUtils::hashPassword("admin123");
+    admin.fullName = "System Administrator";
+    admin.role = core::UserRole::Admin;
+    admin.isActive = true;
+    admin.department = "IT Infrastructure & Security";
+    
+    m_users[admin.userId] = admin;
+    (void)db::DatabaseManager::instance().saveUser(admin);
+
+    KMS_LOG_INFO("Seeded default offline administrator (Email: admin@karunya.edu, Password: admin123) and stored in database");
+}
+
+core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsername, const std::string& passwordPlaintext, int tokenExpiryMinutes) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    const UserRecord* foundUser = nullptr;
+    for (const auto& [_, u] : m_users) {
+        if (_stricmp(u.email.c_str(), emailOrUsername.c_str()) == 0 ||
+            _stricmp(u.username.c_str(), emailOrUsername.c_str()) == 0) {
+            foundUser = &u;
+            break;
+        }
+    }
+
+    if (!foundUser) {
+        return core::Result<ActiveSession>::err("Invalid email or password");
+    }
+
+    if (!foundUser->isActive) {
+        return core::Result<ActiveSession>::err("Account has been disabled by administrator");
+    }
+
+    if (!core::security::CryptoUtils::verifyPassword(passwordPlaintext, foundUser->passwordHash)) {
+        return core::Result<ActiveSession>::err("Invalid email or password");
+    }
+
+    // Generate Session Token
+    std::string token = core::security::CryptoUtils::generateSessionToken(foundUser->userId, core::roleToString(foundUser->role));
+    ActiveSession session;
+    session.token = token;
+    session.userId = foundUser->userId;
+    session.username = foundUser->email;
+    session.email = foundUser->email;
+    session.role = foundUser->role;
+    session.fullName = foundUser->fullName;
+    session.expiresAt = std::chrono::system_clock::now() + std::chrono::minutes(tokenExpiryMinutes);
+
+    m_activeSessions[token] = session;
+    KMS_LOG_INFO("User authenticated successfully: " + foundUser->email + " (" + std::string(core::roleToString(foundUser->role)) + ")");
+    return core::Result<ActiveSession>::ok(session);
+}
+
+void AuthService::logout(const std::string& token) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_activeSessions.erase(token);
+}
+
+std::optional<ActiveSession> AuthService::validateToken(const std::string& token) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_activeSessions.find(token);
+    if (it == m_activeSessions.end()) {
+        return std::nullopt;
+    }
+
+    if (std::chrono::system_clock::now() > it->second.expiresAt) {
+        m_activeSessions.erase(it);
+        return std::nullopt;
+    }
+
+    // Sliding window expiration refresh
+    it->second.expiresAt = std::chrono::system_clock::now() + std::chrono::minutes(60);
+    return it->second;
+}
+
+core::Result<void> AuthService::createUser(const UserRecord& user) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const auto& [_, u] : m_users) {
+        if (!user.email.empty() && _stricmp(u.email.c_str(), user.email.c_str()) == 0) {
+            return core::Result<void>::err("Email already exists: " + user.email);
+        }
+        if (!user.registrationNumber.empty() && _stricmp(u.registrationNumber.c_str(), user.registrationNumber.c_str()) == 0) {
+            return core::Result<void>::err("Registration number already exists: " + user.registrationNumber);
+        }
+    }
+
+    UserRecord newRecord = user;
+    if (newRecord.userId.empty()) {
+        newRecord.userId = core::Uuid::generateV4();
+    }
+    if (newRecord.username.empty()) {
+        newRecord.username = newRecord.email;
+    }
+    m_users[newRecord.userId] = newRecord;
+
+    // Persist to Database on disk
+    auto dbRes = db::DatabaseManager::instance().saveUser(newRecord);
+    if (!dbRes.isOk()) {
+        KMS_LOG_WARN("Failed to persist user to database: " + dbRes.error());
+    }
+
+    return core::Result<void>::ok();
+}
+
+core::Result<void> AuthService::updateUser(const UserRecord& user) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_users.find(user.userId);
+    if (it == m_users.end()) {
+        return core::Result<void>::err("User not found");
+    }
+    it->second = user;
+
+    // Persist to Database on disk
+    auto dbRes = db::DatabaseManager::instance().saveUser(user);
+    if (!dbRes.isOk()) {
+        KMS_LOG_WARN("Failed to persist updated user to database: " + dbRes.error());
+    }
+
+    return core::Result<void>::ok();
+}
+
+core::Result<void> AuthService::deleteUser(const core::UserId& userId) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_users.erase(userId);
+
+    // Persist deletion to Database on disk
+    auto dbRes = db::DatabaseManager::instance().deleteUser(userId);
+    if (!dbRes.isOk()) {
+        KMS_LOG_WARN("Failed to delete user from database: " + dbRes.error());
+    }
+
+    return core::Result<void>::ok();
+}
+
+core::Result<void> AuthService::changePassword(const core::UserId& userId, const std::string& oldPassword, const std::string& newPassword) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_users.find(userId);
+    if (it == m_users.end()) {
+        return core::Result<void>::err("User not found");
+    }
+
+    if (!core::security::CryptoUtils::verifyPassword(oldPassword, it->second.passwordHash)) {
+        return core::Result<void>::err("Incorrect old password");
+    }
+
+    it->second.passwordHash = core::security::CryptoUtils::hashPassword(newPassword);
+    (void)db::DatabaseManager::instance().saveUser(it->second);
+
+    KMS_LOG_INFO("Password changed for user: " + it->second.email);
+    return core::Result<void>::ok();
+}
+
+core::Result<void> AuthService::changePasswordByEmail(const std::string& email, const std::string& oldPassword, const std::string& newPassword) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto& [_, u] : m_users) {
+        if (_stricmp(u.email.c_str(), email.c_str()) == 0 || _stricmp(u.username.c_str(), email.c_str()) == 0) {
+            if (!core::security::CryptoUtils::verifyPassword(oldPassword, u.passwordHash)) {
+                return core::Result<void>::err("Current password is incorrect");
+            }
+            u.passwordHash = core::security::CryptoUtils::hashPassword(newPassword);
+            (void)db::DatabaseManager::instance().saveUser(u);
+
+            KMS_LOG_INFO("Password changed successfully for: " + u.email);
+            return core::Result<void>::ok();
+        }
+    }
+    return core::Result<void>::err("User account not found for email: " + email);
+}
+
+core::Result<void> AuthService::adminResetPassword(const core::UserId& userId, const std::string& newPassword) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_users.find(userId);
+    if (it == m_users.end()) {
+        return core::Result<void>::err("User not found");
+    }
+
+    it->second.passwordHash = core::security::CryptoUtils::hashPassword(newPassword);
+    (void)db::DatabaseManager::instance().saveUser(it->second);
+
+    KMS_LOG_INFO("Password reset by administrator for user: " + it->second.email);
+    return core::Result<void>::ok();
+}
+
+core::Result<void> AuthService::assignStudentToClass(const std::string& emailOrRegNo, const std::string& classId, const std::string& className) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto& [_, u] : m_users) {
+        if (_stricmp(u.email.c_str(), emailOrRegNo.c_str()) == 0 ||
+            _stricmp(u.registrationNumber.c_str(), emailOrRegNo.c_str()) == 0 ||
+            _stricmp(u.userId.c_str(), emailOrRegNo.c_str()) == 0) {
+            u.assignedClassId = classId;
+            u.assignedClassName = className;
+            (void)db::DatabaseManager::instance().saveUser(u);
+            return core::Result<void>::ok();
+        }
+    }
+    return core::Result<void>::err("Student record not found for assignment: " + emailOrRegNo);
+}
+
+std::vector<UserRecord> AuthService::getAllUsers() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<UserRecord> list;
+    for (const auto& [_, u] : m_users) {
+        list.push_back(u);
+    }
+    return list;
+}
+
+std::vector<UserRecord> AuthService::getUsersByRole(core::UserRole role) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<UserRecord> list;
+    for (const auto& [_, u] : m_users) {
+        if (u.role == role) {
+            list.push_back(u);
+        }
+    }
+    return list;
+}
+
+std::optional<UserRecord> AuthService::getUserById(const core::UserId& userId) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_users.find(userId);
+    if (it != m_users.end()) {
+        return it->second;
+    }
+    return std::nullopt;
+}
+
+std::optional<UserRecord> AuthService::getUserByUsername(const std::string& username) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const auto& [_, u] : m_users) {
+        if (_stricmp(u.username.c_str(), username.c_str()) == 0 ||
+            _stricmp(u.email.c_str(), username.c_str()) == 0) {
+            return u;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<UserRecord> AuthService::getUserByEmail(const std::string& email) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const auto& [_, u] : m_users) {
+        if (_stricmp(u.email.c_str(), email.c_str()) == 0) {
+            return u;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<UserRecord> AuthService::getUserByRegistrationNumber(const std::string& regNo) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const auto& [_, u] : m_users) {
+        if (_stricmp(u.registrationNumber.c_str(), regNo.c_str()) == 0) {
+            return u;
+        }
+    }
+    return std::nullopt;
+}
+
+} // namespace kms::server::services

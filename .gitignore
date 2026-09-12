@@ -1,0 +1,62 @@
+﻿# ── Visual Studio / VS Code ───────────────────────────────────────
+.vs/
+*.user
+*.suo
+*.sln.docstates
+*.VC.db
+*.VC.opendb
+.vscode/
+
+# ── CMake build output ────────────────────────────────────────────
+out/
+build/
+cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+install_manifest.txt
+compile_commands.json
+CTestTestfile.cmake
+_deps/
+
+# ── Compiled object files ─────────────────────────────────────────
+*.o
+*.obj
+*.pch
+*.gch
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.a
+*.la
+*.lo
+*.dll
+*.so
+*.dylib
+*.exe
+
+# ── Installer / packaging artifacts ──────────────────────────────
+*.msi
+*.dmg
+*.pkg
+*.deb
+*.rpm
+*.zip
+*.tar.gz
+*.tar.bz2
+
+# ── OS generated files ────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ── Logs & temp ───────────────────────────────────────────────────
+*.log
+*.tmp
+*.bak
+*.swp
+*~
+
+# ── Test / runtime data ───────────────────────────────────────────
+test_device_identity.json

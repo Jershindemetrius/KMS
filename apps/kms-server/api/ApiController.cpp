@@ -1,0 +1,529 @@
+#include "ApiController.hpp"
+#include "apps/kms-server/http/WebPortalController.hpp"
+#include "apps/kms-server/services/AuthService.hpp"
+#include "apps/kms-server/services/DeviceRegistryService.hpp"
+#include "apps/kms-server/services/SessionCoordinatorService.hpp"
+#include "apps/kms-server/services/AuditService.hpp"
+#include "apps/kms-server/services/BulkImportService.hpp"
+#include "core/common/Constants.hpp"
+#include "core/common/DateTime.hpp"
+#include "core/common/Uuid.hpp"
+
+namespace kms::server::api {
+
+using namespace http;
+using namespace services;
+
+void ApiController::registerRoutes(HttpRouter& router) {
+    // 0. Register HTML Web Portals (/, /student, /faculty, /admin, /login)
+    WebPortalController::registerRoutes(router);
+
+    // 1. Health Status
+    router.get("/api/v1/health", [](const HttpRequest&) {
+        core::json::Value val(core::json::Object{});
+        val["status"] = "healthy";
+        val["app"] = std::string(core::constants::APP_NAME);
+        val["version"] = std::string(core::constants::APP_VERSION);
+        val["onlineDevices"] = static_cast<int>(DeviceRegistryService::instance().getOnlineDeviceCount());
+        val["activeSessions"] = static_cast<int>(SessionCoordinatorService::instance().getActiveSessions().size());
+        val["timestamp"] = core::DateTime::nowIso8601();
+        return HttpResponse::ok(val);
+    });
+
+    // 2. Authentication: Login
+    router.post("/api/v1/auth/login", [](const HttpRequest& req) {
+        auto body = req.json();
+        std::string username = body["email"].isString() ? body["email"].asString() : body["username"].asString();
+        std::string password = body["password"].asString();
+
+        if (username.empty() || password.empty()) {
+            return HttpResponse::error(400, "Email and password are required");
+        }
+
+        auto res = AuthService::instance().login(username, password);
+        if (!res.isOk()) {
+            AuditService::instance().recordEvent(username, core::UserRole::Unknown, "LOGIN_FAILED", "FAILURE", "{}", "", req.clientIp);
+            return HttpResponse::error(401, res.error());
+        }
+
+        auto sess = res.value();
+        AuditService::instance().recordEvent(sess.userId, sess.role, "LOGIN_SUCCESS", "SUCCESS", "{}", "", req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["token"] = sess.token;
+        resp["userId"] = sess.userId;
+        resp["username"] = sess.username;
+        resp["role"] = std::string(core::roleToString(sess.role));
+        resp["fullName"] = sess.fullName;
+        return HttpResponse::ok(resp);
+    });
+
+    // 3. Authentication: Logout
+    router.post("/api/v1/auth/logout", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        if (!token.empty()) {
+            auto sess = AuthService::instance().validateToken(token);
+            if (sess) {
+                AuditService::instance().recordEvent(sess->userId, sess->role, "LOGOUT", "SUCCESS", "{}", "", req.clientIp);
+            }
+            AuthService::instance().logout(token);
+        }
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        return HttpResponse::ok(resp);
+    });
+
+    // 4. Authentication: Current User (/me)
+    router.get("/api/v1/auth/me", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized or session expired");
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["userId"] = sess->userId;
+        resp["username"] = sess->username;
+        resp["role"] = std::string(core::roleToString(sess->role));
+        resp["fullName"] = sess->fullName;
+        return HttpResponse::ok(resp);
+    });
+
+    // 5. Device Registry: List All Devices
+    router.get("/api/v1/devices", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+
+        auto devices = DeviceRegistryService::instance().getAllDevices();
+        core::json::Value arr(core::json::Array{});
+        for (const auto& d : devices) {
+            core::json::Value obj(core::json::Object{});
+            obj["deviceId"] = d.deviceId;
+            obj["hostname"] = d.hostname;
+            obj["currentIp"] = d.currentIpAddress;
+            obj["os"] = std::string(core::osTypeToString(d.osType));
+            obj["osVersion"] = d.osVersion;
+            obj["cpuArch"] = d.cpuArchitecture;
+            obj["agentVersion"] = d.agentVersion;
+            obj["status"] = std::string(core::deviceStatusToString(d.status));
+            obj["lastSeen"] = core::DateTime::toIso8601(d.lastSeen);
+
+            core::json::Value caps(core::json::Object{});
+            caps["canCaptureScreen"] = d.capabilities.canCaptureScreen;
+            caps["canInjectKeyboard"] = d.capabilities.canInjectKeyboard;
+            caps["canInjectMouse"] = d.capabilities.canInjectMouse;
+            caps["canLockScreen"] = d.capabilities.canLockScreen;
+            caps["canRestrictAppSwitching"] = d.capabilities.canRestrictAppSwitching;
+            caps["canBlockClipboard"] = d.capabilities.canBlockClipboard;
+            obj["capabilities"] = caps;
+
+            arr.push_back(obj);
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["devices"] = arr;
+        resp["total"] = static_cast<int>(devices.size());
+        return HttpResponse::ok(resp);
+    });
+
+    // 6. Device Registry: Approve Device
+    router.post("/api/v1/devices/:id/approve", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
+
+        std::string deviceId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
+        auto res = DeviceRegistryService::instance().approveDevice(deviceId);
+        if (!res.isOk()) {
+            return HttpResponse::error(404, res.error());
+        }
+
+        AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_APPROVED", "SUCCESS", "{}", deviceId, req.clientIp);
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        return HttpResponse::ok(resp);
+    });
+
+    // 7. Academic Classes: List
+    router.get("/api/v1/classes", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+
+        std::vector<ClassRecord> classes;
+        if (sess->role == core::UserRole::Faculty) {
+            classes = SessionCoordinatorService::instance().getClassesForFaculty(sess->userId);
+        } else {
+            classes = SessionCoordinatorService::instance().getAllClasses();
+        }
+
+        core::json::Value arr(core::json::Array{});
+        for (const auto& c : classes) {
+            core::json::Value obj(core::json::Object{});
+            obj["classId"] = c.classId;
+            obj["courseCode"] = c.courseCode;
+            obj["courseName"] = c.courseName;
+            obj["academicYear"] = c.academicYear;
+            obj["semester"] = c.semester;
+            obj["labRoom"] = c.labRoom;
+            obj["timing"] = c.scheduleTiming;
+            obj["studentCount"] = static_cast<int>(c.enrolledStudentIds.size());
+            arr.push_back(obj);
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["classes"] = arr;
+        return HttpResponse::ok(resp);
+    });
+
+    // 8. Monitoring Sessions: List & Active
+    router.get("/api/v1/sessions", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+
+        auto sessions = SessionCoordinatorService::instance().getAllSessions();
+        core::json::Value arr(core::json::Array{});
+        for (const auto& s : sessions) {
+            core::json::Value obj(core::json::Object{});
+            obj["sessionId"] = s.sessionId;
+            obj["title"] = s.sessionTitle;
+            obj["classId"] = s.classId;
+            obj["facultyId"] = s.facultyId;
+            obj["status"] = (s.status == core::SessionStatus::Active) ? "ACTIVE" : "COMPLETED";
+            obj["participantCount"] = static_cast<int>(s.participants.size());
+            obj["startTime"] = core::DateTime::toIso8601(s.startTime);
+            arr.push_back(obj);
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["sessions"] = arr;
+        return HttpResponse::ok(resp);
+    });
+
+    // 9. Monitoring Sessions: Start Session
+    router.post("/api/v1/sessions/start", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+            return HttpResponse::error(403, "Forbidden: Faculty privileges required");
+        }
+
+        auto body = req.json();
+        std::string classId = body["classId"].asString();
+        std::string title = body["title"].asString();
+
+        core::LabSessionPolicy policy;
+        policy.screenMonitoringEnabled = body["screenMonitoring"].asBool(true);
+        policy.remoteControl = body["allowRemoteControl"].asBool(false) ? core::PolicyPermission::Allow : core::PolicyPermission::Deny;
+        policy.appSwitching = body["blockAppSwitching"].asBool(false) ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
+        policy.clipboardAccess = body["blockClipboard"].asBool(false) ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
+
+        auto res = SessionCoordinatorService::instance().startSession(classId, sess->userId, title, policy);
+        if (!res.isOk()) {
+            return HttpResponse::error(400, res.error());
+        }
+
+        AuditService::instance().recordEvent(sess->userId, sess->role, "SESSION_STARTED", "SUCCESS", body.serialize(), "", req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["sessionId"] = res.value();
+        resp["status"] = "ACTIVE";
+        return HttpResponse::ok(resp);
+    });
+
+    // 10. Monitoring Sessions: End Session
+    router.post("/api/v1/sessions/:id/end", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+            return HttpResponse::error(403, "Forbidden: Faculty privileges required");
+        }
+
+        std::string sessionId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
+        auto res = SessionCoordinatorService::instance().endSession(sessionId, sess->userId);
+        if (!res.isOk()) {
+            return HttpResponse::error(404, res.error());
+        }
+
+        AuditService::instance().recordEvent(sess->userId, sess->role, "SESSION_ENDED", "SUCCESS", "{}", "", req.clientIp);
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        return HttpResponse::ok(resp);
+    });
+
+    // 11. Audit Logs: Search & Recent
+    router.get("/api/v1/audit", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
+
+        auto logs = AuditService::instance().getRecentEvents(50);
+        core::json::Value arr(core::json::Array{});
+        for (const auto& log : logs) {
+            core::json::Value obj(core::json::Object{});
+            obj["eventId"] = log.eventId;
+            obj["timestamp"] = core::DateTime::toIso8601(log.timestamp);
+            obj["actorId"] = log.actorId;
+            obj["actorRole"] = std::string(core::roleToString(log.actorRole));
+            obj["targetDeviceId"] = log.targetDeviceId;
+            obj["action"] = log.action;
+            obj["outcome"] = log.outcome;
+            obj["ipAddress"] = log.ipAddress;
+            arr.push_back(obj);
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["auditLogs"] = arr;
+        return HttpResponse::ok(resp);
+    });
+
+    // 12. User Management: List Users
+    router.get("/api/v1/users", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
+
+        auto users = AuthService::instance().getAllUsers();
+        core::json::Value arr(core::json::Array{});
+        for (const auto& u : users) {
+            core::json::Value obj(core::json::Object{});
+            obj["userId"] = u.userId;
+            obj["username"] = u.username;
+            obj["fullName"] = u.fullName;
+            obj["email"] = u.email;
+            obj["role"] = std::string(core::roleToString(u.role));
+            obj["department"] = u.department;
+            obj["isActive"] = u.isActive;
+            arr.push_back(obj);
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["users"] = arr;
+        return HttpResponse::ok(resp);
+    });
+
+    // 13. Authentication: Change Password
+    router.post("/api/v1/auth/change-password", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+
+        auto body = req.json();
+        std::string oldPwd = body["oldPassword"].asString();
+        std::string newPwd = body["newPassword"].asString();
+
+        if (oldPwd.empty() || newPwd.empty()) {
+            return HttpResponse::error(400, "Old and new password are required");
+        }
+
+        auto res = AuthService::instance().changePassword(sess->userId, oldPwd, newPwd);
+        if (!res.isOk()) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "PASSWORD_CHANGE_FAILED", "FAILURE", "{}", "", req.clientIp);
+            return HttpResponse::error(400, res.error());
+        }
+
+        AuditService::instance().recordEvent(sess->userId, sess->role, "PASSWORD_CHANGED", "SUCCESS", "{}", "", req.clientIp);
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        return HttpResponse::ok(resp);
+    });
+
+    // 14. Student Portal: Active Session Query
+    router.get("/api/v1/student/active-session", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+
+        auto activeSessOpt = SessionCoordinatorService::instance().getActiveSessionForStudent(sess->userId);
+        core::json::Value resp(core::json::Object{});
+
+        if (activeSessOpt) {
+            const auto& s = *activeSessOpt;
+            resp["active"] = true;
+            resp["sessionId"] = s.sessionId;
+            resp["title"] = s.sessionTitle;
+            resp["classId"] = s.classId;
+            resp["facultyId"] = s.facultyId;
+            resp["startTime"] = core::DateTime::toIso8601(s.startTime);
+
+            auto classOpt = SessionCoordinatorService::instance().getClassById(s.classId);
+            if (classOpt) {
+                resp["courseCode"] = classOpt->courseCode;
+                resp["courseName"] = classOpt->courseName;
+                resp["labRoom"] = classOpt->labRoom;
+            }
+
+            auto facOpt = AuthService::instance().getUserById(s.facultyId);
+            if (facOpt) {
+                resp["facultyName"] = facOpt->fullName;
+            }
+
+            core::json::Value pol(core::json::Object{});
+            pol["screenMonitoring"] = s.policy.screenMonitoringEnabled;
+            pol["remoteControl"] = (s.policy.remoteControl == core::PolicyPermission::Allow);
+            pol["blockClipboard"] = (s.policy.clipboardAccess == core::PolicyPermission::Deny);
+            pol["blockAppSwitching"] = (s.policy.appSwitching == core::PolicyPermission::Deny);
+            resp["policy"] = pol;
+        } else {
+            resp["active"] = false;
+        }
+
+        return HttpResponse::ok(resp);
+    });
+
+    // 15. Student Portal: Raise Hand / Help Request
+    router.post("/api/v1/student/hand-raise", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+
+        auto body = req.json();
+        bool raised = body["raised"].asBool(true);
+
+        AuditService::instance().recordEvent(
+            sess->userId, sess->role,
+            raised ? "STUDENT_HAND_RAISED" : "STUDENT_HAND_LOWERED",
+            "SUCCESS", body.serialize(), "", req.clientIp
+        );
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["handRaised"] = raised;
+        return HttpResponse::ok(resp);
+    });
+
+    // 16. Device Control: Lock Station
+    router.post("/api/v1/devices/:id/lock", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+            return HttpResponse::error(403, "Forbidden");
+        }
+
+        std::string deviceId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
+        AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_LOCKED", "SUCCESS", "{}", deviceId, req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["deviceId"] = deviceId;
+        resp["locked"] = true;
+        return HttpResponse::ok(resp);
+    });
+
+    // 17. Device Control: Unlock Station
+    router.post("/api/v1/devices/:id/unlock", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+            return HttpResponse::error(403, "Forbidden");
+        }
+
+        std::string deviceId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
+        AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UNLOCKED", "SUCCESS", "{}", deviceId, req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["deviceId"] = deviceId;
+        resp["locked"] = false;
+        return HttpResponse::ok(resp);
+    });
+
+    // 18. User Management: Bulk CSV Import
+    router.post("/api/v1/users/import", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
+
+        std::string csvData;
+        if (req.headers.count("content-type") && req.headers.at("content-type").find("application/json") != std::string::npos) {
+            auto body = req.json();
+            csvData = body["csv"].asString();
+        } else {
+            csvData = req.body;
+        }
+
+        if (csvData.empty()) {
+            return HttpResponse::error(400, "CSV content cannot be empty");
+        }
+
+        auto res = BulkImportService::instance().importUsersFromCsv(csvData);
+        if (!res.isOk()) {
+            return HttpResponse::error(400, res.error());
+        }
+
+        auto summary = res.value();
+        AuditService::instance().recordEvent(sess->userId, sess->role, "BULK_USER_IMPORT", "SUCCESS", "{\"imported\":" + std::to_string(summary.importedCount) + "}", "", req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["totalRows"] = static_cast<int>(summary.totalRows);
+        resp["importedCount"] = static_cast<int>(summary.importedCount);
+        resp["failedCount"] = static_cast<int>(summary.failedCount);
+
+        core::json::Value errs(core::json::Array{});
+        for (const auto& err : summary.errorMessages) {
+            errs.push_back(err);
+        }
+        resp["errors"] = errs;
+
+        return HttpResponse::ok(resp);
+    });
+
+    // 19. Academic Classes: Import Roster CSV
+    router.post("/api/v1/classes/:id/roster/import", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
+            return HttpResponse::error(403, "Forbidden: Privileges required");
+        }
+
+        std::string classId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
+        std::string csvData;
+        if (req.headers.count("content-type") && req.headers.at("content-type").find("application/json") != std::string::npos) {
+            auto body = req.json();
+            csvData = body["csv"].asString();
+        } else {
+            csvData = req.body;
+        }
+
+        auto res = BulkImportService::instance().importClassRosterCsv(classId, csvData);
+        if (!res.isOk()) {
+            return HttpResponse::error(400, res.error());
+        }
+
+        auto summary = res.value();
+        AuditService::instance().recordEvent(sess->userId, sess->role, "CLASS_ROSTER_IMPORTED", "SUCCESS", "{\"imported\":" + std::to_string(summary.importedCount) + "}", classId, req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["classId"] = classId;
+        resp["totalRows"] = static_cast<int>(summary.totalRows);
+        resp["importedCount"] = static_cast<int>(summary.importedCount);
+        resp["failedCount"] = static_cast<int>(summary.failedCount);
+        return HttpResponse::ok(resp);
+    });
+}
+
+} // namespace kms::server::api

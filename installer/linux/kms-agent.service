@@ -1,0 +1,13 @@
+[Unit]
+Description=Karunya Monitoring System - Lab Workstation Agent
+After=network.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/opt/kms/bin/kms-agent
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

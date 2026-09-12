@@ -1,0 +1,62 @@
+cmake_minimum_required(VERSION 3.20)
+
+add_executable(kms_unit_tests
+    unit/test_main.cpp
+    unit/test_core_types.cpp
+    unit/test_agent_lifecycle.cpp
+    integration/test_server_api.cpp
+    integration/test_load_60_pcs.cpp
+    ../apps/kms-server/http/HttpRequest.hpp
+    ../apps/kms-server/http/HttpResponse.hpp
+    ../apps/kms-server/http/HttpRouter.hpp
+    ../apps/kms-server/http/HttpRouter.cpp
+    ../apps/kms-server/http/StaticFileHandler.hpp
+    ../apps/kms-server/http/StaticFileHandler.cpp
+    ../apps/kms-server/http/WebPortalController.hpp
+    ../apps/kms-server/http/WebPortalController.cpp
+    ../apps/kms-server/services/DeviceRegistryService.hpp
+    ../apps/kms-server/services/DeviceRegistryService.cpp
+    ../apps/kms-server/services/AuthService.hpp
+    ../apps/kms-server/services/AuthService.cpp
+    ../apps/kms-server/services/SessionCoordinatorService.hpp
+    ../apps/kms-server/services/SessionCoordinatorService.cpp
+    ../apps/kms-server/services/AuditService.hpp
+    ../apps/kms-server/services/AuditService.cpp
+    ../apps/kms-server/services/BulkImportService.hpp
+    ../apps/kms-server/services/BulkImportService.cpp
+    ../apps/kms-server/api/ApiController.hpp
+    ../apps/kms-server/api/ApiController.cpp
+    ../apps/kms-agent/services/AgentDiscoveryService.hpp
+    ../apps/kms-agent/services/AgentDiscoveryService.cpp
+    ../apps/kms-agent/services/AgentRegistrationService.hpp
+    ../apps/kms-agent/services/AgentRegistrationService.cpp
+    ../apps/kms-agent/services/AgentHeartbeatService.hpp
+    ../apps/kms-agent/services/AgentHeartbeatService.cpp
+    ../apps/kms-agent/services/AgentConnectionManager.hpp
+    ../apps/kms-agent/services/AgentConnectionManager.cpp
+    ../apps/kms-agent/services/AgentPolicyWatchdog.hpp
+    ../apps/kms-agent/services/AgentPolicyWatchdog.cpp
+)
+
+target_include_directories(kms_unit_tests PRIVATE
+    ${CMAKE_SOURCE_DIR}
+    ${CMAKE_SOURCE_DIR}/apps/kms-server
+    ${CMAKE_SOURCE_DIR}/apps/kms-agent
+)
+
+target_link_libraries(kms_unit_tests PRIVATE
+    kms_core
+    kms_platform
+    kms_database
+)
+
+if(WIN32)
+    target_link_libraries(kms_unit_tests PRIVATE
+        ws2_32
+        iphlpapi
+    )
+endif()
+
+target_compile_features(kms_unit_tests PRIVATE cxx_std_20)
+
+add_test(NAME KMS_UnitTests COMMAND kms_unit_tests)

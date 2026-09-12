@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Karunya Monitoring System
+Comment=KMS Laboratory Management & Academic Security Platform
+Exec=/opt/kms/bin/kms-server
+Icon=/opt/kms/share/kms/icon.png
+Terminal=false
+Type=Application
+Categories=Education;Development;System;
+StartupNotify=true

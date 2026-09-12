@@ -1,0 +1,147 @@
+#ifdef _WIN32
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+
+#include <winsock2.h>
+#include <windows.h>
+#include <psapi.h>
+
+#ifdef DeviceCapabilities
+#undef DeviceCapabilities
+#endif
+
+#include "WindowsAppRestriction.hpp"
+#include "core/logging/Logger.hpp"
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+
+namespace kms::platform::windows {
+
+WindowsAppRestriction::WindowsAppRestriction() = default;
+
+WindowsAppRestriction::~WindowsAppRestriction() {
+    (void)clearRestrictions();
+}
+
+core::Result<void> WindowsAppRestriction::applyRestrictions(
+    const std::vector<std::string>& blockedApps,
+    const std::vector<std::string>& allowedApps,
+    bool blockAppSwitching
+) {
+    (void)clearRestrictions();
+
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_blockedApps = blockedApps;
+        m_allowedApps = allowedApps;
+        m_blockAppSwitching = blockAppSwitching;
+    }
+
+    m_stopRequested = false;
+    m_isActive = true;
+
+    m_workerThread = std::thread(&WindowsAppRestriction::monitorWorker, this);
+    core::Logger::instance().info("Application lockdown watchdog started (Blocked: " +
+                                 std::to_string(blockedApps.size()) + ", Allowed: " +
+                                 std::to_string(allowedApps.size()) + ")");
+
+    return core::Result<void>::ok();
+}
+
+core::Result<void> WindowsAppRestriction::clearRestrictions() {
+    if (!m_isActive) return core::Result<void>::ok();
+
+    m_stopRequested = true;
+    m_isActive = false;
+
+    if (m_workerThread.joinable()) {
+        m_workerThread.join();
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_blockedApps.clear();
+        m_allowedApps.clear();
+        m_blockAppSwitching = false;
+    }
+
+    core::Logger::instance().info("Application lockdown watchdog cleared.");
+    return core::Result<void>::ok();
+}
+
+bool WindowsAppRestriction::isRestrictionActive() const noexcept {
+    return m_isActive;
+}
+
+void WindowsAppRestriction::monitorWorker() {
+    while (!m_stopRequested) {
+        HWND fgWnd = GetForegroundWindow();
+        if (fgWnd && fgWnd != GetDesktopWindow() && fgWnd != GetShellWindow()) {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(fgWnd, &pid);
+
+            if (pid != 0 && pid != GetCurrentProcessId()) {
+                HANDLE hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+                if (hProcess) {
+                    wchar_t fullPath[MAX_PATH]{};
+                    DWORD size = MAX_PATH;
+                    if (QueryFullProcessImageNameW(hProcess, 0, fullPath, &size)) {
+                        std::filesystem::path exePath(fullPath);
+                        std::string exeName = exePath.filename().string();
+                        std::transform(exeName.begin(), exeName.end(), exeName.begin(), [](unsigned char c) {
+                            return static_cast<char>(std::tolower(c));
+                        });
+
+                        std::lock_guard<std::mutex> lock(m_mutex);
+
+                        // 1. Blacklist check
+                        bool isExplicitlyBlocked = false;
+                        for (const auto& blocked : m_blockedApps) {
+                            std::string bLower = blocked;
+                            std::transform(bLower.begin(), bLower.end(), bLower.begin(), [](unsigned char c) {
+                                return static_cast<char>(std::tolower(c));
+                            });
+                            if (exeName.find(bLower) != std::string::npos) {
+                                isExplicitlyBlocked = true;
+                                break;
+                            }
+                        }
+
+                        // 2. Whitelist check (if whitelist is defined)
+                        bool isUnauthorized = isExplicitlyBlocked;
+                        if (!isUnauthorized && !m_allowedApps.empty()) {
+                            bool isAllowed = false;
+                            for (const auto& allowed : m_allowedApps) {
+                                std::string aLower = allowed;
+                                std::transform(aLower.begin(), aLower.end(), aLower.begin(), [](unsigned char c) {
+                                    return static_cast<char>(std::tolower(c));
+                                });
+                                if (exeName.find(aLower) != std::string::npos) {
+                                    isAllowed = true;
+                                    break;
+                                }
+                            }
+                            if (!isAllowed) {
+                                isUnauthorized = true;
+                            }
+                        }
+
+                        if (isUnauthorized) {
+                            core::Logger::instance().warn("Restricted application window detected: " + exeName + " - enforcing lab boundary.");
+                            ShowWindow(fgWnd, SW_MINIMIZE);
+                        }
+                    }
+                    CloseHandle(hProcess);
+                }
+            }
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    }
+}
+
+} // namespace kms::platform::windows
+#endif

@@ -1,0 +1,82 @@
+cmake_minimum_required(VERSION 3.20)
+
+add_executable(kms-certgen
+    src/certgen/main.cpp
+)
+
+target_include_directories(kms-certgen PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_link_libraries(kms-certgen PRIVATE
+    kms_core
+)
+
+target_compile_features(kms-certgen PRIVATE cxx_std_20)
+
+if(WIN32)
+    # 1. Uninstaller Wizard
+    add_executable(kms-uninstall WIN32
+        src/uninstaller/main.cpp
+    )
+
+    target_include_directories(kms-uninstall PRIVATE
+        ${CMAKE_SOURCE_DIR}
+    )
+
+    target_link_libraries(kms-uninstall PRIVATE
+        comctl32
+        shell32
+        ole32
+        user32
+        gdi32
+        advapi32
+    )
+
+    set_target_properties(kms-uninstall PROPERTIES
+        LINK_FLAGS "/MANIFESTUAC:\"level='requireAdministrator' uiAccess='false'\""
+    )
+
+    target_compile_features(kms-uninstall PRIVATE cxx_std_20)
+
+    # 2. Setup Installer Wizard with Embedded Payloads
+    set(RC_INPUT "${CMAKE_CURRENT_SOURCE_DIR}/src/installer/setup_resources.rc.in")
+    set(RC_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/setup_resources.rc")
+
+    set(SERVER_EXE_PATH "${CMAKE_BINARY_DIR}/apps/kms-server/kms-server.exe")
+    set(AGENT_EXE_PATH "${CMAKE_BINARY_DIR}/apps/kms-agent/kms-agent.exe")
+    set(CERTGEN_EXE_PATH "${CMAKE_BINARY_DIR}/apps/kms-tools/kms-certgen.exe")
+    set(UNINSTALL_EXE_PATH "${CMAKE_BINARY_DIR}/apps/kms-tools/kms-uninstall.exe")
+
+    configure_file(${RC_INPUT} ${RC_OUTPUT} @ONLY)
+
+    set_source_files_properties(${RC_OUTPUT} PROPERTIES
+        OBJECT_DEPENDS "${SERVER_EXE_PATH};${AGENT_EXE_PATH};${CERTGEN_EXE_PATH};${UNINSTALL_EXE_PATH};${CMAKE_CURRENT_SOURCE_DIR}/src/installer/main.cpp"
+    )
+
+    add_executable(kms-setup WIN32
+        src/installer/main.cpp
+        ${RC_OUTPUT}
+    )
+
+    add_dependencies(kms-setup kms-server kms-agent kms-certgen kms-uninstall)
+
+    target_include_directories(kms-setup PRIVATE
+        ${CMAKE_SOURCE_DIR}
+    )
+
+    target_link_libraries(kms-setup PRIVATE
+        comctl32
+        shell32
+        ole32
+        user32
+        gdi32
+        advapi32
+    )
+
+    set_target_properties(kms-setup PROPERTIES
+        LINK_FLAGS "/MANIFESTUAC:\"level='requireAdministrator' uiAccess='false'\""
+    )
+
+    target_compile_features(kms-setup PRIVATE cxx_std_20)
+endif()

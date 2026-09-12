@@ -1,0 +1,30 @@
+{
+  "metadata": {
+    "format": "kms-database",
+    "lastUpdated": "2026-09-12T12:00:00.000Z",
+    "version": "1.0.0"
+  },
+  "users": [
+    {
+      "assignedClassId": "",
+      "assignedClassName": "",
+      "courseCoordinator": "",
+      "department": "IT Infrastructure & Security",
+      "dobPassword": "",
+      "email": "admin@karunya.edu",
+      "employeeId": "",
+      "fullName": "System Administrator",
+      "ipOrHostname": "",
+      "isActive": true,
+      "macAddress": "",
+      "passwordHash": "$argon2id$v=19$m=65536,t=3,p=4$142e1797721880415d33f1732a75b815$4f1282c3732abd260e9ffc7c3f40605dd8791f53c50def7293afc3cd835ea945",
+      "registrationNumber": "",
+      "role": "Admin",
+      "userId": "admin-001",
+      "username": "admin@karunya.edu"
+    }
+  ],
+  "classes": [],
+  "devices": [],
+  "auditEvents": []
+}

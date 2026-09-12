@@ -1,0 +1,107 @@
+#include "ServerConfig.hpp"
+#include <fstream>
+#include <sstream>
+#include "core/common/PathManager.hpp"
+#include <filesystem>
+
+namespace kms::server::config {
+
+namespace fs = std::filesystem;
+
+std::string ServerConfig::serialize() const {
+    core::json::Value root(core::json::Object{});
+
+    core::json::Value dbObj(core::json::Object{});
+    dbObj["host"] = database.host;
+    dbObj["port"] = static_cast<int>(database.port);
+    dbObj["dbName"] = database.dbName;
+    dbObj["user"] = database.user;
+    dbObj["maxPoolSize"] = database.maxPoolSize;
+    root["database"] = dbObj;
+
+    core::json::Value netObj(core::json::Object{});
+    netObj["bindAddress"] = network.bindAddress;
+    netObj["httpPort"] = static_cast<int>(network.httpPort);
+    netObj["httpsPort"] = static_cast<int>(network.httpsPort);
+    netObj["wssPort"] = static_cast<int>(network.wssPort);
+    netObj["enableTls"] = network.enableTls;
+    netObj["enableMdnsDiscovery"] = network.enableMdnsDiscovery;
+    root["network"] = netObj;
+
+    core::json::Value monObj(core::json::Object{});
+    monObj["maxGridFps"] = monitoring.maxGridFps;
+    monObj["maxFocusFps"] = monitoring.maxFocusFps;
+    monObj["heartbeatTimeoutSeconds"] = monitoring.heartbeatTimeoutSeconds;
+    monObj["maxConcurrentDevices"] = monitoring.maxConcurrentDevices;
+    root["monitoring"] = monObj;
+
+    core::json::Value portalObj(core::json::Object{});
+    portalObj["staticAssetsPath"] = portal.staticAssetsPath;
+    portalObj["enableCors"] = portal.enableCors;
+    portalObj["sessionTokenExpiryMinutes"] = portal.sessionTokenExpiryMinutes;
+    root["portal"] = portalObj;
+
+    return root.serialize();
+}
+
+ServerConfig ServerConfig::deserialize(std::string_view jsonStr) {
+    ServerConfig cfg;
+    auto root = core::json::Value::parse(jsonStr);
+    if (!root.isObject()) return cfg;
+
+    if (root.hasKey("database")) {
+        const auto& db = root["database"];
+        cfg.database.host = db["host"].asStringOr("127.0.0.1");
+        cfg.database.port = static_cast<uint16_t>(db["port"].asInt(5432));
+        cfg.database.dbName = db["dbName"].asStringOr("kms_db");
+        cfg.database.user = db["user"].asStringOr("postgres");
+        cfg.database.maxPoolSize = db["maxPoolSize"].asInt(20);
+    }
+
+    if (root.hasKey("network")) {
+        const auto& net = root["network"];
+        cfg.network.bindAddress = net["bindAddress"].asStringOr("0.0.0.0");
+        cfg.network.httpPort = static_cast<uint16_t>(net["httpPort"].asInt(core::constants::DEFAULT_HTTP_PORT));
+        cfg.network.httpsPort = static_cast<uint16_t>(net["httpsPort"].asInt(core::constants::DEFAULT_HTTPS_PORT));
+        cfg.network.wssPort = static_cast<uint16_t>(net["wssPort"].asInt(core::constants::DEFAULT_WSS_PORT));
+        cfg.network.enableTls = net["enableTls"].asBool(false);
+        cfg.network.enableMdnsDiscovery = net["enableMdnsDiscovery"].asBool(true);
+    }
+
+    if (root.hasKey("monitoring")) {
+        const auto& mon = root["monitoring"];
+        cfg.monitoring.maxGridFps = mon["maxGridFps"].asInt(core::constants::GRID_FPS_DEFAULT);
+        cfg.monitoring.maxFocusFps = mon["maxFocusFps"].asInt(core::constants::FOCUS_FPS_DEFAULT);
+        cfg.monitoring.heartbeatTimeoutSeconds = mon["heartbeatTimeoutSeconds"].asInt(core::constants::HEARTBEAT_TIMEOUT_SECONDS);
+        cfg.monitoring.maxConcurrentDevices = mon["maxConcurrentDevices"].asInt(core::constants::MAX_CONCURRENT_LAB_PCS);
+    }
+
+    if (root.hasKey("portal")) {
+        const auto& p = root["portal"];
+        cfg.portal.staticAssetsPath = p["staticAssetsPath"].asStringOr("ui/portals");
+        cfg.portal.enableCors = p["enableCors"].asBool(true);
+        cfg.portal.sessionTokenExpiryMinutes = p["sessionTokenExpiryMinutes"].asInt(60);
+    }
+
+    return cfg;
+}
+
+ServerConfig ServerConfig::loadFromFileOrDefault(const std::string& filePath) {
+    std::string path = filePath;
+    if (!fs::exists(path)) {
+        std::string managedPath = core::PathManager::instance().getServerConfigFilePath();
+        if (fs::exists(managedPath)) {
+            path = managedPath;
+        }
+    }
+
+    std::ifstream file(path);
+    if (!file.is_open()) {
+        return ServerConfig{};
+    }
+    std::stringstream buffer;
+    buffer << file.rdbuf();
+    return deserialize(buffer.str());
+}
+
+} // namespace kms::server::config

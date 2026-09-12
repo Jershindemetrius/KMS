@@ -1,0 +1,43 @@
+#pragma once
+
+#include "HttpRequest.hpp"
+#include "HttpResponse.hpp"
+#include "HttpRouter.hpp"
+#include "StaticFileHandler.hpp"
+#include "core/common/Result.hpp"
+#include <string>
+#include <cstdint>
+#include <memory>
+#include <thread>
+#include <atomic>
+
+namespace kms::server::http {
+
+class HttpServer {
+public:
+    HttpServer(std::string bindAddress, uint16_t port, std::string staticAssetsPath = "ui/portals");
+    ~HttpServer();
+
+    [[nodiscard]] core::Result<void> start();
+    void stop();
+    [[nodiscard]] bool isRunning() const noexcept;
+
+    [[nodiscard]] HttpRouter& router() noexcept { return m_router; }
+    [[nodiscard]] const HttpRouter& router() const noexcept { return m_router; }
+    [[nodiscard]] uint16_t port() const noexcept { return m_port; }
+
+private:
+    void serverLoop();
+    void handleClient(uintptr_t clientSocket, std::string clientIp);
+    static HttpRequest parseRawRequest(std::string_view rawHttp, std::string clientIp);
+
+    std::string m_bindAddress;
+    uint16_t m_port;
+    HttpRouter m_router;
+    StaticFileHandler m_staticHandler;
+    std::atomic<bool> m_running{false};
+    std::unique_ptr<std::thread> m_serverThread;
+    uintptr_t m_listenSocket{0};
+};
+
+} // namespace kms::server::http

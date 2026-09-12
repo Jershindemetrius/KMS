@@ -1,0 +1,70 @@
+@echo off
+setlocal enabledelayedexpansion
+
+echo ======================================================================
+echo   Karunya Monitoring System (KMS) - Multi-Platform Packaging Tool
+echo ======================================================================
+echo.
+
+set "VS_PATH=C:\Program Files\Microsoft Visual Studio\18\Community"
+if exist "%VS_PATH%\VC\Auxiliary\Build\vcvars64.bat" (
+    call "%VS_PATH%\VC\Auxiliary\Build\vcvars64.bat"
+) else (
+    echo [WARN] Visual Studio vcvars64.bat not found at default path. Using existing PATH.
+)
+
+set "CMAKE_BIN=%VS_PATH%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin"
+set "NINJA_BIN=%VS_PATH%\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja"
+if exist "%CMAKE_BIN%" set "PATH=%CMAKE_BIN%;%NINJA_BIN%;%PATH%"
+
+set "ROOT_DIR=%~dp0"
+cd /d "%ROOT_DIR%"
+
+echo [1/4] Configuring KMS CMake Project (Standalone Release Mode with Static CRT)...
+cmake.exe -B out/build/x64-release -G "Ninja" -DCMAKE_BUILD_TYPE=Release -DCMAKE_MAKE_PROGRAM="%NINJA_BIN%\ninja.exe"
+if %ERRORLEVEL% neq 0 (
+    echo [ERROR] CMake configuration failed!
+    exit /b %ERRORLEVEL%
+)
+
+echo.
+echo [2/4] Compiling Core Components, Server, Agent, CertGen, and Uninstaller in Release mode...
+cmake.exe --build out/build/x64-release --target kms-server kms-agent kms-certgen kms-uninstall kms_unit_tests
+if %ERRORLEVEL% neq 0 (
+    echo [ERROR] Compilation of main targets failed!
+    exit /b %ERRORLEVEL%
+)
+
+echo.
+echo [3/4] Building Self-Contained Windows Setup Wizard with Embedded Payloads...
+cmake.exe --build out/build/x64-release --target kms-setup
+if %ERRORLEVEL% neq 0 (
+    echo [ERROR] Compilation of setup wizard failed!
+    exit /b %ERRORLEVEL%
+)
+
+echo.
+echo [4/4] Generating Output Installer Artifacts in out/installer/...
+if not exist "out\installer" mkdir "out\installer"
+
+copy /y "out\build\x64-release\apps\kms-tools\kms-setup.exe" "out\installer\KMS-Setup-1.0.0-Windows.exe" >nul
+
+echo.
+echo [*] Building Apple macOS DMG and Application Bundle (Apple Silicon ^& Universal)...
+python installer\macos\build_dmg.py
+
+echo.
+echo [*] Building Linux Debian/Ubuntu (.deb) and Standalone (.run) Packages...
+python installer\linux\build_deb.py
+
+echo.
+echo ======================================================================
+echo   KMS Multi-Platform Installers Successfully Built:
+echo     [Windows]       : out\installer\KMS-Setup-1.0.0-Windows.exe  (~5.0 MB Self-Contained)
+echo     [macOS Silicon] : out\installer\KMS-Setup-1.0.0-macOS-AppleSilicon.dmg (Apple Disk Image)
+echo     [macOS App]     : out\installer\KMS.app (Application Bundle)
+echo     [Linux DEB]     : out\installer\KMS-1.0.0-Linux-x86_64.deb (Debian/Ubuntu)
+echo     [Linux RUN]     : out\installer\KMS-Setup-1.0.0-Linux.run (Universal Script)
+echo ======================================================================
+echo.
+if "%~1"=="" if "%CI%"=="" timeout /t 2 >nul

@@ -1,0 +1,46 @@
+#pragma once
+
+#include "core/common/Types.hpp"
+#include <string>
+#include <vector>
+#include <chrono>
+
+namespace kms::core {
+
+enum class PolicyPermission {
+    Allow,
+    Deny
+};
+
+struct LabSessionPolicy {
+    std::string policyId;
+    std::string policyName;
+    
+    // Core Monitoring and Control Flags
+    bool screenMonitoringEnabled{true};
+    PolicyPermission remoteControl{PolicyPermission::Deny};
+    PolicyPermission keyboardInput{PolicyPermission::Allow};
+    PolicyPermission mouseInput{PolicyPermission::Allow};
+    
+    // Restrictions
+    PolicyPermission appSwitching{PolicyPermission::Allow};
+    PolicyPermission clipboardAccess{PolicyPermission::Allow};
+    PolicyPermission screenLock{PolicyPermission::Deny};
+    
+    // Allowed / Blocked Applications
+    std::vector<std::string> blockedProcessNames;
+    std::vector<std::string> allowedProcessNames; // If non-empty, whitelist mode
+    
+    // Session Lifespan
+    std::chrono::seconds sessionTimeout{7200}; // Default 2 hours
+};
+
+enum class PolicyLifecycleState {
+    NormalMode,
+    SessionStarting,
+    RestrictedModeActive,
+    SessionEnding,
+    RestoredNormalMode
+};
+
+} // namespace kms::core

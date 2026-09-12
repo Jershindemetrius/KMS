@@ -1,0 +1,91 @@
+#include "AgentRegistrationService.hpp"
+#include "platform/interface/PlatformFactory.hpp"
+#include "core/common/Uuid.hpp"
+#include "core/common/Constants.hpp"
+#include "core/logging/Logger.hpp"
+#include <fstream>
+#include <sstream>
+
+namespace kms::agent::services {
+
+AgentRegistrationService::AgentRegistrationService(std::string identityFilePath)
+    : m_identityFilePath(std::move(identityFilePath)) {
+    m_deviceInfo.deviceId = loadOrCreatePermanentDeviceId();
+    collectDeviceInfo();
+}
+
+core::DeviceId AgentRegistrationService::loadOrCreatePermanentDeviceId() {
+    std::ifstream inFile(m_identityFilePath);
+    if (inFile.is_open()) {
+        std::stringstream buffer;
+        buffer << inFile.rdbuf();
+        auto val = core::json::Value::parse(buffer.str());
+        if (val.isObject() && val.hasKey("deviceId")) {
+            std::string savedId = val["deviceId"].asString();
+            if (!savedId.empty()) {
+                KMS_LOG_INFO("Loaded permanent KMS Device ID from vault: " + savedId);
+                return savedId;
+            }
+        }
+    }
+
+    // Generate permanent cryptographic UUIDv4
+    std::string newId = core::Uuid::generateV4();
+    core::json::Value val(core::json::Object{});
+    val["deviceId"] = newId;
+    val["created"] = true;
+
+    std::ofstream outFile(m_identityFilePath);
+    if (outFile.is_open()) {
+        outFile << val.serialize();
+    }
+
+    KMS_LOG_INFO("Generated and securely persisted permanent KMS Device ID: " + newId);
+    return newId;
+}
+
+core::DeviceInfo AgentRegistrationService::collectDeviceInfo() {
+    auto sysInfo = platform::PlatformFactory::createSystemInfo();
+    if (sysInfo) {
+        m_deviceInfo.hostname = sysInfo->getHostname();
+        m_deviceInfo.macAddresses = sysInfo->getMacAddresses();
+        auto ips = sysInfo->getIpAddresses();
+        m_deviceInfo.currentIpAddress = ips.empty() ? "127.0.0.1" : ips.front();
+        m_deviceInfo.osType = sysInfo->getOsType();
+        m_deviceInfo.osVersion = sysInfo->getOsVersion();
+        m_deviceInfo.cpuArchitecture = sysInfo->getCpuArchitecture();
+        m_deviceInfo.agentVersion = core::constants::APP_VERSION;
+        m_deviceInfo.capabilities = sysInfo->getCapabilities();
+    }
+    return m_deviceInfo;
+}
+
+core::json::Value AgentRegistrationService::createRegistrationPayload() {
+    core::json::Value obj(core::json::Object{});
+    obj["deviceId"] = m_deviceInfo.deviceId;
+    obj["hostname"] = m_deviceInfo.hostname;
+    obj["currentIp"] = m_deviceInfo.currentIpAddress;
+    obj["os"] = std::string(core::osTypeToString(m_deviceInfo.osType));
+    obj["osVersion"] = m_deviceInfo.osVersion;
+    obj["cpuArch"] = m_deviceInfo.cpuArchitecture;
+    obj["agentVersion"] = m_deviceInfo.agentVersion;
+
+    core::json::Value macs(core::json::Array{});
+    for (const auto& mac : m_deviceInfo.macAddresses) {
+        macs.push_back(mac);
+    }
+    obj["macAddresses"] = macs;
+
+    core::json::Value caps(core::json::Object{});
+    caps["canCaptureScreen"] = m_deviceInfo.capabilities.canCaptureScreen;
+    caps["canInjectKeyboard"] = m_deviceInfo.capabilities.canInjectKeyboard;
+    caps["canInjectMouse"] = m_deviceInfo.capabilities.canInjectMouse;
+    caps["canLockScreen"] = m_deviceInfo.capabilities.canLockScreen;
+    caps["canRestrictAppSwitching"] = m_deviceInfo.capabilities.canRestrictAppSwitching;
+    caps["canBlockClipboard"] = m_deviceInfo.capabilities.canBlockClipboard;
+    obj["capabilities"] = caps;
+
+    return obj;
+}
+
+} // namespace kms::agent::services

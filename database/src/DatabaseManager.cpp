@@ -1,0 +1,671 @@
+#define _CRT_SECURE_NO_WARNINGS
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
+#include "DatabaseManager.hpp"
+#include "core/common/PathManager.hpp"
+#include "core/serialization/JsonSerializer.hpp"
+#include "core/security/CryptoUtils.hpp"
+#include "core/common/Uuid.hpp"
+#include "core/common/DateTime.hpp"
+#include "core/logging/Logger.hpp"
+
+#include <fstream>
+#include <sstream>
+#include <filesystem>
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+
+namespace kms::db {
+
+namespace fs = std::filesystem;
+
+static std::string resolveSafeDatabasePath(const std::string& userSpecifiedPath) {
+    // 1. If explicit non-default path provided, use it
+    if (!userSpecifiedPath.empty() && userSpecifiedPath != "data/kms_database.json") {
+        return userSpecifiedPath;
+    }
+
+    // 2. Delegate to centralized PathManager
+    core::PathManager::instance().initializeEnvironment();
+    return core::PathManager::instance().getDatabaseFilePath();
+}
+
+static core::UserRole stringToRole(const std::string& roleStr) {
+    if (roleStr == "Admin") return core::UserRole::Admin;
+    if (roleStr == "Faculty") return core::UserRole::Faculty;
+    if (roleStr == "Student") return core::UserRole::Student;
+    return core::UserRole::Unknown;
+}
+
+static core::DeviceStatus stringToDeviceStatus(const std::string& s) {
+    if (s == "PendingApproval") return core::DeviceStatus::PendingApproval;
+    if (s == "Approved") return core::DeviceStatus::Approved;
+    if (s == "Online") return core::DeviceStatus::Online;
+    if (s == "InSession") return core::DeviceStatus::InSession;
+    if (s == "Offline") return core::DeviceStatus::Offline;
+    if (s == "Disabled") return core::DeviceStatus::Disabled;
+    return core::DeviceStatus::Unregistered;
+}
+
+static core::OperatingSystemType stringToOsType(const std::string& s) {
+    if (s == "Windows") return core::OperatingSystemType::Windows;
+    if (s == "macOS" || s == "MacOS") return core::OperatingSystemType::MacOS;
+    if (s == "Linux") return core::OperatingSystemType::Linux;
+    return core::OperatingSystemType::Unknown;
+}
+
+DatabaseManager& DatabaseManager::instance() {
+    static DatabaseManager s_instance;
+    return s_instance;
+}
+
+DatabaseManager::DatabaseManager(DatabaseConfig config)
+    : m_config(std::move(config)) {
+}
+
+DatabaseManager::~DatabaseManager() {
+    disconnect();
+}
+
+core::Result<void> DatabaseManager::initialize(const std::string& dbFilePath) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!dbFilePath.empty()) {
+        m_config.filePath = dbFilePath;
+    } else if (m_config.filePath == "data/kms_database.json" || m_config.filePath.empty()) {
+        m_config.filePath = resolveSafeDatabasePath("");
+    }
+
+    if (m_initialized) {
+        return core::Result<void>::ok();
+    }
+
+    auto loadRes = loadFromDisk();
+    if (!loadRes.isOk()) {
+        KMS_LOG_WARN("Could not load database from disk (" + loadRes.error() + "). Creating fresh database file.");
+        (void)seedInitialDataIfEmpty();
+        (void)saveToDisk();
+    } else if (m_users.empty()) {
+        (void)seedInitialDataIfEmpty();
+        (void)saveToDisk();
+    }
+
+    m_initialized = true;
+    m_connected = true;
+    KMS_LOG_INFO("KMS Database Engine initialized at: " + m_config.filePath + " (Users: " + std::to_string(m_users.size()) + ", Classes: " + std::to_string(m_classes.size()) + ", Devices: " + std::to_string(m_devices.size()) + ")");
+    return core::Result<void>::ok();
+}
+
+core::Result<void> DatabaseManager::connect() {
+    return initialize();
+}
+
+void DatabaseManager::disconnect() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (m_connected) {
+        (void)saveToDisk();
+        m_connected = false;
+        KMS_LOG_INFO("KMS Database Engine disconnected and flushed to disk.");
+    }
+}
+
+bool DatabaseManager::isConnected() const noexcept {
+    return m_connected;
+}
+
+core::Result<void> DatabaseManager::runMigrations() {
+    KMS_LOG_INFO("Executing database migrations: v1.0.0 JSON persistent storage ready.");
+    return core::Result<void>::ok();
+}
+
+void DatabaseManager::setDatabaseFilePath(const std::string& path) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_config.filePath = path;
+}
+
+const std::string& DatabaseManager::getDatabaseFilePath() const {
+    return m_config.filePath;
+}
+
+void DatabaseManager::clearAllData() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_users.clear();
+    m_classes.clear();
+    m_devices.clear();
+    m_auditEvents.clear();
+    (void)saveToDisk();
+}
+
+core::Result<void> DatabaseManager::seedInitialDataIfEmpty() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (m_users.empty()) {
+        core::UserRecord admin;
+        admin.userId = "admin-001";
+        admin.username = "admin@karunya.edu";
+        admin.email = "admin@karunya.edu";
+        admin.passwordHash = core::security::CryptoUtils::hashPassword("admin123");
+        admin.fullName = "System Administrator";
+        admin.role = core::UserRole::Admin;
+        admin.isActive = true;
+        admin.department = "IT Infrastructure & Security";
+        m_users[admin.userId] = admin;
+        KMS_LOG_INFO("Database seeded master administrator (admin@karunya.edu / admin123)");
+    }
+    return core::Result<void>::ok();
+}
+
+core::Result<void> DatabaseManager::loadFromDisk() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    std::string path = m_config.filePath;
+    if (!fs::exists(path)) {
+        return core::Result<void>::err("Database file does not exist: " + path);
+    }
+
+    std::ifstream file(path, std::ios::in | std::ios::binary);
+    if (!file.is_open()) {
+        return core::Result<void>::err("Unable to open database file: " + path);
+    }
+
+    std::stringstream buffer;
+    buffer << file.rdbuf();
+    std::string content = buffer.str();
+    if (content.empty()) {
+        return core::Result<void>::err("Database file is empty: " + path);
+    }
+
+    core::json::Value root = core::json::Value::parse(content);
+    if (!root.isObject()) {
+        return core::Result<void>::err("Corrupted database format: root is not an object");
+    }
+
+    m_users.clear();
+    m_classes.clear();
+    m_devices.clear();
+    m_auditEvents.clear();
+
+    // 1. Parse Users
+    if (root.hasKey("users") && root["users"].isArray()) {
+        for (const auto& uVal : root["users"].asArray()) {
+            if (!uVal.isObject()) continue;
+            core::UserRecord u;
+            u.userId = uVal["userId"].asString();
+            u.username = uVal["username"].asString();
+            u.passwordHash = uVal["passwordHash"].asString();
+            u.fullName = uVal["fullName"].asString();
+            u.email = uVal["email"].asString();
+            u.role = stringToRole(uVal["role"].asString());
+            u.isActive = uVal["isActive"].asBool(true);
+            u.registrationNumber = uVal["registrationNumber"].asString();
+            u.employeeId = uVal["employeeId"].asString();
+            u.department = uVal["department"].asString();
+            u.macAddress = uVal["macAddress"].asString();
+            u.ipOrHostname = uVal["ipOrHostname"].asString();
+            u.courseCoordinator = uVal["courseCoordinator"].asString();
+            u.assignedClassId = uVal["assignedClassId"].asString();
+            u.assignedClassName = uVal["assignedClassName"].asString();
+            u.dobPassword = uVal["dobPassword"].asString();
+            if (!u.userId.empty()) {
+                m_users[u.userId] = u;
+            }
+        }
+    }
+
+    // 2. Parse Classes
+    if (root.hasKey("classes") && root["classes"].isArray()) {
+        for (const auto& cVal : root["classes"].asArray()) {
+            if (!cVal.isObject()) continue;
+            core::ClassRecord c;
+            c.classId = cVal["classId"].asString();
+            c.courseCode = cVal["courseCode"].asString();
+            c.courseName = cVal["courseName"].asString();
+            c.section = cVal["section"].asStringOr("Section A");
+            c.academicYear = cVal["academicYear"].asStringOr("2026-2027");
+            c.semester = cVal["semester"].asInt(6);
+            c.assignedFacultyId = cVal["assignedFacultyId"].asString();
+            c.assignedFacultyEmail = cVal["assignedFacultyEmail"].asString();
+            c.assignedFacultyName = cVal["assignedFacultyName"].asString();
+            c.labRoom = cVal["labRoom"].asStringOr("Room 305 (Main Lab)");
+            c.scheduleTiming = cVal["scheduleTiming"].asStringOr("08:30 AM - 11:00 AM");
+
+            if (cVal.hasKey("enrolledStudentIds") && cVal["enrolledStudentIds"].isArray()) {
+                for (const auto& sVal : cVal["enrolledStudentIds"].asArray()) {
+                    if (sVal.isString()) {
+                        c.enrolledStudentIds.push_back(sVal.asString());
+                    }
+                }
+            }
+            if (!c.classId.empty()) {
+                m_classes[c.classId] = c;
+            }
+        }
+    }
+
+    // 3. Parse Devices
+    if (root.hasKey("devices") && root["devices"].isArray()) {
+        for (const auto& dVal : root["devices"].asArray()) {
+            if (!dVal.isObject()) continue;
+            core::DeviceInfo d;
+            d.deviceId = dVal["deviceId"].asString();
+            d.hostname = dVal["hostname"].asString();
+            d.currentIpAddress = dVal["currentIpAddress"].asString();
+            d.osType = stringToOsType(dVal["osType"].asString());
+            d.osVersion = dVal["osVersion"].asString();
+            d.cpuArchitecture = dVal["cpuArchitecture"].asString();
+            d.agentVersion = dVal["agentVersion"].asString();
+            d.status = stringToDeviceStatus(dVal["status"].asString());
+            d.assignedSeat = dVal["assignedSeat"].asString();
+
+            if (dVal.hasKey("capabilities") && dVal["capabilities"].isObject()) {
+                const auto& c = dVal["capabilities"];
+                d.capabilities.canCaptureScreen = c["canCaptureScreen"].asBool(false);
+                d.capabilities.canInjectKeyboard = c["canInjectKeyboard"].asBool(false);
+                d.capabilities.canInjectMouse = c["canInjectMouse"].asBool(false);
+                d.capabilities.canRestrictAppSwitching = c["canRestrictAppSwitching"].asBool(false);
+                d.capabilities.canBlockClipboard = c["canBlockClipboard"].asBool(false);
+                d.capabilities.canLockScreen = c["canLockScreen"].asBool(false);
+                d.capabilities.canEnumerateProcesses = c["canEnumerateProcesses"].asBool(false);
+                d.capabilities.canTerminateProcess = c["canTerminateProcess"].asBool(false);
+                d.capabilities.hasAdminPrivileges = c["hasAdminPrivileges"].asBool(false);
+            }
+
+            if (dVal.hasKey("macAddresses") && dVal["macAddresses"].isArray()) {
+                for (const auto& mVal : dVal["macAddresses"].asArray()) {
+                    if (mVal.isString()) {
+                        d.macAddresses.push_back(mVal.asString());
+                    }
+                }
+            }
+            if (!d.deviceId.empty()) {
+                m_devices[d.deviceId] = d;
+            }
+        }
+    }
+
+    // 4. Parse Audit Events
+    if (root.hasKey("auditEvents") && root["auditEvents"].isArray()) {
+        for (const auto& aVal : root["auditEvents"].asArray()) {
+            if (!aVal.isObject()) continue;
+            core::AuditEvent a;
+            a.eventId = aVal["eventId"].asString();
+            a.actorId = aVal["actorId"].asString();
+            a.actorRole = stringToRole(aVal["actorRole"].asString());
+            a.action = aVal["action"].asString();
+            a.outcome = aVal["outcome"].asString();
+            a.detailsJson = aVal["detailsJson"].asStringOr("{}");
+            a.targetDeviceId = aVal["targetDeviceId"].asString();
+            a.ipAddress = aVal["ipAddress"].asStringOr("127.0.0.1");
+            int64_t epochMs = aVal["timestampMs"].asInt64(0);
+            if (epochMs > 0) {
+                a.timestamp = std::chrono::system_clock::time_point(std::chrono::milliseconds(epochMs));
+            } else {
+                a.timestamp = std::chrono::system_clock::now();
+            }
+            if (!a.eventId.empty()) {
+                m_auditEvents.push_back(a);
+            }
+        }
+    }
+
+    KMS_LOG_INFO("Successfully loaded database from: " + path);
+    return core::Result<void>::ok();
+}
+
+core::Result<void> DatabaseManager::saveToDisk() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    std::string path = m_config.filePath;
+
+    try {
+        fs::path p(path);
+        if (p.has_parent_path()) {
+            fs::create_directories(p.parent_path());
+        }
+    } catch (const std::exception& e) {
+        return core::Result<void>::err("Failed to create database directory: " + std::string(e.what()));
+    }
+
+    core::json::Value root(core::json::Object{});
+
+    // Metadata
+    core::json::Value meta(core::json::Object{});
+    meta["version"] = "1.0.0";
+    meta["format"] = "kms-database";
+    meta["lastUpdated"] = core::DateTime::nowIso8601();
+    root["metadata"] = meta;
+
+    // 1. Users Array
+    core::json::Value usersArr(core::json::Array{});
+    for (const auto& [_, u] : m_users) {
+        core::json::Value uObj(core::json::Object{});
+        uObj["userId"] = u.userId;
+        uObj["username"] = u.username;
+        uObj["passwordHash"] = u.passwordHash;
+        uObj["fullName"] = u.fullName;
+        uObj["email"] = u.email;
+        uObj["role"] = std::string(core::roleToString(u.role));
+        uObj["isActive"] = u.isActive;
+        uObj["registrationNumber"] = u.registrationNumber;
+        uObj["employeeId"] = u.employeeId;
+        uObj["department"] = u.department;
+        uObj["macAddress"] = u.macAddress;
+        uObj["ipOrHostname"] = u.ipOrHostname;
+        uObj["courseCoordinator"] = u.courseCoordinator;
+        uObj["assignedClassId"] = u.assignedClassId;
+        uObj["assignedClassName"] = u.assignedClassName;
+        uObj["dobPassword"] = u.dobPassword;
+        usersArr.push_back(uObj);
+    }
+    root["users"] = usersArr;
+
+    // 2. Classes Array
+    core::json::Value classesArr(core::json::Array{});
+    for (const auto& [_, c] : m_classes) {
+        core::json::Value cObj(core::json::Object{});
+        cObj["classId"] = c.classId;
+        cObj["courseCode"] = c.courseCode;
+        cObj["courseName"] = c.courseName;
+        cObj["section"] = c.section;
+        cObj["academicYear"] = c.academicYear;
+        cObj["semester"] = c.semester;
+        cObj["assignedFacultyId"] = c.assignedFacultyId;
+        cObj["assignedFacultyEmail"] = c.assignedFacultyEmail;
+        cObj["assignedFacultyName"] = c.assignedFacultyName;
+        cObj["labRoom"] = c.labRoom;
+        cObj["scheduleTiming"] = c.scheduleTiming;
+
+        core::json::Value stArr(core::json::Array{});
+        for (const auto& s : c.enrolledStudentIds) {
+            stArr.push_back(core::json::Value(s));
+        }
+        cObj["enrolledStudentIds"] = stArr;
+        classesArr.push_back(cObj);
+    }
+    root["classes"] = classesArr;
+
+    // 3. Devices Array
+    core::json::Value devArr(core::json::Array{});
+    for (const auto& [_, d] : m_devices) {
+        core::json::Value dObj(core::json::Object{});
+        dObj["deviceId"] = d.deviceId;
+        dObj["hostname"] = d.hostname;
+        dObj["currentIpAddress"] = d.currentIpAddress;
+        dObj["osType"] = std::string(core::osTypeToString(d.osType));
+        dObj["osVersion"] = d.osVersion;
+        dObj["cpuArchitecture"] = d.cpuArchitecture;
+        dObj["agentVersion"] = d.agentVersion;
+        dObj["status"] = std::string(core::deviceStatusToString(d.status));
+        dObj["assignedSeat"] = d.assignedSeat;
+
+        core::json::Value caps(core::json::Object{});
+        caps["canCaptureScreen"] = d.capabilities.canCaptureScreen;
+        caps["canInjectKeyboard"] = d.capabilities.canInjectKeyboard;
+        caps["canInjectMouse"] = d.capabilities.canInjectMouse;
+        caps["canRestrictAppSwitching"] = d.capabilities.canRestrictAppSwitching;
+        caps["canBlockClipboard"] = d.capabilities.canBlockClipboard;
+        caps["canLockScreen"] = d.capabilities.canLockScreen;
+        caps["canEnumerateProcesses"] = d.capabilities.canEnumerateProcesses;
+        caps["canTerminateProcess"] = d.capabilities.canTerminateProcess;
+        caps["hasAdminPrivileges"] = d.capabilities.hasAdminPrivileges;
+        dObj["capabilities"] = caps;
+
+        core::json::Value macArr(core::json::Array{});
+        for (const auto& m : d.macAddresses) {
+            macArr.push_back(core::json::Value(m));
+        }
+        dObj["macAddresses"] = macArr;
+        devArr.push_back(dObj);
+    }
+    root["devices"] = devArr;
+
+    // 4. Audit Events Array
+    core::json::Value auditArr(core::json::Array{});
+    for (const auto& a : m_auditEvents) {
+        core::json::Value aObj(core::json::Object{});
+        aObj["eventId"] = a.eventId;
+        aObj["actorId"] = a.actorId;
+        aObj["actorRole"] = std::string(core::roleToString(a.actorRole));
+        aObj["action"] = a.action;
+        aObj["outcome"] = a.outcome;
+        aObj["detailsJson"] = a.detailsJson;
+        aObj["targetDeviceId"] = a.targetDeviceId;
+        aObj["ipAddress"] = a.ipAddress;
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(a.timestamp.time_since_epoch()).count();
+        aObj["timestampMs"] = ms;
+        auditArr.push_back(aObj);
+    }
+    root["auditEvents"] = auditArr;
+
+    std::string jsonStr = root.serialize();
+    std::string tempPath = path + ".tmp";
+
+    {
+        std::ofstream tempFile(tempPath, std::ios::out | std::ios::trunc | std::ios::binary);
+        if (!tempFile.is_open()) {
+            return core::Result<void>::err("Failed to open temp database file for writing: " + tempPath);
+        }
+        tempFile.write(jsonStr.data(), static_cast<std::streamsize>(jsonStr.size()));
+        tempFile.flush();
+    }
+
+    std::error_code ec;
+    fs::rename(tempPath, path, ec);
+    if (ec) {
+        // Fallback for Windows if destination exists
+        fs::remove(path, ec);
+        fs::rename(tempPath, path, ec);
+        if (ec) {
+            return core::Result<void>::err("Failed to commit database file to: " + path + " (" + ec.message() + ")");
+        }
+    }
+
+    return core::Result<void>::ok();
+}
+
+// ================= USER OPERATIONS =================
+
+core::Result<void> DatabaseManager::saveUser(const core::UserRecord& user) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (user.userId.empty()) {
+        return core::Result<void>::err("Cannot save user with empty userId");
+    }
+    m_users[user.userId] = user;
+    return saveToDisk();
+}
+
+core::Result<void> DatabaseManager::deleteUser(const core::UserId& userId) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_users.erase(userId);
+    return saveToDisk();
+}
+
+std::vector<core::UserRecord> DatabaseManager::getAllUsers() const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    std::vector<core::UserRecord> list;
+    list.reserve(m_users.size());
+    for (const auto& [_, u] : m_users) {
+        list.push_back(u);
+    }
+    return list;
+}
+
+std::vector<core::UserRecord> DatabaseManager::getUsersByRole(core::UserRole role) const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    std::vector<core::UserRecord> list;
+    for (const auto& [_, u] : m_users) {
+        if (u.role == role) {
+            list.push_back(u);
+        }
+    }
+    return list;
+}
+
+std::optional<core::UserRecord> DatabaseManager::getUserById(const core::UserId& userId) const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    auto it = m_users.find(userId);
+    if (it != m_users.end()) return it->second;
+    return std::nullopt;
+}
+
+std::optional<core::UserRecord> DatabaseManager::getUserByEmail(const std::string& email) const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    for (const auto& [_, u] : m_users) {
+        if (_stricmp(u.email.c_str(), email.c_str()) == 0) return u;
+    }
+    return std::nullopt;
+}
+
+std::optional<core::UserRecord> DatabaseManager::getUserByUsername(const std::string& username) const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    for (const auto& [_, u] : m_users) {
+        if (_stricmp(u.username.c_str(), username.c_str()) == 0 ||
+            _stricmp(u.email.c_str(), username.c_str()) == 0) return u;
+    }
+    return std::nullopt;
+}
+
+std::optional<core::UserRecord> DatabaseManager::getUserByRegistrationNumber(const std::string& regNo) const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    for (const auto& [_, u] : m_users) {
+        if (!u.registrationNumber.empty() && _stricmp(u.registrationNumber.c_str(), regNo.c_str()) == 0) return u;
+    }
+    return std::nullopt;
+}
+
+// ================= CLASS OPERATIONS =================
+
+core::Result<void> DatabaseManager::saveClass(const core::ClassRecord& classRec) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (classRec.classId.empty()) {
+        return core::Result<void>::err("Cannot save class with empty classId");
+    }
+    m_classes[classRec.classId] = classRec;
+    return saveToDisk();
+}
+
+core::Result<void> DatabaseManager::deleteClass(const core::ClassId& classId) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_classes.erase(classId);
+    return saveToDisk();
+}
+
+std::vector<core::ClassRecord> DatabaseManager::getAllClasses() const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    std::vector<core::ClassRecord> list;
+    list.reserve(m_classes.size());
+    for (const auto& [_, c] : m_classes) {
+        list.push_back(c);
+    }
+    return list;
+}
+
+std::vector<core::ClassRecord> DatabaseManager::getClassesForFaculty(const std::string& facultyEmailOrId) const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    std::vector<core::ClassRecord> list;
+    for (const auto& [_, c] : m_classes) {
+        if (c.assignedFacultyId == facultyEmailOrId ||
+            _stricmp(c.assignedFacultyEmail.c_str(), facultyEmailOrId.c_str()) == 0) {
+            list.push_back(c);
+        }
+    }
+    return list;
+}
+
+std::optional<core::ClassRecord> DatabaseManager::getClassById(const core::ClassId& classId) const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    auto it = m_classes.find(classId);
+    if (it != m_classes.end()) return it->second;
+    return std::nullopt;
+}
+
+// ================= DEVICE OPERATIONS =================
+
+core::Result<void> DatabaseManager::saveDevice(const core::DeviceInfo& device) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (device.deviceId.empty()) {
+        return core::Result<void>::err("Cannot save device with empty deviceId");
+    }
+    m_devices[device.deviceId] = device;
+    return saveToDisk();
+}
+
+core::Result<void> DatabaseManager::deleteDevice(const core::DeviceId& deviceId) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_devices.erase(deviceId);
+    return saveToDisk();
+}
+
+std::vector<core::DeviceInfo> DatabaseManager::getAllDevices() const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    std::vector<core::DeviceInfo> list;
+    list.reserve(m_devices.size());
+    for (const auto& [_, d] : m_devices) {
+        list.push_back(d);
+    }
+    return list;
+}
+
+std::vector<core::DeviceInfo> DatabaseManager::getOnlineDevices() const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    std::vector<core::DeviceInfo> list;
+    for (const auto& [_, d] : m_devices) {
+        if (d.status == core::DeviceStatus::Online || d.status == core::DeviceStatus::InSession || d.status == core::DeviceStatus::Approved) {
+            list.push_back(d);
+        }
+    }
+    return list;
+}
+
+std::vector<core::DeviceInfo> DatabaseManager::getPendingDevices() const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    std::vector<core::DeviceInfo> list;
+    for (const auto& [_, d] : m_devices) {
+        if (d.status == core::DeviceStatus::PendingApproval) {
+            list.push_back(d);
+        }
+    }
+    return list;
+}
+
+std::optional<core::DeviceInfo> DatabaseManager::getDeviceById(const core::DeviceId& deviceId) const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    auto it = m_devices.find(deviceId);
+    if (it != m_devices.end()) return it->second;
+    return std::nullopt;
+}
+
+// ================= AUDIT OPERATIONS =================
+
+void DatabaseManager::saveAuditEvent(const core::AuditEvent& event) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_auditEvents.push_back(event);
+    if (m_auditEvents.size() > 5000) {
+        m_auditEvents.erase(m_auditEvents.begin(), m_auditEvents.begin() + 1000);
+    }
+    (void)saveToDisk();
+}
+
+std::vector<core::AuditEvent> DatabaseManager::getRecentAuditEvents(size_t limit) const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    std::vector<core::AuditEvent> list;
+    size_t count = std::min(limit, m_auditEvents.size());
+    for (size_t i = 0; i < count; ++i) {
+        list.push_back(m_auditEvents[m_auditEvents.size() - 1 - i]);
+    }
+    return list;
+}
+
+std::vector<core::AuditEvent> DatabaseManager::searchAuditEvents(const std::string& query) const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    std::vector<core::AuditEvent> results;
+    for (const auto& evt : m_auditEvents) {
+        if (evt.action.find(query) != std::string::npos ||
+            evt.actorId.find(query) != std::string::npos ||
+            evt.targetDeviceId.find(query) != std::string::npos) {
+            results.push_back(evt);
+        }
+    }
+    return results;
+}
+
+} // namespace kms::db

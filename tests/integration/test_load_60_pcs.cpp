@@ -1,0 +1,123 @@
+#include "apps/kms-server/services/BulkImportService.hpp"
+#include "apps/kms-server/services/DeviceRegistryService.hpp"
+#include "apps/kms-server/services/SessionCoordinatorService.hpp"
+#include "apps/kms-server/services/AuthService.hpp"
+#include "apps/kms-agent/services/AgentPolicyWatchdog.hpp"
+#include "core/common/Uuid.hpp"
+#include "core/logging/Logger.hpp"
+#include <iostream>
+#include <cassert>
+#include <vector>
+#include <thread>
+#include <future>
+#include <chrono>
+
+using namespace kms;
+using namespace kms::server::services;
+using namespace kms::agent::services;
+
+void testBulkCsvImport() {
+    std::cout << "Testing Bulk CSV Student/Faculty Importer...\n";
+
+    std::string sampleCsv =
+        "username,password,fullName,email,role,regOrEmpId,department\n"
+        "csv_student1,pass123,Alice Smith,alice@karunya.edu,Student,URK21CS101,CSE\n"
+        "csv_student2,pass123,Bob Jones,bob@karunya.edu,Student,URK21CS102,CSE\n"
+        "csv_student3,pass123,Charlie Brown,charlie@karunya.edu,Student,URK21CS103,CSE\n"
+        "csv_faculty1,facpass123,Dr. Alice Faculty,afac@karunya.edu,Faculty,EMP901,CSE\n";
+
+    auto res = BulkImportService::instance().importUsersFromCsv(sampleCsv);
+    assert(res.isOk());
+    auto summary = res.value();
+    assert(summary.totalRows == 4);
+    assert(summary.importedCount == 4);
+    assert(summary.failedCount == 0);
+
+    // Verify imported student can authenticate
+    auto authRes = AuthService::instance().login("csv_student1", "pass123");
+    assert(authRes.isOk());
+    assert(authRes.value().fullName == "Alice Smith");
+
+    std::cout << "[PASS] testBulkCsvImport\n";
+}
+
+void testPolicyWatchdogFailSafe() {
+    std::cout << "Testing Fail-Safe Policy Watchdog & Zero Residual State...\n";
+
+    auto& watchdog = AgentPolicyWatchdog::instance();
+    watchdog.start();
+
+    core::LabSessionPolicy policy;
+    policy.screenMonitoringEnabled = true;
+    policy.clipboardAccess = core::PolicyPermission::Deny;
+    policy.appSwitching = core::PolicyPermission::Deny;
+    policy.blockedProcessNames = {"notepad.exe", "calc.exe"};
+
+    watchdog.applyPolicy(policy);
+    assert(watchdog.isPolicyActive());
+
+    // Reset to default
+    watchdog.resetToDefaultState();
+    assert(!watchdog.isPolicyActive());
+
+    watchdog.stop();
+    std::cout << "[PASS] testPolicyWatchdogFailSafe\n";
+}
+
+void test60DeviceScaleConcurrency() {
+    std::cout << "Testing 60-PC Scale High-Concurrency Simulation...\n";
+
+    const int NUM_DEVICES = 60;
+    std::vector<std::future<bool>> futures;
+
+    auto startTime = std::chrono::high_resolution_clock::now();
+
+    for (int i = 1; i <= NUM_DEVICES; ++i) {
+        futures.push_back(std::async(std::launch::async, [i]() {
+            core::DeviceInfo dev;
+            dev.deviceId = "dev-scale-" + std::to_string(i);
+            dev.hostname = "KMS-LAB3-PC" + std::to_string(i);
+            dev.currentIpAddress = "192.168.1." + std::to_string(100 + i);
+            dev.osType = core::OperatingSystemType::Windows;
+            dev.osVersion = "10.0.22631";
+            dev.cpuArchitecture = "x86_64";
+            dev.agentVersion = "1.0.0";
+            dev.status = core::DeviceStatus::Online;
+            dev.capabilities.canCaptureScreen = true;
+            dev.capabilities.canInjectKeyboard = true;
+            dev.capabilities.canInjectMouse = true;
+            dev.capabilities.canLockScreen = true;
+
+            // Register
+            auto regRes = DeviceRegistryService::instance().registerOrUpdateDevice(dev);
+            if (!regRes.isOk()) return false;
+
+            // Approve
+            auto appRes = DeviceRegistryService::instance().approveDevice(dev.deviceId);
+            if (!appRes.isOk()) return false;
+
+            // Heartbeat updates
+            for (int h = 0; h < 5; ++h) {
+                auto hbRes = DeviceRegistryService::instance().updateHeartbeat(dev.deviceId, dev.currentIpAddress);
+                if (!hbRes.isOk()) return false;
+            }
+
+            return true;
+        }));
+    }
+
+    for (auto& f : futures) {
+        assert(f.get() == true);
+    }
+
+    auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::high_resolution_clock::now() - startTime
+    ).count();
+
+    size_t onlineCount = DeviceRegistryService::instance().getOnlineDeviceCount();
+    assert(onlineCount >= NUM_DEVICES);
+
+    std::cout << "Successfully processed 60 concurrent lab workstations with heartbeats in "
+              << elapsed << " ms!\n";
+    std::cout << "[PASS] test60DeviceScaleConcurrency\n";
+}

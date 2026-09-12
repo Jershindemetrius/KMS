@@ -1,0 +1,71 @@
+#pragma once
+
+#include <string>
+#include <string_view>
+#include <map>
+#include <sstream>
+#include "core/serialization/JsonSerializer.hpp"
+
+namespace kms::server::http {
+
+enum class HttpMethod {
+    Get,
+    Post,
+    Put,
+    Delete,
+    Options,
+    Unknown
+};
+
+[[nodiscard]] constexpr std::string_view httpMethodToString(HttpMethod m) noexcept {
+    switch (m) {
+        case HttpMethod::Get: return "GET";
+        case HttpMethod::Post: return "POST";
+        case HttpMethod::Put: return "PUT";
+        case HttpMethod::Delete: return "DELETE";
+        case HttpMethod::Options: return "OPTIONS";
+        default: return "UNKNOWN";
+    }
+}
+
+[[nodiscard]] inline HttpMethod stringToHttpMethod(std::string_view s) noexcept {
+    if (s == "GET") return HttpMethod::Get;
+    if (s == "POST") return HttpMethod::Post;
+    if (s == "PUT") return HttpMethod::Put;
+    if (s == "DELETE") return HttpMethod::Delete;
+    if (s == "OPTIONS") return HttpMethod::Options;
+    return HttpMethod::Unknown;
+}
+
+struct HttpRequest {
+    HttpMethod method{HttpMethod::Unknown};
+    std::string path{"/"};
+    std::string queryString{};
+    std::map<std::string, std::string> queryParams{};
+    std::map<std::string, std::string> headers{};
+    std::string body{};
+    std::string clientIp{"127.0.0.1"};
+
+    [[nodiscard]] std::string getHeader(const std::string& name, const std::string& def = "") const {
+        for (const auto& [k, v] : headers) {
+            if (_stricmp(k.c_str(), name.c_str()) == 0) {
+                return v;
+            }
+        }
+        return def;
+    }
+
+    [[nodiscard]] std::string getBearerToken() const {
+        std::string auth = getHeader("Authorization");
+        if (auth.rfind("Bearer ", 0) == 0) {
+            return auth.substr(7);
+        }
+        return "";
+    }
+
+    [[nodiscard]] core::json::Value json() const {
+        return core::json::Value::parse(body);
+    }
+};
+
+} // namespace kms::server::http
