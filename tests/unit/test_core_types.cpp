@@ -278,7 +278,7 @@ void testCaseInsensitiveStringEquals() {
 
 void runAllTests() {
     std::cout << "========================================" << std::endl;
-    std::cout << "Running KMS Core Unit Tests (Phase 1)..." << std::endl;
+    std::cout << "Running KMS Core Unit Tests (Phase 0)..." << std::endl;
     std::cout << "========================================" << std::endl;
     testResultMonad();
     testUuidGeneration();
@@ -290,7 +290,7 @@ void runAllTests() {
     testDatabasePersistence();
     testCaseInsensitiveStringEquals();
     std::cout << "========================================" << std::endl;
-    std::cout << "All KMS Phase 1 Unit Tests Passed! (9/9)" << std::endl;
+    std::cout << "All KMS Phase 0 Unit Tests Passed! (9/9)" << std::endl;
     std::cout << "========================================" << std::endl;
 }
 

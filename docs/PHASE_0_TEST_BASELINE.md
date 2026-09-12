@@ -1,7 +1,7 @@
-# KMS Phase 0 — Test Baseline Report (Post-Remediation)
+# KMS Phase 0 — Test Baseline Report (Post-Remediation & Freeze)
 
 ## 1. Executive Summary
-The KMS test suite comprises unit tests, integration tests, and a 60-device scale load test linked into a single test executable (`build/tests/kms_unit_tests`) and registered with CMake CTest (`KMS_UnitTests`). All tests execute in-process without requiring external infrastructure.
+The KMS test suite comprises unit tests, integration tests, and a 60-device simulated concurrency load test linked into a single test executable (`build/tests/kms_unit_tests`) and registered with CMake CTest (`KMS_UnitTests`). All tests execute in-process without requiring external infrastructure.
 
 ## 2. Test Execution Summary
 
@@ -9,14 +9,12 @@ The KMS test suite comprises unit tests, integration tests, and a 60-device scal
 - **CTest Command**: `ctest --output-on-failure --test-dir build`
 - **Direct Execution Command**: `./build/tests/kms_unit_tests`
 - **Compiler**: AppleClang 21.0.0 (`/usr/bin/c++`) / GCC 11+
+- **C++ Standard**: **C++20** (`cxx_std_20`, strictly required)
 - **CMake Version**: CMake 3.28.3
-- **CTest Registered Test Target**: `1` registered test runner (`KMS_UnitTests`)
-- **CTest Passed**: `1` (100% CTest pass rate)
-- **CTest Failed**: `0`
-- **Internal Test Cases Executed**: `13` distinct test functions
-- **Internal Test Cases Passed**: `13`
-- **Internal Test Cases Failed**: `0`
+- **CTest Registered Test Target**: `1/1` registered test runner (`KMS_UnitTests`) passed
+- **Internal Test Cases Executed**: `14/14` distinct test functions passed
 - **Pass Rate**: **100%**
+- **Simulated Load Test**: 60 concurrent simulated lab workstations completed successfully. Execution time is environment-dependent.
 - **Warnings Before Remediation**: 4 compiler warnings
 - **Warnings After Remediation**: **0 compiler warnings**
 
@@ -37,7 +35,7 @@ The KMS test suite comprises unit tests, integration tests, and a 60-device scal
 | `testAgentLifecycleAndServices` | Integration | `kms::agent::services` | Agent identity persistence, discovery fallback, connection state machine | **PASS** |
 | `testBulkCsvImport` | Integration | `BulkImportService` | CSV parsing, batch user creation, validation, directory population | **PASS** |
 | `testPolicyWatchdogFailSafe` | Integration | `AgentPolicyWatchdog` | Watchdog policy application, default state reset on disconnect | **PASS** |
-| `test60DeviceScaleConcurrency` | Load Test | `DeviceRegistryService` | 60 concurrent worker threads registering & heartbeating simultaneously (544 ms execution) | **PASS** |
+| `test60DeviceScaleConcurrency` | Load Test | `DeviceRegistryService` | 60 concurrent worker threads registering & heartbeating simultaneously | **PASS** |
 
 ## 4. Test Infrastructure Fixes Implemented in Phase 0 Remediation
 1. `AuditService.cpp`: Properly captured and handled `initialize()` `[[nodiscard]]` result.
@@ -46,3 +44,4 @@ The KMS test suite comprises unit tests, integration tests, and a 60-device scal
 4. `test_server_api.cpp`: Captured `createClass()` `[[nodiscard]]` result and asserted success.
 5. `test_load_60_pcs.cpp`: Updated range loop to use `const char*` to eliminate temporary string construction warnings.
 6. `test_core_types.cpp`: Added `testCaseInsensitiveStringEquals` regression unit test verifying `kms::core::iequals`.
+7. `test_core_types.cpp`: Corrected test output banner from Phase 1 to Phase 0.
