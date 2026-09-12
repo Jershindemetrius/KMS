@@ -87,6 +87,6 @@ This document records all remediated baseline findings from Phase 0 and itemizes
 ### Deferred to Phase 10: Multi-Agent Scale & 3-Hour Continuous Soak Validation
 - **Subsystem**: System Validation & Quality Assurance
 - **Files**: `tests/integration/test_load_60_pcs.cpp`
-- **Current Behavior**: In-process load test simulates 60 concurrent worker threads registering and heartbeating in memory (544 ms execution).
+- **Current Behavior**: In-process load test simulates 60 concurrent worker threads registering and heartbeating in memory. Execution time is environment-dependent.
 - **Desired Behavior**: Multi-machine physical lab deployment, 60+ real agent connections, 3-hour continuous continuous soak test without memory leaks or dropped frames.
 - **Severity**: **HIGH** | **Target Phase**: Phase 10

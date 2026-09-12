@@ -921,14 +921,18 @@ std::string WebPortalController::getFacultyPortalHtml() {
         </div>
     </header>
 
+    <div id="demo-banner" style="background: #eff6ff; color: #1e40af; border-bottom: 1px solid #bfdbfe; padding: 0.5rem 2rem; font-size: 0.8rem; font-weight: 600; text-align: center;">
+        DEVELOPMENT DEMO DATA — No Connected Agents (Agent↔Server transport is a Phase-1 target)
+    </div>
+
     <div class="toolbar">
-        <button class="btn-tool btn-red" onclick="executeVeyon('LOCK_ALL')">🔒 Lock All Screens</button>
-        <button class="btn-tool btn-green" onclick="executeVeyon('UNLOCK_ALL')">🔓 Unlock All</button>
+        <button class="btn-tool btn-red" onclick="executeVeyon('LOCK_ALL')">🔒 Lock All Screens (Sim)</button>
+        <button class="btn-tool btn-green" onclick="executeVeyon('UNLOCK_ALL')">🔓 Unlock All (Sim)</button>
         <button class="btn-tool btn-blue" onclick="executeVeyon('BROADCAST')">📢 Broadcast Screen</button>
-        <button class="btn-tool btn-purple" onclick="executeVeyon('ENFORCE_RULES')">⚡ Enforce Lab Rules</button>
+        <button class="btn-tool btn-purple" onclick="executeVeyon('ENFORCE_RULES')">⚡ Enforce Lab Rules (Sim)</button>
         <button class="btn-tool btn-teal" onclick="promptAnnouncement()">💬 Announcement</button>
         <button class="btn-tool btn-amber" onclick="promptRemoteUrl()">🌐 Remote URL</button>
-        <button class="btn-tool" style="background: #e2e8f0;" onclick="executeVeyon('REBOOT_LAB')">⚡ Reboot Lab</button>
+        <button class="btn-tool" style="background: #e2e8f0;" onclick="executeVeyon('REBOOT_LAB')">⚡ Reboot Lab (Sim)</button>
     </div>
 
     <main class="grid-container" id="stations-grid">
@@ -939,18 +943,18 @@ std::string WebPortalController::getFacultyPortalHtml() {
     <div id="focus-modal" class="modal-bg">
         <div class="modal-box">
             <div class="modal-hdr">
-                <h3 id="modal-title" style="font-family: 'Outfit', sans-serif;">Live Desktop Stream — Workstation</h3>
+                <h3 id="modal-title" style="font-family: 'Outfit', sans-serif;">Student Screen Preview — Workstation</h3>
                 <button class="modal-close" onclick="closeModal()">✕</button>
             </div>
             <div class="modal-view">
                 <canvas id="stream-canvas" width="1920" height="1080" style="width: 100%; height: 100%; object-fit: contain;"></canvas>
             </div>
             <div class="modal-btns">
-                <button class="btn-tool btn-red" id="btn-modal-lock" onclick="toggleModalLock()">🔒 Lock Workstation</button>
-                <button class="btn-tool btn-purple" onclick="alert('Interactive Mouse & Keyboard Takeover Active at 60 FPS.')">🎮 Takeover Control</button>
+                <button class="btn-tool btn-red" id="btn-modal-lock" onclick="toggleModalLock()">🔒 Lock Workstation (Sim)</button>
+                <button class="btn-tool btn-purple" onclick="alert('Remote Control Unavailable — Interactive mouse & keyboard takeover is planned for Phase 1/5.')">🎮 Takeover Control</button>
                 <button class="btn-tool btn-teal" onclick="promptAnnouncement()">💬 Send Message</button>
                 <button class="btn-tool btn-amber" onclick="promptRemoteUrl()">🌐 Launch URL</button>
-                <button class="btn-tool" style="background: #e2e8f0;" onclick="alert('Reboot command dispatched to workstation.')">⚡ Reboot Station</button>
+                <button class="btn-tool" style="background: #e2e8f0;" onclick="alert('Reboot Request Recorded (Simulation) — Remote agent transport is unattached.')">⚡ Reboot Station</button>
             </div>
         </div>
     </div>
@@ -963,18 +967,21 @@ std::string WebPortalController::getFacultyPortalHtml() {
             fetch('/api/v1/devices')
                 .then(r => r.json())
                 .then(data => {
+                    const demoBanner = document.getElementById('demo-banner');
                     if (data.devices && data.devices.length > 0) {
                         stations = data.devices;
+                        if (demoBanner) demoBanner.style.display = 'none';
                     } else {
+                        if (demoBanner) demoBanner.style.display = 'block';
                         stations = [
-                            { deviceId: 'dev-1', hostname: 'LAB3-PC01', studentName: 'John Doe', studentReg: 'URK20CS001', isLocked: false },
-                            { deviceId: 'dev-2', hostname: 'LAB3-PC02', studentName: 'Jane Smith', studentReg: 'URK20CS002', isLocked: false },
-                            { deviceId: 'dev-3', hostname: 'LAB3-PC03', studentName: 'David Raj', studentReg: 'URK20CS003', isLocked: false },
-                            { deviceId: 'dev-4', hostname: 'LAB3-PC04', studentName: 'Maria Paul', studentReg: 'URK20CS004', isLocked: false },
-                            { deviceId: 'dev-5', hostname: 'LAB3-PC05', studentName: 'Alex Kumar', studentReg: 'URK20CS005', isLocked: false },
-                            { deviceId: 'dev-6', hostname: 'LAB3-PC06', studentName: 'Sara Khan', studentReg: 'URK20CS006', isLocked: false },
-                            { deviceId: 'dev-7', hostname: 'LAB3-PC07', studentName: 'Rahul Verma', studentReg: 'URK20CS007', isLocked: false },
-                            { deviceId: 'dev-8', hostname: 'LAB3-PC08', studentName: 'Priya Mani', studentReg: 'URK20CS008', isLocked: false }
+                            { deviceId: 'dev-1', hostname: 'DEMO-PC01', studentName: 'Demo Student 01', studentReg: 'URK20CS001 (Demo)', isLocked: false },
+                            { deviceId: 'dev-2', hostname: 'DEMO-PC02', studentName: 'Demo Student 02', studentReg: 'URK20CS002 (Demo)', isLocked: false },
+                            { deviceId: 'dev-3', hostname: 'DEMO-PC03', studentName: 'Demo Student 03', studentReg: 'URK20CS003 (Demo)', isLocked: false },
+                            { deviceId: 'dev-4', hostname: 'DEMO-PC04', studentName: 'Demo Student 04', studentReg: 'URK20CS004 (Demo)', isLocked: false },
+                            { deviceId: 'dev-5', hostname: 'DEMO-PC05', studentName: 'Demo Student 05', studentReg: 'URK20CS005 (Demo)', isLocked: false },
+                            { deviceId: 'dev-6', hostname: 'DEMO-PC06', studentName: 'Demo Student 06', studentReg: 'URK20CS006 (Demo)', isLocked: false },
+                            { deviceId: 'dev-7', hostname: 'DEMO-PC07', studentName: 'Demo Student 07', studentReg: 'URK20CS007 (Demo)', isLocked: false },
+                            { deviceId: 'dev-8', hostname: 'DEMO-PC08', studentName: 'Demo Student 08', studentReg: 'URK20CS008 (Demo)', isLocked: false }
                         ];
                     }
                     renderGrid();
@@ -991,15 +998,15 @@ std::string WebPortalController::getFacultyPortalHtml() {
                 tile.onclick = () => openModal(idx);
                 tile.innerHTML = `
                     <div class="station-screen">
-                        <div style="font-family: 'JetBrains Mono', monospace; font-size: 0.75rem; color: #64748b;">[ 30 FPS Stream ]</div>
-                        ${st.isLocked ? '<div class="lock-overlay">🔒 LOCKED</div>' : ''}
+                        <div style="font-family: 'JetBrains Mono', monospace; font-size: 0.75rem; color: #64748b;">[ Screen Preview Pending ]</div>
+                        ${st.isLocked ? '<div class="lock-overlay">🔒 DEMO LOCK</div>' : ''}
                     </div>
                     <div class="station-meta">
                         <div>
                             <div class="station-title">${st.hostname}</div>
-                            <div class="station-sub">${st.studentReg || st.assignedSeat || 'Assigned'}</div>
+                            <div class="station-sub">${st.studentReg || st.assignedSeat || 'Demo Workstation'}</div>
                         </div>
-                        <div class="status-dot"></div>
+                        <div class="status-dot" style="background: #0284c7;"></div>
                     </div>
                 `;
                 grid.appendChild(tile);
@@ -1009,20 +1016,23 @@ std::string WebPortalController::getFacultyPortalHtml() {
         function openModal(idx) {
             activeIdx = idx;
             const st = stations[idx];
-            document.getElementById('modal-title').innerText = 'Live Desktop Stream — ' + st.hostname + ' (' + (st.studentName || st.studentReg || 'Student') + ')';
-            document.getElementById('btn-modal-lock').innerText = st.isLocked ? '🔓 Unlock Station' : '🔒 Lock Workstation';
+            document.getElementById('modal-title').innerText = 'Student Screen Preview — ' + st.hostname + ' (' + (st.studentName || st.studentReg || 'Demo Student') + ')';
+            document.getElementById('btn-modal-lock').innerText = st.isLocked ? '🔓 Unlock Station (Sim)' : '🔒 Lock Workstation (Sim)';
             document.getElementById('focus-modal').style.display = 'flex';
 
             const cvs = document.getElementById('stream-canvas');
             const ctx = cvs.getContext('2d');
-            ctx.fillStyle = '#ffffff';
+            ctx.fillStyle = '#f8fafc';
             ctx.fillRect(0, 0, cvs.width, cvs.height);
-            ctx.fillStyle = '#0284c7';
-            ctx.font = '36px Inter, sans-serif';
-            ctx.fillText(st.hostname + ' — High Definition Stream (60 FPS)', 80, 120);
+            ctx.fillStyle = '#0f172a';
+            ctx.font = '700 32px Inter, sans-serif';
+            ctx.fillText('Student Screen Preview — ' + st.hostname, 80, 140);
+            ctx.fillStyle = '#dc2626';
+            ctx.font = '600 22px Inter, sans-serif';
+            ctx.fillText('STATUS: SCREEN STREAMING UNAVAILABLE', 80, 200);
             ctx.fillStyle = '#64748b';
-            ctx.font = '24px Inter, sans-serif';
-            ctx.fillText('Operating System: Windows 11 Enterprise | Status: Active Lab Environment', 80, 180);
+            ctx.font = '18px Inter, sans-serif';
+            ctx.fillText('WebRTC screen streaming is planned for Phase 5. Remote agent socket transport is a Phase 1 target.', 80, 250);
         }
 
         function closeModal() {
@@ -1032,7 +1042,7 @@ std::string WebPortalController::getFacultyPortalHtml() {
         function toggleModalLock() {
             if (activeIdx >= 0 && activeIdx < stations.length) {
                 stations[activeIdx].isLocked = !stations[activeIdx].isLocked;
-                document.getElementById('btn-modal-lock').innerText = stations[activeIdx].isLocked ? '🔓 Unlock Station' : '🔒 Lock Workstation';
+                document.getElementById('btn-modal-lock').innerText = stations[activeIdx].isLocked ? '🔓 Unlock Station (Sim)' : '🔒 Lock Workstation (Sim)';
                 renderGrid();
             }
         }
@@ -1040,17 +1050,17 @@ std::string WebPortalController::getFacultyPortalHtml() {
         function executeVeyon(action) {
             if (action === 'LOCK_ALL') {
                 stations.forEach(s => s.isLocked = true);
-                alert('Veyon Command Dispatched: All student screens have been LOCKED.');
+                alert('Lock Command Simulation — Agent transport unavailable (Phase 1 target). Demo lock state applied to workstations.');
             } else if (action === 'UNLOCK_ALL') {
                 stations.forEach(s => s.isLocked = false);
-                alert('Veyon Command Dispatched: All student screens have been UNLOCKED.');
+                alert('Unlock Command Simulation — Agent transport unavailable (Phase 1 target). Demo unlock state applied to workstations.');
             } else if (action === 'BROADCAST') {
-                alert('Faculty Instructor desktop stream is broadcasting to all student PCs.');
+                alert('Screen Broadcast Unavailable — WebRTC screen streaming is planned for Phase 5.');
             } else if (action === 'ENFORCE_RULES') {
-                alert('Security Rules Enforced: App Switching and Clipboard Disabled on all stations.');
+                alert('Policy Enforcement Simulation — Security policy configured in memory. Remote policy enforcement is a Phase 1 target.');
             } else if (action === 'REBOOT_LAB') {
                 if (confirm('Reboot all student workstations in this laboratory?')) {
-                    alert('Reboot sequence dispatched across the lab network.');
+                    alert('Reboot Command Simulation — Remote transport unavailable. Power management signals require persistent agent connection (Phase 1 target).');
                 }
             }
             renderGrid();
@@ -1058,12 +1068,12 @@ std::string WebPortalController::getFacultyPortalHtml() {
 
         function promptAnnouncement() {
             const msg = prompt('Enter instant announcement to broadcast to student screens:', 'Please pay attention to the front projector for demonstration.');
-            if (msg) alert('Announcement dispatched: ' + msg);
+            if (msg) alert('Announcement Queued (Simulation) — Agent network transport is unattached (Phase 1 target).');
         }
 
         function promptRemoteUrl() {
             const url = prompt('Enter URL to remotely launch on student workstations:', 'https://classroom.google.com');
-            if (url) alert('URL launched on all workstations: ' + url);
+            if (url) alert('Remote URL Dispatch (Simulation) — Agent network transport is unattached (Phase 1 target).');
         }
 
         loadDevices();

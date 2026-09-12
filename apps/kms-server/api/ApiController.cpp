@@ -421,12 +421,13 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         std::string deviceId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
-        AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_LOCKED", "SUCCESS", "{}", deviceId, req.clientIp);
+        AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_LOCKED", "SIMULATED", "{}", deviceId, req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["deviceId"] = deviceId;
         resp["locked"] = true;
+        resp["statusNote"] = "Lock command simulated (network transport unattached; Phase 1 target)";
         return HttpResponse::ok(resp);
     });
 
@@ -439,12 +440,13 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         std::string deviceId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
-        AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UNLOCKED", "SUCCESS", "{}", deviceId, req.clientIp);
+        AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UNLOCKED", "SIMULATED", "{}", deviceId, req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["deviceId"] = deviceId;
         resp["locked"] = false;
+        resp["statusNote"] = "Unlock command simulated (network transport unattached; Phase 1 target)";
         return HttpResponse::ok(resp);
     });
 
