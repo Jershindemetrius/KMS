@@ -388,6 +388,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR lpCmd
     wcex.cbSize = sizeof(WNDCLASSEXW);
     wcex.lpfnWndProc = UninstWndProc;
     wcex.hInstance = hInstance;
+    wcex.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(1));
+    wcex.hIconSm = (HICON)LoadImageW(hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
     wcex.hCursor = LoadCursor(nullptr, IDC_ARROW);
     wcex.hbrBackground = g_brushBg;
     wcex.lpszClassName = L"KMS_Uninstaller_Wizard_Class";
@@ -409,6 +411,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR lpCmd
     );
 
     if (!g_hwnd) return 1;
+
+    if (wcex.hIcon) {
+        SendMessageW(g_hwnd, WM_SETICON, ICON_BIG, (LPARAM)wcex.hIcon);
+    }
+    if (wcex.hIconSm) {
+        SendMessageW(g_hwnd, WM_SETICON, ICON_SMALL, (LPARAM)wcex.hIconSm);
+    }
 
     // Controls
     g_chkRemoveData = CreateWindowExW(

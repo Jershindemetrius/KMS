@@ -4,35 +4,36 @@ This guide describes how to build, package, and generate **VS Code-style Setup I
 
 ---
 
-## 1. Windows Setup File (EXE / MSI / ZIP)
+## 1. Windows Setup Installer (`KMS-Setup-1.0.0-Windows.exe`)
 
-### Option A: Inno Setup 6 (VS Code-style GUI Setup Wizard)
-1. Install [Inno Setup 6](https://jrsoftware.org/isdl.php).
-2. Build the KMS project:
-   ```cmd
-   cmake --build out/build/x64-debug --config Release
-   ```
-3. Compile the setup script:
-   ```cmd
-   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\windows\kms_installer.iss
-   ```
-4. Output installer generated at:
-   `out/installer/KMS-Setup-1.0.0-win64.exe`
+KMS provides a native self-contained Windows C++20 Setup Wizard (`kms-setup.exe`) that embeds all server, agent, certgen, and uninstaller binaries into a single executable installer.
+
+### Automated 1-Click Windows Setup Build
+```powershell
+# Using PowerShell
+powershell -ExecutionPolicy Bypass -File installer\windows\build_installer.ps1 -BuildType Release
+
+# Or using Batch
+installer\windows\build_installer.bat
+```
+
+### Manual CMake & Ninja Build
+```cmd
+call "C:\Program Files\Microsoft Visual Studio\18\Community\Common7\Tools\VsDevCmd.bat" -arch=x64
+cmake -B out/build/x64-release -G Ninja -DCMAKE_BUILD_TYPE=Release
+ninja -C out/build/x64-release kms-server kms-agent kms-certgen kms-uninstall kms-setup
+copy out\build\x64-release\apps\kms-tools\kms-setup.exe out\installer\KMS-Setup-1.0.0-Windows.exe
+```
+
+**Output Package**: `out/installer/KMS-Setup-1.0.0-Windows.exe` (~2.37 MB)
 
 **Features included:**
-- Modern wizard with custom directory selector.
-- Automatically installs `kms-server.exe` (Native Platform Console), `kms-agent.exe`, and `kms-certgen.exe`.
-- Creates Start Menu and Desktop shortcuts.
-- Configures Windows Defender Firewall rules for TCP 8080 (Lab Server) and UDP 8081 (Campus Discovery).
-- Clean uninstallation and firewall cleanup.
-
-### Option B: CMake CPack (NSIS / ZIP)
-```cmd
-cd out/build/x64-debug
-cpack -G NSIS
-cpack -G ZIP
-```
-Produces: `KMS-1.0.0-win64.exe` and `KMS-1.0.0-win64.zip`.
+- Modern GUI Wizard with custom installation directory selector (`C:\Program Files\KMS`).
+- Embedded payloads extracted at install time (`kms-server.exe`, `kms-agent.exe`, `kms-certgen.exe`, `uninstall.exe`).
+- Initializes master database with admin account (`admin@karunya.edu` / `admin123`).
+- Creates Start Menu and Desktop shortcuts with official Karunya shield logo.
+- Automatically configures Windows Defender Firewall rules for TCP 8080 (Lab Server) and UDP 8081 (Campus Discovery).
+- Registers in Windows Settings / Control Panel Add & Remove Programs with silent uninstall support (`uninstall.exe /S`).
 
 ---
 
@@ -77,29 +78,16 @@ Produces: `out/installer/KMS-1.0.0-linux-x64.tar.gz`
 
 ## 3. macOS Setup File (DMG / App Bundle)
 
-### Generate .app Bundle & .dmg Disk Image (Like VS Code for Mac)
+### Generate .app Bundle & .dmg Disk Image
 ```bash
 # Build binaries on macOS
 cmake -B out/build/macos-release -DCMAKE_BUILD_TYPE=Release
 cmake --build out/build/macos-release
 
-# Build macOS DMG
+# Package into .dmg
 chmod +x installer/macos/build_dmg.sh
 ./installer/macos/build_dmg.sh
 ```
-Output: `out/installer/KMS-Setup-1.0.0-macOS.dmg`
+Output: `out/installer/KMS-1.0.0-macOS.dmg`
 - Bundles `KMS.app` containing `Info.plist`, `kms-server`, `kms-agent`, `kms-certgen`, and initial `data/kms_database.json`.
-- Users drag `KMS.app` directly into `/Applications`.
-
----
-
-## 4. Platform Cross-Compilation Matrix
-
-| Component | Windows | Linux | macOS |
-|---|---|---|---|
-| **Core Engine (`kms_core`)** | ✅ 100% C++20 | ✅ 100% C++20 | ✅ 100% C++20 |
-| **Database (`kms_database`)** | ✅ 100% Persistent JSON | ✅ 100% Persistent JSON | ✅ 100% Persistent JSON |
-| **Server Application** | ✅ Native Win32 GUI | ✅ Daemon / Headless | ✅ App Bundle / Daemon |
-| **REST API Server** | ✅ Embedded Multi-threaded | ✅ Embedded Multi-threaded | ✅ Embedded Multi-threaded |
-| **Agent Watchdog** | ✅ Win32 Hook Engine | ✅ Modular Linux Hook | ✅ Modular macOS Hook |
-| **Installers** | ✅ Setup EXE / NSIS / ZIP | ✅ DEB / RPM / Tarball | ✅ DMG / App Bundle |
+- Drag-and-drop installer to `/Applications`.

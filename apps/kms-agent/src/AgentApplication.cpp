@@ -5,13 +5,7 @@
 #include <thread>
 #include <chrono>
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#include <shellapi.h>
-#endif
+
 
 namespace kms::agent {
 
@@ -39,14 +33,7 @@ int AgentApplication::run(int argc, char* argv[]) {
     std::cout << "\n=======================================================\n";
     std::cout << "  KMS Native Student Agent is ACTIVE\n";
     std::cout << "  Connecting to KMS Lab Server on LAN / Wi-Fi...\n";
-    std::cout << "-------------------------------------------------------\n";
-    std::cout << "  Student Portal Console: http://localhost:8080/student/\n";
     std::cout << "=======================================================\n\n";
-
-#ifdef _WIN32
-    // Open Student Portal in browser
-    ShellExecuteA(nullptr, "open", "http://localhost:8080/student/", nullptr, nullptr, SW_SHOWNORMAL);
-#endif
 
     // Keep agent running
     while (m_running) {

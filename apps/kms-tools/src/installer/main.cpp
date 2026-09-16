@@ -79,6 +79,7 @@ static bool createShortcut(const std::wstring& targetPath, const std::wstring& s
         psl->SetPath(targetPath.c_str());
         psl->SetDescription(description.c_str());
         psl->SetWorkingDirectory(workingDir.c_str());
+        psl->SetIconLocation(targetPath.c_str(), 0);
 
         IPersistFile* ppf = nullptr;
         if (SUCCEEDED(psl->QueryInterface(IID_IPersistFile, (LPVOID*)&ppf))) {
@@ -307,6 +308,11 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
     g_statusText = L"Initializing Database & Master Admin Account...";
     InvalidateRect(g_hwnd, nullptr, FALSE);
     writeCleanDatabaseIfMissing((dataDir / "kms_database.json").wstring());
+    wchar_t localApp[MAX_PATH] = {};
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, localApp))) {
+        fs::path appDataDb = fs::path(localApp) / "Karunya" / "KMS" / "data" / "kms_database.json";
+        writeCleanDatabaseIfMissing(appDataDb.wstring());
+    }
     Sleep(150);
 
     // Create Shortcuts
@@ -555,6 +561,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
     wcex.cbSize = sizeof(WNDCLASSEXW);
     wcex.lpfnWndProc = SetupWndProc;
     wcex.hInstance = hInstance;
+    wcex.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(1));
+    wcex.hIconSm = (HICON)LoadImageW(hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
     wcex.hCursor = LoadCursor(nullptr, IDC_ARROW);
     wcex.hbrBackground = g_brushBg;
     wcex.lpszClassName = L"KMS_Setup_Wizard_Class";
@@ -576,6 +584,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
     );
 
     if (!g_hwnd) return 1;
+
+    if (wcex.hIcon) {
+        SendMessageW(g_hwnd, WM_SETICON, ICON_BIG, (LPARAM)wcex.hIcon);
+    }
+    if (wcex.hIconSm) {
+        SendMessageW(g_hwnd, WM_SETICON, ICON_SMALL, (LPARAM)wcex.hIconSm);
+    }
 
     // Controls
     g_editDir = CreateWindowExW(

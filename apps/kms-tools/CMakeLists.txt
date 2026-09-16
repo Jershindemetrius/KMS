@@ -16,8 +16,13 @@ target_compile_features(kms-certgen PRIVATE cxx_std_20)
 
 if(WIN32)
     # 1. Uninstaller Wizard
+    set(UNINST_RC_INPUT "${CMAKE_CURRENT_SOURCE_DIR}/src/uninstaller/uninstaller_resources.rc.in")
+    set(UNINST_RC_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/uninstaller_resources.rc")
+    configure_file(${UNINST_RC_INPUT} ${UNINST_RC_OUTPUT} @ONLY)
+
     add_executable(kms-uninstall WIN32
         src/uninstaller/main.cpp
+        ${UNINST_RC_OUTPUT}
     )
 
     target_include_directories(kms-uninstall PRIVATE
