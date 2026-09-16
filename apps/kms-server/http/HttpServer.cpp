@@ -103,6 +103,12 @@ void HttpServer::stop() {
     }
     m_serverThread.reset();
 
+    // Gracefully drain active in-flight client connections with timeout
+    auto startTime = std::chrono::steady_clock::now();
+    while (m_activeClients > 0 && std::chrono::steady_clock::now() - startTime < std::chrono::seconds(2)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+
 #ifdef _WIN32
     WSACleanup();
 #endif
@@ -133,8 +139,10 @@ void HttpServer::serverLoop() {
         char clientIp[INET_ADDRSTRLEN] = {0};
         inet_ntop(AF_INET, &(clientAddr.sin_addr), clientIp, INET_ADDRSTRLEN);
 
+        m_activeClients++;
         std::thread([this, clientSock, ipStr = std::string(clientIp)]() {
             handleClient(static_cast<uintptr_t>(clientSock), ipStr);
+            m_activeClients--;
         }).detach();
     }
 }

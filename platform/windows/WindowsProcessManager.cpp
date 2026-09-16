@@ -92,11 +92,13 @@ core::Result<void> WindowsProcessManager::terminateProcess(uint32_t pid) {
 bool WindowsProcessManager::isProcessRunning(std::string_view processName) {
     auto procs = getRunningProcesses();
     std::string search = std::string(processName);
-    std::transform(search.begin(), search.end(), search.begin(), ::tolower);
+    std::transform(search.begin(), search.end(), search.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 
     for (const auto& p : procs) {
         std::string pName = p.processName;
-        std::transform(pName.begin(), pName.end(), pName.begin(), ::tolower);
+        std::transform(pName.begin(), pName.end(), pName.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         if (pName == search) {
             return true;
         }

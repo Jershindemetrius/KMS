@@ -128,11 +128,24 @@ std::string PathManager::getCertGenExecutablePath() const {
 }
 
 std::string PathManager::getDataDirectory() const { return m_dataDir; }
+
 std::string PathManager::getDatabaseFilePath() const {
+#if defined(_WIN32)
+    char* buf = nullptr;
+    size_t sz = 0;
+    if (_dupenv_s(&buf, &sz, "KMS_DATABASE_PATH") == 0 && buf != nullptr) {
+        std::string envPath(buf);
+        free(buf);
+        if (!envPath.empty()) {
+            return envPath;
+        }
+    }
+#else
     const char* env = std::getenv("KMS_DATABASE_PATH");
     if (env && strlen(env) > 0) {
         return std::string(env);
     }
+#endif
     return (fs::path(m_dataDir) / "kms_database.json").string();
 }
 

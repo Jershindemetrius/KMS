@@ -36,6 +36,7 @@ private:
     HttpRouter m_router;
     StaticFileHandler m_staticHandler;
     std::atomic<bool> m_running{false};
+    std::atomic<size_t> m_activeClients{0};
     std::unique_ptr<std::thread> m_serverThread;
     uintptr_t m_listenSocket{0};
 };

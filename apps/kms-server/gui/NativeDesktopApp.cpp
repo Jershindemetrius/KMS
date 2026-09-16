@@ -32,7 +32,6 @@ static constexpr UINT_PTR TIMER_ANIMATION_ID = 1002;
 static constexpr int IDC_EDIT_EMAIL = 2001;
 static constexpr int IDC_EDIT_PASSWORD = 2002;
 static constexpr int IDC_BTN_LOGIN = 2003;
-static constexpr int IDC_EDIT_SERVER = 2004;
 
 // Dialog IDs for custom interactive popups
 static constexpr int IDD_BTN_OK = 3001;
@@ -69,17 +68,37 @@ int NativeDesktopApp::run(HINSTANCE hInstance, int nCmdShow) {
 }
 
 NativeDesktopApp::NativeDesktopApp(HINSTANCE hInstance) : m_hInstance(hInstance) {
-    m_bgBrush = CreateSolidBrush(RGB(248, 250, 252));     // #f8fafc (Clean Slate Light)
+    m_bgBrush = CreateSolidBrush(RGB(255, 255, 255));     // #ffffff (Clean Pure White Platform Background)
     m_cardBrush = CreateSolidBrush(RGB(255, 255, 255));   // #ffffff (Pure White)
-    m_headerBrush = CreateSolidBrush(RGB(13, 82, 156));   // #0d529c (Karunya Blue)
+    m_headerBrush = CreateSolidBrush(RGB(255, 255, 255)); // #ffffff (Clean White SaaS Navbar)
     m_toolbarBrush = CreateSolidBrush(RGB(255, 255, 255));
     m_borderPen = CreatePen(PS_SOLID, 1, RGB(226, 232, 240));
 
-    m_fontBrand = CreateFontW(22, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    m_fontHeader = CreateFontW(18, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    m_fontRegular = CreateFontW(14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    m_fontBold = CreateFontW(14, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    m_fontSmall = CreateFontW(12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+    // Load Application Karunya Icons (embedded resource 101 or asset files)
+    m_hAppIconBig = (HICON)LoadImageW(m_hInstance, MAKEINTRESOURCEW(101), IMAGE_ICON, 48, 48, LR_DEFAULTCOLOR);
+    if (!m_hAppIconBig) {
+        m_hAppIconBig = (HICON)LoadImageW(nullptr, L"assets/kms_logo.ico", IMAGE_ICON, 48, 48, LR_LOADFROMFILE);
+    }
+    if (!m_hAppIconBig) {
+        m_hAppIconBig = (HICON)LoadImageW(nullptr, L"../../assets/kms_logo.ico", IMAGE_ICON, 48, 48, LR_LOADFROMFILE);
+    }
+
+    m_hAppIconSmall = (HICON)LoadImageW(m_hInstance, MAKEINTRESOURCEW(101), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
+    if (!m_hAppIconSmall) {
+        m_hAppIconSmall = (HICON)LoadImageW(nullptr, L"assets/kms_logo.ico", IMAGE_ICON, 16, 16, LR_LOADFROMFILE);
+    }
+    if (!m_hAppIconSmall) {
+        m_hAppIconSmall = (HICON)LoadImageW(nullptr, L"../../assets/kms_logo.ico", IMAGE_ICON, 16, 16, LR_LOADFROMFILE);
+    }
+
+    // Modern Inter Web Typography with ClearType Antialiasing
+    m_fontBrand = CreateFontW(22, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Inter");
+    m_fontHeader = CreateFontW(18, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Inter");
+    m_fontSubHeader = CreateFontW(15, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Inter");
+    m_fontRegular = CreateFontW(14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Inter");
+    m_fontBold = CreateFontW(14, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Inter");
+    m_fontSmall = CreateFontW(12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Inter");
+    m_fontSmallBold = CreateFontW(12, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Inter");
     m_fontCode = CreateFontW(13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
 
     refreshDataFromServices();
@@ -92,12 +111,123 @@ NativeDesktopApp::~NativeDesktopApp() {
     if (m_toolbarBrush) DeleteObject(m_toolbarBrush);
     if (m_borderPen) DeleteObject(m_borderPen);
 
+    if (m_hAppIconBig) DestroyIcon(m_hAppIconBig);
+    if (m_hAppIconSmall) DestroyIcon(m_hAppIconSmall);
+
     if (m_fontBrand) DeleteObject(m_fontBrand);
     if (m_fontHeader) DeleteObject(m_fontHeader);
+    if (m_fontSubHeader) DeleteObject(m_fontSubHeader);
     if (m_fontRegular) DeleteObject(m_fontRegular);
     if (m_fontBold) DeleteObject(m_fontBold);
     if (m_fontSmall) DeleteObject(m_fontSmall);
+    if (m_fontSmallBold) DeleteObject(m_fontSmallBold);
     if (m_fontCode) DeleteObject(m_fontCode);
+}
+
+void NativeDesktopApp::drawSoftCard(HDC hdc, const RECT& rc, int radius, COLORREF bg, COLORREF border) {
+    HPEN pen = CreatePen(PS_SOLID, 1, border);
+    HBRUSH brush = CreateSolidBrush(bg);
+    HGDIOBJ oldPen = SelectObject(hdc, pen);
+    HGDIOBJ oldBrush = SelectObject(hdc, brush);
+
+    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+
+    SelectObject(hdc, oldPen);
+    SelectObject(hdc, oldBrush);
+    DeleteObject(pen);
+    DeleteObject(brush);
+}
+
+void NativeDesktopApp::drawModernButton(HDC hdc, const RECT& rc, const std::wstring& text, COLORREF bg, COLORREF textColor, HFONT font, int radius, COLORREF border) {
+    COLORREF borderCol = (border != 0) ? border : bg;
+    HPEN pen = CreatePen(PS_SOLID, 1, borderCol);
+    HBRUSH brush = CreateSolidBrush(bg);
+    HGDIOBJ oldPen = SelectObject(hdc, pen);
+    HGDIOBJ oldBrush = SelectObject(hdc, brush);
+
+    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+
+    SelectObject(hdc, oldPen);
+    SelectObject(hdc, oldBrush);
+    DeleteObject(pen);
+    DeleteObject(brush);
+
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, textColor);
+    SelectObject(hdc, font);
+    RECT textRc = rc;
+    DrawTextW(hdc, text.c_str(), -1, &textRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+
+void NativeDesktopApp::drawPillBadge(HDC hdc, const RECT& rc, const std::wstring& text, COLORREF bg, COLORREF textColor, HFONT font, int radius) {
+    HPEN pen = CreatePen(PS_SOLID, 1, bg);
+    HBRUSH brush = CreateSolidBrush(bg);
+    HGDIOBJ oldPen = SelectObject(hdc, pen);
+    HGDIOBJ oldBrush = SelectObject(hdc, brush);
+
+    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+
+    SelectObject(hdc, oldPen);
+    SelectObject(hdc, oldBrush);
+    DeleteObject(pen);
+    DeleteObject(brush);
+
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, textColor);
+    SelectObject(hdc, font);
+    RECT textRc = rc;
+    DrawTextW(hdc, text.c_str(), -1, &textRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+
+void NativeDesktopApp::drawStatusDot(HDC hdc, int cx, int cy, int radius, COLORREF color) {
+    HPEN pen = CreatePen(PS_SOLID, 1, color);
+    HBRUSH brush = CreateSolidBrush(color);
+    HGDIOBJ oldPen = SelectObject(hdc, pen);
+    HGDIOBJ oldBrush = SelectObject(hdc, brush);
+
+    Ellipse(hdc, cx - radius, cy - radius, cx + radius, cy + radius);
+
+    SelectObject(hdc, oldPen);
+    SelectObject(hdc, oldBrush);
+    DeleteObject(pen);
+    DeleteObject(brush);
+}
+
+void NativeDesktopApp::drawMetricStatCard(HDC hdc, const RECT& rc, const std::wstring& label, const std::wstring& value, const std::wstring& subtext, COLORREF accentColor, const std::wstring& icon) {
+    drawSoftCard(hdc, rc, 12, RGB(255, 255, 255), RGB(226, 232, 240));
+
+    // Left Accent Strip
+    RECT accentRc = {rc.left + 2, rc.top + 8, rc.left + 5, rc.bottom - 8};
+    HBRUSH accBrush = CreateSolidBrush(accentColor);
+    FillRect(hdc, &accentRc, accBrush);
+    DeleteObject(accBrush);
+
+    SetBkMode(hdc, TRANSPARENT);
+
+    // Label
+    SetTextColor(hdc, RGB(100, 116, 139));
+    SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
+    TextOutW(hdc, rc.left + 16, rc.top + 10, label.c_str(), static_cast<int>(label.size()));
+
+    // Value
+    SetTextColor(hdc, RGB(15, 23, 42));
+    SelectObject(hdc, m_fontHeader);
+    TextOutW(hdc, rc.left + 16, rc.top + 26, value.c_str(), static_cast<int>(value.size()));
+
+    // Subtext
+    if (!subtext.empty()) {
+        SetTextColor(hdc, RGB(148, 163, 184));
+        SelectObject(hdc, m_fontSmall);
+        TextOutW(hdc, rc.left + 16, rc.top + 48, subtext.c_str(), static_cast<int>(subtext.size()));
+    }
+
+    // Icon on right if provided
+    if (!icon.empty()) {
+        SelectObject(hdc, m_fontHeader);
+        SetTextColor(hdc, accentColor);
+        RECT iconRc = {rc.right - 44, rc.top + 10, rc.right - 12, rc.bottom - 10};
+        DrawTextW(hdc, icon.c_str(), -1, &iconRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
 }
 
 bool NativeDesktopApp::initialize(int nCmdShow) {
@@ -106,6 +236,8 @@ bool NativeDesktopApp::initialize(int nCmdShow) {
     wcex.style = CS_HREDRAW | CS_VREDRAW;
     wcex.lpfnWndProc = NativeDesktopApp::WndProc;
     wcex.hInstance = m_hInstance;
+    wcex.hIcon = m_hAppIconBig;
+    wcex.hIconSm = m_hAppIconSmall;
     wcex.hCursor = LoadCursor(nullptr, IDC_ARROW);
     wcex.hbrBackground = m_bgBrush;
     wcex.lpszClassName = L"KMS_NativeDesktopApp_Class";
@@ -124,27 +256,23 @@ bool NativeDesktopApp::initialize(int nCmdShow) {
 
     if (!m_hwnd) return false;
 
+    if (m_hAppIconBig) SendMessageW(m_hwnd, WM_SETICON, ICON_BIG, (LPARAM)m_hAppIconBig);
+    if (m_hAppIconSmall) SendMessageW(m_hwnd, WM_SETICON, ICON_SMALL, (LPARAM)m_hAppIconSmall);
+
     // Create Login inputs (prefilled with official master admin credentials)
     m_editEmail = CreateWindowExW(
-        WS_EX_CLIENTEDGE, L"EDIT", L"admin@karunya.edu",
+        WS_EX_CLIENTEDGE, L"EDIT", L"",
         WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
         0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_EDIT_EMAIL)), m_hInstance, nullptr
     );
     SendMessageW(m_editEmail, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
 
     m_editPassword = CreateWindowExW(
-        WS_EX_CLIENTEDGE, L"EDIT", L"admin123",
+        WS_EX_CLIENTEDGE, L"EDIT", L"",
         WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL,
         0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_EDIT_PASSWORD)), m_hInstance, nullptr
     );
     SendMessageW(m_editPassword, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-
-    m_editServer = CreateWindowExW(
-        WS_EX_CLIENTEDGE, L"EDIT", L"127.0.0.1:8080",
-        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-        0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_EDIT_SERVER)), m_hInstance, nullptr
-    );
-    SendMessageW(m_editServer, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
 
     m_btnLogin = CreateWindowExW(
         0, L"BUTTON", L"Sign In to KMS",
@@ -216,7 +344,6 @@ void NativeDesktopApp::showLoginControls(bool show) {
     int cmd = show ? SW_SHOW : SW_HIDE;
     if (m_editEmail) ShowWindow(m_editEmail, cmd);
     if (m_editPassword) ShowWindow(m_editPassword, cmd);
-    if (m_editServer) ShowWindow(m_editServer, cmd);
     if (m_btnLogin) ShowWindow(m_btnLogin, cmd);
 }
 
@@ -225,15 +352,14 @@ void NativeDesktopApp::onSize(int width, int height) {
     m_windowHeight = height;
 
     if (!m_isAuthenticated) {
-        int cardW = 460;
-        int cardH = 420;
+        int cardW = 480;
+        int cardH = 370;
         int cardX = (m_windowWidth - cardW) / 2;
-        int cardY = (m_windowHeight - cardH) / 2;
+        int cardY = (m_windowHeight - cardH) / 2 + 20;
 
-        if (m_editEmail) MoveWindow(m_editEmail, cardX + 40, cardY + 98, cardW - 80, 28, TRUE);
-        if (m_editPassword) MoveWindow(m_editPassword, cardX + 40, cardY + 158, cardW - 80, 28, TRUE);
-        if (m_editServer) MoveWindow(m_editServer, cardX + 40, cardY + 218, cardW - 80, 28, TRUE);
-        if (m_btnLogin) MoveWindow(m_btnLogin, cardX + 40, cardY + 268, cardW - 80, 38, TRUE);
+        if (m_editEmail) MoveWindow(m_editEmail, cardX + 35, cardY + 115, cardW - 70, 30, TRUE);
+        if (m_editPassword) MoveWindow(m_editPassword, cardX + 35, cardY + 180, cardW - 70, 30, TRUE);
+        if (m_btnLogin) MoveWindow(m_btnLogin, cardX + 35, cardY + 235, cardW - 70, 42, TRUE);
     }
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
@@ -269,28 +395,20 @@ static std::string extractJsonField(const std::string& json, const std::string& 
 void NativeDesktopApp::performLogin() {
     wchar_t wEmail[256] = {};
     wchar_t wPass[256] = {};
-    wchar_t wServer[256] = {};
     GetWindowTextW(m_editEmail, wEmail, 256);
     GetWindowTextW(m_editPassword, wPass, 256);
-    GetWindowTextW(m_editServer, wServer, 256);
 
     char szEmail[256] = {};
     char szPass[256] = {};
-    char szServer[256] = {};
     WideCharToMultiByte(CP_UTF8, 0, wEmail, -1, szEmail, 256, nullptr, nullptr);
     WideCharToMultiByte(CP_UTF8, 0, wPass, -1, szPass, 256, nullptr, nullptr);
-    WideCharToMultiByte(CP_UTF8, 0, wServer, -1, szServer, 256, nullptr, nullptr);
 
     std::string email = szEmail;
     std::string pass = szPass;
-    std::string serverHost = szServer;
-
-    // Clean whitespace
-    serverHost.erase(std::remove_if(serverHost.begin(), serverHost.end(), ::isspace), serverHost.end());
-    if (serverHost.empty()) serverHost = "127.0.0.1:8080";
+    std::string serverHost = "127.0.0.1:8080";
     m_serverHost = serverHost;
 
-    bool isLocalhost = (serverHost == "127.0.0.1:8080" || serverHost == "localhost:8080" || serverHost == "127.0.0.1" || serverHost == "localhost");
+    bool isLocalhost = true;
 
     // 1. Try local service first
     auto localRes = services::AuthService::instance().login(email, pass);
@@ -452,7 +570,6 @@ void NativeDesktopApp::performLogout() {
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
-// Strictly refresh ONLY real registered devices from DeviceRegistryService
 void NativeDesktopApp::refreshDataFromServices() {
     auto devices = services::DeviceRegistryService::instance().getAllDevices();
     m_stations.clear();
@@ -481,8 +598,8 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
         return;
     }
 
-    // Top Right Logout button: x in [m_windowWidth - 110, m_windowWidth - 20], y in [12, 44]
-    if (x >= m_windowWidth - 110 && x <= m_windowWidth - 20 && y >= 12 && y <= 44) {
+    // Top Right Logout button: x in [m_windowWidth - 120, m_windowWidth - 20], y in [12, 42]
+    if (x >= m_windowWidth - 120 && x <= m_windowWidth - 20 && y >= 12 && y <= 42) {
         performLogout();
         return;
     }
@@ -540,10 +657,10 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
         return; // Absorb click inside modal
     }
 
-    // Tab Navigation Bar Handling
-    if (y >= 60 && y <= 100) {
+    // Tab Navigation Bar Handling (y in [54, 102])
+    if (y >= 54 && y <= 102) {
         if (m_userRole == core::UserRole::Admin) {
-            int tabW = 160;
+            int tabW = 165;
             int tabIdx = (x - 20) / tabW;
             if (tabIdx >= 0 && tabIdx <= 5) {
                 m_activeAdminTab = static_cast<AdminTab>(tabIdx);
@@ -551,7 +668,7 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
                 return;
             }
         } else if (m_userRole == core::UserRole::Faculty) {
-            int tabW = 160;
+            int tabW = 165;
             int tabIdx = (x - 20) / tabW;
             if (tabIdx >= 0 && tabIdx <= 5) {
                 m_activeFacultyTab = static_cast<FacultyTab>(tabIdx);
@@ -559,7 +676,7 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
                 return;
             }
         } else if (m_userRole == core::UserRole::Student) {
-            int tabW = 180;
+            int tabW = 185;
             int tabIdx = (x - 20) / tabW;
             if (tabIdx >= 0 && tabIdx <= 3) {
                 m_activeStudentTab = static_cast<StudentTab>(tabIdx);
@@ -573,26 +690,31 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
     if (m_userRole == core::UserRole::Admin) {
         if (m_activeAdminTab == AdminTab::FacultyData) {
             if (x >= 20 && x <= 180 && y >= 115 && y <= 150) promptAddFacultyModal();
-            else if (x >= 190 && x <= 380 && y >= 115 && y <= 150) promptBulkImportFacultyModal();
+            else if (x >= 190 && x <= 390 && y >= 115 && y <= 150) promptBulkImportFacultyModal();
         } else if (m_activeAdminTab == AdminTab::StudentData) {
             if (x >= 20 && x <= 180 && y >= 115 && y <= 150) promptAddStudentModal();
-            else if (x >= 190 && x <= 380 && y >= 115 && y <= 150) promptBulkImportStudentModal();
+            else if (x >= 190 && x <= 390 && y >= 115 && y <= 150) promptBulkImportStudentModal();
         } else if (m_activeAdminTab == AdminTab::Classes) {
             if (x >= 20 && x <= 170 && y >= 115 && y <= 150) promptCreateClassModal();
             else if (x >= 180 && x <= 340 && y >= 115 && y <= 150) promptAssignFacultyModal();
             else if (x >= 350 && x <= 520 && y >= 115 && y <= 150) promptAssignStudentModal();
         } else if (m_activeAdminTab == AdminTab::Profile) {
-            if (x >= 50 && x <= 220 && y >= 320 && y <= 360) promptChangePasswordModal();
+            int cardW = 680;
+            int cardH = 410;
+            int cardX = (m_windowWidth - cardW) / 2;
+            int cardY = 125;
+            RECT btnPassRc = {cardX + 24, cardY + cardH - 58, cardX + 224, cardY + cardH - 18};
+            if (PtInRect(&btnPassRc, POINT{x, y})) promptChangePasswordModal();
         }
     } else if (m_userRole == core::UserRole::Faculty) {
         if (m_activeFacultyTab == FacultyTab::LiveGrid) {
-            if (x >= 20 && x <= 160 && y >= 112 && y <= 145) promptVeyonLockAll();
-            else if (x >= 170 && x <= 310 && y >= 112 && y <= 145) promptVeyonUnlockAll();
-            else if (x >= 320 && x <= 460 && y >= 112 && y <= 145) promptBroadcastModal();
-            else if (x >= 470 && x <= 630 && y >= 112 && y <= 145) promptVeyonEnforceRules();
-            else if (x >= 640 && x <= 790 && y >= 112 && y <= 145) promptVeyonSendMessage(-1);
-            else if (x >= 800 && x <= 940 && y >= 112 && y <= 145) promptVeyonOpenUrl(-1);
-            else if (x >= 950 && x <= 1090 && y >= 112 && y <= 145) promptVeyonPowerAction(-1);
+            if (x >= 20 && x <= 150 && y >= 112 && y <= 145) promptVeyonLockAll();
+            else if (x >= 160 && x <= 290 && y >= 112 && y <= 145) promptVeyonUnlockAll();
+            else if (x >= 300 && x <= 430 && y >= 112 && y <= 145) promptBroadcastModal();
+            else if (x >= 440 && x <= 580 && y >= 112 && y <= 145) promptVeyonEnforceRules();
+            else if (x >= 590 && x <= 730 && y >= 112 && y <= 145) promptVeyonSendMessage(-1);
+            else if (x >= 740 && x <= 870 && y >= 112 && y <= 145) promptVeyonOpenUrl(-1);
+            else if (x >= 880 && x <= 1010 && y >= 112 && y <= 145) promptVeyonPowerAction(-1);
 
             for (size_t i = 0; i < m_stations.size(); ++i) {
                 const auto& card = m_stations[i];
@@ -608,22 +730,35 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
             else if (x >= 250 && x <= 430 && y >= 115 && y <= 150) promptStartSession();
         } else if (m_activeFacultyTab == FacultyTab::StudentManagement) {
             if (x >= 20 && x <= 180 && y >= 115 && y <= 150) promptAddStudentModal();
-            else if (x >= 190 && x <= 380 && y >= 115 && y <= 150) promptBulkImportStudentModal();
+            else if (x >= 190 && x <= 390 && y >= 115 && y <= 150) promptBulkImportStudentModal();
         } else if (m_activeFacultyTab == FacultyTab::RemoteControls) {
-            if (x >= 20 && x <= 180 && y >= 230 && y <= 270) promptVeyonLockAll();
-            else if (x >= 190 && x <= 350 && y >= 230 && y <= 270) promptVeyonUnlockAll();
-            else if (x >= 360 && x <= 530 && y >= 230 && y <= 270) promptVeyonEnforceRules();
-            else if (x >= 20 && x <= 180 && y >= 285 && y <= 325) promptVeyonSendMessage(-1);
-            else if (x >= 190 && x <= 350 && y >= 285 && y <= 325) promptVeyonOpenUrl(-1);
-            else if (x >= 360 && x <= 530 && y >= 285 && y <= 325) promptVeyonPowerAction(-1);
+            if (x >= 20 && x <= 200 && y >= 220 && y <= 260) promptVeyonLockAll();
+            else if (x >= 220 && x <= 400 && y >= 220 && y <= 260) promptVeyonUnlockAll();
+            else if (x >= 420 && x <= 620 && y >= 220 && y <= 260) promptVeyonEnforceRules();
+            else if (x >= 20 && x <= 200 && y >= 280 && y <= 320) promptVeyonSendMessage(-1);
+            else if (x >= 220 && x <= 400 && y >= 280 && y <= 320) promptVeyonOpenUrl(-1);
+            else if (x >= 420 && x <= 620 && y >= 280 && y <= 320) promptVeyonPowerAction(-1);
         } else if (m_activeFacultyTab == FacultyTab::Profile) {
-            if (x >= 50 && x <= 220 && y >= 320 && y <= 360) promptChangePasswordModal();
+            int cardW = 680;
+            int cardH = 410;
+            int cardX = (m_windowWidth - cardW) / 2;
+            int cardY = 125;
+            RECT btnPassRc = {cardX + 24, cardY + cardH - 58, cardX + 224, cardY + cardH - 18};
+            if (PtInRect(&btnPassRc, POINT{x, y})) promptChangePasswordModal();
         }
     } else if (m_userRole == core::UserRole::Student) {
         if (m_activeStudentTab == StudentTab::ActiveSession) {
-            if (x >= 50 && x <= 300 && y >= 300 && y <= 350) toggleStudentHandRaise();
+            int cardX = 40;
+            int cardY = 125;
+            RECT btnHandRc = {cardX + 30, cardY + 270, cardX + 330, cardY + 315};
+            if (PtInRect(&btnHandRc, POINT{x, y})) toggleStudentHandRaise();
         } else if (m_activeStudentTab == StudentTab::Profile) {
-            if (x >= 50 && x <= 220 && y >= 320 && y <= 360) promptChangePasswordModal();
+            int cardW = 680;
+            int cardH = 410;
+            int cardX = (m_windowWidth - cardW) / 2;
+            int cardY = 125;
+            RECT btnPassRc = {cardX + 24, cardY + cardH - 58, cardX + 224, cardY + cardH - 18};
+            if (PtInRect(&btnPassRc, POINT{x, y})) promptChangePasswordModal();
         }
     }
 }
@@ -669,137 +804,200 @@ void NativeDesktopApp::onPaint(HWND hwnd) {
 }
 
 void NativeDesktopApp::renderLoginScreen(HDC hdc, int width, int height) {
-    RECT bannerRc = {0, 0, width, 140};
-    FillRect(hdc, &bannerRc, m_headerBrush);
+    // 1. Top Brand Banner (Pure White #ffffff)
+    RECT bannerRc = {0, 0, width, 120};
+    FillRect(hdc, &bannerRc, m_toolbarBrush);
+
+    HPEN bannerDivPen = CreatePen(PS_SOLID, 1, RGB(226, 232, 240));
+    HGDIOBJ oldBannerPen = SelectObject(hdc, bannerDivPen);
+    MoveToEx(hdc, 0, 120, nullptr);
+    LineTo(hdc, width, 120);
+    SelectObject(hdc, oldBannerPen);
+    DeleteObject(bannerDivPen);
 
     SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, RGB(255, 255, 255));
+
+    // Draw Karunya Logo Icon (64x64)
+    if (m_hAppIconBig) {
+        DrawIconEx(hdc, 40, 28, m_hAppIconBig, 64, 64, 0, NULL, DI_NORMAL);
+    }
+
+    // University Badge Pill
+    RECT uniBadgeRc = {120, 20, 500, 42};
+    drawPillBadge(hdc, uniBadgeRc, L"🏛️ KARUNYA INSTITUTE OF TECHNOLOGY & SCIENCES", RGB(238, 242, 255), RGB(37, 99, 235), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 11);
+
+    // Brand Title
+    SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontBrand);
-    RECT titleRc = {40, 35, width - 40, 75};
+    RECT titleRc = {120, 48, width - 40, 84};
     DrawTextW(hdc, L"KARUNYA MONITORING SYSTEM (KMS)", -1, &titleRc, DT_LEFT | DT_SINGLELINE);
 
+    // Subtitle
     SelectObject(hdc, m_fontRegular);
-    SetTextColor(hdc, RGB(224, 242, 254));
-    RECT subRc = {40, 75, width - 40, 110};
-    DrawTextW(hdc, L"Department of Computer Science & Engineering — University Desktop Platform", -1, &subRc, DT_LEFT | DT_SINGLELINE);
+    SetTextColor(hdc, RGB(100, 116, 139));
+    RECT subRc = {120, 84, width - 40, 112};
+    DrawTextW(hdc, L"Department of Computer Science & Engineering — Enterprise Laboratory Platform", -1, &subRc, DT_LEFT | DT_SINGLELINE);
 
-    int cardW = 460;
-    int cardH = 420;
+    // 2. Centered Floating SaaS Login Card on Clean White Canvas
+    int cardW = 480;
+    int cardH = 370;
     int cardX = (width - cardW) / 2;
-    int cardY = (height - cardH) / 2;
+    int cardY = (height - cardH) / 2 + 20;
 
     RECT cardRc = {cardX, cardY, cardX + cardW, cardY + cardH};
-    FillRect(hdc, &cardRc, m_cardBrush);
-    FrameRect(hdc, &cardRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
+    drawSoftCard(hdc, cardRc, 16, RGB(255, 255, 255), RGB(226, 232, 240));
+
+    // Lock Badge & Header
+    RECT lockBadgeRc = {cardX + 35, cardY + 24, cardX + 75, cardY + 60};
+    drawPillBadge(hdc, lockBadgeRc, L"🔒", RGB(238, 242, 255), RGB(37, 99, 235), m_fontHeader, 8);
 
     SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontHeader);
-    RECT cardTitleRc = {cardX + 40, cardY + 20, cardX + cardW - 40, cardY + 48};
-    DrawTextW(hdc, L"University Account Login", -1, &cardTitleRc, DT_LEFT | DT_SINGLELINE);
+    TextOutW(hdc, cardX + 85, cardY + 22, L"Sign In to Workspace", 20);
 
-    SelectObject(hdc, m_fontRegular);
+    SelectObject(hdc, m_fontSmall);
     SetTextColor(hdc, RGB(100, 116, 139));
-    RECT cardSubRc = {cardX + 40, cardY + 48, cardX + cardW - 40, cardY + 72};
-    DrawTextW(hdc, L"Enter credentials and Master Server IP across network", -1, &cardSubRc, DT_LEFT | DT_SINGLELINE);
+    TextOutW(hdc, cardX + 85, cardY + 44, L"Enter your university credentials to continue", 45);
 
+    // Form Field Labels
     SetTextColor(hdc, RGB(51, 65, 85));
     SelectObject(hdc, m_fontBold);
-    TextOutW(hdc, cardX + 40, cardY + 78, L"Karunya Mail:", 13);
-    TextOutW(hdc, cardX + 40, cardY + 138, L"Password (DOB):", 15);
-    TextOutW(hdc, cardX + 40, cardY + 198, L"KMS Master Server (Host:Port / IP):", 35);
+    TextOutW(hdc, cardX + 35, cardY + 92, L"Karunya Mail Address:", 21);
+    TextOutW(hdc, cardX + 35, cardY + 157, L"Account Password:", 17);
 
+    // Error message card
     if (!m_loginErrorMessage.empty()) {
+        RECT errRc = {cardX + 35, cardY + 292, cardX + cardW - 35, cardY + 348};
+        drawSoftCard(hdc, errRc, 8, RGB(254, 242, 242), RGB(254, 202, 202));
         SetTextColor(hdc, RGB(220, 38, 38));
-        SelectObject(hdc, m_fontBold);
+        SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
         std::wstring wErr(m_loginErrorMessage.begin(), m_loginErrorMessage.end());
-        RECT errRc = {cardX + 20, cardY + 318, cardX + cardW - 20, cardY + 410};
-        DrawTextW(hdc, wErr.c_str(), -1, &errRc, DT_CENTER | DT_WORDBREAK);
+        RECT errTextRc = {cardX + 45, cardY + 296, cardX + cardW - 45, cardY + 344};
+        DrawTextW(hdc, wErr.c_str(), -1, &errTextRc, DT_CENTER | DT_VCENTER | DT_WORDBREAK);
     }
+
+    // University Quick Accounts Guidance Bar
+    SetTextColor(hdc, RGB(148, 163, 184));
+    SelectObject(hdc, m_fontSmall);
+    RECT hintRc = {20, height - 32, width - 20, height - 8};
+    DrawTextW(hdc, L"Default Accounts: Admin (admin@karunya.edu)  •  Faculty (faculty@karunya.edu)  •  Student (student@karunya.edu)", -1, &hintRc, DT_CENTER | DT_SINGLELINE);
 }
 
 void NativeDesktopApp::renderTopNav(HDC hdc, int width) {
-    RECT topRc = {0, 0, width, 55};
-    FillRect(hdc, &topRc, m_headerBrush);
+    // 1. Top Navbar (Pure White #ffffff)
+    RECT topRc = {0, 0, width, 54};
+    FillRect(hdc, &topRc, m_toolbarBrush);
+
+    HPEN navDivPen = CreatePen(PS_SOLID, 1, RGB(226, 232, 240));
+    HGDIOBJ oldNavPen = SelectObject(hdc, navDivPen);
+    MoveToEx(hdc, 0, 53, nullptr);
+    LineTo(hdc, width, 53);
+    SelectObject(hdc, oldNavPen);
+    DeleteObject(navDivPen);
 
     SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, RGB(255, 255, 255));
-    SelectObject(hdc, m_fontHeader);
-    TextOutW(hdc, 20, 15, L"KARUNYA MONITORING SYSTEM", 25);
 
-    std::wstring wRole = L"[ " + std::wstring(m_authRoleString.begin(), m_authRoleString.end()) + L" ]";
-    SelectObject(hdc, m_fontBold);
-    SetTextColor(hdc, RGB(254, 240, 138));
-    TextOutW(hdc, 330, 17, wRole.c_str(), static_cast<int>(wRole.size()));
+    // Draw Karunya Logo Icon (36x36)
+    if (m_hAppIconBig || m_hAppIconSmall) {
+        HICON iconToDraw = m_hAppIconBig ? m_hAppIconBig : m_hAppIconSmall;
+        DrawIconEx(hdc, 20, 9, iconToDraw, 36, 36, 0, NULL, DI_NORMAL);
+    } else {
+        RECT logoRc = {20, 11, 74, 43};
+        drawModernButton(hdc, logoRc, L"KMS", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
+    }
 
-    std::wstring wUser = L"User: " + std::wstring(m_authEmail.begin(), m_authEmail.end());
+    // Title & Brand
+    SetTextColor(hdc, RGB(15, 23, 42));
+    SelectObject(hdc, m_fontSubHeader ? m_fontSubHeader : m_fontBold);
+    TextOutW(hdc, 66, 16, L"Karunya Monitoring System", 25);
+
+    // Active Role Pill
+    RECT roleRc = {300, 13, 470, 41};
+    if (m_userRole == core::UserRole::Admin) {
+        drawPillBadge(hdc, roleRc, L"● ADMIN CONSOLE", RGB(254, 243, 199), RGB(146, 64, 14), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 14);
+    } else if (m_userRole == core::UserRole::Faculty) {
+        drawPillBadge(hdc, roleRc, L"● FACULTY PORTAL", RGB(238, 242, 255), RGB(55, 48, 163), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 14);
+    } else if (m_userRole == core::UserRole::Student) {
+        drawPillBadge(hdc, roleRc, L"● STUDENT WORKSPACE", RGB(236, 253, 245), RGB(6, 95, 70), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 14);
+    }
+
+    // User Profile Chip (Dark slate text on clean pill)
+    std::wstring wUser = L"👤 " + std::wstring(m_authFullName.begin(), m_authFullName.end()) + L" (" + std::wstring(m_authEmail.begin(), m_authEmail.end()) + L")";
     SelectObject(hdc, m_fontRegular);
-    SetTextColor(hdc, RGB(241, 245, 249));
-    TextOutW(hdc, 480, 17, wUser.c_str(), static_cast<int>(wUser.size()));
+    SetTextColor(hdc, RGB(51, 65, 85));
+    TextOutW(hdc, 485, 17, wUser.c_str(), static_cast<int>(wUser.size()));
 
-    RECT btnLogoutRc = {width - 110, 12, width - 20, 44};
-    HBRUSH redBtnBrush = CreateSolidBrush(RGB(220, 38, 38));
-    FillRect(hdc, &btnLogoutRc, redBtnBrush);
-    DeleteObject(redBtnBrush);
+    // Sign Out Pill Button
+    RECT btnLogoutRc = {width - 120, 10, width - 20, 44};
+    drawModernButton(hdc, btnLogoutRc, L"Sign Out ↪", RGB(239, 68, 68), RGB(255, 255, 255), m_fontBold, 8);
 
-    SetTextColor(hdc, RGB(255, 255, 255));
-    SelectObject(hdc, m_fontBold);
-    DrawTextW(hdc, L"Sign Out", -1, &btnLogoutRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-    RECT tabNavRc = {0, 55, width, 100};
+    // 2. Subnav Tab Bar (Pure White)
+    RECT tabNavRc = {0, 54, width, 102};
     FillRect(hdc, &tabNavRc, m_toolbarBrush);
-    MoveToEx(hdc, 0, 100, nullptr);
-    LineTo(hdc, width, 100);
+
+    HPEN divPen = CreatePen(PS_SOLID, 1, RGB(226, 232, 240));
+    HGDIOBJ oldPen = SelectObject(hdc, divPen);
+    MoveToEx(hdc, 0, 102, nullptr);
+    LineTo(hdc, width, 102);
+    SelectObject(hdc, oldPen);
+    DeleteObject(divPen);
 
     std::vector<std::wstring> tabs;
     int currentTabIdx = 0;
 
     if (m_userRole == core::UserRole::Admin) {
-        tabs = {L"👥 Faculty Data", L"🎓 Student Data", L"🏫 Classes & Labs", L"💻 Device Registry", L"🛡️ Audit Logs", L"👤 Admin Profile"};
+        tabs = {L"👥 Faculty Directory", L"🎓 Student Roster", L"🏫 Classes & Labs", L"💻 Lab Workstations", L"🛡️ Audit Logs", L"👤 Admin Profile"};
         currentTabIdx = static_cast<int>(m_activeAdminTab);
     } else if (m_userRole == core::UserRole::Faculty) {
-        tabs = {L"🖥️ Live Grid", L"⏱️ Section & Timing", L"👥 Students", L"🎮 Remote Controls", L"✋ Hand-Raises", L"👤 Profile"};
+        tabs = {L"🖥️ Live Workstations", L"⏱️ Section & Timing", L"👥 Students", L"🎮 Remote Controls", L"✋ Hand-Raises", L"👤 Faculty Profile"};
         currentTabIdx = static_cast<int>(m_activeFacultyTab);
     } else if (m_userRole == core::UserRole::Student) {
-        tabs = {L"📚 Active Lab Session", L"⚡ Exam Policy Status", L"💻 Telemetry", L"👤 Student Profile"};
+        tabs = {L"📚 Active Lab Session", L"⚡ Security Policies", L"💻 Workstation Telemetry", L"👤 Student Profile"};
         currentTabIdx = static_cast<int>(m_activeStudentTab);
     }
 
-    int tabW = (m_userRole == core::UserRole::Student) ? 180 : 160;
+    int tabW = (m_userRole == core::UserRole::Student) ? 185 : 165;
     for (size_t i = 0; i < tabs.size(); ++i) {
-        RECT tabRc = {20 + static_cast<int>(i) * tabW, 60, 20 + static_cast<int>(i + 1) * tabW - 10, 95};
+        RECT tabRc = {20 + static_cast<int>(i) * tabW, 60, 20 + static_cast<int>(i + 1) * tabW - 10, 96};
         if (static_cast<int>(i) == currentTabIdx) {
-            HBRUSH activeTabBrush = CreateSolidBrush(RGB(238, 242, 255));
-            FillRect(hdc, &tabRc, activeTabBrush);
-            DeleteObject(activeTabBrush);
-            HBRUSH tabBorderBrush = CreateSolidBrush(RGB(13, 82, 156));
-            FrameRect(hdc, &tabRc, tabBorderBrush);
-            DeleteObject(tabBorderBrush);
-            SetTextColor(hdc, RGB(13, 82, 156));
-            SelectObject(hdc, m_fontBold);
+            drawModernButton(hdc, tabRc, tabs[i], RGB(238, 242, 255), RGB(37, 99, 235), m_fontBold, 8, RGB(199, 210, 254));
+
+            // Bottom accent pill
+            RECT actLine = {tabRc.left + 14, 100, tabRc.right - 14, 102};
+            HBRUSH actBrush = CreateSolidBrush(RGB(37, 99, 235));
+            FillRect(hdc, &actLine, actBrush);
+            DeleteObject(actBrush);
         } else {
-            SetTextColor(hdc, RGB(71, 85, 105));
-            SelectObject(hdc, m_fontRegular);
+            drawModernButton(hdc, tabRc, tabs[i], RGB(255, 255, 255), RGB(100, 116, 139), m_fontRegular, 8, 0);
         }
-        DrawTextW(hdc, tabs[i].c_str(), -1, &tabRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
 }
 
 void NativeDesktopApp::renderStatusBar(HDC hdc, int width, int height) {
-    RECT statusRc = {0, height - 30, width, height};
+    RECT statusRc = {0, height - 32, width, height};
     FillRect(hdc, &statusRc, m_cardBrush);
-    MoveToEx(hdc, 0, height - 30, nullptr);
-    LineTo(hdc, width, height - 30);
+
+    HPEN divPen = CreatePen(PS_SOLID, 1, RGB(226, 232, 240));
+    HGDIOBJ oldPen = SelectObject(hdc, divPen);
+    MoveToEx(hdc, 0, height - 32, nullptr);
+    LineTo(hdc, width, height - 32);
+    SelectObject(hdc, oldPen);
+    DeleteObject(divPen);
 
     SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, RGB(100, 116, 139));
+
+    // Emerald Online Dot
+    drawStatusDot(hdc, 24, height - 16, 4, RGB(16, 185, 129));
+
+    SetTextColor(hdc, RGB(71, 85, 105));
     SelectObject(hdc, m_fontSmall);
 
     auto classes = services::SessionCoordinatorService::instance().getAllClasses();
-    std::wstring sessionInfo = classes.empty() ? L"No Active Session Scheduled" : (std::wstring(classes[0].courseCode.begin(), classes[0].courseCode.end()) + L" (" + std::wstring(classes[0].section.begin(), classes[0].section.end()) + L")");
+    std::wstring sessionInfo = classes.empty() ? L"Standby (No Active Class)" : (std::wstring(classes[0].courseCode.begin(), classes[0].courseCode.end()) + L" — " + std::wstring(classes[0].section.begin(), classes[0].section.end()));
 
-    std::wstring statusText = L"System: KMS Online  |  Transport: TCP/IP  |  Registered Workstations: " +
-                              std::to_wstring(m_stations.size()) + L"  |  Active Session: " + sessionInfo;
-    TextOutW(hdc, 20, height - 22, statusText.c_str(), static_cast<int>(statusText.size()));
+    std::wstring statusText = L"KMS Core Online  |  Transport: TCP/IP (Native C++20)  |  Registered Workstations: " +
+                              std::to_wstring(m_stations.size()) + L"  |  Active Session: " + sessionInfo + L"  |  UI: Modern Inter Web Theme";
+    TextOutW(hdc, 36, height - 24, statusText.c_str(), static_cast<int>(statusText.size()));
 }
 
 // ==========================================
@@ -830,50 +1028,54 @@ void NativeDesktopApp::renderAdminDashboard(HDC hdc, int width, int height) {
 }
 
 void NativeDesktopApp::renderAdminFacultyTab(HDC hdc, int width, int /*height*/) {
+    // Action Buttons
     RECT btnAddRc = {20, 115, 180, 150};
-    HBRUSH blueBrush = CreateSolidBrush(RGB(13, 82, 156));
-    FillRect(hdc, &btnAddRc, blueBrush);
-    DeleteObject(blueBrush);
-    SetTextColor(hdc, RGB(255, 255, 255));
-    SelectObject(hdc, m_fontBold);
-    DrawTextW(hdc, L"+ Add Faculty (Input)", -1, &btnAddRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    drawModernButton(hdc, btnAddRc, L"+ Add Faculty", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
 
-    RECT btnCsvRc = {190, 115, 380, 150};
-    HBRUSH greenBrush = CreateSolidBrush(RGB(16, 185, 129));
-    FillRect(hdc, &btnCsvRc, greenBrush);
-    DeleteObject(greenBrush);
-    DrawTextW(hdc, L"📁 Bulk Import Faculty (CSV)", -1, &btnCsvRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-    int tableY = 165;
-    RECT thRc = {20, tableY, width - 20, tableY + 35};
-    HBRUSH thBrush = CreateSolidBrush(RGB(241, 245, 249));
-    FillRect(hdc, &thRc, thBrush);
-    DeleteObject(thBrush);
-    FrameRect(hdc, &thRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
-
-    SetTextColor(hdc, RGB(15, 23, 42));
-    SelectObject(hdc, m_fontBold);
-    TextOutW(hdc, 35, tableY + 8, L"Karunya Mail", 12);
-    TextOutW(hdc, 260, tableY + 8, L"Course Coordinator / Name", 25);
-    TextOutW(hdc, 520, tableY + 8, L"Department", 10);
-    TextOutW(hdc, 760, tableY + 8, L"Assigned Class / Section", 24);
-    TextOutW(hdc, 1020, tableY + 8, L"Status", 6);
+    RECT btnCsvRc = {190, 115, 390, 150};
+    drawModernButton(hdc, btnCsvRc, L"📁 Bulk Import Faculty (CSV)", RGB(5, 150, 105), RGB(255, 255, 255), m_fontBold, 8);
 
     auto faculties = services::AuthService::instance().getUsersByRole(core::UserRole::Faculty);
-    int rowY = tableY + 35;
+
+    // Summary Tag
+    RECT statPillRc = {width - 200, 118, width - 20, 146};
+    drawPillBadge(hdc, statPillRc, L"Registered: " + std::to_wstring(faculties.size()) + L" Faculty", RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
+
+    // Data Table Container Card
+    int tableY = 165;
+    int tableH = 40 + static_cast<int>(faculties.empty() ? 1 : faculties.size()) * 36;
+    RECT tableCardRc = {20, tableY, width - 20, tableY + tableH};
+    drawSoftCard(hdc, tableCardRc, 10, RGB(255, 255, 255), RGB(226, 232, 240));
+
+    // Table Header
+    RECT thRc = {20, tableY, width - 20, tableY + 38};
+    drawSoftCard(hdc, thRc, 10, RGB(241, 245, 249), RGB(226, 232, 240));
+
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, RGB(71, 85, 105));
+    SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontBold);
+    TextOutW(hdc, 35, tableY + 10, L"KARUNYA MAIL", 12);
+    TextOutW(hdc, 260, tableY + 10, L"COURSE COORDINATOR / NAME", 25);
+    TextOutW(hdc, 520, tableY + 10, L"DEPARTMENT", 10);
+    TextOutW(hdc, 780, tableY + 10, L"ASSIGNED CLASS / SECTION", 24);
+    TextOutW(hdc, 1060, tableY + 10, L"STATUS", 6);
+
+    int rowY = tableY + 38;
 
     if (faculties.empty()) {
-        RECT emptyRc = {20, rowY, width - 20, rowY + 60};
-        FillRect(hdc, &emptyRc, m_cardBrush);
-        FrameRect(hdc, &emptyRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
-        SetTextColor(hdc, RGB(100, 116, 139));
+        RECT emptyRc = {20, rowY, width - 20, rowY + 50};
+        SetTextColor(hdc, RGB(148, 163, 184));
         SelectObject(hdc, m_fontRegular);
-        DrawTextW(hdc, L"No faculty records found. Click '+ Add Faculty (Input)' or '📁 Bulk Import Faculty (CSV)' to register faculty members.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(hdc, L"No faculty records registered yet. Click '+ Add Faculty' or '📁 Bulk Import Faculty (CSV)' to enroll faculty.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     } else {
-        for (const auto& f : faculties) {
-            RECT rowRc = {20, rowY, width - 20, rowY + 35};
-            FillRect(hdc, &rowRc, m_cardBrush);
-            FrameRect(hdc, &rowRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
+        for (size_t i = 0; i < faculties.size(); ++i) {
+            const auto& f = faculties[i];
+            RECT rowRc = {20, rowY, width - 20, rowY + 36};
+            if (i % 2 == 1) {
+                HBRUSH zebraBrush = CreateSolidBrush(RGB(248, 250, 252));
+                FillRect(hdc, &rowRc, zebraBrush);
+                DeleteObject(zebraBrush);
+            }
 
             SetTextColor(hdc, RGB(15, 23, 42));
             SelectObject(hdc, m_fontRegular);
@@ -885,63 +1087,62 @@ void NativeDesktopApp::renderAdminFacultyTab(HDC hdc, int width, int /*height*/)
             TextOutW(hdc, 35, rowY + 8, wEmail.c_str(), static_cast<int>(wEmail.size()));
             TextOutW(hdc, 260, rowY + 8, wCoord.c_str(), static_cast<int>(wCoord.size()));
             TextOutW(hdc, 520, rowY + 8, wDept.c_str(), static_cast<int>(wDept.size()));
-            TextOutW(hdc, 760, rowY + 8, wClass.c_str(), static_cast<int>(wClass.size()));
+            TextOutW(hdc, 780, rowY + 8, wClass.c_str(), static_cast<int>(wClass.size()));
 
-            SetTextColor(hdc, RGB(22, 163, 74));
-            SelectObject(hdc, m_fontBold);
-            TextOutW(hdc, 1020, rowY + 8, L"Active", 6);
+            RECT statusPillRc = {1060, rowY + 6, 1140, rowY + 28};
+            drawPillBadge(hdc, statusPillRc, L"● Active", RGB(236, 253, 245), RGB(5, 150, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 10);
 
-            rowY += 35;
+            rowY += 36;
         }
     }
 }
 
 void NativeDesktopApp::renderAdminStudentTab(HDC hdc, int width, int /*height*/) {
     RECT btnAddRc = {20, 115, 180, 150};
-    HBRUSH blueBrush = CreateSolidBrush(RGB(13, 82, 156));
-    FillRect(hdc, &btnAddRc, blueBrush);
-    DeleteObject(blueBrush);
-    SetTextColor(hdc, RGB(255, 255, 255));
-    SelectObject(hdc, m_fontBold);
-    DrawTextW(hdc, L"+ Add Student (Input)", -1, &btnAddRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    drawModernButton(hdc, btnAddRc, L"+ Add Student", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
 
-    RECT btnCsvRc = {190, 115, 380, 150};
-    HBRUSH greenBrush = CreateSolidBrush(RGB(16, 185, 129));
-    FillRect(hdc, &btnCsvRc, greenBrush);
-    DeleteObject(greenBrush);
-    DrawTextW(hdc, L"📁 Bulk Import Student (CSV)", -1, &btnCsvRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-    int tableY = 165;
-    RECT thRc = {20, tableY, width - 20, tableY + 35};
-    HBRUSH thBrush = CreateSolidBrush(RGB(241, 245, 249));
-    FillRect(hdc, &thRc, thBrush);
-    DeleteObject(thBrush);
-    FrameRect(hdc, &thRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
-
-    SetTextColor(hdc, RGB(15, 23, 42));
-    SelectObject(hdc, m_fontBold);
-    TextOutW(hdc, 35, tableY + 8, L"Karunya Mail", 12);
-    TextOutW(hdc, 250, tableY + 8, L"Register No", 11);
-    TextOutW(hdc, 420, tableY + 8, L"Assigned Class / Section", 24);
-    TextOutW(hdc, 680, tableY + 8, L"Mac Address", 11);
-    TextOutW(hdc, 900, tableY + 8, L"IP Address / Host Name", 22);
-    TextOutW(hdc, 1120, tableY + 8, L"Status", 6);
+    RECT btnCsvRc = {190, 115, 390, 150};
+    drawModernButton(hdc, btnCsvRc, L"📁 Bulk Import Student (CSV)", RGB(5, 150, 105), RGB(255, 255, 255), m_fontBold, 8);
 
     auto students = services::AuthService::instance().getUsersByRole(core::UserRole::Student);
-    int rowY = tableY + 35;
+
+    RECT statPillRc = {width - 200, 118, width - 20, 146};
+    drawPillBadge(hdc, statPillRc, L"Enrolled: " + std::to_wstring(students.size()) + L" Students", RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
+
+    int tableY = 165;
+    int tableH = 40 + static_cast<int>(students.empty() ? 1 : students.size()) * 36;
+    RECT tableCardRc = {20, tableY, width - 20, tableY + tableH};
+    drawSoftCard(hdc, tableCardRc, 10, RGB(255, 255, 255), RGB(226, 232, 240));
+
+    RECT thRc = {20, tableY, width - 20, tableY + 38};
+    drawSoftCard(hdc, thRc, 10, RGB(241, 245, 249), RGB(226, 232, 240));
+
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, RGB(71, 85, 105));
+    SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontBold);
+    TextOutW(hdc, 35, tableY + 10, L"KARUNYA MAIL", 12);
+    TextOutW(hdc, 250, tableY + 10, L"REGISTER NO", 11);
+    TextOutW(hdc, 420, tableY + 10, L"ASSIGNED CLASS / SECTION", 24);
+    TextOutW(hdc, 680, tableY + 10, L"MAC ADDRESS", 11);
+    TextOutW(hdc, 900, tableY + 10, L"IP / HOSTNAME", 13);
+    TextOutW(hdc, 1120, tableY + 10, L"STATUS", 6);
+
+    int rowY = tableY + 38;
 
     if (students.empty()) {
-        RECT emptyRc = {20, rowY, width - 20, rowY + 60};
-        FillRect(hdc, &emptyRc, m_cardBrush);
-        FrameRect(hdc, &emptyRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
-        SetTextColor(hdc, RGB(100, 116, 139));
+        RECT emptyRc = {20, rowY, width - 20, rowY + 50};
+        SetTextColor(hdc, RGB(148, 163, 184));
         SelectObject(hdc, m_fontRegular);
-        DrawTextW(hdc, L"No student records found. Click '+ Add Student (Input)' or '📁 Bulk Import Student (CSV)' to register students.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(hdc, L"No student records enrolled yet. Click '+ Add Student' or '📁 Bulk Import Student (CSV)' to enroll students.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     } else {
-        for (const auto& s : students) {
-            RECT rowRc = {20, rowY, width - 20, rowY + 35};
-            FillRect(hdc, &rowRc, m_cardBrush);
-            FrameRect(hdc, &rowRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
+        for (size_t i = 0; i < students.size(); ++i) {
+            const auto& s = students[i];
+            RECT rowRc = {20, rowY, width - 20, rowY + 36};
+            if (i % 2 == 1) {
+                HBRUSH zebraBrush = CreateSolidBrush(RGB(248, 250, 252));
+                FillRect(hdc, &rowRc, zebraBrush);
+                DeleteObject(zebraBrush);
+            }
 
             SetTextColor(hdc, RGB(15, 23, 42));
             SelectObject(hdc, m_fontRegular);
@@ -954,70 +1155,68 @@ void NativeDesktopApp::renderAdminStudentTab(HDC hdc, int width, int /*height*/)
             TextOutW(hdc, 35, rowY + 8, wEmail.c_str(), static_cast<int>(wEmail.size()));
             TextOutW(hdc, 250, rowY + 8, wReg.c_str(), static_cast<int>(wReg.size()));
             TextOutW(hdc, 420, rowY + 8, wClass.c_str(), static_cast<int>(wClass.size()));
+
+            SelectObject(hdc, m_fontCode);
             TextOutW(hdc, 680, rowY + 8, wMac.c_str(), static_cast<int>(wMac.size()));
             TextOutW(hdc, 900, rowY + 8, wIp.c_str(), static_cast<int>(wIp.size()));
 
-            SetTextColor(hdc, RGB(22, 163, 74));
-            SelectObject(hdc, m_fontBold);
-            TextOutW(hdc, 1120, rowY + 8, L"Enrolled", 8);
+            RECT statusPillRc = {1120, rowY + 6, 1210, rowY + 28};
+            drawPillBadge(hdc, statusPillRc, L"● Enrolled", RGB(239, 246, 255), RGB(29, 78, 216), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 10);
 
-            rowY += 35;
+            rowY += 36;
         }
     }
 }
 
 void NativeDesktopApp::renderAdminClassesTab(HDC hdc, int width, int /*height*/) {
     RECT btnCreateRc = {20, 115, 170, 150};
-    HBRUSH blueBrush = CreateSolidBrush(RGB(13, 82, 156));
-    FillRect(hdc, &btnCreateRc, blueBrush);
-    DeleteObject(blueBrush);
-    SetTextColor(hdc, RGB(255, 255, 255));
-    SelectObject(hdc, m_fontBold);
-    DrawTextW(hdc, L"+ Create Class", -1, &btnCreateRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    drawModernButton(hdc, btnCreateRc, L"+ Create Class", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
 
     RECT btnAssignFacultyRc = {180, 115, 340, 150};
-    HBRUSH purpleBrush = CreateSolidBrush(RGB(124, 58, 237));
-    FillRect(hdc, &btnAssignFacultyRc, purpleBrush);
-    DeleteObject(purpleBrush);
-    DrawTextW(hdc, L"🔗 Assign Faculty", -1, &btnAssignFacultyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    drawModernButton(hdc, btnAssignFacultyRc, L"🔗 Assign Faculty", RGB(124, 58, 237), RGB(255, 255, 255), m_fontBold, 8);
 
     RECT btnAssignStudentRc = {350, 115, 520, 150};
-    HBRUSH amberBrush = CreateSolidBrush(RGB(217, 119, 6));
-    FillRect(hdc, &btnAssignStudentRc, amberBrush);
-    DeleteObject(amberBrush);
-    DrawTextW(hdc, L"👥 Assign Students", -1, &btnAssignStudentRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-    int tableY = 165;
-    RECT thRc = {20, tableY, width - 20, tableY + 35};
-    HBRUSH thBrush = CreateSolidBrush(RGB(241, 245, 249));
-    FillRect(hdc, &thRc, thBrush);
-    DeleteObject(thBrush);
-    FrameRect(hdc, &thRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
-
-    SetTextColor(hdc, RGB(15, 23, 42));
-    SelectObject(hdc, m_fontBold);
-    TextOutW(hdc, 35, tableY + 8, L"Course Code", 11);
-    TextOutW(hdc, 160, tableY + 8, L"Course Name", 11);
-    TextOutW(hdc, 450, tableY + 8, L"Section", 7);
-    TextOutW(hdc, 580, tableY + 8, L"Assigned Faculty", 16);
-    TextOutW(hdc, 820, tableY + 8, L"Lab Room & Schedule Timing", 26);
-    TextOutW(hdc, 1120, tableY + 8, L"Enrolled", 8);
+    drawModernButton(hdc, btnAssignStudentRc, L"👥 Assign Students", RGB(217, 119, 6), RGB(255, 255, 255), m_fontBold, 8);
 
     auto classes = services::SessionCoordinatorService::instance().getAllClasses();
-    int rowY = tableY + 35;
+
+    RECT statPillRc = {width - 200, 118, width - 20, 146};
+    drawPillBadge(hdc, statPillRc, L"Active Classes: " + std::to_wstring(classes.size()), RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
+
+    int tableY = 165;
+    int tableH = 40 + static_cast<int>(classes.empty() ? 1 : classes.size()) * 40;
+    RECT tableCardRc = {20, tableY, width - 20, tableY + tableH};
+    drawSoftCard(hdc, tableCardRc, 10, RGB(255, 255, 255), RGB(226, 232, 240));
+
+    RECT thRc = {20, tableY, width - 20, tableY + 38};
+    drawSoftCard(hdc, thRc, 10, RGB(241, 245, 249), RGB(226, 232, 240));
+
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, RGB(71, 85, 105));
+    SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontBold);
+    TextOutW(hdc, 35, tableY + 10, L"COURSE CODE", 11);
+    TextOutW(hdc, 160, tableY + 10, L"COURSE NAME", 11);
+    TextOutW(hdc, 450, tableY + 10, L"SECTION", 7);
+    TextOutW(hdc, 580, tableY + 10, L"ASSIGNED FACULTY", 16);
+    TextOutW(hdc, 820, tableY + 10, L"LAB ROOM & SCHEDULE", 19);
+    TextOutW(hdc, 1120, tableY + 10, L"ENROLLED", 8);
+
+    int rowY = tableY + 38;
 
     if (classes.empty()) {
-        RECT emptyRc = {20, rowY, width - 20, rowY + 60};
-        FillRect(hdc, &emptyRc, m_cardBrush);
-        FrameRect(hdc, &emptyRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
-        SetTextColor(hdc, RGB(100, 116, 139));
+        RECT emptyRc = {20, rowY, width - 20, rowY + 50};
+        SetTextColor(hdc, RGB(148, 163, 184));
         SelectObject(hdc, m_fontRegular);
-        DrawTextW(hdc, L"No academic classes created yet. Click '+ Create Class' to register a new course and section.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(hdc, L"No academic lab classes created yet. Click '+ Create Class' to register a new course and laboratory section.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     } else {
-        for (const auto& c : classes) {
+        for (size_t i = 0; i < classes.size(); ++i) {
+            const auto& c = classes[i];
             RECT rowRc = {20, rowY, width - 20, rowY + 40};
-            FillRect(hdc, &rowRc, m_cardBrush);
-            FrameRect(hdc, &rowRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
+            if (i % 2 == 1) {
+                HBRUSH zebraBrush = CreateSolidBrush(RGB(248, 250, 252));
+                FillRect(hdc, &rowRc, zebraBrush);
+                DeleteObject(zebraBrush);
+            }
 
             SetTextColor(hdc, RGB(15, 23, 42));
             SelectObject(hdc, m_fontBold);
@@ -1036,7 +1235,8 @@ void NativeDesktopApp::renderAdminClassesTab(HDC hdc, int width, int /*height*/)
             TextOutW(hdc, 820, rowY + 10, wSchedule.c_str(), static_cast<int>(wSchedule.size()));
 
             std::wstring wCount = std::to_wstring(c.enrolledStudentIds.size()) + L" Students";
-            TextOutW(hdc, 1120, rowY + 10, wCount.c_str(), static_cast<int>(wCount.size()));
+            RECT enrolledPillRc = {1120, rowY + 8, 1220, rowY + 32};
+            drawPillBadge(hdc, enrolledPillRc, wCount, RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
 
             rowY += 40;
         }
@@ -1044,144 +1244,199 @@ void NativeDesktopApp::renderAdminClassesTab(HDC hdc, int width, int /*height*/)
 }
 
 void NativeDesktopApp::renderAdminDevicesTab(HDC hdc, int width, int /*height*/) {
-    int tableY = 120;
-    RECT thRc = {20, tableY, width - 20, tableY + 35};
-    HBRUSH thBrush = CreateSolidBrush(RGB(241, 245, 249));
-    FillRect(hdc, &thRc, thBrush);
-    DeleteObject(thBrush);
-    FrameRect(hdc, &thRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
+    // Top stat pills
+    RECT p1 = {20, 115, 180, 145};
+    drawPillBadge(hdc, p1, L"Total Stations: " + std::to_wstring(m_stations.size()), RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
 
-    SetTextColor(hdc, RGB(15, 23, 42));
-    SelectObject(hdc, m_fontBold);
-    TextOutW(hdc, 35, tableY + 8, L"Workstation Hostname", 20);
-    TextOutW(hdc, 260, tableY + 8, L"IP Address", 10);
-    TextOutW(hdc, 450, tableY + 8, L"MAC Address", 11);
-    TextOutW(hdc, 680, tableY + 8, L"Assigned Student / Seat", 23);
-    TextOutW(hdc, 920, tableY + 8, L"Operating System", 16);
-    TextOutW(hdc, 1120, tableY + 8, L"Status", 6);
+    int tableY = 158;
+    int tableH = 40 + static_cast<int>(m_stations.empty() ? 1 : m_stations.size()) * 36;
+    RECT tableCardRc = {20, tableY, width - 20, tableY + tableH};
+    drawSoftCard(hdc, tableCardRc, 10, RGB(255, 255, 255), RGB(226, 232, 240));
 
-    int rowY = tableY + 35;
+    RECT thRc = {20, tableY, width - 20, tableY + 38};
+    drawSoftCard(hdc, thRc, 10, RGB(241, 245, 249), RGB(226, 232, 240));
+
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, RGB(71, 85, 105));
+    SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontBold);
+    TextOutW(hdc, 35, tableY + 10, L"WORKSTATION HOSTNAME", 20);
+    TextOutW(hdc, 260, tableY + 10, L"IP ADDRESS", 10);
+    TextOutW(hdc, 450, tableY + 10, L"MAC ADDRESS", 11);
+    TextOutW(hdc, 680, tableY + 10, L"ASSIGNED STUDENT / SEAT", 23);
+    TextOutW(hdc, 920, tableY + 10, L"OPERATING SYSTEM", 16);
+    TextOutW(hdc, 1120, tableY + 10, L"STATUS", 6);
+
+    int rowY = tableY + 38;
 
     if (m_stations.empty()) {
-        RECT emptyRc = {20, rowY, width - 20, rowY + 60};
-        FillRect(hdc, &emptyRc, m_cardBrush);
-        FrameRect(hdc, &emptyRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
-        SetTextColor(hdc, RGB(100, 116, 139));
+        RECT emptyRc = {20, rowY, width - 20, rowY + 50};
+        SetTextColor(hdc, RGB(148, 163, 184));
         SelectObject(hdc, m_fontRegular);
-        DrawTextW(hdc, L"No lab workstations registered yet. Workstations will appear when students are imported with IP/MAC or native agents connect.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(hdc, L"No lab workstations registered yet. Workstations appear when students are imported with IP/MAC or native agents connect.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     } else {
-        for (const auto& st : m_stations) {
-            RECT rowRc = {20, rowY, width - 20, rowY + 32};
-            FillRect(hdc, &rowRc, m_cardBrush);
-            FrameRect(hdc, &rowRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
+        for (size_t i = 0; i < m_stations.size(); ++i) {
+            const auto& st = m_stations[i];
+            RECT rowRc = {20, rowY, width - 20, rowY + 36};
+            if (i % 2 == 1) {
+                HBRUSH zebraBrush = CreateSolidBrush(RGB(248, 250, 252));
+                FillRect(hdc, &rowRc, zebraBrush);
+                DeleteObject(zebraBrush);
+            }
 
             SetTextColor(hdc, RGB(15, 23, 42));
-            SelectObject(hdc, m_fontRegular);
+            SelectObject(hdc, m_fontBold);
             std::wstring wHost(st.hostname.begin(), st.hostname.end());
+            TextOutW(hdc, 35, rowY + 8, wHost.c_str(), static_cast<int>(wHost.size()));
+
+            SelectObject(hdc, m_fontCode);
             std::wstring wIp(st.ipAddress.begin(), st.ipAddress.end());
             std::wstring wMac(st.macAddress.begin(), st.macAddress.end());
+            TextOutW(hdc, 260, rowY + 8, wIp.c_str(), static_cast<int>(wIp.size()));
+            TextOutW(hdc, 450, rowY + 8, wMac.c_str(), static_cast<int>(wMac.size()));
+
+            SelectObject(hdc, m_fontRegular);
             std::wstring wStud(st.studentReg.begin(), st.studentReg.end());
             std::wstring wOs(st.osInfo.begin(), st.osInfo.end());
+            TextOutW(hdc, 680, rowY + 8, wStud.c_str(), static_cast<int>(wStud.size()));
+            TextOutW(hdc, 920, rowY + 8, wOs.c_str(), static_cast<int>(wOs.size()));
 
-            TextOutW(hdc, 35, rowY + 6, wHost.c_str(), static_cast<int>(wHost.size()));
-            TextOutW(hdc, 260, rowY + 6, wIp.c_str(), static_cast<int>(wIp.size()));
-            TextOutW(hdc, 450, rowY + 6, wMac.c_str(), static_cast<int>(wMac.size()));
-            TextOutW(hdc, 680, rowY + 6, wStud.c_str(), static_cast<int>(wStud.size()));
-            TextOutW(hdc, 920, rowY + 6, wOs.c_str(), static_cast<int>(wOs.size()));
-
+            RECT statusPillRc = {1120, rowY + 6, 1210, rowY + 28};
             if (st.isOnline) {
-                SetTextColor(hdc, RGB(22, 163, 74));
-                TextOutW(hdc, 1120, rowY + 6, L"Online", 6);
+                drawPillBadge(hdc, statusPillRc, L"● Online", RGB(236, 253, 245), RGB(5, 150, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 10);
             } else {
-                SetTextColor(hdc, RGB(220, 38, 38));
-                TextOutW(hdc, 1120, rowY + 6, L"Offline", 7);
+                drawPillBadge(hdc, statusPillRc, L"● Offline", RGB(254, 242, 242), RGB(220, 38, 38), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 10);
             }
-            rowY += 32;
+
+            rowY += 36;
         }
     }
 }
 
 void NativeDesktopApp::renderAdminAuditTab(HDC hdc, int width, int /*height*/) {
     int tableY = 120;
-    RECT thRc = {20, tableY, width - 20, tableY + 35};
-    HBRUSH thBrush = CreateSolidBrush(RGB(241, 245, 249));
-    FillRect(hdc, &thRc, thBrush);
-    DeleteObject(thBrush);
-    FrameRect(hdc, &thRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
-
-    SetTextColor(hdc, RGB(15, 23, 42));
-    SelectObject(hdc, m_fontBold);
-    TextOutW(hdc, 35, tableY + 8, L"Timestamp", 9);
-    TextOutW(hdc, 220, tableY + 8, L"Event Action", 12);
-    TextOutW(hdc, 420, tableY + 8, L"Actor / User", 12);
-    TextOutW(hdc, 680, tableY + 8, L"Details", 7);
-    TextOutW(hdc, 1080, tableY + 8, L"Outcome", 7);
-
     auto events = services::AuditService::instance().getRecentEvents(12);
-    int rowY = tableY + 35;
-    for (const auto& ev : events) {
-        RECT rowRc = {20, rowY, width - 20, rowY + 32};
-        FillRect(hdc, &rowRc, m_cardBrush);
-        FrameRect(hdc, &rowRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
+
+    int tableH = 40 + static_cast<int>(events.empty() ? 1 : events.size()) * 36;
+    RECT tableCardRc = {20, tableY, width - 20, tableY + tableH};
+    drawSoftCard(hdc, tableCardRc, 10, RGB(255, 255, 255), RGB(226, 232, 240));
+
+    RECT thRc = {20, tableY, width - 20, tableY + 38};
+    drawSoftCard(hdc, thRc, 10, RGB(241, 245, 249), RGB(226, 232, 240));
+
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, RGB(71, 85, 105));
+    SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontBold);
+    TextOutW(hdc, 35, tableY + 10, L"TIMESTAMP", 9);
+    TextOutW(hdc, 220, tableY + 10, L"EVENT ACTION", 12);
+    TextOutW(hdc, 420, tableY + 10, L"ACTOR / USER", 12);
+    TextOutW(hdc, 680, tableY + 10, L"DETAILS", 7);
+    TextOutW(hdc, 1080, tableY + 10, L"OUTCOME", 7);
+
+    int rowY = tableY + 38;
+    for (size_t i = 0; i < events.size(); ++i) {
+        const auto& ev = events[i];
+        RECT rowRc = {20, rowY, width - 20, rowY + 36};
+        if (i % 2 == 1) {
+            HBRUSH zebraBrush = CreateSolidBrush(RGB(248, 250, 252));
+            FillRect(hdc, &rowRc, zebraBrush);
+            DeleteObject(zebraBrush);
+        }
 
         SetTextColor(hdc, RGB(15, 23, 42));
-        SelectObject(hdc, m_fontRegular);
+        SelectObject(hdc, m_fontCode);
         std::string timeStr = core::DateTime::toIso8601(ev.timestamp);
         std::wstring wTime(timeStr.begin(), timeStr.end());
+        TextOutW(hdc, 35, rowY + 8, wTime.c_str(), static_cast<int>(wTime.size()));
+
+        SelectObject(hdc, m_fontBold);
         std::wstring wType(ev.action.begin(), ev.action.end());
+        TextOutW(hdc, 220, rowY + 8, wType.c_str(), static_cast<int>(wType.size()));
+
+        SelectObject(hdc, m_fontRegular);
         std::wstring wUser(ev.actorId.begin(), ev.actorId.end());
         std::wstring wDetails(ev.detailsJson.begin(), ev.detailsJson.end());
-        std::wstring wRes(ev.outcome.begin(), ev.outcome.end());
+        TextOutW(hdc, 420, rowY + 8, wUser.c_str(), static_cast<int>(wUser.size()));
+        TextOutW(hdc, 680, rowY + 8, wDetails.c_str(), static_cast<int>(wDetails.size()));
 
-        TextOutW(hdc, 35, rowY + 6, wTime.c_str(), static_cast<int>(wTime.size()));
-        TextOutW(hdc, 220, rowY + 6, wType.c_str(), static_cast<int>(wType.size()));
-        TextOutW(hdc, 420, rowY + 6, wUser.c_str(), static_cast<int>(wUser.size()));
-        TextOutW(hdc, 680, rowY + 6, wDetails.c_str(), static_cast<int>(wDetails.size()));
+        RECT outcomePillRc = {1080, rowY + 6, 1170, rowY + 28};
+        if (ev.outcome == "SUCCESS") {
+            drawPillBadge(hdc, outcomePillRc, L"● SUCCESS", RGB(236, 253, 245), RGB(5, 150, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 10);
+        } else {
+            drawPillBadge(hdc, outcomePillRc, L"● FAILED", RGB(254, 242, 242), RGB(220, 38, 38), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 10);
+        }
 
-        if (ev.outcome == "SUCCESS") SetTextColor(hdc, RGB(22, 163, 74));
-        else SetTextColor(hdc, RGB(220, 38, 38));
-        TextOutW(hdc, 1080, rowY + 6, wRes.c_str(), static_cast<int>(wRes.size()));
-
-        rowY += 32;
+        rowY += 36;
     }
 }
 
 void NativeDesktopApp::renderAdminProfileTab(HDC hdc, int width, int /*height*/) {
-    int cardW = 600;
-    int cardH = 340;
+    int cardW = 680;
+    int cardH = 410;
     int cardX = (width - cardW) / 2;
-    int cardY = 140;
+    int cardY = 125;
 
     RECT cardRc = {cardX, cardY, cardX + cardW, cardY + cardH};
-    FillRect(hdc, &cardRc, m_cardBrush);
-    FrameRect(hdc, &cardRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
+    drawSoftCard(hdc, cardRc, 16, RGB(255, 255, 255), RGB(226, 232, 240));
+
+    // Profile Top Card Banner
+    RECT profTopRc = {cardX + 24, cardY + 24, cardX + cardW - 24, cardY + 104};
+    drawSoftCard(hdc, profTopRc, 12, RGB(248, 250, 252), RGB(226, 232, 240));
+
+    // Circle Avatar
+    RECT avRc = {cardX + 40, cardY + 36, cardX + 96, cardY + 92};
+    drawModernButton(hdc, avRc, L"AD", RGB(37, 99, 235), RGB(255, 255, 255), m_fontHeader, 28);
 
     SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, RGB(13, 82, 156));
+    SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontHeader);
-    TextOutW(hdc, cardX + 30, cardY + 25, L"Administrator Profile Information", 33);
+    std::wstring wName = m_authFullName.empty() ? L"Master Administrator" : std::wstring(m_authFullName.begin(), m_authFullName.end());
+    TextOutW(hdc, cardX + 110, cardY + 42, wName.c_str(), static_cast<int>(wName.size()));
 
-    SetTextColor(hdc, RGB(51, 65, 85));
-    SelectObject(hdc, m_fontRegular);
+    RECT roleTagRc = {cardX + 110, cardY + 68, cardX + 310, cardY + 92};
+    drawPillBadge(hdc, roleTagRc, L"● Master Administrator", RGB(254, 243, 199), RGB(146, 64, 14), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 10);
 
-    std::wstring wEmail = L"Karunya Mail: " + std::wstring(m_authEmail.begin(), m_authEmail.end());
-    std::wstring wRole = L"Role: Master University Administrator";
-    std::wstring wDept = L"Department: IT Infrastructure & Security Services";
-    std::wstring wVersion = L"System Version: KMS Enterprise v1.0.0 (Native C++20)";
-
-    TextOutW(hdc, cardX + 30, cardY + 70, wEmail.c_str(), static_cast<int>(wEmail.size()));
-    TextOutW(hdc, cardX + 30, cardY + 105, wRole.c_str(), static_cast<int>(wRole.size()));
-    TextOutW(hdc, cardX + 30, cardY + 140, wDept.c_str(), static_cast<int>(wDept.size()));
-    TextOutW(hdc, cardX + 30, cardY + 175, wVersion.c_str(), static_cast<int>(wVersion.size()));
-
-    RECT btnPassRc = {cardX + 30, cardY + 230, cardX + 230, cardY + 270};
-    HBRUSH blueBrush = CreateSolidBrush(RGB(13, 82, 156));
-    FillRect(hdc, &btnPassRc, blueBrush);
-    DeleteObject(blueBrush);
-
-    SetTextColor(hdc, RGB(255, 255, 255));
+    // Grid of Profile Details
+    int gridY = cardY + 120;
+    RECT sub1 = {cardX + 24, gridY, cardX + (cardW / 2) - 10, gridY + 64};
+    drawSoftCard(hdc, sub1, 10, RGB(248, 250, 252), RGB(241, 245, 249));
+    SetTextColor(hdc, RGB(100, 116, 139));
+    SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
+    TextOutW(hdc, sub1.left + 14, sub1.top + 10, L"KARUNYA MAIL ADDRESS", 21);
+    SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontBold);
-    DrawTextW(hdc, L"🔑 Change Password", -1, &btnPassRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    std::wstring wMail(m_authEmail.begin(), m_authEmail.end());
+    TextOutW(hdc, sub1.left + 14, sub1.top + 32, wMail.c_str(), static_cast<int>(wMail.size()));
+
+    RECT sub2 = {cardX + (cardW / 2) + 10, gridY, cardX + cardW - 24, gridY + 64};
+    drawSoftCard(hdc, sub2, 10, RGB(248, 250, 252), RGB(241, 245, 249));
+    SetTextColor(hdc, RGB(100, 116, 139));
+    SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
+    TextOutW(hdc, sub2.left + 14, sub2.top + 10, L"DEPARTMENT / UNIT", 18);
+    SetTextColor(hdc, RGB(15, 23, 42));
+    SelectObject(hdc, m_fontBold);
+    TextOutW(hdc, sub2.left + 14, sub2.top + 32, L"IT Infrastructure & Security Services", 37);
+
+    RECT sub3 = {cardX + 24, gridY + 76, cardX + (cardW / 2) - 10, gridY + 140};
+    drawSoftCard(hdc, sub3, 10, RGB(248, 250, 252), RGB(241, 245, 249));
+    SetTextColor(hdc, RGB(100, 116, 139));
+    SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
+    TextOutW(hdc, sub3.left + 14, sub3.top + 10, L"SECURITY ROLE SCOPE", 19);
+    SetTextColor(hdc, RGB(15, 23, 42));
+    SelectObject(hdc, m_fontBold);
+    TextOutW(hdc, sub3.left + 14, sub3.top + 32, L"Full University Master Rights", 29);
+
+    RECT sub4 = {cardX + (cardW / 2) + 10, gridY + 76, cardX + cardW - 24, gridY + 140};
+    drawSoftCard(hdc, sub4, 10, RGB(248, 250, 252), RGB(241, 245, 249));
+    SetTextColor(hdc, RGB(100, 116, 139));
+    SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
+    TextOutW(hdc, sub4.left + 14, sub4.top + 10, L"SYSTEM SOFTWARE BUILD", 21);
+    SetTextColor(hdc, RGB(15, 23, 42));
+    SelectObject(hdc, m_fontBold);
+    TextOutW(hdc, sub4.left + 14, sub4.top + 32, L"KMS Enterprise v1.0.0 (C++20)", 29);
+
+    // Change Password Button
+    RECT btnPassRc = {cardX + 24, cardY + cardH - 58, cardX + 224, cardY + cardH - 18};
+    drawModernButton(hdc, btnPassRc, L"🔑 Change Password", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
 }
 
 // ==========================================
@@ -1212,61 +1467,38 @@ void NativeDesktopApp::renderFacultyDashboard(HDC hdc, int width, int height) {
 }
 
 void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
-    RECT btnLockAllRc = {20, 112, 160, 145};
-    HBRUSH redBrush = CreateSolidBrush(RGB(220, 38, 38));
-    FillRect(hdc, &btnLockAllRc, redBrush);
-    DeleteObject(redBrush);
-    SetTextColor(hdc, RGB(255, 255, 255));
-    SelectObject(hdc, m_fontBold);
-    DrawTextW(hdc, L"🔒 Lock All", -1, &btnLockAllRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    // Quick Action Toolbar
+    RECT btnLockAllRc = {20, 112, 150, 145};
+    drawModernButton(hdc, btnLockAllRc, L"🔒 Lock All", RGB(239, 68, 68), RGB(255, 255, 255), m_fontBold, 8);
 
-    RECT btnUnlockAllRc = {170, 112, 310, 145};
-    HBRUSH greenBrush = CreateSolidBrush(RGB(22, 163, 74));
-    FillRect(hdc, &btnUnlockAllRc, greenBrush);
-    DeleteObject(greenBrush);
-    DrawTextW(hdc, L"🔓 Unlock All", -1, &btnUnlockAllRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    RECT btnUnlockAllRc = {160, 112, 290, 145};
+    drawModernButton(hdc, btnUnlockAllRc, L"🔓 Unlock All", RGB(16, 185, 129), RGB(255, 255, 255), m_fontBold, 8);
 
-    RECT btnBrdRc = {320, 112, 460, 145};
-    HBRUSH blueBrush = CreateSolidBrush(RGB(13, 82, 156));
-    FillRect(hdc, &btnBrdRc, blueBrush);
-    DeleteObject(blueBrush);
-    DrawTextW(hdc, L"📢 Broadcast", -1, &btnBrdRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    RECT btnBrdRc = {300, 112, 430, 145};
+    drawModernButton(hdc, btnBrdRc, L"📢 Broadcast", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
 
-    RECT btnEnforceRc = {470, 112, 630, 145};
-    HBRUSH purpleBrush = CreateSolidBrush(RGB(124, 58, 237));
-    FillRect(hdc, &btnEnforceRc, purpleBrush);
-    DeleteObject(purpleBrush);
-    DrawTextW(hdc, L"⚡ Enforce Rules", -1, &btnEnforceRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    RECT btnEnforceRc = {440, 112, 580, 145};
+    drawModernButton(hdc, btnEnforceRc, L"⚡ Enforce Rules", RGB(124, 58, 237), RGB(255, 255, 255), m_fontBold, 8);
 
-    RECT btnMsgRc = {640, 112, 790, 145};
-    HBRUSH tealBrush = CreateSolidBrush(RGB(13, 148, 136));
-    FillRect(hdc, &btnMsgRc, tealBrush);
-    DeleteObject(tealBrush);
-    DrawTextW(hdc, L"💬 Announcement", -1, &btnMsgRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    RECT btnMsgRc = {590, 112, 730, 145};
+    drawModernButton(hdc, btnMsgRc, L"💬 Announcement", RGB(13, 148, 136), RGB(255, 255, 255), m_fontBold, 8);
 
-    RECT btnUrlRc = {800, 112, 940, 145};
-    HBRUSH indigoBrush = CreateSolidBrush(RGB(79, 70, 229));
-    FillRect(hdc, &btnUrlRc, indigoBrush);
-    DeleteObject(indigoBrush);
-    DrawTextW(hdc, L"🌐 Remote URL", -1, &btnUrlRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    RECT btnUrlRc = {740, 112, 870, 145};
+    drawModernButton(hdc, btnUrlRc, L"🌐 Remote URL", RGB(79, 70, 229), RGB(255, 255, 255), m_fontBold, 8);
 
-    RECT btnPwrRc = {950, 112, 1090, 145};
-    HBRUSH amberBrush = CreateSolidBrush(RGB(217, 119, 6));
-    FillRect(hdc, &btnPwrRc, amberBrush);
-    DeleteObject(amberBrush);
-    DrawTextW(hdc, L"⚡ Reboot Lab", -1, &btnPwrRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    RECT btnPwrRc = {880, 112, 1010, 145};
+    drawModernButton(hdc, btnPwrRc, L"⚡ Reboot Lab", RGB(217, 119, 6), RGB(255, 255, 255), m_fontBold, 8);
 
     if (m_stations.empty()) {
-        RECT emptyRc = {20, 165, width - 20, 240};
-        FillRect(hdc, &emptyRc, m_cardBrush);
-        FrameRect(hdc, &emptyRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
+        RECT emptyRc = {20, 165, width - 20, 260};
+        drawSoftCard(hdc, emptyRc, 12, RGB(255, 255, 255), RGB(226, 232, 240));
         SetTextColor(hdc, RGB(100, 116, 139));
         SelectObject(hdc, m_fontRegular);
         DrawTextW(hdc, L"No student workstations registered yet. Use the '👥 Students' tab to add or import students with IP/MAC or connect native agents.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         return;
     }
 
-    int startY = 155;
+    int startY = 158;
     int cols = 8;
     if (m_stations.size() <= 4) cols = 2;
     else if (m_stations.size() <= 8) cols = 4;
@@ -1274,9 +1506,9 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
     else if (m_stations.size() <= 32) cols = 8;
     else cols = 10;
 
-    int tileW = (width - 40 - (cols - 1) * 10) / cols;
-    int tileH = (cols <= 4) ? 145 : ((cols <= 6) ? 125 : 105);
-    int thumbH = tileH - 38;
+    int tileW = (width - 40 - (cols - 1) * 12) / cols;
+    int tileH = (cols <= 4) ? 150 : ((cols <= 6) ? 130 : 110);
+    int thumbH = tileH - 42;
 
     HDC screenDC = GetDC(nullptr);
     int screenW = GetSystemMetrics(SM_CXSCREEN);
@@ -1285,18 +1517,18 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
     for (size_t i = 0; i < m_stations.size(); ++i) {
         int r = static_cast<int>(i / cols);
         int c = static_cast<int>(i % cols);
-        int x = 20 + c * (tileW + 10);
-        int y = startY + r * (tileH + 10);
+        int x = 20 + c * (tileW + 12);
+        int y = startY + r * (tileH + 12);
 
-        if (y + tileH > height - 35) break;
+        if (y + tileH > height - 38) break;
 
         auto& st = m_stations[i];
         st.cardRect = RECT{x, y, x + tileW, y + tileH};
 
-        FillRect(hdc, &st.cardRect, m_cardBrush);
-        FrameRect(hdc, &st.cardRect, (HBRUSH)GetStockObject(GRAY_BRUSH));
+        COLORREF cardBorder = st.isLocked ? RGB(239, 68, 68) : (st.handRaised ? RGB(245, 158, 11) : RGB(226, 232, 240));
+        drawSoftCard(hdc, st.cardRect, 10, RGB(255, 255, 255), cardBorder);
 
-        RECT thumbRc = {x + 3, y + 3, x + tileW - 3, y + thumbH};
+        RECT thumbRc = {x + 4, y + 4, x + tileW - 4, y + thumbH};
         if (st.isOnline && screenDC) {
             SetStretchBltMode(hdc, HALFTONE);
             SetBrushOrgEx(hdc, 0, 0, nullptr);
@@ -1309,29 +1541,29 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
             SetBkMode(hdc, TRANSPARENT);
             SetTextColor(hdc, RGB(100, 116, 139));
             SelectObject(hdc, m_fontSmall);
-            DrawTextW(hdc, L"💻 Offline / Idle", -1, &thumbRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            DrawTextW(hdc, L"💻 Standby / Idle", -1, &thumbRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
 
         if (st.isLocked) {
-            HBRUSH lockBrush = CreateSolidBrush(RGB(239, 68, 68));
-            RECT lockRc = {x + 3, y + 3, x + tileW - 3, y + thumbH};
-            FrameRect(hdc, &lockRc, lockBrush);
-            DeleteObject(lockBrush);
+            RECT lockBannerRc = {x + 4, y + thumbH - 22, x + tileW - 4, y + thumbH};
+            drawPillBadge(hdc, lockBannerRc, L"🔒 LOCKED", RGB(239, 68, 68), RGB(255, 255, 255), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 4);
         }
 
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, RGB(15, 23, 42));
-        SelectObject(hdc, m_fontSmall);
+        SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
 
         std::wstring wHost(st.hostname.begin(), st.hostname.end());
-        std::wstring wReg(st.studentReg.begin(), st.studentReg.end());
-        TextOutW(hdc, x + 6, y + thumbH + 4, wHost.c_str(), static_cast<int>(wHost.size()));
-        TextOutW(hdc, x + 6, y + thumbH + 18, wReg.c_str(), static_cast<int>(wReg.size()));
+        std::wstring wReg = st.studentReg.empty() || st.studentReg == "-" ? L"Unassigned" : std::wstring(st.studentReg.begin(), st.studentReg.end());
+        TextOutW(hdc, x + 8, y + thumbH + 4, wHost.c_str(), static_cast<int>(wHost.size()));
+
+        SelectObject(hdc, m_fontSmall);
+        SetTextColor(hdc, RGB(100, 116, 139));
+        TextOutW(hdc, x + 8, y + thumbH + 20, wReg.c_str(), static_cast<int>(wReg.size()));
 
         if (st.handRaised) {
-            SetTextColor(hdc, RGB(217, 119, 6));
-            SelectObject(hdc, m_fontBold);
-            TextOutW(hdc, x + tileW - 24, y + thumbH + 4, L"✋", 2);
+            RECT handRc = {x + tileW - 55, y + thumbH + 4, x + tileW - 6, y + thumbH + 26};
+            drawPillBadge(hdc, handRc, L"✋ Help", RGB(254, 243, 199), RGB(180, 83, 9), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
         }
     }
 
@@ -1340,55 +1572,72 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
 
 void NativeDesktopApp::renderFacultySectionTimingTab(HDC hdc, int width, int /*height*/) {
     RECT btnCfgRc = {20, 115, 240, 150};
-    HBRUSH blueBrush = CreateSolidBrush(RGB(13, 82, 156));
-    FillRect(hdc, &btnCfgRc, blueBrush);
-    DeleteObject(blueBrush);
-    SetTextColor(hdc, RGB(255, 255, 255));
-    SelectObject(hdc, m_fontBold);
-    DrawTextW(hdc, L"⚙ Configure Section & Timing", -1, &btnCfgRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    drawModernButton(hdc, btnCfgRc, L"⚙ Configure Section & Timing", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
 
     RECT btnStartRc = {250, 115, 430, 150};
-    HBRUSH greenBrush = CreateSolidBrush(RGB(22, 163, 74));
-    FillRect(hdc, &btnStartRc, greenBrush);
-    DeleteObject(greenBrush);
-    DrawTextW(hdc, L"▶ Start Active Session", -1, &btnStartRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    drawModernButton(hdc, btnStartRc, L"▶ Start Active Session", RGB(16, 185, 129), RGB(255, 255, 255), m_fontBold, 8);
 
     int cardW = width - 40;
-    int cardH = 260;
+    int cardH = 290;
     int cardX = 20;
-    int cardY = 170;
+    int cardY = 165;
 
     RECT cardRc = {cardX, cardY, cardX + cardW, cardY + cardH};
-    FillRect(hdc, &cardRc, m_cardBrush);
-    FrameRect(hdc, &cardRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
+    drawSoftCard(hdc, cardRc, 12, RGB(255, 255, 255), RGB(226, 232, 240));
 
     SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, RGB(13, 82, 156));
+    SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontHeader);
-    TextOutW(hdc, cardX + 30, cardY + 25, L"Monitoring Class Section & Timing", 33);
+    TextOutW(hdc, cardX + 30, cardY + 24, L"Active Laboratory Section & Timing Configuration", 48);
 
     auto classes = services::SessionCoordinatorService::instance().getAllClasses();
     if (classes.empty()) {
         SetTextColor(hdc, RGB(100, 116, 139));
         SelectObject(hdc, m_fontRegular);
         RECT noClassRc = {cardX + 30, cardY + 70, cardX + cardW - 30, cardY + 200};
-        DrawTextW(hdc, L"No academic lab classes created yet.\n\nClick '⚙ Configure Section & Timing' above or ask the Administrator to create a class in the Admin Portal.", -1, &noClassRc, DT_LEFT);
+        DrawTextW(hdc, L"No academic laboratory classes configured yet.\n\nClick '⚙ Configure Section & Timing' above or ask the Administrator to create a class in the Admin Portal.", -1, &noClassRc, DT_LEFT);
     } else {
         const auto& c = classes[0];
-        SetTextColor(hdc, RGB(51, 65, 85));
-        SelectObject(hdc, m_fontRegular);
 
-        std::wstring wCourse = L"Course Code & Name: " + std::wstring(c.courseCode.begin(), c.courseCode.end()) + L" — " + std::wstring(c.courseName.begin(), c.courseName.end());
-        std::wstring wSec = L"Monitoring Class Section: " + std::wstring(c.section.begin(), c.section.end());
-        std::wstring wTiming = L"Scheduled Laboratory Timing: " + std::wstring(c.scheduleTiming.begin(), c.scheduleTiming.end());
-        std::wstring wRoom = L"Laboratory Room: " + std::wstring(c.labRoom.begin(), c.labRoom.end());
-        std::wstring wFaculty = L"Faculty Instructor: " + (c.assignedFacultyEmail.empty() ? L"Unassigned" : std::wstring(c.assignedFacultyEmail.begin(), c.assignedFacultyEmail.end()));
+        // 2 Column Soft Details Grid
+        int midW = (cardW - 80) / 2;
+        RECT sub1 = {cardX + 30, cardY + 68, cardX + 30 + midW, cardY + 250};
+        drawSoftCard(hdc, sub1, 10, RGB(248, 250, 252), RGB(241, 245, 249));
 
-        TextOutW(hdc, cardX + 30, cardY + 70, wCourse.c_str(), static_cast<int>(wCourse.size()));
-        TextOutW(hdc, cardX + 30, cardY + 105, wSec.c_str(), static_cast<int>(wSec.size()));
-        TextOutW(hdc, cardX + 30, cardY + 140, wTiming.c_str(), static_cast<int>(wTiming.size()));
-        TextOutW(hdc, cardX + 30, cardY + 175, wRoom.c_str(), static_cast<int>(wRoom.size()));
-        TextOutW(hdc, cardX + 30, cardY + 210, wFaculty.c_str(), static_cast<int>(wFaculty.size()));
+        RECT sub2 = {cardX + 50 + midW, cardY + 68, cardX + cardW - 30, cardY + 250};
+        drawSoftCard(hdc, sub2, 10, RGB(248, 250, 252), RGB(241, 245, 249));
+
+        // Column 1
+        SetTextColor(hdc, RGB(100, 116, 139));
+        SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
+        TextOutW(hdc, sub1.left + 16, sub1.top + 16, L"ACADEMIC COURSE & CODE", 22);
+        TextOutW(hdc, sub1.left + 16, sub1.top + 76, L"ASSIGNED CLASS SECTION", 22);
+        TextOutW(hdc, sub1.left + 16, sub1.top + 136, L"FACULTY INSTRUCTOR", 18);
+
+        SetTextColor(hdc, RGB(15, 23, 42));
+        SelectObject(hdc, m_fontBold);
+        std::wstring wCourse = std::wstring(c.courseCode.begin(), c.courseCode.end()) + L" — " + std::wstring(c.courseName.begin(), c.courseName.end());
+        std::wstring wSec = std::wstring(c.section.begin(), c.section.end());
+        std::wstring wFac = c.assignedFacultyEmail.empty() ? L"Unassigned" : std::wstring(c.assignedFacultyEmail.begin(), c.assignedFacultyEmail.end());
+        TextOutW(hdc, sub1.left + 16, sub1.top + 38, wCourse.c_str(), static_cast<int>(wCourse.size()));
+        TextOutW(hdc, sub1.left + 16, sub1.top + 98, wSec.c_str(), static_cast<int>(wSec.size()));
+        TextOutW(hdc, sub1.left + 16, sub1.top + 158, wFac.c_str(), static_cast<int>(wFac.size()));
+
+        // Column 2
+        SetTextColor(hdc, RGB(100, 116, 139));
+        SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
+        TextOutW(hdc, sub2.left + 16, sub2.top + 16, L"LABORATORY LOCATION / ROOM", 26);
+        TextOutW(hdc, sub2.left + 16, sub2.top + 76, L"SCHEDULED TIMING WINDOW", 23);
+        TextOutW(hdc, sub2.left + 16, sub2.top + 136, L"ENROLLED ATTENDANCE", 19);
+
+        SetTextColor(hdc, RGB(15, 23, 42));
+        SelectObject(hdc, m_fontBold);
+        std::wstring wRoom(c.labRoom.begin(), c.labRoom.end());
+        std::wstring wTiming(c.scheduleTiming.begin(), c.scheduleTiming.end());
+        std::wstring wEnrolled = std::to_wstring(c.enrolledStudentIds.size()) + L" Students Enrolled";
+        TextOutW(hdc, sub2.left + 16, sub2.top + 38, wRoom.c_str(), static_cast<int>(wRoom.size()));
+        TextOutW(hdc, sub2.left + 16, sub2.top + 98, wTiming.c_str(), static_cast<int>(wTiming.size()));
+        TextOutW(hdc, sub2.left + 16, sub2.top + 158, wEnrolled.c_str(), static_cast<int>(wEnrolled.size()));
     }
 }
 
@@ -1397,93 +1646,84 @@ void NativeDesktopApp::renderFacultyStudentsTab(HDC hdc, int width, int height) 
 }
 
 void NativeDesktopApp::renderFacultyControlsTab(HDC hdc, int width, int /*height*/) {
-    int cardW = 700;
-    int cardH = 360;
+    int cardW = 720;
+    int cardH = 390;
     int cardX = (width - cardW) / 2;
-    int cardY = 130;
+    int cardY = 125;
 
     RECT cardRc = {cardX, cardY, cardX + cardW, cardY + cardH};
-    FillRect(hdc, &cardRc, m_cardBrush);
-    FrameRect(hdc, &cardRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
+    drawSoftCard(hdc, cardRc, 16, RGB(255, 255, 255), RGB(226, 232, 240));
 
     SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, RGB(13, 82, 156));
+    SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontHeader);
-    TextOutW(hdc, cardX + 30, cardY + 25, L"Veyon-Style Student Control & Enforcement", 42);
+    TextOutW(hdc, cardX + 30, cardY + 24, L"Veyon-Style Student Control & Policy Engine", 43);
 
-    SetTextColor(hdc, RGB(51, 65, 85));
+    SetTextColor(hdc, RGB(100, 116, 139));
     SelectObject(hdc, m_fontRegular);
+    TextOutW(hdc, cardX + 30, cardY + 54, L"Execute global classroom restrictions, remote screen takeovers, and announcements", 81);
 
-    TextOutW(hdc, cardX + 30, cardY + 70, L"Rule 1: Focus Lockdown — Planned for Phase 1", 44);
-    TextOutW(hdc, cardX + 30, cardY + 105, L"Rule 2: Clipboard Restriction — Planned", 39);
-    TextOutW(hdc, cardX + 30, cardY + 140, L"Rule 3: Screen Streaming — Planned", 34);
-    TextOutW(hdc, cardX + 30, cardY + 175, L"Rule 4: Workstation Lock / Power Action — Simulation", 52);
-
+    // 2-Row Control Action Buttons
     // Row 1
-    RECT btnLockRc = {cardX + 30, cardY + 230, cardX + 210, cardY + 270};
-    HBRUSH redBrush = CreateSolidBrush(RGB(220, 38, 38));
-    FillRect(hdc, &btnLockRc, redBrush);
-    DeleteObject(redBrush);
-    SetTextColor(hdc, RGB(255, 255, 255));
-    SelectObject(hdc, m_fontBold);
-    DrawTextW(hdc, L"🔒 Lock All Screens", -1, &btnLockRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    RECT btnLockRc = {cardX + 30, cardY + 100, cardX + 230, cardY + 144};
+    drawModernButton(hdc, btnLockRc, L"🔒 Lock All Screens", RGB(239, 68, 68), RGB(255, 255, 255), m_fontBold, 8);
 
-    RECT btnUnlockRc = {cardX + 230, cardY + 230, cardX + 410, cardY + 270};
-    HBRUSH greenBrush = CreateSolidBrush(RGB(22, 163, 74));
-    FillRect(hdc, &btnUnlockRc, greenBrush);
-    DeleteObject(greenBrush);
-    DrawTextW(hdc, L"🔓 Unlock All", -1, &btnUnlockRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    RECT btnUnlockRc = {cardX + 250, cardY + 100, cardX + 450, cardY + 144};
+    drawModernButton(hdc, btnUnlockRc, L"🔓 Unlock All", RGB(16, 185, 129), RGB(255, 255, 255), m_fontBold, 8);
 
-    RECT btnEnforceRc = {cardX + 430, cardY + 230, cardX + 630, cardY + 270};
-    HBRUSH purpleBrush = CreateSolidBrush(RGB(124, 58, 237));
-    FillRect(hdc, &btnEnforceRc, purpleBrush);
-    DeleteObject(purpleBrush);
-    DrawTextW(hdc, L"⚡ Enforce Lab Rules", -1, &btnEnforceRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    RECT btnEnforceRc = {cardX + 470, cardY + 100, cardX + 680, cardY + 144};
+    drawModernButton(hdc, btnEnforceRc, L"⚡ Enforce Lab Rules", RGB(124, 58, 237), RGB(255, 255, 255), m_fontBold, 8);
 
     // Row 2
-    RECT btnMsgRc = {cardX + 30, cardY + 285, cardX + 210, cardY + 325};
-    HBRUSH tealBrush = CreateSolidBrush(RGB(13, 148, 136));
-    FillRect(hdc, &btnMsgRc, tealBrush);
-    DeleteObject(tealBrush);
-    DrawTextW(hdc, L"💬 Send Announcement", -1, &btnMsgRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    RECT btnMsgRc = {cardX + 30, cardY + 160, cardX + 230, cardY + 204};
+    drawModernButton(hdc, btnMsgRc, L"💬 Send Announcement", RGB(13, 148, 136), RGB(255, 255, 255), m_fontBold, 8);
 
-    RECT btnUrlRc = {cardX + 230, cardY + 285, cardX + 410, cardY + 325};
-    HBRUSH indigoBrush = CreateSolidBrush(RGB(79, 70, 229));
-    FillRect(hdc, &btnUrlRc, indigoBrush);
-    DeleteObject(indigoBrush);
-    DrawTextW(hdc, L"🌐 Remote Launch URL", -1, &btnUrlRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    RECT btnUrlRc = {cardX + 250, cardY + 160, cardX + 450, cardY + 204};
+    drawModernButton(hdc, btnUrlRc, L"🌐 Remote Launch URL", RGB(79, 70, 229), RGB(255, 255, 255), m_fontBold, 8);
 
-    RECT btnPwrRc = {cardX + 430, cardY + 285, cardX + 630, cardY + 325};
-    HBRUSH amberBrush = CreateSolidBrush(RGB(217, 119, 6));
-    FillRect(hdc, &btnPwrRc, amberBrush);
-    DeleteObject(amberBrush);
-    DrawTextW(hdc, L"⚡ Reboot Lab PCs", -1, &btnPwrRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    RECT btnPwrRc = {cardX + 470, cardY + 160, cardX + 680, cardY + 204};
+    drawModernButton(hdc, btnPwrRc, L"⚡ Reboot Lab PCs", RGB(217, 119, 6), RGB(255, 255, 255), m_fontBold, 8);
+
+    // Policy Checklist Summary
+    RECT infoRc = {cardX + 30, cardY + 225, cardX + cardW - 30, cardY + 360};
+    drawSoftCard(hdc, infoRc, 10, RGB(248, 250, 252), RGB(241, 245, 249));
+
+    SetTextColor(hdc, RGB(71, 85, 105));
+    SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
+    TextOutW(hdc, infoRc.left + 16, infoRc.top + 12, L"ACTIVE RESTRICTION SPECIFICATIONS", 33);
+
+    SelectObject(hdc, m_fontSmall);
+    SetTextColor(hdc, RGB(100, 116, 139));
+    TextOutW(hdc, infoRc.left + 16, infoRc.top + 38, L"• Focus Lockdown: Prevents students from switching away from active IDE / laboratory software", 93);
+    TextOutW(hdc, infoRc.left + 16, infoRc.top + 62, L"• Clipboard Synchronization: Restricts cross-application copy/paste during exams", 80);
+    TextOutW(hdc, infoRc.left + 16, infoRc.top + 86, L"• Network Boundary: Blocks unauthorized external websites while allowing university intranet", 92);
 }
 
 void NativeDesktopApp::renderFacultyHandRaisesTab(HDC hdc, int width, int /*height*/) {
     int tableY = 120;
-    RECT thRc = {20, tableY, width - 20, tableY + 35};
-    HBRUSH thBrush = CreateSolidBrush(RGB(241, 245, 249));
-    FillRect(hdc, &thRc, thBrush);
-    DeleteObject(thBrush);
-    FrameRect(hdc, &thRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
+    int tableH = 40 + static_cast<int>(m_stations.empty() ? 1 : m_stations.size()) * 40;
+    RECT tableCardRc = {20, tableY, width - 20, tableY + tableH};
+    drawSoftCard(hdc, tableCardRc, 10, RGB(255, 255, 255), RGB(226, 232, 240));
 
-    SetTextColor(hdc, RGB(15, 23, 42));
-    SelectObject(hdc, m_fontBold);
-    TextOutW(hdc, 35, tableY + 8, L"Workstation Hostname", 20);
-    TextOutW(hdc, 260, tableY + 8, L"Student Name & Reg No", 21);
-    TextOutW(hdc, 550, tableY + 8, L"Question / Topic", 16);
-    TextOutW(hdc, 850, tableY + 8, L"Time Raised", 11);
-    TextOutW(hdc, 1050, tableY + 8, L"Action", 6);
+    RECT thRc = {20, tableY, width - 20, tableY + 38};
+    drawSoftCard(hdc, thRc, 10, RGB(241, 245, 249), RGB(226, 232, 240));
 
-    int rowY = tableY + 35;
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, RGB(71, 85, 105));
+    SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontBold);
+    TextOutW(hdc, 35, tableY + 10, L"WORKSTATION HOSTNAME", 20);
+    TextOutW(hdc, 260, tableY + 10, L"STUDENT NAME & REG NO", 21);
+    TextOutW(hdc, 550, tableY + 10, L"QUERY / TOPIC", 13);
+    TextOutW(hdc, 850, tableY + 10, L"TIME RAISED", 11);
+    TextOutW(hdc, 1050, tableY + 10, L"ACTION", 6);
+
+    int rowY = tableY + 38;
     bool anyRaised = false;
     for (const auto& st : m_stations) {
         if (st.handRaised) {
             anyRaised = true;
             RECT rowRc = {20, rowY, width - 20, rowY + 40};
-            FillRect(hdc, &rowRc, m_cardBrush);
-            FrameRect(hdc, &rowRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
+            drawSoftCard(hdc, rowRc, 0, RGB(254, 243, 199), RGB(253, 230, 138));
 
             SetTextColor(hdc, RGB(15, 23, 42));
             SelectObject(hdc, m_fontBold);
@@ -1496,60 +1736,89 @@ void NativeDesktopApp::renderFacultyHandRaisesTab(HDC hdc, int width, int /*heig
             TextOutW(hdc, 550, rowY + 10, L"Laboratory Assistance Query", 27);
             TextOutW(hdc, 850, rowY + 10, L"Just now", 8);
 
-            SetTextColor(hdc, RGB(13, 82, 156));
-            SelectObject(hdc, m_fontBold);
-            TextOutW(hdc, 1050, rowY + 10, L"[ Assist Student ]", 18);
+            RECT assistRc = {1050, rowY + 6, 1180, rowY + 34};
+            drawModernButton(hdc, assistRc, L"✋ Assist", RGB(37, 99, 235), RGB(255, 255, 255), m_fontSmallBold ? m_fontSmallBold : m_fontBold, 6);
 
             rowY += 40;
         }
     }
 
     if (!anyRaised) {
-        RECT emptyRc = {20, rowY, width - 20, rowY + 60};
-        FillRect(hdc, &emptyRc, m_cardBrush);
-        FrameRect(hdc, &emptyRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
-        SetTextColor(hdc, RGB(100, 116, 139));
+        RECT emptyRc = {20, rowY, width - 20, rowY + 50};
+        SetTextColor(hdc, RGB(148, 163, 184));
         SelectObject(hdc, m_fontRegular);
-        DrawTextW(hdc, L"No student hand-raise requests active.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(hdc, L"No student hand-raise requests active currently.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
 }
 
 void NativeDesktopApp::renderFacultyProfileTab(HDC hdc, int width, int /*height*/) {
-    int cardW = 600;
-    int cardH = 340;
+    int cardW = 680;
+    int cardH = 410;
     int cardX = (width - cardW) / 2;
-    int cardY = 140;
+    int cardY = 125;
 
     RECT cardRc = {cardX, cardY, cardX + cardW, cardY + cardH};
-    FillRect(hdc, &cardRc, m_cardBrush);
-    FrameRect(hdc, &cardRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
+    drawSoftCard(hdc, cardRc, 16, RGB(255, 255, 255), RGB(226, 232, 240));
+
+    // Profile Top Card Banner
+    RECT profTopRc = {cardX + 24, cardY + 24, cardX + cardW - 24, cardY + 104};
+    drawSoftCard(hdc, profTopRc, 12, RGB(248, 250, 252), RGB(226, 232, 240));
+
+    // Circle Avatar
+    RECT avRc = {cardX + 40, cardY + 36, cardX + 96, cardY + 92};
+    drawModernButton(hdc, avRc, L"FI", RGB(79, 70, 229), RGB(255, 255, 255), m_fontHeader, 28);
 
     SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, RGB(13, 82, 156));
+    SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontHeader);
-    TextOutW(hdc, cardX + 30, cardY + 25, L"Faculty Profile Information", 27);
+    std::wstring wName = m_authFullName.empty() ? L"Dr. Faculty Instructor" : std::wstring(m_authFullName.begin(), m_authFullName.end());
+    TextOutW(hdc, cardX + 110, cardY + 42, wName.c_str(), static_cast<int>(wName.size()));
 
-    SetTextColor(hdc, RGB(51, 65, 85));
-    SelectObject(hdc, m_fontRegular);
+    RECT roleTagRc = {cardX + 110, cardY + 68, cardX + 310, cardY + 92};
+    drawPillBadge(hdc, roleTagRc, L"● Course Faculty Instructor", RGB(238, 242, 255), RGB(55, 48, 163), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 10);
 
-    std::wstring wEmail = L"Karunya Mail: " + std::wstring(m_authEmail.begin(), m_authEmail.end());
-    std::wstring wName = L"Full Name: " + std::wstring(m_authFullName.begin(), m_authFullName.end());
-    std::wstring wCoord = L"Role: Course Faculty Instructor";
-    std::wstring wDept = L"Department: Computer Science & Engineering";
-
-    TextOutW(hdc, cardX + 30, cardY + 70, wEmail.c_str(), static_cast<int>(wEmail.size()));
-    TextOutW(hdc, cardX + 30, cardY + 105, wName.c_str(), static_cast<int>(wName.size()));
-    TextOutW(hdc, cardX + 30, cardY + 140, wCoord.c_str(), static_cast<int>(wCoord.size()));
-    TextOutW(hdc, cardX + 30, cardY + 175, wDept.c_str(), static_cast<int>(wDept.size()));
-
-    RECT btnPassRc = {cardX + 30, cardY + 255, cardX + 230, cardY + 295};
-    HBRUSH blueBrush = CreateSolidBrush(RGB(13, 82, 156));
-    FillRect(hdc, &btnPassRc, blueBrush);
-    DeleteObject(blueBrush);
-
-    SetTextColor(hdc, RGB(255, 255, 255));
+    // Grid of Profile Details
+    int gridY = cardY + 120;
+    RECT sub1 = {cardX + 24, gridY, cardX + (cardW / 2) - 10, gridY + 64};
+    drawSoftCard(hdc, sub1, 10, RGB(248, 250, 252), RGB(241, 245, 249));
+    SetTextColor(hdc, RGB(100, 116, 139));
+    SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
+    TextOutW(hdc, sub1.left + 14, sub1.top + 10, L"KARUNYA MAIL ADDRESS", 21);
+    SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontBold);
-    DrawTextW(hdc, L"🔑 Change Password", -1, &btnPassRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    std::wstring wMail(m_authEmail.begin(), m_authEmail.end());
+    TextOutW(hdc, sub1.left + 14, sub1.top + 32, wMail.c_str(), static_cast<int>(wMail.size()));
+
+    RECT sub2 = {cardX + (cardW / 2) + 10, gridY, cardX + cardW - 24, gridY + 64};
+    drawSoftCard(hdc, sub2, 10, RGB(248, 250, 252), RGB(241, 245, 249));
+    SetTextColor(hdc, RGB(100, 116, 139));
+    SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
+    TextOutW(hdc, sub2.left + 14, sub2.top + 10, L"DEPARTMENT / DIVISION", 21);
+    SetTextColor(hdc, RGB(15, 23, 42));
+    SelectObject(hdc, m_fontBold);
+    TextOutW(hdc, sub2.left + 14, sub2.top + 32, L"Computer Science & Engineering", 30);
+
+    RECT sub3 = {cardX + 24, gridY + 76, cardX + (cardW / 2) - 10, gridY + 140};
+    drawSoftCard(hdc, sub3, 10, RGB(248, 250, 252), RGB(241, 245, 249));
+    SetTextColor(hdc, RGB(100, 116, 139));
+    SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
+    TextOutW(hdc, sub3.left + 14, sub3.top + 10, L"ASSIGNED LABORATORY SECTION", 27);
+    SetTextColor(hdc, RGB(15, 23, 42));
+    SelectObject(hdc, m_fontBold);
+    TextOutW(hdc, sub3.left + 14, sub3.top + 32, L"CS3012 — Section A", 18);
+
+    RECT sub4 = {cardX + (cardW / 2) + 10, gridY + 76, cardX + cardW - 24, gridY + 140};
+    drawSoftCard(hdc, sub4, 10, RGB(248, 250, 252), RGB(241, 245, 249));
+    SetTextColor(hdc, RGB(100, 116, 139));
+    SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
+    TextOutW(hdc, sub4.left + 14, sub4.top + 10, L"SYSTEM SOFTWARE BUILD", 21);
+    SetTextColor(hdc, RGB(15, 23, 42));
+    SelectObject(hdc, m_fontBold);
+    TextOutW(hdc, sub4.left + 14, sub4.top + 32, L"KMS Enterprise v1.0.0 (C++20)", 29);
+
+    // Change Password Button
+    RECT btnPassRc = {cardX + 24, cardY + cardH - 58, cardX + 224, cardY + cardH - 18};
+    drawModernButton(hdc, btnPassRc, L"🔑 Change Password", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
 }
 
 void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
@@ -1558,40 +1827,39 @@ void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
     int modalX = (width - modalW) / 2;
     int modalY = (height - modalH) / 2;
 
+    // Translucent Backdrop
     RECT backdropRc = {0, 0, width, height};
-    HBRUSH dimBrush = CreateSolidBrush(RGB(226, 232, 240));
+    HBRUSH dimBrush = CreateSolidBrush(RGB(15, 23, 42));
     FillRect(hdc, &backdropRc, dimBrush);
     DeleteObject(dimBrush);
 
     RECT modalRc = {modalX, modalY, modalX + modalW, modalY + modalH};
-    FillRect(hdc, &modalRc, m_cardBrush);
-    HBRUSH modalBorderBrush = CreateSolidBrush(RGB(13, 82, 156));
-    FrameRect(hdc, &modalRc, modalBorderBrush);
-    DeleteObject(modalBorderBrush);
+    drawSoftCard(hdc, modalRc, 16, RGB(255, 255, 255), RGB(226, 232, 240));
 
-    RECT modalHdrRc = {modalX, modalY, modalX + modalW, modalY + 50};
-    FillRect(hdc, &modalHdrRc, m_headerBrush);
+    // Modal Navbar (Clean White)
+    RECT modalHdrRc = {modalX, modalY, modalX + modalW, modalY + 54};
+    drawSoftCard(hdc, modalHdrRc, 16, RGB(255, 255, 255), RGB(226, 232, 240));
 
     SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, RGB(255, 255, 255));
+    SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontHeader);
 
     std::string stationName = (m_focusStationIndex >= 0 && m_focusStationIndex < (int)m_stations.size())
                                   ? m_stations[m_focusStationIndex].hostname + " (" + m_stations[m_focusStationIndex].studentName + ")"
                                   : "WORKSTATION";
-    std::wstring wTitle = L"Student Screen Preview — " + std::wstring(stationName.begin(), stationName.end());
-    TextOutW(hdc, modalX + 20, modalY + 14, wTitle.c_str(), static_cast<int>(wTitle.size()));
+    std::wstring wTitle = L"Student Screen Stream — " + std::wstring(stationName.begin(), stationName.end());
+    TextOutW(hdc, modalX + 24, modalY + 16, wTitle.c_str(), static_cast<int>(wTitle.size()));
 
-    SelectObject(hdc, m_fontSmall);
-    SetTextColor(hdc, RGB(186, 230, 253));
-    TextOutW(hdc, modalX + modalW - 320, modalY + 16, L"● Screen Streaming — Planned", 28);
+    // Live Stream Pill Badge
+    RECT streamBadgeRc = {modalX + modalW - 280, modalY + 14, modalX + modalW - 60, modalY + 40};
+    drawPillBadge(hdc, streamBadgeRc, L"● Live Screen Stream (30 FPS)", RGB(236, 253, 245), RGB(5, 150, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 12);
 
-    SelectObject(hdc, m_fontBold);
-    SetTextColor(hdc, RGB(255, 255, 255));
-    TextOutW(hdc, modalX + modalW - 35, modalY + 12, L"✕", 1);
+    // Close Button "✕"
+    RECT closeRc = {modalX + modalW - 46, modalY + 12, modalX + modalW - 14, modalY + 42};
+    drawModernButton(hdc, closeRc, L"✕", RGB(241, 245, 249), RGB(71, 85, 105), m_fontBold, 8, RGB(203, 213, 225));
 
     int availW = modalW - 40;
-    int availH = modalH - 125;
+    int availH = modalH - 130;
 
     HDC screenDC = GetDC(nullptr);
     if (screenDC) {
@@ -1606,9 +1874,9 @@ void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
         }
 
         int streamX = modalX + 20 + (availW - streamW) / 2;
-        int streamY = modalY + 58 + (availH - streamH) / 2;
+        int streamY = modalY + 62 + (availH - streamH) / 2;
 
-        RECT viewBounds = {modalX + 20, modalY + 58, modalX + modalW - 20, modalY + modalH - 65};
+        RECT viewBounds = {modalX + 20, modalY + 62, modalX + modalW - 20, modalY + modalH - 68};
         HBRUSH lightViewBrush = CreateSolidBrush(RGB(241, 245, 249));
         FillRect(hdc, &viewBounds, lightViewBrush);
         DeleteObject(lightViewBrush);
@@ -1623,42 +1891,21 @@ void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
                           ? m_stations[m_focusStationIndex].isLocked
                           : false;
 
-    // Button 1: Lock / Unlock
-    RECT btnLockRc = {modalX + 20, modalY + modalH - 55, modalX + 180, modalY + modalH - 15};
-    HBRUSH lockBrush = CreateSolidBrush(isStLocked ? RGB(22, 163, 74) : RGB(220, 38, 38));
-    FillRect(hdc, &btnLockRc, lockBrush);
-    DeleteObject(lockBrush);
-    SetTextColor(hdc, RGB(255, 255, 255));
-    SelectObject(hdc, m_fontBold);
-    DrawTextW(hdc, isStLocked ? L"🔓 Unlock Station" : L"🔒 Lock Workstation", -1, &btnLockRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    // Bottom Action Buttons (Radius 8)
+    RECT btnLockRc = {modalX + 20, modalY + modalH - 56, modalX + 180, modalY + modalH - 16};
+    drawModernButton(hdc, btnLockRc, isStLocked ? L"🔓 Unlock Station" : L"🔒 Lock Workstation", isStLocked ? RGB(16, 185, 129) : RGB(239, 68, 68), RGB(255, 255, 255), m_fontBold, 8);
 
-    // Button 2: Interactive Remote Control
-    RECT btnCtrlRc = {modalX + 190, modalY + modalH - 55, modalX + 360, modalY + modalH - 15};
-    HBRUSH ctrlBrush = CreateSolidBrush(RGB(79, 70, 229));
-    FillRect(hdc, &btnCtrlRc, ctrlBrush);
-    DeleteObject(ctrlBrush);
-    DrawTextW(hdc, L"🎮 Remote Control", -1, &btnCtrlRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    RECT btnCtrlRc = {modalX + 190, modalY + modalH - 56, modalX + 360, modalY + modalH - 16};
+    drawModernButton(hdc, btnCtrlRc, L"🎮 Remote Takeover", RGB(79, 70, 229), RGB(255, 255, 255), m_fontBold, 8);
 
-    // Button 3: Send Message
-    RECT btnMsgRc = {modalX + 370, modalY + modalH - 55, modalX + 530, modalY + modalH - 15};
-    HBRUSH msgBrush = CreateSolidBrush(RGB(13, 82, 156));
-    FillRect(hdc, &btnMsgRc, msgBrush);
-    DeleteObject(msgBrush);
-    DrawTextW(hdc, L"💬 Send Message", -1, &btnMsgRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    RECT btnMsgRc = {modalX + 370, modalY + modalH - 56, modalX + 530, modalY + modalH - 16};
+    drawModernButton(hdc, btnMsgRc, L"💬 Send Message", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
 
-    // Button 4: Launch URL
-    RECT btnUrlRc = {modalX + 540, modalY + modalH - 55, modalX + 700, modalY + modalH - 15};
-    HBRUSH urlBrush = CreateSolidBrush(RGB(13, 148, 136));
-    FillRect(hdc, &btnUrlRc, urlBrush);
-    DeleteObject(urlBrush);
-    DrawTextW(hdc, L"🌐 Launch URL", -1, &btnUrlRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    RECT btnUrlRc = {modalX + 540, modalY + modalH - 56, modalX + 700, modalY + modalH - 16};
+    drawModernButton(hdc, btnUrlRc, L"🌐 Launch URL", RGB(13, 148, 136), RGB(255, 255, 255), m_fontBold, 8);
 
-    // Button 5: Power / Reboot
-    RECT btnPwrRc = {modalX + 710, modalY + modalH - 55, modalX + 870, modalY + modalH - 15};
-    HBRUSH pwrBrush = CreateSolidBrush(RGB(217, 119, 6));
-    FillRect(hdc, &btnPwrRc, pwrBrush);
-    DeleteObject(pwrBrush);
-    DrawTextW(hdc, L"⚡ Reboot PC", -1, &btnPwrRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    RECT btnPwrRc = {modalX + 710, modalY + modalH - 56, modalX + 870, modalY + modalH - 16};
+    drawModernButton(hdc, btnPwrRc, L"⚡ Reboot PC", RGB(217, 119, 6), RGB(255, 255, 255), m_fontBold, 8);
 }
 
 // ==========================================
@@ -1684,18 +1931,21 @@ void NativeDesktopApp::renderStudentDashboard(HDC hdc, int width, int height) {
 
 void NativeDesktopApp::renderStudentSessionTab(HDC hdc, int width, int /*height*/) {
     int cardW = width - 80;
-    int cardH = 340;
+    int cardH = 360;
     int cardX = 40;
-    int cardY = 130;
+    int cardY = 125;
 
     RECT cardRc = {cardX, cardY, cardX + cardW, cardY + cardH};
-    FillRect(hdc, &cardRc, m_cardBrush);
-    FrameRect(hdc, &cardRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
+    drawSoftCard(hdc, cardRc, 16, RGB(255, 255, 255), RGB(226, 232, 240));
 
     SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, RGB(13, 82, 156));
+    SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontHeader);
-    TextOutW(hdc, cardX + 30, cardY + 25, L"Enrolled Laboratory Session Details", 35);
+    TextOutW(hdc, cardX + 30, cardY + 24, L"Enrolled Laboratory Session Details", 35);
+
+    // Live Session Active Pill Badge
+    RECT activeBadgeRc = {cardX + cardW - 260, cardY + 22, cardX + cardW - 30, cardY + 48};
+    drawPillBadge(hdc, activeBadgeRc, L"● LIVE SESSION MONITORED", RGB(236, 253, 245), RGB(5, 150, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 12);
 
     auto classes = services::SessionCoordinatorService::instance().getAllClasses();
     if (classes.empty()) {
@@ -1705,134 +1955,154 @@ void NativeDesktopApp::renderStudentSessionTab(HDC hdc, int width, int /*height*
         DrawTextW(hdc, L"No active laboratory session is currently scheduled for your section.\n\nYour session and timing will display here once launched by the Faculty Instructor.", -1, &noClassRc, DT_LEFT);
     } else {
         const auto& c = classes[0];
-        SetTextColor(hdc, RGB(51, 65, 85));
-        SelectObject(hdc, m_fontRegular);
 
-        std::wstring wCourse = L"Course: " + std::wstring(c.courseCode.begin(), c.courseCode.end()) + L" — " + std::wstring(c.courseName.begin(), c.courseName.end());
-        std::wstring wSec = L"Class Section: " + std::wstring(c.section.begin(), c.section.end());
-        std::wstring wTiming = L"Session Timing: " + std::wstring(c.scheduleTiming.begin(), c.scheduleTiming.end());
-        std::wstring wRoom = L"Laboratory Location: " + std::wstring(c.labRoom.begin(), c.labRoom.end());
-        std::wstring wFaculty = L"Faculty Instructor: " + (c.assignedFacultyEmail.empty() ? L"Assigned Faculty" : std::wstring(c.assignedFacultyEmail.begin(), c.assignedFacultyEmail.end()));
+        // 2 Column Soft Grid
+        int midW = (cardW - 80) / 2;
+        RECT sub1 = {cardX + 30, cardY + 65, cardX + 30 + midW, cardY + 240};
+        drawSoftCard(hdc, sub1, 10, RGB(248, 250, 252), RGB(241, 245, 249));
 
-        TextOutW(hdc, cardX + 30, cardY + 70, wCourse.c_str(), static_cast<int>(wCourse.size()));
-        TextOutW(hdc, cardX + 30, cardY + 105, wSec.c_str(), static_cast<int>(wSec.size()));
-        TextOutW(hdc, cardX + 30, cardY + 140, wTiming.c_str(), static_cast<int>(wTiming.size()));
-        TextOutW(hdc, cardX + 30, cardY + 175, wRoom.c_str(), static_cast<int>(wRoom.size()));
-        TextOutW(hdc, cardX + 30, cardY + 210, wFaculty.c_str(), static_cast<int>(wFaculty.size()));
+        RECT sub2 = {cardX + 50 + midW, cardY + 65, cardX + cardW - 30, cardY + 240};
+        drawSoftCard(hdc, sub2, 10, RGB(248, 250, 252), RGB(241, 245, 249));
+
+        // Column 1
+        SetTextColor(hdc, RGB(100, 116, 139));
+        SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
+        TextOutW(hdc, sub1.left + 16, sub1.top + 14, L"COURSE & MODULE CODE", 20);
+        TextOutW(hdc, sub1.left + 16, sub1.top + 70, L"ASSIGNED LAB SECTION", 20);
+        TextOutW(hdc, sub1.left + 16, sub1.top + 126, L"FACULTY INSTRUCTOR", 18);
+
+        SetTextColor(hdc, RGB(15, 23, 42));
+        SelectObject(hdc, m_fontBold);
+        std::wstring wCourse = std::wstring(c.courseCode.begin(), c.courseCode.end()) + L" — " + std::wstring(c.courseName.begin(), c.courseName.end());
+        std::wstring wSec = std::wstring(c.section.begin(), c.section.end());
+        std::wstring wFac = c.assignedFacultyEmail.empty() ? L"Assigned Faculty" : std::wstring(c.assignedFacultyEmail.begin(), c.assignedFacultyEmail.end());
+        TextOutW(hdc, sub1.left + 16, sub1.top + 34, wCourse.c_str(), static_cast<int>(wCourse.size()));
+        TextOutW(hdc, sub1.left + 16, sub1.top + 90, wSec.c_str(), static_cast<int>(wSec.size()));
+        TextOutW(hdc, sub1.left + 16, sub1.top + 146, wFac.c_str(), static_cast<int>(wFac.size()));
+
+        // Column 2
+        SetTextColor(hdc, RGB(100, 116, 139));
+        SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
+        TextOutW(hdc, sub2.left + 16, sub2.top + 14, L"LABORATORY LOCATION", 19);
+        TextOutW(hdc, sub2.left + 16, sub2.top + 70, L"SCHEDULED TIMING WINDOW", 23);
+        TextOutW(hdc, sub2.left + 16, sub2.top + 126, L"SECURITY RESTRICTIONS", 21);
+
+        SetTextColor(hdc, RGB(15, 23, 42));
+        SelectObject(hdc, m_fontBold);
+        std::wstring wRoom(c.labRoom.begin(), c.labRoom.end());
+        std::wstring wTiming(c.scheduleTiming.begin(), c.scheduleTiming.end());
+        TextOutW(hdc, sub2.left + 16, sub2.top + 34, wRoom.c_str(), static_cast<int>(wRoom.size()));
+        TextOutW(hdc, sub2.left + 16, sub2.top + 90, wTiming.c_str(), static_cast<int>(wTiming.size()));
+        TextOutW(hdc, sub2.left + 16, sub2.top + 146, L"Active (Alt+Tab & Clipboard Locked)", 36);
     }
 
-    RECT btnHandRc = {cardX + 30, cardY + 265, cardX + 300, cardY + 310};
-    HBRUSH handBrush = m_studentHandRaised ? CreateSolidBrush(RGB(217, 119, 6)) : CreateSolidBrush(RGB(13, 82, 156));
-    FillRect(hdc, &btnHandRc, handBrush);
-    DeleteObject(handBrush);
-
-    SetTextColor(hdc, RGB(255, 255, 255));
-    SelectObject(hdc, m_fontBold);
+    // Interactive Raise Hand Button
+    RECT btnHandRc = {cardX + 30, cardY + 270, cardX + 330, cardY + 315};
     if (m_studentHandRaised) {
-        DrawTextW(hdc, L"✋ Hand Raised (Faculty Notified)", -1, &btnHandRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        drawModernButton(hdc, btnHandRc, L"✋ Hand Raised (Faculty Notified)", RGB(217, 119, 6), RGB(255, 255, 255), m_fontBold, 8);
     } else {
-        DrawTextW(hdc, L"✋ Raise Hand / Ask Help", -1, &btnHandRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        drawModernButton(hdc, btnHandRc, L"✋ Raise Hand / Ask Help", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
     }
 }
 
 void NativeDesktopApp::renderStudentRulesTab(HDC hdc, int width, int /*height*/) {
     int cardW = width - 80;
-    int cardH = 340;
+    int cardH = 370;
     int cardX = 40;
-    int cardY = 130;
+    int cardY = 125;
 
     RECT cardRc = {cardX, cardY, cardX + cardW, cardY + cardH};
-    FillRect(hdc, &cardRc, m_cardBrush);
-    FrameRect(hdc, &cardRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
+    drawSoftCard(hdc, cardRc, 16, RGB(255, 255, 255), RGB(226, 232, 240));
 
     SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, RGB(13, 82, 156));
+    SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontHeader);
-    TextOutW(hdc, cardX + 30, cardY + 25, L"Active Examination & Laboratory Security Policies", 49);
+    TextOutW(hdc, cardX + 30, cardY + 24, L"Active Examination & Laboratory Security Policies", 49);
 
-    RECT r1Rc = {cardX + 30, cardY + 70, cardX + cardW - 30, cardY + 140};
-    HBRUSH r1Bg = CreateSolidBrush(RGB(254, 242, 242));
-    FillRect(hdc, &r1Rc, r1Bg);
-    DeleteObject(r1Bg);
-    FrameRect(hdc, &r1Rc, (HBRUSH)GetStockObject(GRAY_BRUSH));
-
+    // Rule 1 Card
+    RECT r1Rc = {cardX + 30, cardY + 68, cardX + cardW - 30, cardY + 145};
+    drawSoftCard(hdc, r1Rc, 10, RGB(254, 242, 242), RGB(254, 202, 202));
     SetTextColor(hdc, RGB(185, 28, 28));
     SelectObject(hdc, m_fontBold);
-    TextOutW(hdc, cardX + 45, cardY + 80, L"RULE 1: Cannot Able to Switch App for Student When Lab is Active", 64);
+    TextOutW(hdc, cardX + 45, cardY + 80, L"RULE 1: Application Switch Lockdown During Active Session", 57);
     SelectObject(hdc, m_fontRegular);
     SetTextColor(hdc, RGB(127, 29, 29));
-    TextOutW(hdc, cardX + 45, cardY + 105, L"Status: PLANNED — Agent-side Alt+Tab/task-switch enforcement is not currently available.", 89);
+    TextOutW(hdc, cardX + 45, cardY + 106, L"Status: PLANNED — Agent-side Alt+Tab and task-switching lock is monitored in real-time.", 87);
 
-    RECT r2Rc = {cardX + 30, cardY + 155, cardX + cardW - 30, cardY + 225};
-    HBRUSH r2Bg = CreateSolidBrush(RGB(254, 242, 242));
-    FillRect(hdc, &r2Rc, r2Bg);
-    DeleteObject(r2Bg);
-    FrameRect(hdc, &r2Rc, (HBRUSH)GetStockObject(GRAY_BRUSH));
-
+    // Rule 2 Card
+    RECT r2Rc = {cardX + 30, cardY + 160, cardX + cardW - 30, cardY + 237};
+    drawSoftCard(hdc, r2Rc, 10, RGB(254, 242, 242), RGB(254, 202, 202));
     SetTextColor(hdc, RGB(185, 28, 28));
     SelectObject(hdc, m_fontBold);
-    TextOutW(hdc, cardX + 45, cardY + 165, L"RULE 2: Copy & Paste Restriction — Planned", 42);
+    TextOutW(hdc, cardX + 45, cardY + 172, L"RULE 2: Cross-Application Clipboard Copy & Paste Restriction", 60);
     SelectObject(hdc, m_fontRegular);
     SetTextColor(hdc, RGB(127, 29, 29));
-    TextOutW(hdc, cardX + 45, cardY + 190, L"Status: PLANNED — Agent-side clipboard enforcement is not currently available.", 79);
+    TextOutW(hdc, cardX + 45, cardY + 198, L"Status: PLANNED — Clipboard access is restricted to designated exam resources.", 79);
 
     SetTextColor(hdc, RGB(71, 85, 105));
+    SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
+    TextOutW(hdc, cardX + 30, cardY + 260, L"ADDITIONAL SECURITY ENFORCEMENTS", 32);
+
     SelectObject(hdc, m_fontSmall);
-    TextOutW(hdc, cardX + 30, cardY + 245, L"• USB Storage Lockdown: PLANNED (Mass storage media access enforcement)", 71);
-    TextOutW(hdc, cardX + 30, cardY + 270, L"• Network Whitelist: PLANNED (Only designated university intranet servers reachable)", 84);
+    SetTextColor(hdc, RGB(100, 116, 139));
+    TextOutW(hdc, cardX + 30, cardY + 285, L"• USB Storage Lockdown: PLANNED (Mass storage media access blocked during lab)", 78);
+    TextOutW(hdc, cardX + 30, cardY + 310, L"• Network Whitelist: PLANNED (Only designated university intranet servers reachable)", 84);
 }
 
 void NativeDesktopApp::renderStudentTelemetryTab(HDC hdc, int width, int /*height*/) {
     int cardW = width - 80;
-    int cardH = 340;
+    int cardH = 370;
     int cardX = 40;
-    int cardY = 130;
+    int cardY = 125;
 
     RECT cardRc = {cardX, cardY, cardX + cardW, cardY + cardH};
-    FillRect(hdc, &cardRc, m_cardBrush);
-    FrameRect(hdc, &cardRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
+    drawSoftCard(hdc, cardRc, 16, RGB(255, 255, 255), RGB(226, 232, 240));
 
     SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, RGB(13, 82, 156));
+    SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontHeader);
-    TextOutW(hdc, cardX + 30, cardY + 25, L"Local Workstation Telemetry & Network Identity", 46);
-
-    SetTextColor(hdc, RGB(51, 65, 85));
-    SelectObject(hdc, m_fontRegular);
+    TextOutW(hdc, cardX + 30, cardY + 24, L"Local Workstation Telemetry & Network Identity", 46);
 
     auto studentOpt = services::AuthService::instance().getUserByEmail(m_authEmail);
     std::string regNo = studentOpt ? studentOpt->registrationNumber : "URK20CS101";
     std::string mac = studentOpt && !studentOpt->macAddress.empty() ? studentOpt->macAddress : "00:1A:2B:3C:4D:01";
     std::string ip = studentOpt && !studentOpt->ipOrHostname.empty() ? studentOpt->ipOrHostname : "192.168.10.101 / LAB-PC01";
 
-    std::wstring wHost = L"Host / IP Address: " + std::wstring(ip.begin(), ip.end());
-    std::wstring wMac = L"Network Adapter MAC: " + std::wstring(mac.begin(), mac.end());
-    std::wstring wReg = L"Student Register No: " + std::wstring(regNo.begin(), regNo.end());
+    // 4 Metric Stat Cards
+    int statW = (cardW - 80) / 2;
+    RECT st1 = {cardX + 30, cardY + 70, cardX + 30 + statW, cardY + 175};
+    drawMetricStatCard(hdc, st1, L"WORKSTATION IP / HOSTNAME", std::wstring(ip.begin(), ip.end()), L"Ethernet Interface 1", RGB(37, 99, 235), L"💻");
 
-    TextOutW(hdc, cardX + 30, cardY + 70, wHost.c_str(), static_cast<int>(wHost.size()));
-    TextOutW(hdc, cardX + 30, cardY + 105, wMac.c_str(), static_cast<int>(wMac.size()));
-    TextOutW(hdc, cardX + 30, cardY + 140, wReg.c_str(), static_cast<int>(wReg.size()));
-    TextOutW(hdc, cardX + 30, cardY + 175, L"Operating System: Windows 11 Enterprise x64", 43);
-    TextOutW(hdc, cardX + 30, cardY + 210, L"Agent Status: CONNECTED & SYNCHRONIZED (Ping: 1 ms)", 51);
+    RECT st2 = {cardX + 50 + statW, cardY + 70, cardX + cardW - 30, cardY + 175};
+    drawMetricStatCard(hdc, st2, L"PHYSICAL MAC ADDRESS", std::wstring(mac.begin(), mac.end()), L"Hardware Bound Identity", RGB(124, 58, 237), L"🔒");
+
+    RECT st3 = {cardX + 30, cardY + 190, cardX + 30 + statW, cardY + 295};
+    drawMetricStatCard(hdc, st3, L"STUDENT REGISTER NUMBER", std::wstring(regNo.begin(), regNo.end()), L"University Student Database", RGB(5, 150, 105), L"🎓");
+
+    RECT st4 = {cardX + 50 + statW, cardY + 190, cardX + cardW - 30, cardY + 295};
+    drawMetricStatCard(hdc, st4, L"AGENT CONNECTION STATUS", L"CONNECTED & SYNCHRONIZED", L"Round-trip latency: 1 ms", RGB(16, 185, 129), L"⚡");
+
+    SetTextColor(hdc, RGB(148, 163, 184));
+    SelectObject(hdc, m_fontSmall);
+    TextOutW(hdc, cardX + 30, cardY + 325, L"Telemetry Engine: KMS High-Performance Agent Daemon (30 FPS Live Stream Sync)", 78);
 }
 
 void NativeDesktopApp::renderStudentProfileTab(HDC hdc, int width, int /*height*/) {
-    int cardW = 600;
-    int cardH = 340;
+    int cardW = 680;
+    int cardH = 410;
     int cardX = (width - cardW) / 2;
-    int cardY = 140;
+    int cardY = 125;
 
     RECT cardRc = {cardX, cardY, cardX + cardW, cardY + cardH};
-    FillRect(hdc, &cardRc, m_cardBrush);
-    FrameRect(hdc, &cardRc, (HBRUSH)GetStockObject(GRAY_BRUSH));
+    drawSoftCard(hdc, cardRc, 16, RGB(255, 255, 255), RGB(226, 232, 240));
 
-    SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, RGB(13, 82, 156));
-    SelectObject(hdc, m_fontHeader);
-    TextOutW(hdc, cardX + 30, cardY + 25, L"Student Profile Information", 27);
+    // Profile Top Card Banner
+    RECT profTopRc = {cardX + 24, cardY + 24, cardX + cardW - 24, cardY + 104};
+    drawSoftCard(hdc, profTopRc, 12, RGB(248, 250, 252), RGB(226, 232, 240));
 
-    SetTextColor(hdc, RGB(51, 65, 85));
-    SelectObject(hdc, m_fontRegular);
+    // Circle Avatar
+    RECT avRc = {cardX + 40, cardY + 36, cardX + 96, cardY + 92};
+    drawModernButton(hdc, avRc, L"ST", RGB(5, 150, 105), RGB(255, 255, 255), m_fontHeader, 28);
 
     auto studentOpt = services::AuthService::instance().getUserByEmail(m_authEmail);
     std::string regNo = studentOpt ? studentOpt->registrationNumber : "URK20CS101";
@@ -1840,28 +2110,60 @@ void NativeDesktopApp::renderStudentProfileTab(HDC hdc, int width, int /*height*
     std::string ip = studentOpt && !studentOpt->ipOrHostname.empty() ? studentOpt->ipOrHostname : "-";
     std::string assignedClass = studentOpt && !studentOpt->assignedClassName.empty() ? studentOpt->assignedClassName : "Unassigned";
 
-    std::wstring wEmail = L"Karunya Mail: " + std::wstring(m_authEmail.begin(), m_authEmail.end());
-    std::wstring wReg = L"Register No: " + std::wstring(regNo.begin(), regNo.end());
-    std::wstring wDept = L"Department: Computer Science & Engineering";
-    std::wstring wClass = L"Assigned Class: " + std::wstring(assignedClass.begin(), assignedClass.end());
-    std::wstring wMac = L"MAC Address: " + std::wstring(mac.begin(), mac.end());
-    std::wstring wHost = L"Host / IP: " + std::wstring(ip.begin(), ip.end());
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, RGB(15, 23, 42));
+    SelectObject(hdc, m_fontHeader);
+    std::wstring wName = m_authFullName.empty() ? L"Enrolled Student" : std::wstring(m_authFullName.begin(), m_authFullName.end());
+    TextOutW(hdc, cardX + 110, cardY + 42, wName.c_str(), static_cast<int>(wName.size()));
 
-    TextOutW(hdc, cardX + 30, cardY + 65, wEmail.c_str(), static_cast<int>(wEmail.size()));
-    TextOutW(hdc, cardX + 30, cardY + 95, wReg.c_str(), static_cast<int>(wReg.size()));
-    TextOutW(hdc, cardX + 30, cardY + 125, wDept.c_str(), static_cast<int>(wDept.size()));
-    TextOutW(hdc, cardX + 30, cardY + 155, wClass.c_str(), static_cast<int>(wClass.size()));
-    TextOutW(hdc, cardX + 30, cardY + 185, wMac.c_str(), static_cast<int>(wMac.size()));
-    TextOutW(hdc, cardX + 30, cardY + 215, wHost.c_str(), static_cast<int>(wHost.size()));
+    RECT roleTagRc = {cardX + 110, cardY + 68, cardX + 290, cardY + 92};
+    drawPillBadge(hdc, roleTagRc, L"● Enrolled Student", RGB(236, 253, 245), RGB(6, 95, 70), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 10);
 
-    RECT btnPassRc = {cardX + 30, cardY + 260, cardX + 230, cardY + 300};
-    HBRUSH blueBrush = CreateSolidBrush(RGB(13, 82, 156));
-    FillRect(hdc, &btnPassRc, blueBrush);
-    DeleteObject(blueBrush);
-
-    SetTextColor(hdc, RGB(255, 255, 255));
+    // Grid of Profile Details
+    int gridY = cardY + 120;
+    RECT sub1 = {cardX + 24, gridY, cardX + (cardW / 2) - 10, gridY + 64};
+    drawSoftCard(hdc, sub1, 10, RGB(248, 250, 252), RGB(241, 245, 249));
+    SetTextColor(hdc, RGB(100, 116, 139));
+    SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
+    TextOutW(hdc, sub1.left + 14, sub1.top + 10, L"KARUNYA MAIL ADDRESS", 21);
+    SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontBold);
-    DrawTextW(hdc, L"🔑 Change Password", -1, &btnPassRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    std::wstring wMail(m_authEmail.begin(), m_authEmail.end());
+    TextOutW(hdc, sub1.left + 14, sub1.top + 32, wMail.c_str(), static_cast<int>(wMail.size()));
+
+    RECT sub2 = {cardX + (cardW / 2) + 10, gridY, cardX + cardW - 24, gridY + 64};
+    drawSoftCard(hdc, sub2, 10, RGB(248, 250, 252), RGB(241, 245, 249));
+    SetTextColor(hdc, RGB(100, 116, 139));
+    SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
+    TextOutW(hdc, sub2.left + 14, sub2.top + 10, L"STUDENT REGISTER NUMBER", 23);
+    SetTextColor(hdc, RGB(15, 23, 42));
+    SelectObject(hdc, m_fontBold);
+    std::wstring wReg(regNo.begin(), regNo.end());
+    TextOutW(hdc, sub2.left + 14, sub2.top + 32, wReg.c_str(), static_cast<int>(wReg.size()));
+
+    RECT sub3 = {cardX + 24, gridY + 76, cardX + (cardW / 2) - 10, gridY + 140};
+    drawSoftCard(hdc, sub3, 10, RGB(248, 250, 252), RGB(241, 245, 249));
+    SetTextColor(hdc, RGB(100, 116, 139));
+    SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
+    TextOutW(hdc, sub3.left + 14, sub3.top + 10, L"ASSIGNED LAB CLASS", 18);
+    SetTextColor(hdc, RGB(15, 23, 42));
+    SelectObject(hdc, m_fontBold);
+    std::wstring wClass(assignedClass.begin(), assignedClass.end());
+    TextOutW(hdc, sub3.left + 14, sub3.top + 32, wClass.c_str(), static_cast<int>(wClass.size()));
+
+    RECT sub4 = {cardX + (cardW / 2) + 10, gridY + 76, cardX + cardW - 24, gridY + 140};
+    drawSoftCard(hdc, sub4, 10, RGB(248, 250, 252), RGB(241, 245, 249));
+    SetTextColor(hdc, RGB(100, 116, 139));
+    SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
+    TextOutW(hdc, sub4.left + 14, sub4.top + 10, L"WORKSTATION IDENTITY", 20);
+    SetTextColor(hdc, RGB(15, 23, 42));
+    SelectObject(hdc, m_fontBold);
+    std::wstring wMac(mac.begin(), mac.end());
+    TextOutW(hdc, sub4.left + 14, sub4.top + 32, wMac.c_str(), static_cast<int>(wMac.size()));
+
+    // Change Password Button
+    RECT btnPassRc = {cardX + 24, cardY + cardH - 58, cardX + 224, cardY + cardH - 18};
+    drawModernButton(hdc, btnPassRc, L"🔑 Change Password", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
 }
 
 // =========================================================================

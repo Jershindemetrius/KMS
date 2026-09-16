@@ -8,6 +8,10 @@
 #include "WindowsSessionManager.hpp"
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 
 namespace kms::platform::windows {
 
@@ -15,7 +19,17 @@ class WindowsPermissions : public IPermissions {
 public:
     bool hasScreenRecordingPermission() override { return true; }
     bool hasAccessibilityPermission() override { return true; }
-    bool isRunningAsAdministrator() override { return true; }
+    bool isRunningAsAdministrator() override {
+        BOOL isAdmin = FALSE;
+        PSID adminGroup = nullptr;
+        SID_IDENTIFIER_AUTHORITY ntAuthority = SECURITY_NT_AUTHORITY;
+        if (AllocateAndInitializeSid(&ntAuthority, 2, SECURITY_BUILTIN_DOMAIN_RID,
+                                    DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &adminGroup)) {
+            CheckTokenMembership(nullptr, adminGroup, &isAdmin);
+            FreeSid(adminGroup);
+        }
+        return isAdmin != FALSE;
+    }
     core::Result<void> requestPermissions() override { return core::Result<void>::ok(); }
 };
 

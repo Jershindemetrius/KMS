@@ -54,7 +54,7 @@ void AuthService::seedInitialUsers() {
     m_users[admin.userId] = admin;
     (void)db::DatabaseManager::instance().saveUser(admin);
 
-    KMS_LOG_INFO("Seeded default offline administrator (Email: admin@karunya.edu, Password: admin123) and stored in database");
+    KMS_LOG_WARN("[SECURITY WARNING] Seeded default development administrator (admin@karunya.edu / admin123). This default credential MUST be updated before production deployment!");
 }
 
 core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsername, const std::string& passwordPlaintext, int tokenExpiryMinutes) {

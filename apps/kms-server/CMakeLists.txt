@@ -31,9 +31,14 @@ set(SERVER_SOURCES
 )
 
 if(WIN32)
+    set(RC_INPUT "${CMAKE_CURRENT_SOURCE_DIR}/kms_server.rc.in")
+    set(RC_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/kms_server.rc")
+    configure_file(${RC_INPUT} ${RC_OUTPUT} @ONLY)
+
     list(APPEND SERVER_SOURCES
         gui/NativeDesktopApp.hpp
         gui/NativeDesktopApp.cpp
+        ${RC_OUTPUT}
     )
 endif()
 

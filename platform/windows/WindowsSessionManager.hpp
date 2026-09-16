@@ -4,6 +4,8 @@
 #include <atomic>
 #include <string>
 #include <mutex>
+#include <vector>
+#include <thread>
 
 namespace kms::platform::windows {
 
@@ -21,6 +23,7 @@ private:
     std::atomic<bool> m_isLocked{false};
     std::string m_lockMessage;
     mutable std::mutex m_mutex;
+    std::vector<std::thread> m_dialogThreads;
 };
 
 } // namespace kms::platform::windows

@@ -31,6 +31,8 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
 OutputDir=..\..\out\installer
+SetupIconFile=..\..\assets\kms_logo.ico
+UninstallIconFile=..\..\assets\kms_logo.ico
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

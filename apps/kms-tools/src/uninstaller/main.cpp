@@ -86,7 +86,6 @@ static void killProcessByName(const std::wstring& processName) {
 
 // Unregister from Windows Add/Remove Programs (Registry)
 static void removeRegistryEntries() {
-    HKEY hKey = nullptr;
     const wchar_t* subKey = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KarunyaMonitoringSystem";
     
     // Try HKLM (All Users)

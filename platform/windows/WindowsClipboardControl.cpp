@@ -18,7 +18,7 @@ namespace kms::platform::windows {
 
 core::Result<void> WindowsClipboardControl::lockClipboard() {
     m_isLocked = true;
-    clearClipboard();
+    (void)clearClipboard();
     return core::Result<void>::ok();
 }
 

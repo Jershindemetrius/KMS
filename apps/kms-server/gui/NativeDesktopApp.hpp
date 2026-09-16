@@ -140,6 +140,13 @@ private:
     void promptStartSession();
     void toggleStudentHandRaise();
 
+    // Modern Drawing Helpers (SaaS / Web Style)
+    void drawSoftCard(HDC hdc, const RECT& rc, int radius = 10, COLORREF bg = RGB(255, 255, 255), COLORREF border = RGB(226, 232, 240));
+    void drawModernButton(HDC hdc, const RECT& rc, const std::wstring& text, COLORREF bg, COLORREF textColor, HFONT font, int radius = 8, COLORREF border = 0);
+    void drawPillBadge(HDC hdc, const RECT& rc, const std::wstring& text, COLORREF bg, COLORREF textColor, HFONT font, int radius = 12);
+    void drawStatusDot(HDC hdc, int cx, int cy, int radius, COLORREF color);
+    void drawMetricStatCard(HDC hdc, const RECT& rc, const std::wstring& label, const std::wstring& value, const std::wstring& subtext, COLORREF accentColor, const std::wstring& icon = L"");
+
     HINSTANCE m_hInstance{nullptr};
     HWND m_hwnd{nullptr};
 
@@ -170,10 +177,9 @@ private:
     std::string m_activeFacultyName{"Dr. Faculty Instructor"};
     std::string m_activeFacultyEmail{"faculty@karunya.edu"};
 
-    // Login Win32 Child Controls (Email, Password & Master Server Host/IP)
+    // Login Win32 Child Controls (Email, Password)
     HWND m_editEmail{nullptr};
     HWND m_editPassword{nullptr};
-    HWND m_editServer{nullptr};
     HWND m_btnLogin{nullptr};
 
     std::string m_serverHost{"127.0.0.1:8080"};
@@ -197,12 +203,18 @@ private:
     HBRUSH m_toolbarBrush{nullptr};   // #ffffff
     HPEN m_borderPen{nullptr};        // #e2e8f0
 
+    // Application Icons
+    HICON m_hAppIconBig{nullptr};
+    HICON m_hAppIconSmall{nullptr};
+
     // GDI Fonts
     HFONT m_fontBrand{nullptr};
     HFONT m_fontHeader{nullptr};
+    HFONT m_fontSubHeader{nullptr};
     HFONT m_fontRegular{nullptr};
     HFONT m_fontBold{nullptr};
     HFONT m_fontSmall{nullptr};
+    HFONT m_fontSmallBold{nullptr};
     HFONT m_fontCode{nullptr};
 };
 

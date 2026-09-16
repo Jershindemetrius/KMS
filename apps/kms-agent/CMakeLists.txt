@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-add_executable(kms-agent
+set(AGENT_SOURCES
     src/main.cpp
     src/AgentApplication.hpp
     src/AgentApplication.cpp
@@ -15,6 +15,15 @@ add_executable(kms-agent
     services/AgentPolicyWatchdog.hpp
     services/AgentPolicyWatchdog.cpp
 )
+
+if(WIN32)
+    set(RC_INPUT "${CMAKE_CURRENT_SOURCE_DIR}/kms_agent.rc.in")
+    set(RC_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/kms_agent.rc")
+    configure_file(${RC_INPUT} ${RC_OUTPUT} @ONLY)
+    list(APPEND AGENT_SOURCES ${RC_OUTPUT})
+endif()
+
+add_executable(kms-agent ${AGENT_SOURCES})
 
 target_include_directories(kms-agent PRIVATE
     ${CMAKE_SOURCE_DIR}
