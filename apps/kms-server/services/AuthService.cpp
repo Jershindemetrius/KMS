@@ -1,4 +1,5 @@
 #include "AuthService.hpp"
+#include "PeerSyncService.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "core/security/CryptoUtils.hpp"
 #include "core/common/Uuid.hpp"
@@ -63,9 +64,25 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
     const UserRecord* foundUser = nullptr;
     for (const auto& [_, u] : m_users) {
         if (core::iequals(u.email, emailOrUsername) ||
-            core::iequals(u.username, emailOrUsername)) {
+            core::iequals(u.username, emailOrUsername) ||
+            (!u.registrationNumber.empty() && core::iequals(u.registrationNumber, emailOrUsername))) {
             foundUser = &u;
             break;
+        }
+    }
+
+    if (!foundUser) {
+        // Query persistent DatabaseManager directly in case user was freshly created or imported
+        auto dbUser = db::DatabaseManager::instance().getUserByEmail(emailOrUsername);
+        if (!dbUser.has_value()) {
+            dbUser = db::DatabaseManager::instance().getUserByUsername(emailOrUsername);
+        }
+        if (!dbUser.has_value()) {
+            dbUser = db::DatabaseManager::instance().getUserByRegistrationNumber(emailOrUsername);
+        }
+        if (dbUser.has_value()) {
+            m_users[dbUser->userId] = dbUser.value();
+            foundUser = &m_users[dbUser->userId];
         }
     }
 
@@ -77,7 +94,16 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
         return core::Result<ActiveSession>::err("Account has been disabled by administrator");
     }
 
-    if (!core::security::CryptoUtils::verifyPassword(passwordPlaintext, foundUser->passwordHash)) {
+    // Verify Password against hash, plaintext DOB password, or plaintext password
+    bool passValid = core::security::CryptoUtils::verifyPassword(passwordPlaintext, foundUser->passwordHash);
+    if (!passValid && !foundUser->dobPassword.empty() && foundUser->dobPassword == passwordPlaintext) {
+        passValid = true;
+    }
+    if (!passValid && !foundUser->passwordHash.empty() && foundUser->passwordHash == passwordPlaintext) {
+        passValid = true;
+    }
+
+    if (!passValid) {
         return core::Result<ActiveSession>::err("Invalid email or password");
     }
 
@@ -143,6 +169,8 @@ core::Result<void> AuthService::createUser(const UserRecord& user) {
     auto dbRes = db::DatabaseManager::instance().saveUser(newRecord);
     if (!dbRes.isOk()) {
         KMS_LOG_WARN("Failed to persist user to database: " + dbRes.error());
+    } else {
+        PeerSyncService::instance().notifyDatabaseChanged();
     }
 
     return core::Result<void>::ok();
@@ -160,6 +188,8 @@ core::Result<void> AuthService::updateUser(const UserRecord& user) {
     auto dbRes = db::DatabaseManager::instance().saveUser(user);
     if (!dbRes.isOk()) {
         KMS_LOG_WARN("Failed to persist updated user to database: " + dbRes.error());
+    } else {
+        PeerSyncService::instance().notifyDatabaseChanged();
     }
 
     return core::Result<void>::ok();
@@ -173,6 +203,8 @@ core::Result<void> AuthService::deleteUser(const core::UserId& userId) {
     auto dbRes = db::DatabaseManager::instance().deleteUser(userId);
     if (!dbRes.isOk()) {
         KMS_LOG_WARN("Failed to delete user from database: " + dbRes.error());
+    } else {
+        PeerSyncService::instance().notifyDatabaseChanged();
     }
 
     return core::Result<void>::ok();
@@ -191,6 +223,7 @@ core::Result<void> AuthService::changePassword(const core::UserId& userId, const
 
     it->second.passwordHash = core::security::CryptoUtils::hashPassword(newPassword);
     (void)db::DatabaseManager::instance().saveUser(it->second);
+    PeerSyncService::instance().notifyDatabaseChanged();
 
     KMS_LOG_INFO("Password changed for user: " + it->second.email);
     return core::Result<void>::ok();
@@ -205,6 +238,7 @@ core::Result<void> AuthService::changePasswordByEmail(const std::string& email, 
             }
             u.passwordHash = core::security::CryptoUtils::hashPassword(newPassword);
             (void)db::DatabaseManager::instance().saveUser(u);
+            PeerSyncService::instance().notifyDatabaseChanged();
 
             KMS_LOG_INFO("Password changed successfully for: " + u.email);
             return core::Result<void>::ok();
@@ -222,6 +256,7 @@ core::Result<void> AuthService::adminResetPassword(const core::UserId& userId, c
 
     it->second.passwordHash = core::security::CryptoUtils::hashPassword(newPassword);
     (void)db::DatabaseManager::instance().saveUser(it->second);
+    PeerSyncService::instance().notifyDatabaseChanged();
 
     KMS_LOG_INFO("Password reset by administrator for user: " + it->second.email);
     return core::Result<void>::ok();
@@ -236,6 +271,7 @@ core::Result<void> AuthService::assignStudentToClass(const std::string& emailOrR
             u.assignedClassId = classId;
             u.assignedClassName = className;
             (void)db::DatabaseManager::instance().saveUser(u);
+            PeerSyncService::instance().notifyDatabaseChanged();
             return core::Result<void>::ok();
         }
     }

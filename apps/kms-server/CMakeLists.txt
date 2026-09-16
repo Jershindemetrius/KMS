@@ -26,6 +26,10 @@ set(SERVER_SOURCES
     services/AuditService.cpp
     services/BulkImportService.hpp
     services/BulkImportService.cpp
+    services/MasterDiscoveryBroadcaster.hpp
+    services/MasterDiscoveryBroadcaster.cpp
+    services/PeerSyncService.hpp
+    services/PeerSyncService.cpp
     api/ApiController.hpp
     api/ApiController.cpp
 )

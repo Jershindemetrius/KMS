@@ -1,5 +1,7 @@
 #include "ServerApplication.hpp"
 #include "apps/kms-server/api/ApiController.hpp"
+#include "apps/kms-server/services/MasterDiscoveryBroadcaster.hpp"
+#include "apps/kms-server/services/PeerSyncService.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "core/common/PathManager.hpp"
 #include "core/logging/Logger.hpp"
@@ -79,7 +81,11 @@ int ServerApplication::run(int argc, char* argv[]) {
         KMS_LOG_ERROR("Could not bind HTTP server on ports " + std::to_string(primaryPort) + "-" + std::to_string(primaryPort + 9) + ". Continuing with Native Desktop Interface.");
     }
 
-    // 4. Auto-launch background workstation agent if present
+    // 4. Start Master UDP Discovery Broadcaster & Peer-to-Peer Sync Engine for Campus LAN & Wi-Fi
+    services::MasterDiscoveryBroadcaster::instance().start(m_config.network.httpPort, m_config.network.discoveryPort);
+    services::PeerSyncService::instance().start(m_config.network.httpPort, m_config.network.discoveryPort);
+
+    // 5. Auto-launch background workstation agent if present
     std::string agentExe = core::PathManager::instance().getAgentExecutablePath();
     if (fs::exists(agentExe)) {
 #ifdef _WIN32
@@ -108,6 +114,8 @@ void ServerApplication::shutdown() {
     if (!m_running) return;
 
     m_running = false;
+    services::PeerSyncService::instance().stop();
+    services::MasterDiscoveryBroadcaster::instance().stop();
     if (m_httpServer) {
         m_httpServer->stop();
     }

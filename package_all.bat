@@ -67,4 +67,4 @@ echo     [Linux DEB]     : out\installer\KMS-1.0.0-Linux-x86_64.deb (Debian/Ubun
 echo     [Linux RUN]     : out\installer\KMS-Setup-1.0.0-Linux.run (Universal Script)
 echo ======================================================================
 echo.
-if "%~1"=="" if "%CI%"=="" timeout /t 2 >nul
+exit /b 0

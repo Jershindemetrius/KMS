@@ -1,4 +1,5 @@
 #include "SessionCoordinatorService.hpp"
+#include "PeerSyncService.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "core/common/Uuid.hpp"
 #include "core/logging/Logger.hpp"
@@ -47,6 +48,8 @@ core::Result<void> SessionCoordinatorService::createClass(const ClassRecord& cla
     auto dbRes = db::DatabaseManager::instance().saveClass(rec);
     if (!dbRes.isOk()) {
         KMS_LOG_WARN("Failed to persist class to database: " + dbRes.error());
+    } else {
+        PeerSyncService::instance().notifyDatabaseChanged();
     }
 
     KMS_LOG_INFO("Created academic class: " + rec.courseCode + " - " + rec.courseName + " (" + rec.section + ") and stored in database");
@@ -64,6 +67,8 @@ core::Result<void> SessionCoordinatorService::updateClass(const ClassRecord& cla
     auto dbRes = db::DatabaseManager::instance().saveClass(classRec);
     if (!dbRes.isOk()) {
         KMS_LOG_WARN("Failed to persist updated class to database: " + dbRes.error());
+    } else {
+        PeerSyncService::instance().notifyDatabaseChanged();
     }
 
     return core::Result<void>::ok();
@@ -76,6 +81,8 @@ core::Result<void> SessionCoordinatorService::deleteClass(const core::ClassId& c
     auto dbRes = db::DatabaseManager::instance().deleteClass(classId);
     if (!dbRes.isOk()) {
         KMS_LOG_WARN("Failed to delete class from database: " + dbRes.error());
+    } else {
+        PeerSyncService::instance().notifyDatabaseChanged();
     }
 
     return core::Result<void>::ok();
@@ -92,6 +99,7 @@ core::Result<void> SessionCoordinatorService::assignFacultyToClass(const core::C
     it->second.assignedFacultyName = facultyName;
 
     (void)db::DatabaseManager::instance().saveClass(it->second);
+    PeerSyncService::instance().notifyDatabaseChanged();
     KMS_LOG_INFO("Assigned faculty " + facultyEmail + " to class " + it->second.courseCode);
     return core::Result<void>::ok();
 }
@@ -102,12 +110,11 @@ core::Result<void> SessionCoordinatorService::assignStudentToClass(const core::C
     if (it == m_classes.end()) {
         return core::Result<void>::err("Class not found: " + classId);
     }
-    auto& list = it->second.enrolledStudentIds;
-    if (std::find(list.begin(), list.end(), studentIdOrEmail) == list.end()) {
-        list.push_back(studentIdOrEmail);
+    if (std::find(it->second.enrolledStudentIds.begin(), it->second.enrolledStudentIds.end(), studentIdOrEmail) == it->second.enrolledStudentIds.end()) {
+        it->second.enrolledStudentIds.push_back(studentIdOrEmail);
+        (void)db::DatabaseManager::instance().saveClass(it->second);
+        PeerSyncService::instance().notifyDatabaseChanged();
     }
-
-    (void)db::DatabaseManager::instance().saveClass(it->second);
     KMS_LOG_INFO("Assigned student " + studentIdOrEmail + " to class " + it->second.courseCode);
     return core::Result<void>::ok();
 }

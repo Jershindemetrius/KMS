@@ -5,6 +5,8 @@
 #include "apps/kms-server/services/SessionCoordinatorService.hpp"
 #include "apps/kms-server/services/AuditService.hpp"
 #include "apps/kms-server/services/BulkImportService.hpp"
+#include "database/src/DatabaseManager.hpp"
+#include "core/security/CryptoUtils.hpp"
 #include "core/common/Constants.hpp"
 #include "core/common/DateTime.hpp"
 #include "core/common/Uuid.hpp"
@@ -598,6 +600,141 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         return HttpResponse::raw(200, "application/octet-stream", std::string(reinterpret_cast<const char*>(frame.data()), frame.size()));
+    });
+
+    // 24. Wireless Mesh Sync: State & Version Query
+    router.get("/api/v1/sync/state", [](const HttpRequest&) {
+        core::json::Value resp(core::json::Object{});
+        resp["dbVersion"] = static_cast<int64_t>(db::DatabaseManager::instance().getDatabaseVersion());
+        resp["usersCount"] = static_cast<int>(db::DatabaseManager::instance().getAllUsers().size());
+        resp["classesCount"] = static_cast<int>(db::DatabaseManager::instance().getAllClasses().size());
+        resp["devicesCount"] = static_cast<int>(db::DatabaseManager::instance().getAllDevices().size());
+        resp["timestamp"] = core::DateTime::nowIso8601();
+        return HttpResponse::ok(resp);
+    });
+
+    // 25. Wireless Mesh Sync: Full Database Export
+    router.get("/api/v1/sync/database", [](const HttpRequest&) {
+        std::string dbJson = db::DatabaseManager::instance().exportFullDatabaseJson();
+        return HttpResponse::raw(200, "application/json; charset=utf-8", dbJson);
+    });
+
+    // 26. Wireless Mesh Sync: Database Merge Payload
+    router.post("/api/v1/sync/merge", [](const HttpRequest& req) {
+        auto res = db::DatabaseManager::instance().mergeDatabaseJson(req.body);
+        if (!res.isOk()) {
+            return HttpResponse::error(400, res.error());
+        }
+        AuthService::instance().reloadFromDatabase();
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["mergedRecords"] = res.value();
+        resp["newDbVersion"] = static_cast<int64_t>(db::DatabaseManager::instance().getDatabaseVersion());
+        return HttpResponse::ok(resp);
+    });
+
+    // 27. Admin User Management: Edit/Update User
+    router.put("/api/v1/users/:id", [](const HttpRequest& req) {
+        auto body = req.json();
+        std::string userId = req.queryParams.count("id") ? req.queryParams.at("id") : body["userId"].asString();
+        if (userId.empty()) return HttpResponse::error(400, "userId is required");
+
+        auto existing = db::DatabaseManager::instance().getUserById(userId);
+        if (!existing.has_value()) return HttpResponse::error(404, "User not found");
+
+        core::UserRecord u = existing.value();
+        if (body.hasKey("fullName")) u.fullName = body["fullName"].asString();
+        if (body.hasKey("department")) u.department = body["department"].asString();
+        if (body.hasKey("courseCoordinator")) u.courseCoordinator = body["courseCoordinator"].asString();
+        if (body.hasKey("registrationNumber")) u.registrationNumber = body["registrationNumber"].asString();
+        if (body.hasKey("assignedClassName")) u.assignedClassName = body["assignedClassName"].asString();
+        if (body.hasKey("assignedClassId")) u.assignedClassId = body["assignedClassId"].asString();
+        if (body.hasKey("dobPassword")) {
+            u.dobPassword = body["dobPassword"].asString();
+            if (!u.dobPassword.empty()) {
+                u.passwordHash = core::security::CryptoUtils::hashPassword(u.dobPassword);
+            }
+        }
+        if (body.hasKey("password") && !body["password"].asString().empty()) {
+            u.passwordHash = core::security::CryptoUtils::hashPassword(body["password"].asString());
+        }
+
+        auto updateRes = AuthService::instance().updateUser(u);
+        if (!updateRes.isOk()) return HttpResponse::error(400, updateRes.error());
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["userId"] = userId;
+        return HttpResponse::ok(resp);
+    });
+
+    // 28. Admin User Management: Delete User
+    router.del("/api/v1/users/:id", [](const HttpRequest& req) {
+        std::string userId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
+        if (userId.empty()) return HttpResponse::error(400, "userId is required");
+
+        auto delRes = AuthService::instance().deleteUser(userId);
+        if (!delRes.isOk()) return HttpResponse::error(400, delRes.error());
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["deletedUserId"] = userId;
+        return HttpResponse::ok(resp);
+    });
+
+    // 29. Admin Class Management: Edit/Update Class
+    router.put("/api/v1/classes/:id", [](const HttpRequest& req) {
+        auto body = req.json();
+        std::string classId = req.queryParams.count("id") ? req.queryParams.at("id") : body["classId"].asString();
+        if (classId.empty()) return HttpResponse::error(400, "classId is required");
+
+        auto existing = db::DatabaseManager::instance().getClassById(classId);
+        if (!existing.has_value()) return HttpResponse::error(404, "Class not found");
+
+        core::ClassRecord c = existing.value();
+        if (body.hasKey("courseCode")) c.courseCode = body["courseCode"].asString();
+        if (body.hasKey("courseName")) c.courseName = body["courseName"].asString();
+        if (body.hasKey("section")) c.section = body["section"].asString();
+        if (body.hasKey("assignedFacultyEmail")) c.assignedFacultyEmail = body["assignedFacultyEmail"].asString();
+        if (body.hasKey("labRoom")) c.labRoom = body["labRoom"].asString();
+        if (body.hasKey("scheduleTiming")) c.scheduleTiming = body["scheduleTiming"].asString();
+
+        auto saveRes = db::DatabaseManager::instance().saveClass(c);
+        if (!saveRes.isOk()) return HttpResponse::error(400, saveRes.error());
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["classId"] = classId;
+        return HttpResponse::ok(resp);
+    });
+
+    // 30. Admin Class Management: Delete Class
+    router.del("/api/v1/classes/:id", [](const HttpRequest& req) {
+        std::string classId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
+        if (classId.empty()) return HttpResponse::error(400, "classId is required");
+
+        auto delRes = db::DatabaseManager::instance().deleteClass(classId);
+        if (!delRes.isOk()) return HttpResponse::error(400, delRes.error());
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["deletedClassId"] = classId;
+        return HttpResponse::ok(resp);
+    });
+
+    // 31. Admin Device Management: Delete/Unregister Device
+    router.del("/api/v1/devices/:id", [](const HttpRequest& req) {
+        std::string deviceId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
+        if (deviceId.empty()) return HttpResponse::error(400, "deviceId is required");
+
+        auto delRes = db::DatabaseManager::instance().deleteDevice(deviceId);
+        if (!delRes.isOk()) return HttpResponse::error(400, delRes.error());
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["deletedDeviceId"] = deviceId;
+        return HttpResponse::ok(resp);
     });
 }
 

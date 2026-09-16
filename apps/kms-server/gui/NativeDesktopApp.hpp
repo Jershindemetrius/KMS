@@ -120,11 +120,19 @@ private:
     // Dialog & Action Modals
     void promptAddFacultyModal();
     void promptBulkImportFacultyModal();
+    void promptEditFacultyModal(const std::string& userId);
+    void promptDeleteFacultyModal(const std::string& userId);
     void promptAddStudentModal();
     void promptBulkImportStudentModal();
+    void promptEditStudentModal(const std::string& userId);
+    void promptDeleteStudentModal(const std::string& userId);
     void promptCreateClassModal();
+    void promptEditClassModal(const std::string& classId);
+    void promptDeleteClassModal(const std::string& classId);
     void promptAssignFacultyModal();
     void promptAssignStudentModal();
+    void promptEditDeviceModal(const std::string& deviceId);
+    void promptDeleteDeviceModal(const std::string& deviceId);
     void promptConfigureSectionTimingModal();
     void promptChangePasswordModal();
     void promptVeyonLockAll();
@@ -177,13 +185,19 @@ private:
     std::string m_activeFacultyName{"Dr. Faculty Instructor"};
     std::string m_activeFacultyEmail{"faculty@karunya.edu"};
 
-    // Login Win32 Child Controls (Email, Password)
+    // Login Win32 Child Controls (Email, Password, Server Host)
     HWND m_editEmail{nullptr};
     HWND m_editPassword{nullptr};
+    HWND m_editServerHost{nullptr};
+    HWND m_btnAutoDetect{nullptr};
     HWND m_btnLogin{nullptr};
 
     std::string m_serverHost{"127.0.0.1:8080"};
+    std::string m_discoveredServer;
+    bool m_isDiscoveringServer{false};
     std::string m_authToken;
+
+    void triggerAutoDetectServer();
 
     int m_windowWidth{1360};
     int m_windowHeight{860};

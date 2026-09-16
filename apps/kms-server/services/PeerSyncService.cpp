@@ -1,0 +1,289 @@
+#define _CRT_SECURE_NO_WARNINGS
+#define _WINSOCK_DEPRECATED_NO_WARNINGS
+#include "PeerSyncService.hpp"
+#include "MasterDiscoveryBroadcaster.hpp"
+#include "AuthService.hpp"
+#include "database/src/DatabaseManager.hpp"
+#include "core/logging/Logger.hpp"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+using socket_t = SOCKET;
+#define INVALID_SOCK INVALID_SOCKET
+#define SOCK_ERR SOCKET_ERROR
+#define CLOSE_SOCK closesocket
+#else
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+#include <netdb.h>
+using socket_t = int;
+#define INVALID_SOCK (-1)
+#define SOCK_ERR (-1)
+#define CLOSE_SOCK close
+#endif
+
+#include <chrono>
+#include <sstream>
+#include <cstring>
+#include <cstdlib>
+
+namespace kms::server::services {
+
+PeerSyncService& PeerSyncService::instance() {
+    static PeerSyncService s_inst;
+    return s_inst;
+}
+
+PeerSyncService::PeerSyncService() = default;
+
+PeerSyncService::~PeerSyncService() {
+    stop();
+}
+
+void PeerSyncService::start(uint16_t httpPort, uint16_t udpPort) {
+    if (m_running) return;
+
+    m_httpPort = httpPort;
+    m_udpPort = udpPort;
+    m_running = true;
+
+    m_workerThread = std::make_unique<std::thread>(&PeerSyncService::syncWorkerLoop, this);
+    KMS_LOG_INFO("KMS Peer-to-Peer Wireless Database Sync Engine active on UDP port " + std::to_string(udpPort));
+}
+
+void PeerSyncService::stop() {
+    if (!m_running) return;
+    m_running = false;
+    if (m_workerThread && m_workerThread->joinable()) {
+        m_workerThread->join();
+    }
+    m_workerThread.reset();
+}
+
+bool PeerSyncService::isRunning() const noexcept {
+    return m_running;
+}
+
+void PeerSyncService::notifyDatabaseChanged() {
+    db::DatabaseManager::instance().incrementDatabaseVersion();
+    m_notifyPending = true;
+}
+
+void PeerSyncService::triggerSync() {
+    m_notifyPending = true;
+}
+
+std::string PeerSyncService::httpGet(const std::string& host, uint16_t port, const std::string& path, uint32_t timeoutMs) {
+#ifdef _WIN32
+    WSADATA wsaData;
+    (void)WSAStartup(MAKEWORD(2, 2), &wsaData);
+#endif
+
+    socket_t sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (sock == INVALID_SOCK) return "";
+
+#ifdef _WIN32
+    DWORD timeout = timeoutMs;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&timeout, sizeof(timeout));
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, (const char*)&timeout, sizeof(timeout));
+#else
+    struct timeval tv;
+    tv.tv_sec = timeoutMs / 1000;
+    tv.tv_usec = (timeoutMs % 1000) * 1000;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv));
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, (const char*)&tv, sizeof(tv));
+#endif
+
+    sockaddr_in srvAddr{};
+    srvAddr.sin_family = AF_INET;
+    srvAddr.sin_port = htons(port);
+    srvAddr.sin_addr.s_addr = inet_addr(host.c_str());
+
+    if (srvAddr.sin_addr.s_addr == INADDR_NONE) {
+        struct hostent* he = gethostbyname(host.c_str());
+        if (he && he->h_addr_list[0]) {
+            memcpy(&srvAddr.sin_addr, he->h_addr_list[0], sizeof(struct in_addr));
+        } else {
+            CLOSE_SOCK(sock);
+            return "";
+        }
+    }
+
+    if (connect(sock, (sockaddr*)&srvAddr, sizeof(srvAddr)) == SOCK_ERR) {
+        CLOSE_SOCK(sock);
+        return "";
+    }
+
+    std::string req = "GET " + path + " HTTP/1.1\r\n" +
+                      "Host: " + host + ":" + std::to_string(port) + "\r\n" +
+                      "Connection: close\r\n\r\n";
+
+    send(sock, req.c_str(), static_cast<int>(req.size()), 0);
+
+    std::string response;
+    char buffer[4096];
+    int bytesRead = 0;
+    while ((bytesRead = recv(sock, buffer, sizeof(buffer), 0)) > 0) {
+        response.append(buffer, bytesRead);
+    }
+    CLOSE_SOCK(sock);
+
+    // Extract HTTP Body
+    size_t headerEnd = response.find("\r\n\r\n");
+    if (headerEnd != std::string::npos) {
+        return response.substr(headerEnd + 4);
+    }
+    return "";
+}
+
+bool PeerSyncService::syncWithPeer(const std::string& peerHostAndPort) {
+    std::lock_guard<std::mutex> lock(m_syncMutex);
+
+    size_t colon = peerHostAndPort.find(':');
+    if (colon == std::string::npos) return false;
+
+    std::string host = peerHostAndPort.substr(0, colon);
+    uint16_t port = static_cast<uint16_t>(std::strtoul(peerHostAndPort.substr(colon + 1).c_str(), nullptr, 10));
+    if (port == 0) port = 8080;
+
+    std::string localIp = MasterDiscoveryBroadcaster::getLocalIpAddress();
+    if ((host == "127.0.0.1" || host == localIp) && port == m_httpPort) {
+        return false; // Skip self
+    }
+
+    KMS_LOG_INFO("Connecting to Peer KMS node at " + peerHostAndPort + " for wireless database synchronization...");
+
+    std::string jsonPayload = httpGet(host, port, "/api/v1/sync/database", 3000);
+    if (jsonPayload.empty()) {
+        KMS_LOG_WARN("Could not retrieve database payload from peer: " + peerHostAndPort);
+        return false;
+    }
+
+    auto mergeRes = db::DatabaseManager::instance().mergeDatabaseJson(jsonPayload);
+    if (mergeRes.isOk()) {
+        AuthService::instance().reloadFromDatabase();
+        m_lastSyncedPeer = peerHostAndPort;
+        KMS_LOG_INFO("Wireless Database Synchronization Successful! Merged " + std::to_string(mergeRes.value()) + " records from peer " + peerHostAndPort);
+        return true;
+    } else {
+        KMS_LOG_WARN("Failed to merge peer database payload: " + mergeRes.error());
+        return false;
+    }
+}
+
+void PeerSyncService::syncWorkerLoop() {
+#ifdef _WIN32
+    WSADATA wsaData;
+    WSAStartup(MAKEWORD(2, 2), &wsaData);
+#endif
+
+    socket_t sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (sock == INVALID_SOCK) {
+        KMS_LOG_WARN("Could not create UDP sync socket");
+        return;
+    }
+
+    int opt = 1;
+    setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, (const char*)&opt, sizeof(opt));
+    setsockopt(sock, SOL_SOCKET, SO_BROADCAST, (const char*)&opt, sizeof(opt));
+
+    sockaddr_in bindAddr{};
+    bindAddr.sin_family = AF_INET;
+    bindAddr.sin_port = htons(m_udpPort);
+    bindAddr.sin_addr.s_addr = INADDR_ANY;
+
+    if (bind(sock, (sockaddr*)&bindAddr, sizeof(bindAddr)) == SOCK_ERR) {
+        KMS_LOG_WARN("Could not bind UDP sync socket to port " + std::to_string(m_udpPort));
+        CLOSE_SOCK(sock);
+        return;
+    }
+
+    sockaddr_in bcastAddr{};
+    bcastAddr.sin_family = AF_INET;
+    bcastAddr.sin_port = htons(m_udpPort);
+    bcastAddr.sin_addr.s_addr = inet_addr("255.255.255.255");
+
+    // Broadcast initial sync inquiry to discover any existing database versions on LAN/Wi-Fi
+    std::string initMsg = "KMS_SYNC_REQUEST|" + MasterDiscoveryBroadcaster::getLocalIpAddress() + ":" + std::to_string(m_httpPort);
+    sendto(sock, initMsg.c_str(), static_cast<int>(initMsg.length()), 0, (sockaddr*)&bcastAddr, sizeof(bcastAddr));
+
+    auto lastPeriodic = std::chrono::steady_clock::now() - std::chrono::seconds(10);
+
+    while (m_running) {
+        auto now = std::chrono::steady_clock::now();
+        bool sendBroadcast = m_notifyPending.exchange(false);
+
+        if (!sendBroadcast && std::chrono::duration_cast<std::chrono::seconds>(now - lastPeriodic).count() >= 3) {
+            sendBroadcast = true;
+            lastPeriodic = now;
+        }
+
+        if (sendBroadcast) {
+            std::string localIp = MasterDiscoveryBroadcaster::getLocalIpAddress();
+            uint64_t currentVer = db::DatabaseManager::instance().getDatabaseVersion();
+            std::string beacon = "KMS_SYNC_STATE|" + localIp + ":" + std::to_string(m_httpPort) + "|" + std::to_string(currentVer);
+            sendto(sock, beacon.c_str(), static_cast<int>(beacon.length()), 0, (sockaddr*)&bcastAddr, sizeof(bcastAddr));
+        }
+
+        fd_set readSet;
+        FD_ZERO(&readSet);
+        FD_SET(sock, &readSet);
+
+        struct timeval tv{};
+        tv.tv_sec = 0;
+        tv.tv_usec = 250000; // 250ms
+
+        int res = select(static_cast<int>(sock) + 1, &readSet, nullptr, nullptr, &tv);
+        if (res > 0 && FD_ISSET(sock, &readSet)) {
+            char buf[512] = {};
+            sockaddr_in fromAddr{};
+            int fromLen = sizeof(fromAddr);
+            int bytes = recvfrom(sock, buf, sizeof(buf) - 1, 0, (sockaddr*)&fromAddr, (socklen_t*)&fromLen);
+            if (bytes > 0) {
+                buf[bytes] = '\0';
+                std::string msg(buf);
+
+                if (msg.rfind("KMS_SYNC_REQUEST|", 0) == 0) {
+                    // Another peer started and asked for sync state; reply immediately
+                    std::string localIp = MasterDiscoveryBroadcaster::getLocalIpAddress();
+                    uint64_t currentVer = db::DatabaseManager::instance().getDatabaseVersion();
+                    std::string reply = "KMS_SYNC_STATE|" + localIp + ":" + std::to_string(m_httpPort) + "|" + std::to_string(currentVer);
+                    sendto(sock, reply.c_str(), static_cast<int>(reply.length()), 0, (sockaddr*)&fromAddr, fromLen);
+                } else if (msg.rfind("KMS_SYNC_STATE|", 0) == 0) {
+                    // Format: KMS_SYNC_STATE|<peerAddress>|<peerDbVersion>
+                    size_t p1 = msg.find('|', 0);
+                    size_t p2 = msg.find('|', p1 + 1);
+                    if (p1 != std::string::npos && p2 != std::string::npos) {
+                        std::string peerAddr = msg.substr(p1 + 1, p2 - (p1 + 1));
+                        std::string verStr = msg.substr(p2 + 1);
+                        uint64_t peerVer = static_cast<uint64_t>(std::strtoull(verStr.c_str(), nullptr, 10));
+                        uint64_t myVer = db::DatabaseManager::instance().getDatabaseVersion();
+
+                        std::string localIp = MasterDiscoveryBroadcaster::getLocalIpAddress();
+                        std::string myAddr = localIp + ":" + std::to_string(m_httpPort);
+
+                        if (peerAddr != myAddr && peerAddr != ("127.0.0.1:" + std::to_string(m_httpPort))) {
+                            // If peer has newer data OR peer has equal version but we haven't synced yet
+                            if (peerVer > myVer) {
+                                KMS_LOG_INFO("Discovered peer " + peerAddr + " with newer Database Version (" + std::to_string(peerVer) + " > " + std::to_string(myVer) + "). Auto-synchronizing...");
+                                syncWithPeer(peerAddr);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    CLOSE_SOCK(sock);
+}
+
+} // namespace kms::server::services

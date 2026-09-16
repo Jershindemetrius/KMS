@@ -24,6 +24,10 @@ add_executable(kms_unit_tests
     ../apps/kms-server/services/AuditService.cpp
     ../apps/kms-server/services/BulkImportService.hpp
     ../apps/kms-server/services/BulkImportService.cpp
+    ../apps/kms-server/services/MasterDiscoveryBroadcaster.hpp
+    ../apps/kms-server/services/MasterDiscoveryBroadcaster.cpp
+    ../apps/kms-server/services/PeerSyncService.hpp
+    ../apps/kms-server/services/PeerSyncService.cpp
     ../apps/kms-server/api/ApiController.hpp
     ../apps/kms-server/api/ApiController.cpp
     ../apps/kms-agent/services/AgentDiscoveryService.hpp

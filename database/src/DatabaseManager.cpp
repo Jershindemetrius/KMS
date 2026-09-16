@@ -668,4 +668,234 @@ std::vector<core::AuditEvent> DatabaseManager::searchAuditEvents(const std::stri
     return results;
 }
 
+uint64_t DatabaseManager::getDatabaseVersion() const noexcept {
+    return m_dbVersion;
+}
+
+void DatabaseManager::incrementDatabaseVersion() noexcept {
+    ++m_dbVersion;
+}
+
+std::string DatabaseManager::exportFullDatabaseJson() const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    core::json::Value root(core::json::Object{});
+
+    // Metadata
+    core::json::Value meta(core::json::Object{});
+    meta["version"] = "1.0.0";
+    meta["dbVersion"] = static_cast<int64_t>(m_dbVersion);
+    meta["format"] = "kms-database";
+    meta["lastUpdated"] = core::DateTime::nowIso8601();
+    meta["usersCount"] = static_cast<int>(m_users.size());
+    meta["classesCount"] = static_cast<int>(m_classes.size());
+    meta["devicesCount"] = static_cast<int>(m_devices.size());
+    root["metadata"] = meta;
+
+    // Users
+    core::json::Value usersArr(core::json::Array{});
+    for (const auto& [_, u] : m_users) {
+        core::json::Value uObj(core::json::Object{});
+        uObj["userId"] = u.userId;
+        uObj["username"] = u.username;
+        uObj["passwordHash"] = u.passwordHash;
+        uObj["fullName"] = u.fullName;
+        uObj["email"] = u.email;
+        uObj["role"] = std::string(core::roleToString(u.role));
+        uObj["isActive"] = u.isActive;
+        uObj["registrationNumber"] = u.registrationNumber;
+        uObj["employeeId"] = u.employeeId;
+        uObj["department"] = u.department;
+        uObj["macAddress"] = u.macAddress;
+        uObj["ipOrHostname"] = u.ipOrHostname;
+        uObj["courseCoordinator"] = u.courseCoordinator;
+        uObj["assignedClassId"] = u.assignedClassId;
+        uObj["assignedClassName"] = u.assignedClassName;
+        uObj["dobPassword"] = u.dobPassword;
+        usersArr.push_back(uObj);
+    }
+    root["users"] = usersArr;
+
+    // Classes
+    core::json::Value classesArr(core::json::Array{});
+    for (const auto& [_, c] : m_classes) {
+        core::json::Value cObj(core::json::Object{});
+        cObj["classId"] = c.classId;
+        cObj["courseCode"] = c.courseCode;
+        cObj["courseName"] = c.courseName;
+        cObj["section"] = c.section;
+        cObj["academicYear"] = c.academicYear;
+        cObj["semester"] = c.semester;
+        cObj["assignedFacultyId"] = c.assignedFacultyId;
+        cObj["assignedFacultyEmail"] = c.assignedFacultyEmail;
+        cObj["assignedFacultyName"] = c.assignedFacultyName;
+        cObj["labRoom"] = c.labRoom;
+        cObj["scheduleTiming"] = c.scheduleTiming;
+
+        core::json::Value stArr(core::json::Array{});
+        for (const auto& s : c.enrolledStudentIds) {
+            stArr.push_back(core::json::Value(s));
+        }
+        cObj["enrolledStudentIds"] = stArr;
+        classesArr.push_back(cObj);
+    }
+    root["classes"] = classesArr;
+
+    // Devices
+    core::json::Value devArr(core::json::Array{});
+    for (const auto& [_, d] : m_devices) {
+        core::json::Value dObj(core::json::Object{});
+        dObj["deviceId"] = d.deviceId;
+        dObj["hostname"] = d.hostname;
+        dObj["currentIpAddress"] = d.currentIpAddress;
+        dObj["osType"] = d.osType == core::OperatingSystemType::Windows ? "Windows" : (d.osType == core::OperatingSystemType::MacOS ? "MacOS" : "Linux");
+        dObj["osVersion"] = d.osVersion;
+        dObj["cpuArchitecture"] = d.cpuArchitecture;
+        dObj["agentVersion"] = d.agentVersion;
+        dObj["status"] = d.status == core::DeviceStatus::Online ? "Online" : (d.status == core::DeviceStatus::Approved ? "Approved" : "PendingApproval");
+        dObj["assignedSeat"] = d.assignedSeat;
+
+        core::json::Value macArr(core::json::Array{});
+        for (const auto& m : d.macAddresses) {
+            macArr.push_back(core::json::Value(m));
+        }
+        dObj["macAddresses"] = macArr;
+        devArr.push_back(dObj);
+    }
+    root["devices"] = devArr;
+
+    return root.serialize();
+}
+
+core::Result<int> DatabaseManager::mergeDatabaseJson(std::string_view jsonStr) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    core::json::Value root = core::json::Value::parse(jsonStr);
+    if (!root.isObject()) {
+        return core::Result<int>::err("Invalid database JSON payload");
+    }
+
+    int changesCount = 0;
+
+    // 1. Merge Users
+    if (root.hasKey("users") && root["users"].isArray()) {
+        for (const auto& uVal : root["users"].asArray()) {
+            if (!uVal.isObject()) continue;
+            std::string uId = uVal["userId"].asString();
+            if (uId.empty()) continue;
+
+            core::UserRecord u;
+            u.userId = uId;
+            u.username = uVal["username"].asString();
+            u.passwordHash = uVal["passwordHash"].asString();
+            u.fullName = uVal["fullName"].asString();
+            u.email = uVal["email"].asString();
+            u.role = stringToRole(uVal["role"].asString());
+            u.isActive = uVal["isActive"].asBool(true);
+            u.registrationNumber = uVal["registrationNumber"].asString();
+            u.employeeId = uVal["employeeId"].asString();
+            u.department = uVal["department"].asString();
+            u.macAddress = uVal["macAddress"].asString();
+            u.ipOrHostname = uVal["ipOrHostname"].asString();
+            u.courseCoordinator = uVal["courseCoordinator"].asString();
+            u.assignedClassId = uVal["assignedClassId"].asString();
+            u.assignedClassName = uVal["assignedClassName"].asString();
+            u.dobPassword = uVal["dobPassword"].asString();
+
+            auto it = m_users.find(uId);
+            if (it == m_users.end()) {
+                m_users[uId] = u;
+                changesCount++;
+            } else {
+                // Update non-empty fields if changed
+                if (!u.fullName.empty() && it->second.fullName != u.fullName) { it->second.fullName = u.fullName; changesCount++; }
+                if (!u.passwordHash.empty() && it->second.passwordHash != u.passwordHash) { it->second.passwordHash = u.passwordHash; changesCount++; }
+                if (!u.dobPassword.empty() && it->second.dobPassword != u.dobPassword) { it->second.dobPassword = u.dobPassword; changesCount++; }
+                if (!u.assignedClassName.empty() && it->second.assignedClassName != u.assignedClassName) { it->second.assignedClassName = u.assignedClassName; changesCount++; }
+                if (!u.assignedClassId.empty() && it->second.assignedClassId != u.assignedClassId) { it->second.assignedClassId = u.assignedClassId; changesCount++; }
+                it->second.isActive = u.isActive;
+            }
+        }
+    }
+
+    // 2. Merge Classes
+    if (root.hasKey("classes") && root["classes"].isArray()) {
+        for (const auto& cVal : root["classes"].asArray()) {
+            if (!cVal.isObject()) continue;
+            std::string cId = cVal["classId"].asString();
+            if (cId.empty()) continue;
+
+            core::ClassRecord c;
+            c.classId = cId;
+            c.courseCode = cVal["courseCode"].asString();
+            c.courseName = cVal["courseName"].asString();
+            c.section = cVal["section"].asStringOr("Section A");
+            c.academicYear = cVal["academicYear"].asStringOr("2026-2027");
+            c.semester = cVal["semester"].asInt(6);
+            c.assignedFacultyId = cVal["assignedFacultyId"].asString();
+            c.assignedFacultyEmail = cVal["assignedFacultyEmail"].asString();
+            c.assignedFacultyName = cVal["assignedFacultyName"].asString();
+            c.labRoom = cVal["labRoom"].asStringOr("Room 305 (Main Lab)");
+            c.scheduleTiming = cVal["scheduleTiming"].asStringOr("08:30 AM - 11:00 AM");
+
+            if (cVal.hasKey("enrolledStudentIds") && cVal["enrolledStudentIds"].isArray()) {
+                for (const auto& sVal : cVal["enrolledStudentIds"].asArray()) {
+                    if (sVal.isString()) {
+                        c.enrolledStudentIds.push_back(sVal.asString());
+                    }
+                }
+            }
+
+            auto it = m_classes.find(cId);
+            if (it == m_classes.end()) {
+                m_classes[cId] = c;
+                changesCount++;
+            } else {
+                it->second = c;
+                changesCount++;
+            }
+        }
+    }
+
+    // 3. Merge Devices
+    if (root.hasKey("devices") && root["devices"].isArray()) {
+        for (const auto& dVal : root["devices"].asArray()) {
+            if (!dVal.isObject()) continue;
+            std::string dId = dVal["deviceId"].asString();
+            if (dId.empty()) continue;
+
+            core::DeviceInfo d;
+            d.deviceId = dId;
+            d.hostname = dVal["hostname"].asString();
+            d.currentIpAddress = dVal["currentIpAddress"].asString();
+            d.osType = stringToOsType(dVal["osType"].asString());
+            d.osVersion = dVal["osVersion"].asString();
+            d.cpuArchitecture = dVal["cpuArchitecture"].asString();
+            d.agentVersion = dVal["agentVersion"].asString();
+            d.status = stringToDeviceStatus(dVal["status"].asString());
+            d.assignedSeat = dVal["assignedSeat"].asString();
+
+            if (dVal.hasKey("macAddresses") && dVal["macAddresses"].isArray()) {
+                for (const auto& mVal : dVal["macAddresses"].asArray()) {
+                    if (mVal.isString()) d.macAddresses.push_back(mVal.asString());
+                }
+            }
+
+            auto it = m_devices.find(dId);
+            if (it == m_devices.end()) {
+                m_devices[dId] = d;
+                changesCount++;
+            } else {
+                it->second = d;
+            }
+        }
+    }
+
+    if (changesCount > 0) {
+        ++m_dbVersion;
+        (void)saveToDisk();
+        KMS_LOG_INFO("Wireless Mesh Database Sync merged " + std::to_string(changesCount) + " records (New DB Version: " + std::to_string(m_dbVersion) + ")");
+    }
+
+    return core::Result<int>::ok(changesCount);
+}
+
 } // namespace kms::db

@@ -26,6 +26,7 @@ std::string ServerConfig::serialize() const {
     netObj["wssPort"] = static_cast<int>(network.wssPort);
     netObj["enableTls"] = network.enableTls;
     netObj["enableMdnsDiscovery"] = network.enableMdnsDiscovery;
+    netObj["discoveryPort"] = static_cast<int>(network.discoveryPort);
     root["network"] = netObj;
 
     core::json::Value monObj(core::json::Object{});
@@ -66,6 +67,7 @@ ServerConfig ServerConfig::deserialize(std::string_view jsonStr) {
         cfg.network.wssPort = static_cast<uint16_t>(net["wssPort"].asInt(core::constants::DEFAULT_WSS_PORT));
         cfg.network.enableTls = net["enableTls"].asBool(false);
         cfg.network.enableMdnsDiscovery = net["enableMdnsDiscovery"].asBool(true);
+        cfg.network.discoveryPort = static_cast<uint16_t>(net["discoveryPort"].asInt(8081));
     }
 
     if (root.hasKey("monitoring")) {

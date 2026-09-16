@@ -14,6 +14,8 @@ public:
     static DeviceRegistryService& instance();
 
     [[nodiscard]] core::Result<void> registerOrUpdateDevice(const core::DeviceInfo& device);
+    [[nodiscard]] core::Result<void> updateDevice(const core::DeviceInfo& device);
+    [[nodiscard]] core::Result<void> deleteDevice(const core::DeviceId& deviceId);
     [[nodiscard]] core::Result<void> approveDevice(const core::DeviceId& deviceId);
     [[nodiscard]] core::Result<void> rejectDevice(const core::DeviceId& deviceId);
     [[nodiscard]] core::Result<void> updateHeartbeat(const core::DeviceId& deviceId, const std::string& currentIp);

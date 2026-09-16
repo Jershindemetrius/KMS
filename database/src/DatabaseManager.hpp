@@ -75,10 +75,17 @@ public:
     [[nodiscard]] std::vector<core::AuditEvent> getRecentAuditEvents(size_t limit = 100) const;
     [[nodiscard]] std::vector<core::AuditEvent> searchAuditEvents(const std::string& query) const;
 
+    // Wireless Mesh Database Sync & Replication Operations
+    [[nodiscard]] std::string exportFullDatabaseJson() const;
+    [[nodiscard]] core::Result<int> mergeDatabaseJson(std::string_view jsonStr);
+    [[nodiscard]] uint64_t getDatabaseVersion() const noexcept;
+    void incrementDatabaseVersion() noexcept;
+
 private:
     DatabaseConfig m_config;
     bool m_connected{false};
     bool m_initialized{false};
+    uint64_t m_dbVersion{1};
     mutable std::recursive_mutex m_mutex;
 
     std::map<core::UserId, core::UserRecord> m_users;

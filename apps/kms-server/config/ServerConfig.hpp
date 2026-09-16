@@ -25,6 +25,7 @@ struct NetworkSettings {
     std::string tlsCertPath{"configs/server.crt"};
     std::string tlsKeyPath{"configs/server.key"};
     bool enableMdnsDiscovery{true};
+    uint16_t discoveryPort{8081};
 };
 
 struct MonitoringSettings {
