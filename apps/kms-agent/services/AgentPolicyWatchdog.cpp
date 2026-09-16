@@ -19,16 +19,20 @@ AgentPolicyWatchdog::AgentPolicyWatchdog()
 
     if (m_screenCapture) {
         m_screenCapture->onFrameAvailable([this](const platform::CapturedFrame& frame) {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            if (m_frameHandler) {
-                m_frameHandler(frame);
+            FrameHandler handlerCopy;
+            {
+                std::lock_guard<std::mutex> lock(m_frameMutex);
+                handlerCopy = m_frameHandler;
+            }
+            if (handlerCopy) {
+                handlerCopy(frame);
             }
         });
     }
 }
 
 void AgentPolicyWatchdog::setFrameHandler(FrameHandler handler) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::mutex> lock(m_frameMutex);
     m_frameHandler = std::move(handler);
 }
 

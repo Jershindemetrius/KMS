@@ -47,6 +47,7 @@ private:
     std::unique_ptr<platform::IClipboardControl> m_clipboardControl;
     std::unique_ptr<platform::IAppRestriction> m_appRestriction;
     std::unique_ptr<platform::ISessionManager> m_sessionManager;
+    mutable std::mutex m_frameMutex;
     FrameHandler m_frameHandler;
 };
 
