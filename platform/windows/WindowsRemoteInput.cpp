@@ -16,18 +16,27 @@
 namespace kms::platform::windows {
 
 core::Result<void> WindowsRemoteInput::injectMouseMove(int x, int y) {
-    int screenWidth = GetSystemMetrics(SM_CXSCREEN);
-    int screenHeight = GetSystemMetrics(SM_CYSCREEN);
+    int vLeft = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    int vTop = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    int vWidth = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    int vHeight = GetSystemMetrics(SM_CYVIRTUALSCREEN);
 
-    if (screenWidth <= 0 || screenHeight <= 0) {
-        return core::Result<void>::error("Invalid screen dimensions");
+    if (vWidth <= 0 || vHeight <= 0) {
+        vLeft = 0;
+        vTop = 0;
+        vWidth = GetSystemMetrics(SM_CXSCREEN);
+        vHeight = GetSystemMetrics(SM_CYSCREEN);
+    }
+
+    if (vWidth <= 0 || vHeight <= 0) {
+        return core::Result<void>::error("Invalid virtual screen dimensions");
     }
 
     INPUT input{};
     input.type = INPUT_MOUSE;
-    input.mi.dx = static_cast<LONG>((x * 65535) / (screenWidth - 1));
-    input.mi.dy = static_cast<LONG>((y * 65535) / (screenHeight - 1));
-    input.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
+    input.mi.dx = static_cast<LONG>(((x - vLeft) * 65535) / (vWidth > 1 ? (vWidth - 1) : 1));
+    input.mi.dy = static_cast<LONG>(((y - vTop) * 65535) / (vHeight > 1 ? (vHeight - 1) : 1));
+    input.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
 
     UINT sent = SendInput(1, &input, sizeof(INPUT));
     if (sent == 0) {

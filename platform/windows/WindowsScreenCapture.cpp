@@ -116,10 +116,19 @@ bool WindowsScreenCapture::captureScreenGdi(CapturedFrame& outFrame, int targetW
     HDC hdcScreen = GetDC(nullptr);
     if (!hdcScreen) return false;
 
-    int screenWidth = GetSystemMetrics(SM_CXSCREEN);
-    int screenHeight = GetSystemMetrics(SM_CYSCREEN);
+    int vLeft = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    int vTop = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    int vWidth = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    int vHeight = GetSystemMetrics(SM_CYVIRTUALSCREEN);
 
-    if (screenWidth <= 0 || screenHeight <= 0) {
+    if (vWidth <= 0 || vHeight <= 0) {
+        vLeft = 0;
+        vTop = 0;
+        vWidth = GetSystemMetrics(SM_CXSCREEN);
+        vHeight = GetSystemMetrics(SM_CYSCREEN);
+    }
+
+    if (vWidth <= 0 || vHeight <= 0) {
         ReleaseDC(nullptr, hdcScreen);
         return false;
     }
@@ -141,9 +150,9 @@ bool WindowsScreenCapture::captureScreenGdi(CapturedFrame& outFrame, int targetW
     SetStretchBltMode(hdcMem, HALFTONE);
     SetBrushOrgEx(hdcMem, 0, 0, nullptr);
 
-    // Blit and downscale in single operation
+    // Blit and downscale in single operation from virtual desktop coordinates
     StretchBlt(hdcMem, 0, 0, targetWidth, targetHeight,
-               hdcScreen, 0, 0, screenWidth, screenHeight,
+               hdcScreen, vLeft, vTop, vWidth, vHeight,
                SRCCOPY);
 
     BITMAPINFO bmi{};

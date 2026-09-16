@@ -25,12 +25,17 @@ public:
     [[nodiscard]] std::vector<core::DeviceInfo> getOnlineDevices() const;
     [[nodiscard]] size_t getOnlineDeviceCount() const;
 
+    // Real-time Screen Frame Cache
+    [[nodiscard]] core::Result<void> updateScreenFrame(const core::DeviceId& deviceId, std::vector<uint8_t> frameData, int width = 320, int height = 180);
+    [[nodiscard]] std::vector<uint8_t> getLatestScreenFrame(const core::DeviceId& deviceId) const;
+
     void reloadFromDatabase();
 
 private:
     DeviceRegistryService();
     mutable std::mutex m_mutex;
     std::map<core::DeviceId, core::DeviceInfo> m_devices;
+    std::map<core::DeviceId, std::vector<uint8_t>> m_screenFrames;
 };
 
 } // namespace kms::server::services

@@ -526,6 +526,79 @@ void ApiController::registerRoutes(HttpRouter& router) {
         resp["failedCount"] = static_cast<int>(summary.failedCount);
         return HttpResponse::ok(resp);
     });
+
+    // 20. Device Agent: Real Registration
+    router.post("/api/v1/devices/register", [](const HttpRequest& req) {
+        auto body = req.json();
+        core::DeviceInfo dev;
+        dev.deviceId = body["deviceId"].isString() ? body["deviceId"].asString() : core::Uuid::generateV4();
+        dev.hostname = body["hostname"].isString() ? body["hostname"].asString() : "Workstation";
+        dev.macAddresses = { body["macAddress"].isString() ? body["macAddress"].asString() : "00:00:00:00:00:00" };
+        dev.currentIpAddress = body["currentIp"].isString() ? body["currentIp"].asString() : req.clientIp;
+        dev.agentVersion = body["agentVersion"].isString() ? body["agentVersion"].asString() : "1.0.0";
+        dev.status = core::DeviceStatus::Approved;
+
+        auto res = DeviceRegistryService::instance().registerOrUpdateDevice(dev);
+        if (!res.isOk()) {
+            return HttpResponse::error(400, res.error());
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["deviceId"] = dev.deviceId;
+        resp["status"] = "Approved";
+        return HttpResponse::ok(resp);
+    });
+
+    // 21. Device Agent: Real Heartbeat
+    router.post("/api/v1/devices/heartbeat", [](const HttpRequest& req) {
+        auto body = req.json();
+        std::string deviceId = body["deviceId"].asString();
+        if (deviceId.empty()) {
+            return HttpResponse::error(400, "deviceId is required");
+        }
+
+        std::string clientIp = body["currentIp"].isString() ? body["currentIp"].asString() : req.clientIp;
+        auto res = DeviceRegistryService::instance().updateHeartbeat(deviceId, clientIp);
+        if (!res.isOk()) {
+            return HttpResponse::error(404, res.error());
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["status"] = "Online";
+        return HttpResponse::ok(resp);
+    });
+
+    // 22. Screen Streaming: Ingest Frame from Agent
+    router.post("/api/v1/devices/:id/screen", [](const HttpRequest& req) {
+        std::string deviceId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
+        if (deviceId.empty()) {
+            return HttpResponse::error(400, "deviceId is required");
+        }
+
+        std::vector<uint8_t> frameData(req.body.begin(), req.body.end());
+        (void)DeviceRegistryService::instance().updateScreenFrame(deviceId, std::move(frameData));
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        return HttpResponse::ok(resp);
+    });
+
+    // 23. Screen Streaming: Fetch Latest Remote Frame
+    router.get("/api/v1/devices/:id/screen", [](const HttpRequest& req) {
+        std::string deviceId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
+        if (deviceId.empty()) {
+            return HttpResponse::error(400, "deviceId is required");
+        }
+
+        auto frame = DeviceRegistryService::instance().getLatestScreenFrame(deviceId);
+        if (frame.empty()) {
+            return HttpResponse::error(404, "No screen frame available for device: " + deviceId);
+        }
+
+        return HttpResponse::raw(200, "application/octet-stream", std::string(reinterpret_cast<const char*>(frame.data()), frame.size()));
+    });
 }
 
 } // namespace kms::server::api

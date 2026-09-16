@@ -33,10 +33,14 @@ if(WIN32)
 elseif(APPLE)
     list(APPEND PLATFORM_SOURCES
         macos/MacOSPlatformFactory.cpp
+        macos/MacOSPlatformImplementations.hpp
+        macos/MacOSPlatformImplementations.cpp
     )
 elseif(UNIX)
     list(APPEND PLATFORM_SOURCES
         linux/LinuxPlatformFactory.cpp
+        linux/LinuxPlatformImplementations.hpp
+        linux/LinuxPlatformImplementations.cpp
     )
 endif()
 

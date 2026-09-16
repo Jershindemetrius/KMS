@@ -24,6 +24,9 @@ public:
     // Heartbeat notification from network layer
     void recordServerHeartbeat();
 
+    using FrameHandler = std::function<void(const platform::CapturedFrame&)>;
+    void setFrameHandler(FrameHandler handler);
+
     [[nodiscard]] bool isPolicyActive() const noexcept;
 
 private:
@@ -44,6 +47,7 @@ private:
     std::unique_ptr<platform::IClipboardControl> m_clipboardControl;
     std::unique_ptr<platform::IAppRestriction> m_appRestriction;
     std::unique_ptr<platform::ISessionManager> m_sessionManager;
+    FrameHandler m_frameHandler;
 };
 
 } // namespace kms::agent::services

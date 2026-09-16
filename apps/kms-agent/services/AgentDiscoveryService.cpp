@@ -13,9 +13,9 @@ void AgentDiscoveryService::startDiscovery() {
     if (m_discovering) return;
 
     m_discovering = true;
-    KMS_LOG_INFO("Agent network discovery started (mDNS / UDP Broadcast + Fallback Hostname/IP)");
+    KMS_LOG_INFO("Agent network discovery started (UDP Broadcast on port 8081 + Fallback Hostname/IP)");
 
-    // In offline network, add fallback server and notify immediately
+    // Always ensure active fallback server is registered
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_servers.clear();

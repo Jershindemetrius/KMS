@@ -157,4 +157,19 @@ size_t DeviceRegistryService::getOnlineDeviceCount() const {
     return count;
 }
 
+core::Result<void> DeviceRegistryService::updateScreenFrame(const core::DeviceId& deviceId, std::vector<uint8_t> frameData, int /*width*/, int /*height*/) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_screenFrames[deviceId] = std::move(frameData);
+    return core::Result<void>::ok();
+}
+
+std::vector<uint8_t> DeviceRegistryService::getLatestScreenFrame(const core::DeviceId& deviceId) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_screenFrames.find(deviceId);
+    if (it != m_screenFrames.end()) {
+        return it->second;
+    }
+    return {};
+}
+
 } // namespace kms::server::services

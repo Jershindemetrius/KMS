@@ -16,6 +16,20 @@ AgentPolicyWatchdog::AgentPolicyWatchdog()
     m_clipboardControl = platform::PlatformFactory::createClipboardControl();
     m_appRestriction = platform::PlatformFactory::createAppRestriction();
     m_sessionManager = platform::PlatformFactory::createSessionManager();
+
+    if (m_screenCapture) {
+        m_screenCapture->onFrameAvailable([this](const platform::CapturedFrame& frame) {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_frameHandler) {
+                m_frameHandler(frame);
+            }
+        });
+    }
+}
+
+void AgentPolicyWatchdog::setFrameHandler(FrameHandler handler) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_frameHandler = std::move(handler);
 }
 
 AgentPolicyWatchdog::~AgentPolicyWatchdog() {
