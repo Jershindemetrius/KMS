@@ -244,12 +244,12 @@ static void writeCleanDatabaseIfMissing(const std::wstring& dbPath) {
 
 static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
     g_currentStep = Step::Installing;
-    PostMessageW(g_hwnd, WM_USER + 1, 0, 0);
+    if (g_hwnd) PostMessageW(g_hwnd, WM_USER + 1, 0, 0);
 
-    SendMessageW(g_progressBar, PBM_SETPOS, 10, 0);
+    if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 10, 0);
     g_statusText = L"Creating installation directories...";
-    InvalidateRect(g_hwnd, nullptr, FALSE);
-    Sleep(200);
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+    Sleep(100);
 
     fs::path target(g_installPath);
     fs::path binDir = target / "bin";
@@ -260,65 +260,65 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
     } catch (...) {}
 
     // Extract or Copy Server Binary
-    SendMessageW(g_progressBar, PBM_SETPOS, 30, 0);
+    if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 30, 0);
     g_statusText = L"Extracting KMS Server & Native Desktop Platform...";
-    InvalidateRect(g_hwnd, nullptr, FALSE);
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
     std::wstring serverDst = (binDir / "kms-server.exe").wstring();
     if (!extractResourceToFile(IDR_PAYLOAD_SERVER, serverDst)) {
         std::wstring serverSrc = findSourceFile(L"kms-server.exe");
         copyFileSafe(serverSrc, serverDst);
     }
-    Sleep(200);
+    Sleep(100);
 
     // Extract or Copy Agent Binary
-    SendMessageW(g_progressBar, PBM_SETPOS, 50, 0);
+    if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 50, 0);
     g_statusText = L"Extracting KMS Workstation Agent Service...";
-    InvalidateRect(g_hwnd, nullptr, FALSE);
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
     std::wstring agentDst = (binDir / "kms-agent.exe").wstring();
     if (!extractResourceToFile(IDR_PAYLOAD_AGENT, agentDst)) {
         std::wstring agentSrc = findSourceFile(L"kms-agent.exe");
         copyFileSafe(agentSrc, agentDst);
     }
-    Sleep(200);
+    Sleep(100);
 
     // Extract or Copy CertGen Binary
-    SendMessageW(g_progressBar, PBM_SETPOS, 65, 0);
+    if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 65, 0);
     g_statusText = L"Extracting KMS Security & Certificate Utilities...";
-    InvalidateRect(g_hwnd, nullptr, FALSE);
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
     std::wstring certDst = (binDir / "kms-certgen.exe").wstring();
     if (!extractResourceToFile(IDR_PAYLOAD_CERTGEN, certDst)) {
         std::wstring certSrc = findSourceFile(L"kms-certgen.exe");
         copyFileSafe(certSrc, certDst);
     }
-    Sleep(150);
+    Sleep(100);
 
     // Extract or Copy Uninstaller
-    SendMessageW(g_progressBar, PBM_SETPOS, 75, 0);
+    if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 75, 0);
     g_statusText = L"Installing KMS Maintenance & Uninstaller Engine...";
-    InvalidateRect(g_hwnd, nullptr, FALSE);
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
     std::wstring uninstDst = (target / "uninstall.exe").wstring();
     if (!extractResourceToFile(IDR_PAYLOAD_UNINSTALL, uninstDst)) {
         std::wstring uninstSrc = findSourceFile(L"kms-uninstall.exe");
         copyFileSafe(uninstSrc, uninstDst);
     }
-    Sleep(150);
+    Sleep(100);
 
     // Write default database
-    SendMessageW(g_progressBar, PBM_SETPOS, 80, 0);
+    if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 80, 0);
     g_statusText = L"Initializing Database & Master Admin Account...";
-    InvalidateRect(g_hwnd, nullptr, FALSE);
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
     writeCleanDatabaseIfMissing((dataDir / "kms_database.json").wstring());
     wchar_t localApp[MAX_PATH] = {};
     if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, localApp))) {
         fs::path appDataDb = fs::path(localApp) / "Karunya" / "KMS" / "data" / "kms_database.json";
         writeCleanDatabaseIfMissing(appDataDb.wstring());
     }
-    Sleep(150);
+    Sleep(100);
 
     // Create Shortcuts
-    SendMessageW(g_progressBar, PBM_SETPOS, 90, 0);
+    if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 90, 0);
     g_statusText = L"Creating Desktop and Start Menu Shortcuts...";
-    InvalidateRect(g_hwnd, nullptr, FALSE);
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
 
     std::wstring exeTarget = (binDir / "kms-server.exe").wstring();
     std::wstring workingDir = binDir.wstring();
@@ -346,19 +346,19 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
 
     // Configure Firewall Rules
     if (g_configFirewall) {
-        SendMessageW(g_progressBar, PBM_SETPOS, 95, 0);
+        if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 95, 0);
         g_statusText = L"Configuring Windows Defender Firewall Rules (Ports 8080 & 8081)...";
-        InvalidateRect(g_hwnd, nullptr, FALSE);
+        if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
 
         system("netsh advfirewall firewall add rule name=\"KMS Lab Server HTTP/WS\" dir=in action=allow protocol=TCP localport=8080 >nul 2>&1");
         system("netsh advfirewall firewall add rule name=\"KMS Discovery UDP In\" dir=in action=allow protocol=UDP localport=8081 >nul 2>&1");
         system("netsh advfirewall firewall add rule name=\"KMS Discovery UDP Out\" dir=out action=allow protocol=UDP localport=8081 >nul 2>&1");
     }
 
-    SendMessageW(g_progressBar, PBM_SETPOS, 100, 0);
+    if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 100, 0);
     g_statusText = L"Installation successfully completed!";
     g_currentStep = Step::Complete;
-    PostMessageW(g_hwnd, WM_USER + 2, 0, 0);
+    if (g_hwnd) PostMessageW(g_hwnd, WM_USER + 2, 0, 0);
     return 0;
 }
 
@@ -555,6 +555,31 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
         g_installPath = (fs::path(progFiles) / "KMS").wstring();
     } else {
         g_installPath = L"C:\\Program Files\\KMS";
+    }
+
+    // Command line arguments parsing (Silent mode, custom directory)
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    bool isSilent = false;
+    if (argv) {
+        for (int i = 1; i < argc; ++i) {
+            std::wstring arg = argv[i];
+            if (_wcsicmp(arg.c_str(), L"/S") == 0 || _wcsicmp(arg.c_str(), L"/SILENT") == 0 ||
+                _wcsicmp(arg.c_str(), L"/VERYSILENT") == 0 || _wcsicmp(arg.c_str(), L"/quiet") == 0 ||
+                _wcsicmp(arg.c_str(), L"-s") == 0 || _wcsicmp(arg.c_str(), L"/q") == 0) {
+                isSilent = true;
+            } else if (arg.rfind(L"/DIR=", 0) == 0) {
+                g_installPath = arg.substr(5);
+            } else if (arg.rfind(L"-d=", 0) == 0) {
+                g_installPath = arg.substr(3);
+            }
+        }
+        LocalFree(argv);
+    }
+
+    if (isSilent) {
+        performInstallationThread(nullptr);
+        return 0;
     }
 
     WNDCLASSEXW wcex = {};

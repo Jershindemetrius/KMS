@@ -6,6 +6,7 @@
 #include "apps/kms-server/services/AuditService.hpp"
 #include "apps/kms-server/services/BulkImportService.hpp"
 #include "apps/kms-server/services/MasterDiscoveryBroadcaster.hpp"
+#include "apps/kms-server/services/PeerSyncService.hpp"
 #include "core/security/CryptoUtils.hpp"
 #include "core/common/Uuid.hpp"
 #include "core/common/DateTime.hpp"
@@ -41,6 +42,8 @@ static constexpr int IDC_BTN_AUTODETECT = 2005;
 static constexpr int IDD_BTN_OK = 3001;
 static constexpr int IDD_BTN_CANCEL = 3002;
 static constexpr int IDD_BTN_BROWSE = 3009;
+static constexpr int IDD_BTN_SCAN = 3010;
+static constexpr int IDD_BTN_TEST = 3011;
 static constexpr int IDD_EDIT_1 = 3003;
 static constexpr int IDD_EDIT_2 = 3004;
 static constexpr int IDD_EDIT_3 = 3005;
@@ -263,7 +266,7 @@ bool NativeDesktopApp::initialize(int nCmdShow) {
     if (m_hAppIconBig) SendMessageW(m_hwnd, WM_SETICON, ICON_BIG, (LPARAM)m_hAppIconBig);
     if (m_hAppIconSmall) SendMessageW(m_hwnd, WM_SETICON, ICON_SMALL, (LPARAM)m_hAppIconSmall);
 
-    // Create Login inputs (Email, Password, Server Host)
+    // Create Login inputs (Email, Password, Sign-In Button)
     m_editEmail = CreateWindowExW(
         WS_EX_CLIENTEDGE, L"EDIT", L"",
         WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
@@ -277,20 +280,6 @@ bool NativeDesktopApp::initialize(int nCmdShow) {
         0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_EDIT_PASSWORD)), m_hInstance, nullptr
     );
     SendMessageW(m_editPassword, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-
-    m_editServerHost = CreateWindowExW(
-        WS_EX_CLIENTEDGE, L"EDIT", L"127.0.0.1:8080",
-        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-        0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_EDIT_SERVER_HOST)), m_hInstance, nullptr
-    );
-    SendMessageW(m_editServerHost, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-
-    m_btnAutoDetect = CreateWindowExW(
-        0, L"BUTTON", L"Auto-Detect",
-        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-        0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_AUTODETECT)), m_hInstance, nullptr
-    );
-    SendMessageW(m_btnAutoDetect, WM_SETFONT, (WPARAM)m_fontSmallBold ? (WPARAM)m_fontSmallBold : (WPARAM)m_fontRegular, TRUE);
 
     m_btnLogin = CreateWindowExW(
         0, L"BUTTON", L"Sign In to KMS",
@@ -316,21 +305,18 @@ bool NativeDesktopApp::initialize(int nCmdShow) {
 }
 
 void NativeDesktopApp::triggerAutoDetectServer() {
+    if (m_isDiscoveringServer) return;
     m_isDiscoveringServer = true;
-    if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
+    if (m_hwnd && !m_isAuthenticated) InvalidateRect(m_hwnd, nullptr, FALSE);
 
     std::thread([this]() {
-        std::string found = services::MasterDiscoveryBroadcaster::discoverMasterServer(1500, 8081);
+        std::string found = services::MasterDiscoveryBroadcaster::discoverMasterServer(1200, 8081);
         if (!found.empty()) {
             m_discoveredServer = found;
             m_serverHost = found;
-            std::wstring wFound(found.begin(), found.end());
-            if (m_editServerHost && m_hwnd) {
-                SetWindowTextW(m_editServerHost, wFound.c_str());
-            }
         }
         m_isDiscoveringServer = false;
-        if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
+        if (m_hwnd && !m_isAuthenticated) InvalidateRect(m_hwnd, nullptr, FALSE);
     }).detach();
 }
 
@@ -382,8 +368,6 @@ void NativeDesktopApp::showLoginControls(bool show) {
     int cmd = show ? SW_SHOW : SW_HIDE;
     if (m_editEmail) ShowWindow(m_editEmail, cmd);
     if (m_editPassword) ShowWindow(m_editPassword, cmd);
-    if (m_editServerHost) ShowWindow(m_editServerHost, cmd);
-    if (m_btnAutoDetect) ShowWindow(m_btnAutoDetect, cmd);
     if (m_btnLogin) ShowWindow(m_btnLogin, cmd);
 }
 
@@ -392,16 +376,14 @@ void NativeDesktopApp::onSize(int width, int height) {
     m_windowHeight = height;
 
     if (!m_isAuthenticated) {
-        int cardW = 500;
-        int cardH = 430;
+        int cardW = 460;
+        int cardH = m_loginErrorMessage.empty() ? 336 : 410;
         int cardX = (m_windowWidth - cardW) / 2;
         int cardY = (m_windowHeight - cardH) / 2 + 10;
 
-        if (m_editEmail) MoveWindow(m_editEmail, cardX + 35, cardY + 98, cardW - 70, 28, TRUE);
-        if (m_editPassword) MoveWindow(m_editPassword, cardX + 35, cardY + 158, cardW - 70, 28, TRUE);
-        if (m_editServerHost) MoveWindow(m_editServerHost, cardX + 35, cardY + 218, cardW - 175, 28, TRUE);
-        if (m_btnAutoDetect) MoveWindow(m_btnAutoDetect, cardX + cardW - 130, cardY + 218, 95, 28, TRUE);
-        if (m_btnLogin) MoveWindow(m_btnLogin, cardX + 35, cardY + 265, cardW - 70, 40, TRUE);
+        if (m_editEmail) MoveWindow(m_editEmail, cardX + 35, cardY + 95, cardW - 70, 28, TRUE);
+        if (m_editPassword) MoveWindow(m_editPassword, cardX + 35, cardY + 155, cardW - 70, 28, TRUE);
+        if (m_btnLogin) MoveWindow(m_btnLogin, cardX + 35, cardY + 202, cardW - 70, 38, TRUE);
     }
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
@@ -410,6 +392,9 @@ void NativeDesktopApp::onTimer() {
     m_animationTick++;
     if (m_animationTick % 60 == 0) {
         refreshDataFromServices();
+        if (!m_isAuthenticated && (m_discoveredServer.empty() || services::MasterDiscoveryBroadcaster::isLocalIpAddress(m_discoveredServer))) {
+            triggerAutoDetectServer();
+        }
     }
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
@@ -418,8 +403,6 @@ void NativeDesktopApp::onCommand(WPARAM wParam, LPARAM /*lParam*/) {
     int id = LOWORD(wParam);
     if (id == IDC_BTN_LOGIN) {
         performLogin();
-    } else if (id == IDC_BTN_AUTODETECT) {
-        triggerAutoDetectServer();
     }
 }
 
@@ -439,33 +422,88 @@ static std::string extractJsonField(const std::string& json, const std::string& 
 void NativeDesktopApp::performLogin() {
     wchar_t wEmail[256] = {};
     wchar_t wPass[256] = {};
-    wchar_t wServerHost[256] = {};
     GetWindowTextW(m_editEmail, wEmail, 256);
     GetWindowTextW(m_editPassword, wPass, 256);
-    if (m_editServerHost) GetWindowTextW(m_editServerHost, wServerHost, 256);
 
     char szEmail[256] = {};
     char szPass[256] = {};
-    char szServerHost[256] = {};
     WideCharToMultiByte(CP_UTF8, 0, wEmail, -1, szEmail, 256, nullptr, nullptr);
     WideCharToMultiByte(CP_UTF8, 0, wPass, -1, szPass, 256, nullptr, nullptr);
-    WideCharToMultiByte(CP_UTF8, 0, wServerHost, -1, szServerHost, 256, nullptr, nullptr);
 
     std::string email = szEmail;
     std::string pass = szPass;
-    std::string serverHost = szServerHost;
-    if (serverHost.empty()) {
-        serverHost = !m_discoveredServer.empty() ? m_discoveredServer : "127.0.0.1:8080";
-    }
-    m_serverHost = serverHost;
 
     if (email.empty() || pass.empty()) {
         m_loginErrorMessage = "Please enter both Karunya Mail Address and Password.";
+        onSize(m_windowWidth, m_windowHeight);
         InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
     }
 
-    std::string host = serverHost;
+    // 1. Try local authentication first (Master Server or local cache)
+    auto localRes = services::AuthService::instance().login(email, pass);
+    if (localRes.isOk()) {
+        auto sess = localRes.value();
+        m_isAuthenticated = true;
+        m_userRole = sess.role;
+        m_authEmail = sess.email.empty() ? sess.username : sess.email;
+        m_authFullName = sess.fullName.empty() ? m_authEmail : sess.fullName;
+        m_authRoleString = core::roleToString(sess.role);
+        m_loginErrorMessage.clear();
+        showLoginControls(false);
+
+        services::AuditService::instance().recordEvent(
+            sess.userId, sess.role, "LOGIN_SUCCESS", "SUCCESS",
+            "Native desktop sign-in (Local): " + m_authEmail, "", "127.0.0.1"
+        );
+        onSize(m_windowWidth, m_windowHeight);
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+
+    // 2. If local auth fails, discover and connect to Campus Master Server across LAN/Wi-Fi
+    std::string targetServer = m_discoveredServer;
+    if (targetServer.empty() || services::MasterDiscoveryBroadcaster::isLocalIpAddress(targetServer)) {
+        targetServer = services::MasterDiscoveryBroadcaster::getSavedMasterServer();
+    }
+    if (targetServer.empty() || services::MasterDiscoveryBroadcaster::isLocalIpAddress(targetServer)) {
+        targetServer = services::MasterDiscoveryBroadcaster::discoverMasterServer(1200, 8081);
+        if (!targetServer.empty()) {
+            m_discoveredServer = targetServer;
+            m_serverHost = targetServer;
+        }
+    }
+
+    if (targetServer.empty() || services::MasterDiscoveryBroadcaster::isLocalIpAddress(targetServer)) {
+        m_loginErrorMessage = "Campus Master Server not detected on Wi-Fi. Click '⚙️ Campus Server Connection Settings' below to enter Laptop 1's IP.";
+        onSize(m_windowWidth, m_windowHeight);
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+
+    // Try Peer Sync first with discovered Master Server
+    services::PeerSyncService::instance().syncWithPeer(targetServer);
+    localRes = services::AuthService::instance().login(email, pass);
+    if (localRes.isOk()) {
+        auto sess = localRes.value();
+        m_isAuthenticated = true;
+        m_userRole = sess.role;
+        m_authEmail = sess.email.empty() ? sess.username : sess.email;
+        m_authFullName = sess.fullName.empty() ? m_authEmail : sess.fullName;
+        m_authRoleString = core::roleToString(sess.role);
+        m_loginErrorMessage.clear();
+        showLoginControls(false);
+
+        services::AuditService::instance().recordEvent(
+            sess.userId, sess.role, "LOGIN_SUCCESS", "SUCCESS",
+            "Native desktop sign-in (Synced): " + m_authEmail, "", targetServer
+        );
+        onSize(m_windowWidth, m_windowHeight);
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+
+    std::string host = targetServer;
     int port = 8080;
     if (host.rfind("http://", 0) == 0) host = host.substr(7);
     if (host.rfind("https://", 0) == 0) host = host.substr(8);
@@ -477,47 +515,12 @@ void NativeDesktopApp::performLogin() {
     }
     if (host.empty() || host == "localhost") host = "127.0.0.1";
 
-    bool isLocalhost = (host == "127.0.0.1" || host == "localhost");
-
-    // 1. If targeting localhost, check local service first
-    if (isLocalhost) {
-        auto localRes = services::AuthService::instance().login(email, pass);
-        if (localRes.isOk()) {
-            auto sess = localRes.value();
-            m_isAuthenticated = true;
-            m_userRole = sess.role;
-            m_authEmail = sess.email.empty() ? sess.username : sess.email;
-            m_authFullName = sess.fullName.empty() ? m_authEmail : sess.fullName;
-            m_authRoleString = core::roleToString(sess.role);
-            m_loginErrorMessage.clear();
-            showLoginControls(false);
-
-            services::AuditService::instance().recordEvent(
-                sess.userId, sess.role, "LOGIN_SUCCESS", "SUCCESS",
-                "Native desktop sign-in (Local): " + m_authEmail, "", "127.0.0.1"
-            );
-            InvalidateRect(m_hwnd, nullptr, FALSE);
-            return;
-        }
-
-        // If local login failed, check if this machine is a client and Master Server exists on LAN/Wi-Fi
-        if (!m_discoveredServer.empty() && m_discoveredServer != "127.0.0.1:8080") {
-            host = m_discoveredServer;
-            port = 8080;
-            colonPos = host.find(':');
-            if (colonPos != std::string::npos) {
-                try { port = std::stoi(host.substr(colonPos + 1)); } catch (...) { port = 8080; }
-                host = host.substr(0, colonPos);
-            }
-            isLocalhost = false;
-        }
-    }
-
-    // 2. Network Login via WinHTTP to Master Server (System 1)
+    // 3. Network Login via WinHTTP to Campus Master Server
     std::wstring wHost(host.begin(), host.end());
     HINTERNET hSession = WinHttpOpen(L"KMS-Native-Client/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) {
         m_loginErrorMessage = "Network initialization failed on client machine.";
+        onSize(m_windowWidth, m_windowHeight);
         InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
     }
@@ -525,7 +528,8 @@ void NativeDesktopApp::performLogin() {
     HINTERNET hConnect = WinHttpConnect(hSession, wHost.c_str(), static_cast<INTERNET_PORT>(port), 0);
     if (!hConnect) {
         WinHttpCloseHandle(hSession);
-        m_loginErrorMessage = "Cannot connect to KMS Master at " + host + ":" + std::to_string(port);
+        m_loginErrorMessage = "Could not connect to Campus Server (" + host + "). Please ensure both systems are on the same Wi-Fi.";
+        onSize(m_windowWidth, m_windowHeight);
         InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
     }
@@ -534,12 +538,13 @@ void NativeDesktopApp::performLogin() {
     if (!hRequest) {
         WinHttpCloseHandle(hConnect);
         WinHttpCloseHandle(hSession);
-        m_loginErrorMessage = "Failed to create HTTP request to Master Server.";
+        m_loginErrorMessage = "Failed to create HTTP request to Campus Server.";
+        onSize(m_windowWidth, m_windowHeight);
         InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
     }
 
-    WinHttpSetTimeouts(hRequest, 4000, 4000, 6000, 6000);
+    WinHttpSetTimeouts(hRequest, 3000, 3000, 5000, 5000);
 
     std::string jsonBody = "{\"email\":\"" + email + "\",\"password\":\"" + pass + "\"}";
     std::wstring headers = L"Content-Type: application/json\r\n";
@@ -554,11 +559,8 @@ void NativeDesktopApp::performLogin() {
         WinHttpCloseHandle(hRequest);
         WinHttpCloseHandle(hConnect);
         WinHttpCloseHandle(hSession);
-        if (isLocalhost) {
-            m_loginErrorMessage = "Invalid Karunya email or password.";
-        } else {
-            m_loginErrorMessage = "Could not reach KMS Master at " + host + ":" + std::to_string(port) + ". Please check Master IP & ensure KMS is running on System 1.";
-        }
+        m_loginErrorMessage = "Could not reach Campus Master Server (" + host + "). Please verify Wi-Fi connection.";
+        onSize(m_windowWidth, m_windowHeight);
         InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
     }
@@ -567,7 +569,8 @@ void NativeDesktopApp::performLogin() {
         WinHttpCloseHandle(hRequest);
         WinHttpCloseHandle(hConnect);
         WinHttpCloseHandle(hSession);
-        m_loginErrorMessage = "No response from KMS Master at " + host + ":" + std::to_string(port);
+        m_loginErrorMessage = "No response from Campus Master Server (" + host + "). Please verify Wi-Fi connection.";
+        onSize(m_windowWidth, m_windowHeight);
         InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
     }
@@ -603,22 +606,32 @@ void NativeDesktopApp::performLogin() {
         m_authToken = extractJsonField(responseBody, "token");
         m_serverHost = host + ":" + std::to_string(port);
 
+        // Cache user record in local db for offline continuity
+        services::UserRecord u;
+        u.userId = extractJsonField(responseBody, "userId");
+        if (u.userId.empty()) u.userId = core::Uuid::generateV4();
+        u.email = m_authEmail;
+        u.username = m_authEmail;
+        u.fullName = m_authFullName;
+        u.role = m_userRole;
+        u.isActive = true;
+        u.passwordHash = core::security::CryptoUtils::hashPassword(pass);
+        u.dobPassword = pass;
+        (void)services::AuthService::instance().createUser(u);
+
         m_isAuthenticated = true;
         m_loginErrorMessage.clear();
         showLoginControls(false);
 
         services::AuditService::instance().recordEvent(
             m_authEmail, m_userRole, "LOGIN_SUCCESS", "SUCCESS",
-            "Native desktop sign-in (Network): " + m_authEmail + " via " + host, "", host
+            "Native desktop sign-in (Campus Network): " + m_authEmail + " via " + host, "", host
         );
     } else {
-        if (isLocalhost) {
-            m_loginErrorMessage = "Invalid Karunya email or password.";
-        } else {
-            m_loginErrorMessage = "Invalid email or password on Master Server (" + host + ").";
-        }
+        m_loginErrorMessage = "Invalid password for " + email + " on Campus Master Server (" + host + ").";
     }
 
+    onSize(m_windowWidth, m_windowHeight);
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -649,16 +662,15 @@ void NativeDesktopApp::refreshDataFromServices() {
     for (const auto& d : devices) {
         UiStationCard card;
         card.deviceId = d.deviceId;
-        card.hostname = d.hostname.empty() ? "WORKSTATION" : d.hostname;
+        card.hostname = d.hostname;
         card.ipAddress = d.currentIpAddress;
-        card.macAddress = d.macAddresses.empty() ? "00:00:00:00:00:00" : d.macAddresses.front();
-        card.studentReg = d.assignedSeat.empty() ? "-" : d.assignedSeat;
-        card.studentName = d.assignedSeat.empty() ? "Unassigned" : d.assignedSeat;
-        card.osInfo = d.osVersion.empty() ? "Windows 11 Enterprise (x64)" : d.osVersion;
-        card.isOnline = (d.status == core::DeviceStatus::Approved || d.status == core::DeviceStatus::Online || d.status == core::DeviceStatus::InSession);
+        card.macAddress = d.macAddresses.empty() ? "" : d.macAddresses[0];
+        card.osInfo = std::string(core::osTypeToString(d.osType));
+        card.studentName = "Student Workstation";
+        card.studentReg = d.assignedSeat.empty() ? "Seat 01" : d.assignedSeat;
+        card.isOnline = (d.status == core::DeviceStatus::Online || d.status == core::DeviceStatus::InSession);
         card.isLocked = (d.status == core::DeviceStatus::Disabled);
-        card.handRaised = (m_studentHandRaised && m_userRole == core::UserRole::Student);
-
+        card.handRaised = false;
         m_stations.push_back(card);
     }
 }
@@ -667,6 +679,16 @@ void NativeDesktopApp::onMouseMove(int /*x*/, int /*y*/) {}
 
 void NativeDesktopApp::onLButtonDown(int x, int y) {
     if (!m_isAuthenticated) {
+        int cardW = 460;
+        int cardH = m_loginErrorMessage.empty() ? 336 : 410;
+        int cardX = (m_windowWidth - cardW) / 2;
+        int cardY = (m_windowHeight - cardH) / 2 + 10;
+
+        RECT settingsBtnRc = {cardX + 35, cardY + 284, cardX + cardW - 35, cardY + 314};
+        if (x >= settingsBtnRc.left && x <= settingsBtnRc.right && y >= settingsBtnRc.top && y <= settingsBtnRc.bottom) {
+            promptServerSettingsModal();
+            return;
+        }
         return;
     }
 
@@ -995,8 +1017,8 @@ void NativeDesktopApp::renderLoginScreen(HDC hdc, int width, int height) {
     DrawTextW(hdc, L"Department of Computer Science & Engineering — Enterprise Laboratory Platform", -1, &subRc, DT_LEFT | DT_SINGLELINE);
 
     // 2. Centered Floating SaaS Login Card on Clean White Canvas
-    int cardW = 500;
-    int cardH = 430;
+    int cardW = 460;
+    int cardH = m_loginErrorMessage.empty() ? 336 : 410;
     int cardX = (width - cardW) / 2;
     int cardY = (height - cardH) / 2 + 10;
 
@@ -1018,30 +1040,32 @@ void NativeDesktopApp::renderLoginScreen(HDC hdc, int width, int height) {
     // Form Field Labels
     SetTextColor(hdc, RGB(51, 65, 85));
     SelectObject(hdc, m_fontBold);
-    TextOutW(hdc, cardX + 35, cardY + 76, L"Karunya Mail Address:", 21);
-    TextOutW(hdc, cardX + 35, cardY + 136, L"Account Password:", 17);
-    TextOutW(hdc, cardX + 35, cardY + 196, L"KMS Master Server (LAN / Wi-Fi IP):", 35);
+    TextOutW(hdc, cardX + 35, cardY + 74, L"Karunya Mail Address:", 21);
+    TextOutW(hdc, cardX + 35, cardY + 134, L"Account Password:", 17);
 
     // Status pill under Sign In button
-    RECT statusRc = {cardX + 35, cardY + 315, cardX + cardW - 35, cardY + 344};
+    RECT statusRc = {cardX + 35, cardY + 248, cardX + cardW - 35, cardY + 276};
     if (m_isDiscoveringServer) {
-        drawPillBadge(hdc, statusRc, L"🔍 Scanning Campus Wi-Fi for Master Server...", RGB(238, 242, 255), RGB(37, 99, 235), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
-    } else if (!m_discoveredServer.empty()) {
-        std::wstring msg = L"● Master Server Detected: " + std::wstring(m_discoveredServer.begin(), m_discoveredServer.end());
-        drawPillBadge(hdc, statusRc, msg, RGB(240, 253, 244), RGB(22, 163, 74), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
+        drawPillBadge(hdc, statusRc, L"🔍 Auto-connecting to Campus Network...", RGB(238, 242, 255), RGB(37, 99, 235), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
+    } else if (!m_discoveredServer.empty() && !services::MasterDiscoveryBroadcaster::isLocalIpAddress(m_discoveredServer)) {
+        std::wstring srvText = L"● Master Server: " + std::wstring(m_discoveredServer.begin(), m_discoveredServer.end());
+        drawPillBadge(hdc, statusRc, srvText, RGB(240, 253, 244), RGB(22, 163, 74), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
     } else {
-        std::wstring msg = L"● Server Target: " + std::wstring(m_serverHost.begin(), m_serverHost.end());
-        drawPillBadge(hdc, statusRc, msg, RGB(248, 250, 252), RGB(100, 116, 139), m_fontSmall, 6);
+        drawPillBadge(hdc, statusRc, L"● Campus Multi-System Standalone", RGB(248, 250, 252), RGB(100, 116, 139), m_fontSmall, 6);
     }
+
+    // Campus Server Connection Settings Button
+    RECT settingsBtnRc = {cardX + 35, cardY + 284, cardX + cardW - 35, cardY + 314};
+    drawModernButton(hdc, settingsBtnRc, L"⚙️ Campus Server Connection Settings", RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6, RGB(203, 213, 225));
 
     // Error message card
     if (!m_loginErrorMessage.empty()) {
-        RECT errRc = {cardX + 35, cardY + 354, cardX + cardW - 35, cardY + 414};
+        RECT errRc = {cardX + 35, cardY + 322, cardX + cardW - 35, cardY + 396};
         drawSoftCard(hdc, errRc, 8, RGB(254, 242, 242), RGB(254, 202, 202));
         SetTextColor(hdc, RGB(220, 38, 38));
         SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
         std::wstring wErr(m_loginErrorMessage.begin(), m_loginErrorMessage.end());
-        RECT errTextRc = {cardX + 45, cardY + 356, cardX + cardW - 45, cardY + 412};
+        RECT errTextRc = {cardX + 45, cardY + 324, cardX + cardW - 45, cardY + 394};
         DrawTextW(hdc, wErr.c_str(), -1, &errTextRc, DT_CENTER | DT_VCENTER | DT_WORDBREAK);
     }
 
@@ -3960,6 +3984,130 @@ void NativeDesktopApp::toggleStudentHandRaise() {
         services::AuditService::instance().recordEvent(m_authEmail, m_userRole, "HAND_RAISE", "SUCCESS", "Student requested faculty assistance", "", "127.0.0.1");
     }
     InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void NativeDesktopApp::promptServerSettingsModal() {
+    HWND hIpEdit = nullptr;
+    HWND hStatusStatic = nullptr;
+    std::string myLocalIp = services::MasterDiscoveryBroadcaster::getLocalIpAddress();
+    std::string currentMaster = m_discoveredServer;
+    if (currentMaster.empty() || services::MasterDiscoveryBroadcaster::isLocalIpAddress(currentMaster)) {
+        currentMaster = services::MasterDiscoveryBroadcaster::getSavedMasterServer();
+    }
+
+    KmsModalConfig cfg;
+    cfg.title = L"Campus Master Server Connection Settings";
+    cfg.width = 540;
+    cfg.height = 370;
+    cfg.parentHwnd = m_hwnd;
+    cfg.hInstance = m_hInstance;
+    cfg.fontRegular = m_fontRegular;
+    cfg.fontBold = m_fontBold;
+
+    cfg.onInit = [&](HWND hDlg) {
+        CreateWindowW(L"STATIC", L"Configure Master Server for Multi-System Campus Connectivity:", WS_CHILD | WS_VISIBLE, 30, 18, 480, 22, hDlg, nullptr, m_hInstance, nullptr);
+
+        std::wstring wMyIp = L"Your Machine IP on Wi-Fi: " + std::wstring(myLocalIp.begin(), myLocalIp.end());
+        CreateWindowW(L"STATIC", wMyIp.c_str(), WS_CHILD | WS_VISIBLE, 30, 44, 480, 20, hDlg, nullptr, m_hInstance, nullptr);
+
+        CreateWindowW(L"STATIC", L"Campus Master Server Address (Laptop 1 IP:Port):", WS_CHILD | WS_VISIBLE, 30, 76, 480, 20, hDlg, nullptr, m_hInstance, nullptr);
+
+        std::wstring wMaster(currentMaster.begin(), currentMaster.end());
+        hIpEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wMaster.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 98, 460, 28, hDlg, toHMenu(IDD_EDIT_1), m_hInstance, nullptr);
+
+        HWND hBtnScan = CreateWindowW(L"BUTTON", L"🔍 Auto-Scan Subnet", WS_CHILD | WS_VISIBLE, 30, 136, 160, 30, hDlg, toHMenu(IDD_BTN_SCAN), m_hInstance, nullptr);
+        HWND hBtnTest = CreateWindowW(L"BUTTON", L"⚡ Test Connection", WS_CHILD | WS_VISIBLE, 200, 136, 150, 30, hDlg, toHMenu(IDD_BTN_TEST), m_hInstance, nullptr);
+
+        hStatusStatic = CreateWindowW(L"STATIC", L"Status: Ready to connect across campus network.", WS_CHILD | WS_VISIBLE, 30, 180, 460, 44, hDlg, nullptr, m_hInstance, nullptr);
+
+        HWND hBtnSave = CreateWindowW(L"BUTTON", L"Save & Connect", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 230, 270, 130, 34, hDlg, toHMenu(IDD_BTN_OK), m_hInstance, nullptr);
+        HWND hBtnCancel = CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE, 370, 270, 120, 34, hDlg, toHMenu(IDD_BTN_CANCEL), m_hInstance, nullptr);
+
+        SendMessageW(hIpEdit, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+        SendMessageW(hBtnScan, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+        SendMessageW(hBtnTest, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+        SendMessageW(hStatusStatic, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+        SendMessageW(hBtnSave, WM_SETFONT, (WPARAM)m_fontBold, TRUE);
+        SendMessageW(hBtnCancel, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+        SetFocus(hIpEdit);
+    };
+
+    cfg.onCommand = [&](HWND /*hDlg*/, int ctrlId) {
+        if (ctrlId == IDD_BTN_SCAN) {
+            // Auto-Scan Subnet
+            SetWindowTextW(hStatusStatic, L"Status: Scanning campus subnet for Master Server on port 8080...");
+            std::string found = services::MasterDiscoveryBroadcaster::scanSubnetForMasterServer(8080);
+            if (!found.empty() && !services::MasterDiscoveryBroadcaster::isLocalIpAddress(found)) {
+                std::wstring wF(found.begin(), found.end());
+                SetWindowTextW(hIpEdit, wF.c_str());
+                SetWindowTextW(hStatusStatic, (L"Status: ✅ Discovered Master Server at " + wF).c_str());
+            } else {
+                found = services::MasterDiscoveryBroadcaster::discoverMasterServer(1500, 8081);
+                if (!found.empty() && !services::MasterDiscoveryBroadcaster::isLocalIpAddress(found)) {
+                    std::wstring wF(found.begin(), found.end());
+                    SetWindowTextW(hIpEdit, wF.c_str());
+                    SetWindowTextW(hStatusStatic, (L"Status: ✅ Discovered Master Server at " + wF).c_str());
+                } else {
+                    SetWindowTextW(hStatusStatic, L"Status: ⚠️ Master Server not auto-detected. Please enter Laptop 1's Wi-Fi IP address above.");
+                }
+            }
+        } else if (ctrlId == IDD_BTN_TEST) {
+            // Test Connection
+            wchar_t szHost[256] = {};
+            GetWindowTextW(hIpEdit, szHost, 256);
+            char buf[256] = {};
+            WideCharToMultiByte(CP_UTF8, 0, szHost, -1, buf, 256, nullptr, nullptr);
+            std::string h = buf;
+            if (h.empty()) {
+                SetWindowTextW(hStatusStatic, L"Status: ⚠️ Please enter a server address (e.g. 192.168.1.50:8080)");
+                return;
+            }
+            uint16_t p = 8080;
+            size_t c = h.find(':');
+            if (c != std::string::npos) {
+                try { p = static_cast<uint16_t>(std::stoi(h.substr(c + 1))); } catch (...) { p = 8080; }
+                h = h.substr(0, c);
+            }
+            if (services::MasterDiscoveryBroadcaster::probeServerHealth(h, p, 1000)) {
+                SetWindowTextW(hStatusStatic, L"Status: ✅ Server reachable and responsive (KMS Health 200 OK)!");
+            } else {
+                SetWindowTextW(hStatusStatic, L"Status: ❌ Connection failed. Check IP, port 8080, and Wi-Fi connection.");
+            }
+        }
+    };
+
+    cfg.onSave = [&](HWND hDlg) -> bool {
+        wchar_t szHost[256] = {};
+        GetWindowTextW(hIpEdit, szHost, 256);
+        char buf[256] = {};
+        WideCharToMultiByte(CP_UTF8, 0, szHost, -1, buf, 256, nullptr, nullptr);
+        std::string h = buf;
+        while (!h.empty() && (h.back() == ' ' || h.back() == '\r' || h.back() == '\n')) h.pop_back();
+
+        if (h.empty()) {
+            MessageBoxW(hDlg, L"Please enter a valid Campus Master Server address.", L"Input Error", MB_OK | MB_ICONWARNING);
+            return false;
+        }
+
+        if (h.find(':') == std::string::npos) {
+            h += ":8080";
+        }
+
+        m_discoveredServer = h;
+        m_serverHost = h;
+        services::MasterDiscoveryBroadcaster::saveMasterServer(h);
+        services::PeerSyncService::instance().syncWithPeer(h);
+
+        m_loginErrorMessage.clear();
+        MessageBoxW(hDlg, L"Campus Master Server settings saved. You may now Sign In.", L"Connected", MB_OK | MB_ICONINFORMATION);
+        return true;
+    };
+
+    runKmsModalDialog(cfg);
+    if (m_hwnd && !m_isAuthenticated) {
+        onSize(m_windowWidth, m_windowHeight);
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
 }
 
 } // namespace kms::server::gui

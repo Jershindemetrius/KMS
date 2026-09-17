@@ -6,16 +6,32 @@ echo   Karunya Monitoring System (KMS) - Multi-Platform Packaging Tool
 echo ======================================================================
 echo.
 
-set "VS_PATH=C:\Program Files\Microsoft Visual Studio\18\Community"
-if exist "%VS_PATH%\VC\Auxiliary\Build\vcvars64.bat" (
-    call "%VS_PATH%\VC\Auxiliary\Build\vcvars64.bat"
-) else (
-    echo [WARN] Visual Studio vcvars64.bat not found at default path. Using existing PATH.
+:: 1. Dynamic Visual Studio Discovery via vswhere
+set "VS_PATH="
+if exist "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" (
+    for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do (
+        set "VS_PATH=%%i"
+    )
 )
 
-set "CMAKE_BIN=%VS_PATH%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin"
-set "NINJA_BIN=%VS_PATH%\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja"
-if exist "%CMAKE_BIN%" set "PATH=%CMAKE_BIN%;%NINJA_BIN%;%PATH%"
+if "!VS_PATH!"=="" (
+    if exist "C:\Program Files\Microsoft Visual Studio\18\Community" set "VS_PATH=C:\Program Files\Microsoft Visual Studio\18\Community"
+    if exist "C:\Program Files\Microsoft Visual Studio\2022\Community" set "VS_PATH=C:\Program Files\Microsoft Visual Studio\2022\Community"
+    if exist "C:\Program Files\Microsoft Visual Studio\2022\Professional" set "VS_PATH=C:\Program Files\Microsoft Visual Studio\2022\Professional"
+    if exist "C:\Program Files\Microsoft Visual Studio\2022\Enterprise" set "VS_PATH=C:\Program Files\Microsoft Visual Studio\2022\Enterprise"
+)
+
+if exist "!VS_PATH!\VC\Auxiliary\Build\vcvars64.bat" (
+    call "!VS_PATH!\VC\Auxiliary\Build\vcvars64.bat"
+) else if exist "!VS_PATH!\Common7\Tools\VsDevCmd.bat" (
+    call "!VS_PATH!\Common7\Tools\VsDevCmd.bat" -arch=x64
+) else (
+    echo [WARN] Visual Studio environment script not found. Using existing PATH.
+)
+
+set "CMAKE_BIN=!VS_PATH!\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin"
+set "NINJA_BIN=!VS_PATH!\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja"
+if exist "!CMAKE_BIN!" set "PATH=!CMAKE_BIN!;!NINJA_BIN!;!PATH!"
 
 set "ROOT_DIR=%~dp0"
 cd /d "%ROOT_DIR%"

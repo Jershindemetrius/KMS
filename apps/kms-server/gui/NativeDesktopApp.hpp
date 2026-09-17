@@ -147,6 +147,7 @@ private:
     void promptBroadcastModal();
     void promptStartSession();
     void toggleStudentHandRaise();
+    void promptServerSettingsModal();
 
     // Modern Drawing Helpers (SaaS / Web Style)
     void drawSoftCard(HDC hdc, const RECT& rc, int radius = 10, COLORREF bg = RGB(255, 255, 255), COLORREF border = RGB(226, 232, 240));
@@ -185,11 +186,9 @@ private:
     std::string m_activeFacultyName{"Dr. Faculty Instructor"};
     std::string m_activeFacultyEmail{"faculty@karunya.edu"};
 
-    // Login Win32 Child Controls (Email, Password, Server Host)
+    // Login Win32 Child Controls (Email, Password, Sign-In Button)
     HWND m_editEmail{nullptr};
     HWND m_editPassword{nullptr};
-    HWND m_editServerHost{nullptr};
-    HWND m_btnAutoDetect{nullptr};
     HWND m_btnLogin{nullptr};
 
     std::string m_serverHost{"127.0.0.1:8080"};

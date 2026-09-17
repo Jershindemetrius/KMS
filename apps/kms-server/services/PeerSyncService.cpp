@@ -154,8 +154,7 @@ bool PeerSyncService::syncWithPeer(const std::string& peerHostAndPort) {
     uint16_t port = static_cast<uint16_t>(std::strtoul(peerHostAndPort.substr(colon + 1).c_str(), nullptr, 10));
     if (port == 0) port = 8080;
 
-    std::string localIp = MasterDiscoveryBroadcaster::getLocalIpAddress();
-    if ((host == "127.0.0.1" || host == localIp) && port == m_httpPort) {
+    if (MasterDiscoveryBroadcaster::isLocalIpAddress(host) && port == m_httpPort) {
         return false; // Skip self
     }
 
@@ -265,15 +264,27 @@ void PeerSyncService::syncWorkerLoop() {
                         std::string peerAddr = msg.substr(p1 + 1, p2 - (p1 + 1));
                         std::string verStr = msg.substr(p2 + 1);
                         uint64_t peerVer = static_cast<uint64_t>(std::strtoull(verStr.c_str(), nullptr, 10));
-                        uint64_t myVer = db::DatabaseManager::instance().getDatabaseVersion();
+                        char senderIp[INET_ADDRSTRLEN] = {};
+                        inet_ntop(AF_INET, &(fromAddr.sin_addr), senderIp, INET_ADDRSTRLEN);
+                        std::string realSenderIp(senderIp);
 
-                        std::string localIp = MasterDiscoveryBroadcaster::getLocalIpAddress();
-                        std::string myAddr = localIp + ":" + std::to_string(m_httpPort);
+                        std::string peerPort = "8080";
+                        size_t colon = peerAddr.find(':');
+                        if (colon != std::string::npos) {
+                            peerPort = peerAddr.substr(colon + 1);
+                        }
 
-                        if (peerAddr != myAddr && peerAddr != ("127.0.0.1:" + std::to_string(m_httpPort))) {
+                        if (!realSenderIp.empty() && realSenderIp.rfind("127.", 0) != 0 && realSenderIp != "0.0.0.0" && realSenderIp.rfind("192.168.56.", 0) != 0) {
+                            peerAddr = realSenderIp + ":" + peerPort;
+                        }
+
+                        if (!MasterDiscoveryBroadcaster::isLocalIpAddress(peerAddr)) {
+                            uint64_t myVer = db::DatabaseManager::instance().getDatabaseVersion();
                             // If peer has newer data OR peer has equal version but we haven't synced yet
                             if (peerVer > myVer) {
-                                KMS_LOG_INFO("Discovered peer " + peerAddr + " with newer Database Version (" + std::to_string(peerVer) + " > " + std::to_string(myVer) + "). Auto-synchronizing...");
+                                std::ostringstream oss;
+                                oss << "Discovered peer " << peerAddr << " with newer Database Version (" << peerVer << " vs " << myVer << "). Auto-synchronizing...";
+                                KMS_LOG_INFO(oss.str());
                                 syncWithPeer(peerAddr);
                             }
                         }
