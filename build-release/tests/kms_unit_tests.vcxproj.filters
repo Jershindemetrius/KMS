@@ -1,0 +1,135 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="18.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <ClCompile Include="C:\Karunya\KITS\KMS\tests\unit\test_main.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="C:\Karunya\KITS\KMS\tests\unit\test_core_types.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="C:\Karunya\KITS\KMS\tests\unit\test_agent_lifecycle.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="C:\Karunya\KITS\KMS\tests\integration\test_server_api.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="C:\Karunya\KITS\KMS\tests\integration\test_load_60_pcs.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="C:\Karunya\KITS\KMS\apps\kms-server\http\HttpRouter.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="C:\Karunya\KITS\KMS\apps\kms-server\http\StaticFileHandler.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="C:\Karunya\KITS\KMS\apps\kms-server\http\WebPortalController.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="C:\Karunya\KITS\KMS\apps\kms-server\services\DeviceRegistryService.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="C:\Karunya\KITS\KMS\apps\kms-server\services\AuthService.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="C:\Karunya\KITS\KMS\apps\kms-server\services\SessionCoordinatorService.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="C:\Karunya\KITS\KMS\apps\kms-server\services\AuditService.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="C:\Karunya\KITS\KMS\apps\kms-server\services\BulkImportService.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="C:\Karunya\KITS\KMS\apps\kms-server\services\MasterDiscoveryBroadcaster.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="C:\Karunya\KITS\KMS\apps\kms-server\services\PeerSyncService.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="C:\Karunya\KITS\KMS\apps\kms-server\api\ApiController.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="C:\Karunya\KITS\KMS\apps\kms-agent\services\AgentDiscoveryService.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="C:\Karunya\KITS\KMS\apps\kms-agent\services\AgentRegistrationService.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="C:\Karunya\KITS\KMS\apps\kms-agent\services\AgentHeartbeatService.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="C:\Karunya\KITS\KMS\apps\kms-agent\services\AgentConnectionManager.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="C:\Karunya\KITS\KMS\apps\kms-agent\services\AgentPolicyWatchdog.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="C:\Karunya\KITS\KMS\apps\kms-server\http\HttpRequest.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="C:\Karunya\KITS\KMS\apps\kms-server\http\HttpResponse.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="C:\Karunya\KITS\KMS\apps\kms-server\http\HttpRouter.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="C:\Karunya\KITS\KMS\apps\kms-server\http\StaticFileHandler.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="C:\Karunya\KITS\KMS\apps\kms-server\http\WebPortalController.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="C:\Karunya\KITS\KMS\apps\kms-server\services\DeviceRegistryService.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="C:\Karunya\KITS\KMS\apps\kms-server\services\AuthService.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="C:\Karunya\KITS\KMS\apps\kms-server\services\SessionCoordinatorService.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="C:\Karunya\KITS\KMS\apps\kms-server\services\AuditService.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="C:\Karunya\KITS\KMS\apps\kms-server\services\BulkImportService.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="C:\Karunya\KITS\KMS\apps\kms-server\services\MasterDiscoveryBroadcaster.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="C:\Karunya\KITS\KMS\apps\kms-server\services\PeerSyncService.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="C:\Karunya\KITS\KMS\apps\kms-server\api\ApiController.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="C:\Karunya\KITS\KMS\apps\kms-agent\services\AgentDiscoveryService.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="C:\Karunya\KITS\KMS\apps\kms-agent\services\AgentRegistrationService.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="C:\Karunya\KITS\KMS\apps\kms-agent\services\AgentHeartbeatService.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="C:\Karunya\KITS\KMS\apps\kms-agent\services\AgentConnectionManager.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="C:\Karunya\KITS\KMS\apps\kms-agent\services\AgentPolicyWatchdog.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <CustomBuild Include="C:\Karunya\KITS\KMS\tests\CMakeLists.txt" />
+  </ItemGroup>
+  <ItemGroup>
+    <Filter Include="Header Files">
+      <UniqueIdentifier>{59D48156-E6DE-3F08-B271-5BF221839841}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source Files">
+      <UniqueIdentifier>{9C95A3B7-14FD-3A09-AA90-EA94FD3CCF2D}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+</Project>

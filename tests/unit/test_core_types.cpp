@@ -12,29 +12,37 @@
 #include "core/monitoring/MonitoringTypes.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include <iostream>
-#include <cassert>
+#include <cstdlib>
 #include <filesystem>
+
+#define KMS_TEST_CHECK(cond, msg) \
+    do { \
+        if (!(cond)) { \
+            std::cerr << "[TEST FAILURE] " << (msg) << " (" #cond ") at " << __FILE__ << ":" << __LINE__ << std::endl; \
+            std::exit(1); \
+        } \
+    } while (0)
 
 namespace kms::tests {
 
 void testResultMonad() {
     auto okRes = core::Result<int>::ok(42);
-    assert(okRes.isOk());
-    assert(!okRes.isError());
-    assert(okRes.value() == 42);
+    KMS_TEST_CHECK(okRes.isOk(), "okRes isOk");
+    KMS_TEST_CHECK(!okRes.isError(), "okRes not isError");
+    KMS_TEST_CHECK(okRes.value() == 42, "okRes value 42");
 
     auto errRes = core::Result<int>::err("Failed to compute");
-    assert(!errRes.isOk());
-    assert(errRes.isError());
-    assert(errRes.error() == "Failed to compute");
-    assert(errRes.valueOr(100) == 100);
+    KMS_TEST_CHECK(!errRes.isOk(), "errRes not isOk");
+    KMS_TEST_CHECK(errRes.isError(), "errRes isError");
+    KMS_TEST_CHECK(errRes.error() == "Failed to compute", "errRes error text");
+    KMS_TEST_CHECK(errRes.valueOr(100) == 100, "errRes valueOr");
 
     auto voidOk = core::Result<void>::ok();
-    assert(voidOk.isOk());
+    KMS_TEST_CHECK(voidOk.isOk(), "voidOk isOk");
 
     auto voidErr = core::Result<void>::err("Void operation failed");
-    assert(voidErr.isError());
-    assert(voidErr.error() == "Void operation failed");
+    KMS_TEST_CHECK(voidErr.isError(), "voidErr isError");
+    KMS_TEST_CHECK(voidErr.error() == "Void operation failed", "voidErr error text");
 
     std::cout << "[PASS] testResultMonad" << std::endl;
 }
@@ -42,23 +50,23 @@ void testResultMonad() {
 void testUuidGeneration() {
     auto id1 = core::Uuid::generateV4();
     auto id2 = core::Uuid::generateV4();
-    assert(!id1.empty());
-    assert(!id2.empty());
-    assert(id1 != id2);
-    assert(id1.length() == 36);
-    assert(id1[14] == '4'); // UUID v4 version check
+    KMS_TEST_CHECK(!id1.empty(), "id1 not empty");
+    KMS_TEST_CHECK(!id2.empty(), "id2 not empty");
+    KMS_TEST_CHECK(id1 != id2, "id1 != id2");
+    KMS_TEST_CHECK(id1.length() == 36, "id1 length 36");
+    KMS_TEST_CHECK(id1[14] == '4', "id1 UUID v4 version");
 
     std::cout << "[PASS] testUuidGeneration (Sample: " << id1 << ")" << std::endl;
 }
 
 void testPolicyModelDefaults() {
     core::LabSessionPolicy policy;
-    assert(policy.screenMonitoringEnabled == true);
-    assert(policy.remoteControl == core::PolicyPermission::Deny);
-    assert(policy.keyboardInput == core::PolicyPermission::Allow);
-    assert(policy.mouseInput == core::PolicyPermission::Allow);
-    assert(policy.appSwitching == core::PolicyPermission::Allow);
-    assert(policy.clipboardAccess == core::PolicyPermission::Allow);
+    KMS_TEST_CHECK(policy.screenMonitoringEnabled == true, "policy screenMonitoringEnabled");
+    KMS_TEST_CHECK(policy.remoteControl == core::PolicyPermission::Deny, "policy remoteControl Deny");
+    KMS_TEST_CHECK(policy.keyboardInput == core::PolicyPermission::Allow, "policy keyboardInput Allow");
+    KMS_TEST_CHECK(policy.mouseInput == core::PolicyPermission::Allow, "policy mouseInput Allow");
+    KMS_TEST_CHECK(policy.appSwitching == core::PolicyPermission::Allow, "policy appSwitching Allow");
+    KMS_TEST_CHECK(policy.clipboardAccess == core::PolicyPermission::Allow, "policy clipboardAccess Allow");
 
     std::cout << "[PASS] testPolicyModelDefaults" << std::endl;
 }
@@ -71,8 +79,8 @@ void testDeviceModel() {
     device.capabilities.canCaptureScreen = true;
     device.capabilities.canInjectKeyboard = true;
 
-    assert(core::deviceStatusToString(device.status) == "Approved");
-    assert(device.capabilities.canCaptureScreen == true);
+    KMS_TEST_CHECK(core::deviceStatusToString(device.status) == "Approved", "device status Approved");
+    KMS_TEST_CHECK(device.capabilities.canCaptureScreen == true, "device canCaptureScreen");
 
     std::cout << "[PASS] testDeviceModel" << std::endl;
 }
@@ -90,16 +98,16 @@ void testJsonSerializer() {
     root["features"] = features;
 
     std::string serialized = root.serialize();
-    assert(!serialized.empty());
+    KMS_TEST_CHECK(!serialized.empty(), "serialized not empty");
 
     auto parsed = core::json::Value::parse(serialized);
-    assert(parsed.isObject());
-    assert(parsed["name"].asString() == "KMS-Server");
-    assert(parsed["port"].asInt() == 8443);
-    assert(parsed["ssl"].asBool() == true);
-    assert(parsed["features"].isArray());
-    assert(parsed["features"].asArray().size() == 3);
-    assert(parsed["features"][0].asString() == "monitoring");
+    KMS_TEST_CHECK(parsed.isObject(), "parsed isObject");
+    KMS_TEST_CHECK(parsed["name"].asString() == "KMS-Server", "parsed name");
+    KMS_TEST_CHECK(parsed["port"].asInt() == 8443, "parsed port");
+    KMS_TEST_CHECK(parsed["ssl"].asBool() == true, "parsed ssl");
+    KMS_TEST_CHECK(parsed["features"].isArray(), "parsed features isArray");
+    KMS_TEST_CHECK(parsed["features"].asArray().size() == 3, "parsed features size 3");
+    KMS_TEST_CHECK(parsed["features"][0].asString() == "monitoring", "parsed feature 0");
 
     std::cout << "[PASS] testJsonSerializer" << std::endl;
 }
@@ -107,18 +115,18 @@ void testJsonSerializer() {
 void testCryptoUtils() {
     // Test SHA-256 known vector: sha256("") = e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
     std::string emptyHash = core::security::CryptoUtils::sha256("");
-    assert(emptyHash == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    KMS_TEST_CHECK(emptyHash == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "SHA-256 empty string vector");
 
     // Test Argon2id password hashing and verification
     std::string password = "SecretLabPassword2026!";
     std::string hash = core::security::CryptoUtils::hashPassword(password);
-    assert(core::security::CryptoUtils::verifyPassword(password, hash));
-    assert(!core::security::CryptoUtils::verifyPassword("WrongPassword", hash));
+    KMS_TEST_CHECK(core::security::CryptoUtils::verifyPassword(password, hash), "Password verification");
+    KMS_TEST_CHECK(!core::security::CryptoUtils::verifyPassword("WrongPassword", hash), "Wrong password verification");
 
     // Test session token generation
     std::string token = core::security::CryptoUtils::generateSessionToken("user-123", "Faculty");
-    assert(!token.empty());
-    assert(token.length() == 64);
+    KMS_TEST_CHECK(!token.empty(), "Session token not empty");
+    KMS_TEST_CHECK(token.length() == 64, "Session token length 64");
 
     std::cout << "[PASS] testCryptoUtils" << std::endl;
 }
@@ -135,8 +143,8 @@ void testCommandsAndDiscovery() {
     cmd.payload = payload;
 
     auto cmdJson = cmd.toJson();
-    assert(cmdJson["type"].asString() == "LOCK_DEVICE");
-    assert(cmdJson["targetDeviceId"].asString() == "pc-001");
+    KMS_TEST_CHECK(cmdJson["type"].asString() == "LOCK_DEVICE", "Command type LOCK_DEVICE");
+    KMS_TEST_CHECK(cmdJson["targetDeviceId"].asString() == "pc-001", "Command targetDeviceId");
 
     // Test Discovery Packet
     core::discovery::DiscoveryBroadcastPayload disc;
@@ -148,9 +156,9 @@ void testCommandsAndDiscovery() {
 
     std::string discStr = disc.serialize();
     auto discParsed = core::discovery::DiscoveryBroadcastPayload::deserialize(discStr);
-    assert(discParsed.serverHostname == "kms-server.local");
-    assert(discParsed.ipAddress == "192.168.10.10");
-    assert(discParsed.httpsPort == 8443);
+    KMS_TEST_CHECK(discParsed.serverHostname == "kms-server.local", "Discovery hostname");
+    KMS_TEST_CHECK(discParsed.ipAddress == "192.168.10.10", "Discovery ipAddress");
+    KMS_TEST_CHECK(discParsed.httpsPort == 8443, "Discovery httpsPort");
 
     std::cout << "[PASS] testCommandsAndDiscovery" << std::endl;
 }
@@ -164,12 +172,12 @@ void testDatabasePersistence() {
     db::DatabaseManager dbManager(cfg);
 
     auto initRes = dbManager.initialize(testDbPath);
-    assert(initRes.isOk());
+    KMS_TEST_CHECK(initRes.isOk(), "dbManager initialize");
 
     // 1. Verify default admin seeded
     auto adminOpt = dbManager.getUserByEmail("admin@karunya.edu");
-    assert(adminOpt.has_value());
-    assert(adminOpt->role == core::UserRole::Admin);
+    KMS_TEST_CHECK(adminOpt.has_value(), "default admin exists");
+    KMS_TEST_CHECK(adminOpt->role == core::UserRole::Admin, "default admin role");
 
     // 2. Save Faculty & Student
     core::UserRecord fac;
@@ -181,7 +189,7 @@ void testDatabasePersistence() {
     fac.department = "CSE";
     fac.passwordHash = core::security::CryptoUtils::hashPassword("smith123");
     auto facRes = dbManager.saveUser(fac);
-    assert(facRes.isOk());
+    KMS_TEST_CHECK(facRes.isOk(), "fac saveUser");
 
     core::UserRecord stu;
     stu.userId = "stu-001";
@@ -192,7 +200,7 @@ void testDatabasePersistence() {
     stu.department = "CSE";
     stu.passwordHash = core::security::CryptoUtils::hashPassword("alice123");
     auto stuRes = dbManager.saveUser(stu);
-    assert(stuRes.isOk());
+    KMS_TEST_CHECK(stuRes.isOk(), "stu saveUser");
 
     // 3. Save Academic Class
     core::ClassRecord cls;
@@ -203,7 +211,7 @@ void testDatabasePersistence() {
     cls.assignedFacultyEmail = "dr.smith@karunya.edu";
     cls.enrolledStudentIds = {"ur19cs001@karunya.edu"};
     auto clsRes = dbManager.saveClass(cls);
-    assert(clsRes.isOk());
+    KMS_TEST_CHECK(clsRes.isOk(), "cls saveClass");
 
     // 4. Save Device
     core::DeviceInfo dev;
@@ -213,7 +221,7 @@ void testDatabasePersistence() {
     dev.status = core::DeviceStatus::Approved;
     dev.assignedSeat = "URK19CS001";
     auto devRes = dbManager.saveDevice(dev);
-    assert(devRes.isOk());
+    KMS_TEST_CHECK(devRes.isOk(), "dev saveDevice");
 
     // 5. Save Audit Event
     core::AuditEvent evt;
@@ -226,41 +234,41 @@ void testDatabasePersistence() {
     dbManager.saveAuditEvent(evt);
 
     // 6. Verify file exists on disk
-    assert(std::filesystem::exists(testDbPath));
+    KMS_TEST_CHECK(std::filesystem::exists(testDbPath), "db file exists");
 
     // 7. Simulate server restart: Read into a fresh new DatabaseManager instance
     db::DatabaseConfig cfgReload;
     cfgReload.filePath = testDbPath;
     db::DatabaseManager dbManagerReloaded(cfgReload);
     auto reloadRes = dbManagerReloaded.loadFromDisk();
-    assert(reloadRes.isOk());
+    KMS_TEST_CHECK(reloadRes.isOk(), "db loadFromDisk");
 
     // 8. Assert all entities restored with full fidelity
     auto reloadedFac = dbManagerReloaded.getUserByEmail("dr.smith@karunya.edu");
-    assert(reloadedFac.has_value());
-    assert(reloadedFac->fullName == "Dr. John Smith");
-    assert(reloadedFac->courseCoordinator == "Advanced AI Lab");
-    assert(core::security::CryptoUtils::verifyPassword("smith123", reloadedFac->passwordHash));
+    KMS_TEST_CHECK(reloadedFac.has_value(), "reloadedFac exists");
+    KMS_TEST_CHECK(reloadedFac->fullName == "Dr. John Smith", "reloadedFac fullName");
+    KMS_TEST_CHECK(reloadedFac->courseCoordinator == "Advanced AI Lab", "reloadedFac courseCoordinator");
+    KMS_TEST_CHECK(core::security::CryptoUtils::verifyPassword("smith123", reloadedFac->passwordHash), "reloadedFac password hash verification");
 
     auto reloadedStu = dbManagerReloaded.getUserByRegistrationNumber("URK19CS001");
-    assert(reloadedStu.has_value());
-    assert(reloadedStu->email == "ur19cs001@karunya.edu");
+    KMS_TEST_CHECK(reloadedStu.has_value(), "reloadedStu exists");
+    KMS_TEST_CHECK(reloadedStu->email == "ur19cs001@karunya.edu", "reloadedStu email");
 
     auto reloadedCls = dbManagerReloaded.getClassById("class-101");
-    assert(reloadedCls.has_value());
-    assert(reloadedCls->courseName == "Deep Learning Systems");
-    assert(reloadedCls->enrolledStudentIds.size() == 1);
-    assert(reloadedCls->enrolledStudentIds[0] == "ur19cs001@karunya.edu");
+    KMS_TEST_CHECK(reloadedCls.has_value(), "reloadedCls exists");
+    KMS_TEST_CHECK(reloadedCls->courseName == "Deep Learning Systems", "reloadedCls courseName");
+    KMS_TEST_CHECK(reloadedCls->enrolledStudentIds.size() == 1, "reloadedCls enrolled size");
+    KMS_TEST_CHECK(reloadedCls->enrolledStudentIds[0] == "ur19cs001@karunya.edu", "reloadedCls enrolled student");
 
     auto reloadedDev = dbManagerReloaded.getDeviceById("dev-node-01");
-    assert(reloadedDev.has_value());
-    assert(reloadedDev->hostname == "LAB-STATION-01");
-    assert(reloadedDev->currentIpAddress == "192.168.10.55");
-    assert(reloadedDev->status == core::DeviceStatus::Approved);
+    KMS_TEST_CHECK(reloadedDev.has_value(), "reloadedDev exists");
+    KMS_TEST_CHECK(reloadedDev->hostname == "LAB-STATION-01", "reloadedDev hostname");
+    KMS_TEST_CHECK(reloadedDev->currentIpAddress == "192.168.10.55", "reloadedDev IP");
+    KMS_TEST_CHECK(reloadedDev->status == core::DeviceStatus::Approved, "reloadedDev status");
 
     auto recentAudits = dbManagerReloaded.getRecentAuditEvents(10);
-    assert(!recentAudits.empty());
-    assert(recentAudits[0].action == "START_LAB_SESSION");
+    KMS_TEST_CHECK(!recentAudits.empty(), "recentAudits not empty");
+    KMS_TEST_CHECK(recentAudits[0].action == "START_LAB_SESSION", "recentAudits action");
 
     // Clean up test file
     std::filesystem::remove(testDbPath);
@@ -269,16 +277,16 @@ void testDatabasePersistence() {
 }
 
 void testCaseInsensitiveStringEquals() {
-    assert(core::iequals("Karunya", "karunya"));
-    assert(core::iequals("ADMIN@KARUNYA.EDU", "admin@karunya.edu"));
-    assert(!core::iequals("Student1", "Student2"));
-    assert(core::iequals("", ""));
+    KMS_TEST_CHECK(core::iequals("Karunya", "karunya"), "iequals Karunya");
+    KMS_TEST_CHECK(core::iequals("ADMIN@KARUNYA.EDU", "admin@karunya.edu"), "iequals email");
+    KMS_TEST_CHECK(!core::iequals("Student1", "Student2"), "iequals mismatch");
+    KMS_TEST_CHECK(core::iequals("", ""), "iequals empty");
     std::cout << "[PASS] testCaseInsensitiveStringEquals" << std::endl;
 }
 
 void runAllTests() {
     std::cout << "========================================" << std::endl;
-    std::cout << "Running KMS Core Unit Tests (Phase 0)..." << std::endl;
+    std::cout << "Running KMS Core Unit Tests (Phase 1A)..." << std::endl;
     std::cout << "========================================" << std::endl;
     testResultMonad();
     testUuidGeneration();
@@ -290,7 +298,7 @@ void runAllTests() {
     testDatabasePersistence();
     testCaseInsensitiveStringEquals();
     std::cout << "========================================" << std::endl;
-    std::cout << "All KMS Phase 0 Unit Tests Passed! (9/9)" << std::endl;
+    std::cout << "All KMS Core Unit Tests Passed! (9/9)" << std::endl;
     std::cout << "========================================" << std::endl;
 }
 

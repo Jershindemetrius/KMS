@@ -9,6 +9,11 @@
 
 namespace kms::server::services {
 
+struct PeerHttpResponse {
+    int statusCode{0};
+    std::string body;
+};
+
 class PeerSyncService {
 public:
     static PeerSyncService& instance();
@@ -40,7 +45,7 @@ public:
 
 private:
     void syncWorkerLoop();
-    static std::string httpGet(const std::string& host, uint16_t port, const std::string& path, const std::string& syncToken = "", uint32_t timeoutMs = 2500);
+    static PeerHttpResponse httpGet(const std::string& host, uint16_t port, const std::string& path, const std::string& syncToken = "", uint32_t timeoutMs = 2500);
 
     std::atomic<bool> m_running{false};
     std::atomic<bool> m_notifyPending{false};

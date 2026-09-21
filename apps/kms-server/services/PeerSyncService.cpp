@@ -52,6 +52,13 @@ PeerSyncService::~PeerSyncService() {
 void PeerSyncService::start(uint16_t httpPort, uint16_t udpPort) {
     if (m_running) return;
 
+    if (m_syncToken.empty()) {
+        m_lastSyncStatus = "DISABLED";
+        m_lastSyncError = "PEER SYNC DISABLED — KMS_SYNC_TOKEN NOT CONFIGURED";
+        KMS_LOG_WARN("PEER SYNC DISABLED — KMS_SYNC_TOKEN NOT CONFIGURED");
+        return;
+    }
+
     m_httpPort = httpPort;
     m_udpPort = udpPort;
     m_running = true;
@@ -112,14 +119,15 @@ std::string PeerSyncService::getLastSyncError() const {
     return m_lastSyncError;
 }
 
-std::string PeerSyncService::httpGet(const std::string& host, uint16_t port, const std::string& path, const std::string& syncToken, uint32_t timeoutMs) {
+PeerHttpResponse PeerSyncService::httpGet(const std::string& host, uint16_t port, const std::string& path, const std::string& syncToken, uint32_t timeoutMs) {
+    PeerHttpResponse res;
 #ifdef _WIN32
     WSADATA wsaData;
     (void)WSAStartup(MAKEWORD(2, 2), &wsaData);
 #endif
 
     socket_t sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (sock == INVALID_SOCK) return "";
+    if (sock == INVALID_SOCK) return res;
 
 #ifdef _WIN32
     DWORD timeout = timeoutMs;
@@ -144,13 +152,13 @@ std::string PeerSyncService::httpGet(const std::string& host, uint16_t port, con
             memcpy(&srvAddr.sin_addr, he->h_addr_list[0], sizeof(struct in_addr));
         } else {
             CLOSE_SOCK(sock);
-            return "";
+            return res;
         }
     }
 
     if (connect(sock, (sockaddr*)&srvAddr, sizeof(srvAddr)) == SOCK_ERR) {
         CLOSE_SOCK(sock);
-        return "";
+        return res;
     }
 
     std::string req = "GET " + path + " HTTP/1.1\r\n" +
@@ -170,12 +178,29 @@ std::string PeerSyncService::httpGet(const std::string& host, uint16_t port, con
     }
     CLOSE_SOCK(sock);
 
-    // Extract HTTP Body
+    if (response.empty()) return res;
+
+    // Parse status line (e.g. "HTTP/1.1 200 OK" or "HTTP/1.1 401 Unauthorized")
+    size_t firstLineEnd = response.find("\r\n");
+    if (firstLineEnd != std::string::npos) {
+        std::string statusLine = response.substr(0, firstLineEnd);
+        size_t sp1 = statusLine.find(' ');
+        if (sp1 != std::string::npos) {
+            size_t sp2 = statusLine.find(' ', sp1 + 1);
+            std::string codeStr = (sp2 != std::string::npos) ? statusLine.substr(sp1 + 1, sp2 - sp1 - 1) : statusLine.substr(sp1 + 1);
+            try {
+                res.statusCode = std::stoi(codeStr);
+            } catch (...) {
+                res.statusCode = 0;
+            }
+        }
+    }
+
     size_t headerEnd = response.find("\r\n\r\n");
     if (headerEnd != std::string::npos) {
-        return response.substr(headerEnd + 4);
+        res.body = response.substr(headerEnd + 4);
     }
-    return "";
+    return res;
 }
 
 bool PeerSyncService::syncWithPeer(const std::string& peerHostAndPort) {
@@ -204,15 +229,22 @@ bool PeerSyncService::syncWithPeer(const std::string& peerHostAndPort) {
     m_lastSyncedPeer = peerHostAndPort;
     m_lastSyncTime = core::DateTime::nowIso8601();
 
-    std::string jsonPayload = httpGet(host, port, "/api/v1/sync/database", m_syncToken, 3000);
-    if (jsonPayload.empty()) {
-        m_lastSyncStatus = "FAILED";
-        m_lastSyncError = "Empty database payload or network timeout from peer: " + peerHostAndPort;
-        KMS_LOG_WARN("Could not retrieve database payload from peer: " + peerHostAndPort);
+    PeerHttpResponse httpRes = httpGet(host, port, "/api/v1/sync/database", m_syncToken, 3000);
+    if (httpRes.statusCode == 401 || httpRes.statusCode == 403) {
+        m_lastSyncStatus = "AUTH_FAILED";
+        m_lastSyncError = "HTTP " + std::to_string(httpRes.statusCode) + " Authentication failed for peer: " + peerHostAndPort;
+        KMS_LOG_WARN("Peer authentication rejected by node: " + peerHostAndPort + " (HTTP " + std::to_string(httpRes.statusCode) + ")");
         return false;
     }
 
-    auto mergeRes = db::DatabaseManager::instance().mergeDatabaseJson(jsonPayload);
+    if (httpRes.statusCode != 200 || httpRes.body.empty()) {
+        m_lastSyncStatus = "FAILED";
+        m_lastSyncError = "HTTP " + std::to_string(httpRes.statusCode) + " payload retrieval failed from peer: " + peerHostAndPort;
+        KMS_LOG_WARN("Could not retrieve database payload from peer: " + peerHostAndPort + " (HTTP " + std::to_string(httpRes.statusCode) + ")");
+        return false;
+    }
+
+    auto mergeRes = db::DatabaseManager::instance().mergeDatabaseJson(httpRes.body);
     if (mergeRes.isOk()) {
         AuthService::instance().reloadFromDatabase();
         m_lastSyncStatus = "SUCCESS";

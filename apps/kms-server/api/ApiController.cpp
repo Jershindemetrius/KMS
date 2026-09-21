@@ -112,8 +112,9 @@ void ApiController::registerRoutes(HttpRouter& router) {
         core::json::Value resp(core::json::Object{});
         resp["userId"] = sess->userId;
         resp["username"] = sess->username;
-        resp["role"] = std::string(core::roleToString(sess->role));
+        resp["email"] = sess->email;
         resp["fullName"] = sess->fullName;
+        resp["role"] = std::string(core::roleToString(sess->role));
         return HttpResponse::ok(resp);
     });
 

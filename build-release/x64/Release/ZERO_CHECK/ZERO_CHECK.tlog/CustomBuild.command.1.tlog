@@ -1,0 +1,10 @@
+^C:\KARUNYA\KITS\KMS\BUILD-RELEASE\CMAKEFILES\2E69207D6C971EB04C15F0878B35E2F1\GENERATE.STAMP.RULE
+setlocal
+"C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -SC:/Karunya/KITS/KMS -BC:/Karunya/KITS/KMS/build-release --check-stamp-list CMakeFiles/generate.stamp.list --vs-solution-file C:/Karunya/KITS/KMS/build-release/KMS.slnx
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal & call :cmErrorLevel %errorlevel% & goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd

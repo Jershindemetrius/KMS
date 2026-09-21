@@ -24,6 +24,7 @@ using socket_t = SOCKET;
 #include <unistd.h>
 #include <netdb.h>
 #include <ifaddrs.h>
+#include <fcntl.h>
 using socket_t = int;
 #define INVALID_SOCK (-1)
 #define SOCK_ERR (-1)

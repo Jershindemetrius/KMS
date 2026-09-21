@@ -83,6 +83,11 @@ int ServerApplication::run(int argc, char* argv[]) {
 
     // 4. Start Master UDP Discovery Broadcaster & Peer-to-Peer Sync Engine for Campus LAN & Wi-Fi
     services::MasterDiscoveryBroadcaster::instance().start(m_config.network.httpPort, m_config.network.discoveryPort);
+    if (!m_config.network.syncToken.empty()) {
+        services::PeerSyncService::instance().setSyncToken(m_config.network.syncToken);
+    } else {
+        KMS_LOG_WARN("PEER SYNC DISABLED — KMS_SYNC_TOKEN NOT CONFIGURED");
+    }
     services::PeerSyncService::instance().start(m_config.network.httpPort, m_config.network.discoveryPort);
 
     // 5. Auto-launch background workstation agent if present

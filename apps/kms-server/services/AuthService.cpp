@@ -94,14 +94,8 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
         return core::Result<ActiveSession>::err("Account has been disabled by administrator");
     }
 
-    // Verify Password against hash, plaintext DOB password, or plaintext password
+    // Verify password strictly against stored hash
     bool passValid = core::security::CryptoUtils::verifyPassword(passwordPlaintext, foundUser->passwordHash);
-    if (!passValid && !foundUser->dobPassword.empty() && foundUser->dobPassword == passwordPlaintext) {
-        passValid = true;
-    }
-    if (!passValid && !foundUser->passwordHash.empty() && foundUser->passwordHash == passwordPlaintext) {
-        passValid = true;
-    }
 
     if (!passValid) {
         return core::Result<ActiveSession>::err("Invalid email or password");
