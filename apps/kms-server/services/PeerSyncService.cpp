@@ -5,6 +5,7 @@
 #include "AuthService.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "core/logging/Logger.hpp"
+#include "core/common/DateTime.hpp"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -76,8 +77,6 @@ void PeerSyncService::notifyDatabaseChanged() {
     db::DatabaseManager::instance().incrementDatabaseVersion();
     m_notifyPending = true;
 }
-
-#include "core/common/DateTime.hpp"
 
 void PeerSyncService::triggerSync() {
     m_notifyPending = true;

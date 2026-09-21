@@ -611,7 +611,7 @@ std::string WebPortalController::getStudentPortalHtml() {
         </div>
         <div class="user-pill">
             <div class="user-dot"></div>
-            <span id="user-display">student@karunya.edu (Enrolled)</span>
+            <span id="user-display">Loading Student Session...</span>
             <a href="/" style="color: var(--accent-blue); text-decoration: none; font-weight: 600; margin-left: 0.5rem;">&larr; Hub</a>
         </div>
     </header>
@@ -621,25 +621,25 @@ std::string WebPortalController::getStudentPortalHtml() {
         <div class="card">
             <div class="card-header">
                 <h2>Active Laboratory Session</h2>
-                <span class="status-badge" id="session-status">● Session Active</span>
+                <span class="status-badge" id="session-status">● Querying Session...</span>
             </div>
 
             <div class="session-info-grid">
                 <div class="info-box">
                     <span>Course & Section</span>
-                    <strong>CS3012 — Lab Section A</strong>
+                    <strong id="student-course">Checking Session...</strong>
                 </div>
                 <div class="info-box">
                     <span>Laboratory Name</span>
-                    <strong>Operating Systems & Networking Lab</strong>
+                    <strong id="student-labname">Operating Systems & Networking Lab</strong>
                 </div>
                 <div class="info-box">
                     <span>Lab Room</span>
-                    <strong>Computer Lab 3 (Room 304)</strong>
+                    <strong id="student-room">Checking Session...</strong>
                 </div>
                 <div class="info-box">
                     <span>Faculty Instructor</span>
-                    <strong>faculty@karunya.edu</strong>
+                    <strong id="student-faculty">Checking Session...</strong>
                 </div>
             </div>
 
@@ -702,6 +702,49 @@ std::string WebPortalController::getStudentPortalHtml() {
                 body: JSON.stringify({ raised: handRaised })
             }).catch(() => {});
         }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            const token = localStorage.getItem('kms_token');
+            if (!token) {
+                document.getElementById('user-display').innerText = 'Not Authenticated (Guest)';
+            } else {
+                fetch('/api/v1/auth/me', { headers: { 'Authorization': 'Bearer ' + token } })
+                    .then(r => r.json())
+                    .then(user => {
+                        if (user.fullName || user.username) {
+                            document.getElementById('user-display').innerText = (user.fullName || user.username) + ' (' + user.role + ')';
+                        }
+                    })
+                    .catch(() => {});
+            }
+
+            fetch('/api/v1/student/active-session', { headers: token ? { 'Authorization': 'Bearer ' + token } : {} })
+                .then(r => r.json())
+                .then(data => {
+                    const statusElem = document.getElementById('session-status');
+                    if (data.active) {
+                        statusElem.innerText = '● Session Active';
+                        statusElem.style.background = '#ecfdf5';
+                        statusElem.style.color = 'var(--accent-green)';
+                        document.getElementById('student-course').innerText = (data.courseCode || '') + ' — ' + (data.title || 'Active Session');
+                        document.getElementById('student-room').innerText = data.labRoom || 'Assigned Lab Room';
+                        document.getElementById('student-faculty').innerText = data.facultyName || data.facultyId || 'Assigned Faculty';
+                    } else {
+                        statusElem.innerText = '● No Active Session';
+                        statusElem.style.background = '#fef2f2';
+                        statusElem.style.color = '#dc2626';
+                        document.getElementById('student-course').innerText = 'No active laboratory session';
+                        document.getElementById('student-room').innerText = 'N/A';
+                        document.getElementById('student-faculty').innerText = 'N/A';
+                    }
+                })
+                .catch(() => {
+                    document.getElementById('session-status').innerText = '● Offline';
+                    document.getElementById('student-course').innerText = 'No active laboratory session';
+                    document.getElementById('student-room').innerText = 'N/A';
+                    document.getElementById('student-faculty').innerText = 'N/A';
+                });
+        });
     </script>
 </body>
 </html>)rawhtml";
@@ -916,7 +959,7 @@ std::string WebPortalController::getFacultyPortalHtml() {
             <span class="brand-badge">Faculty Monitoring Console — Phase 0 Demo</span>
         </div>
         <div style="display: flex; align-items: center; gap: 1rem;">
-            <span style="font-size: 0.85rem; color: var(--text-muted);">Course: <strong>CS3012 Lab</strong></span>
+            <span style="font-size: 0.85rem; color: var(--text-muted);" id="faculty-user-display">Faculty: <strong id="faculty-name">Loading...</strong></span>
             <a href="/" style="color: var(--accent-blue); text-decoration: none; font-size: 0.85rem; font-weight: 600;">&larr; Hub</a>
         </div>
     </header>
@@ -964,7 +1007,34 @@ std::string WebPortalController::getFacultyPortalHtml() {
         let activeIdx = -1;
 
         function loadDevices() {
-            fetch('/api/v1/devices')
+            const token = localStorage.getItem('kms_token');
+
+            if (token) {
+                fetch('/api/v1/auth/me', { headers: { 'Authorization': 'Bearer ' + token } })
+                    .then(r => r.json())
+                    .then(u => {
+                        if (u.fullName || u.username) {
+                            document.getElementById('faculty-name').innerText = u.fullName || u.username;
+                        }
+                    })
+                    .catch(() => {});
+
+                fetch('/api/v1/classes', { headers: { 'Authorization': 'Bearer ' + token } })
+                    .then(r => r.json())
+                    .then(cData => {
+                        if (!cData.classes || cData.classes.length === 0) {
+                            const banner = document.getElementById('demo-banner');
+                            if (banner) {
+                                banner.innerText = 'No classes assigned to authenticated faculty account';
+                                banner.style.background = '#fef3c7';
+                                banner.style.color = '#92400e';
+                            }
+                        }
+                    })
+                    .catch(() => {});
+            }
+
+            fetch('/api/v1/devices', token ? { headers: { 'Authorization': 'Bearer ' + token } } : {})
                 .then(r => r.json())
                 .then(data => {
                     const demoBanner = document.getElementById('demo-banner');
@@ -972,7 +1042,10 @@ std::string WebPortalController::getFacultyPortalHtml() {
                         stations = data.devices;
                         if (demoBanner) demoBanner.style.display = 'none';
                     } else {
-                        if (demoBanner) demoBanner.style.display = 'block';
+                        if (demoBanner && !demoBanner.innerText.includes('No classes assigned')) {
+                            demoBanner.style.display = 'block';
+                            demoBanner.innerText = 'DEVELOPMENT DEMO DATA — No Connected Agents (Agent↔Server transport is a Phase-1 target)';
+                        }
                         stations = [
                             { deviceId: 'dev-1', hostname: 'DEMO-PC01', studentName: 'Demo Student 01', studentReg: 'URK20CS001 (Demo)', isLocked: false },
                             { deviceId: 'dev-2', hostname: 'DEMO-PC02', studentName: 'Demo Student 02', studentReg: 'URK20CS002 (Demo)', isLocked: false },
@@ -1185,6 +1258,20 @@ std::string WebPortalController::getAdminPortalHtml() {
         .badge-admin { background: #ede9fe; color: var(--accent-purple); }
         .badge-faculty { background: #dbeafe; color: var(--accent-blue); }
         .badge-student { background: #e0f2fe; color: #0284c7; }
+
+        /* Modal Styles */
+        .modal-bg {
+            display: none; position: fixed; inset: 0; background: rgba(15, 23, 42, 0.6); backdrop-filter: blur(6px); z-index: 100; align-items: center; justify-content: center;
+        }
+        .modal-box {
+            background: #ffffff; border: 1px solid var(--border); border-radius: 18px; width: 90%; max-width: 540px; padding: 1.8rem; box-shadow: 0 15px 35px rgba(0,0,0,0.1);
+        }
+        .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-top: 1rem; }
+        .form-group-full { grid-column: span 2; }
+        .form-input {
+            width: 100%; padding: 0.65rem 0.85rem; background: #f8fafc; border: 1px solid var(--border); border-radius: 8px; font-size: 0.88rem; outline: none; margin-top: 0.3rem;
+        }
+        .form-input:focus { border-color: var(--accent-purple); background: #ffffff; }
     </style>
 </head>
 <body>
@@ -1210,8 +1297,8 @@ std::string WebPortalController::getAdminPortalHtml() {
             <div class="card-header">
                 <h2 style="font-family: 'Outfit', sans-serif; color: var(--text-main);">Faculty & Student Accounts</h2>
                 <div style="display: flex; gap: 0.8rem;">
-                    <button class="btn-action" onclick="alert('Add User Dialog Opened: Enter Email, Full Name, Role.')">+ Add User</button>
-                    <button class="btn-action" style="background: #f1f5f9; color: var(--text-main); border: 1px solid var(--border);" onclick="alert('Bulk CSV Upload: Drag and drop students.csv or faculty.csv to import.')">📥 Bulk CSV Import</button>
+                    <button class="btn-action" onclick="openAddUserModal()">+ Add User</button>
+                    <button class="btn-action" style="background: #f1f5f9; color: var(--text-main); border: 1px solid var(--border);" onclick="alert('Bulk CSV Upload: Use POST /api/v1/users/import to upload csv roster.')">📥 Bulk CSV Import</button>
                 </div>
             </div>
 
@@ -1228,38 +1315,175 @@ std::string WebPortalController::getAdminPortalHtml() {
                 </thead>
                 <tbody id="users-tbody">
                     <tr>
-                        <td><code>admin-001</code></td>
-                        <td><strong>System Administrator</strong></td>
-                        <td>admin@karunya.edu</td>
-                        <td><span class="badge-role badge-admin">Admin</span></td>
-                        <td>Center for High Performance Computing</td>
-                        <td><span style="color: var(--accent-green); font-weight: 600;">● Active</span></td>
-                    </tr>
-                    <tr>
-                        <td><code>fac-001</code></td>
-                        <td><strong>Prof. John Doe</strong></td>
-                        <td>faculty@karunya.edu</td>
-                        <td><span class="badge-role badge-faculty">Faculty</span></td>
-                        <td>Computer Science & Engineering</td>
-                        <td><span style="color: var(--accent-green); font-weight: 600;">● Active</span></td>
-                    </tr>
-                    <tr>
-                        <td><code>stud-001</code></td>
-                        <td><strong>Alex Kumar (URK20CS001)</strong></td>
-                        <td>student@karunya.edu</td>
-                        <td><span class="badge-role badge-student">Student</span></td>
-                        <td>Computer Science & Engineering</td>
-                        <td><span style="color: var(--accent-green); font-weight: 600;">● Active</span></td>
+                        <td colspan="6" style="text-align: center; color: var(--text-muted); padding: 1.5rem;">Loading university user accounts from API...</td>
                     </tr>
                 </tbody>
             </table>
         </div>
     </main>
 
+    <!-- Modal Form for Add User -->
+    <div id="add-user-modal" class="modal-bg">
+        <div class="modal-box">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
+                <h3 style="font-family: 'Outfit', sans-serif; font-size: 1.3rem;">Create University Account</h3>
+                <button style="background:none; border:none; font-size:1.5rem; cursor:pointer;" onclick="closeAddUserModal()">✕</button>
+            </div>
+            <form id="add-user-form" onsubmit="submitAddUser(event)">
+                <div class="form-grid">
+                    <div class="form-group-full">
+                        <label style="font-size:0.75rem; font-weight:600; text-transform:uppercase; color:var(--text-muted);">Full Name *</label>
+                        <input type="text" id="add-fullName" class="form-input" required placeholder="e.g. Dr. Jane Smith">
+                    </div>
+                    <div>
+                        <label style="font-size:0.75rem; font-weight:600; text-transform:uppercase; color:var(--text-muted);">Email *</label>
+                        <input type="email" id="add-email" class="form-input" required placeholder="janesmith@karunya.edu">
+                    </div>
+                    <div>
+                        <label style="font-size:0.75rem; font-weight:600; text-transform:uppercase; color:var(--text-muted);">Username</label>
+                        <input type="text" id="add-username" class="form-input" placeholder="Defaults to email">
+                    </div>
+                    <div>
+                        <label style="font-size:0.75rem; font-weight:600; text-transform:uppercase; color:var(--text-muted);">Role *</label>
+                        <select id="add-role" class="form-input" required>
+                            <option value="Faculty">Faculty</option>
+                            <option value="Student">Student</option>
+                            <option value="Admin">Admin</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label style="font-size:0.75rem; font-weight:600; text-transform:uppercase; color:var(--text-muted);">Department</label>
+                        <input type="text" id="add-department" class="form-input" placeholder="e.g. Computer Science">
+                    </div>
+                    <div>
+                        <label style="font-size:0.75rem; font-weight:600; text-transform:uppercase; color:var(--text-muted);">Reg Number (Student)</label>
+                        <input type="text" id="add-regNo" class="form-input" placeholder="e.g. URK20CS001">
+                    </div>
+                    <div>
+                        <label style="font-size:0.75rem; font-weight:600; text-transform:uppercase; color:var(--text-muted);">Employee ID (Faculty)</label>
+                        <input type="text" id="add-empId" class="form-input" placeholder="e.g. KUE1024">
+                    </div>
+                    <div class="form-group-full">
+                        <label style="font-size:0.75rem; font-weight:600; text-transform:uppercase; color:var(--text-muted);">Initial Password (Optional)</label>
+                        <input type="password" id="add-password" class="form-input" placeholder="Leave empty to auto-generate temporary password">
+                    </div>
+                </div>
+                <div id="add-user-error" style="color:#dc2626; font-size:0.85rem; margin-top:1rem; display:none;"></div>
+                <div style="display:flex; justify-content:flex-end; gap:0.8rem; margin-top:1.5rem;">
+                    <button type="button" class="btn-action" style="background:#f1f5f9; color:var(--text-main); border:1px solid var(--border);" onclick="closeAddUserModal()">Cancel</button>
+                    <button type="submit" class="btn-action">Create Account</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <script>
         function switchTab(tab) {
-            alert('Switched to ' + tab.toUpperCase() + ' Management.');
+            if (tab === 'users') loadUsers();
+            else alert('Switched to ' + tab.toUpperCase() + ' Management.');
         }
+
+        function openAddUserModal() {
+            document.getElementById('add-user-form').reset();
+            document.getElementById('add-user-error').style.display = 'none';
+            document.getElementById('add-user-modal').style.display = 'flex';
+        }
+
+        function closeAddUserModal() {
+            document.getElementById('add-user-modal').style.display = 'none';
+        }
+
+        function submitAddUser(e) {
+            e.preventDefault();
+            const token = localStorage.getItem('kms_token');
+            const errBox = document.getElementById('add-user-error');
+            errBox.style.display = 'none';
+
+            const payload = {
+                fullName: document.getElementById('add-fullName').value.trim(),
+                email: document.getElementById('add-email').value.trim(),
+                username: document.getElementById('add-username').value.trim(),
+                role: document.getElementById('add-role').value,
+                department: document.getElementById('add-department').value.trim(),
+                registrationNumber: document.getElementById('add-regNo').value.trim(),
+                employeeId: document.getElementById('add-empId').value.trim(),
+                initialPassword: document.getElementById('add-password').value
+            };
+
+            fetch('/api/v1/users', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': 'Bearer ' + token
+                },
+                body: JSON.stringify(payload)
+            })
+            .then(r => r.json().then(data => ({ status: r.status, body: data })))
+            .then(({ status, body }) => {
+                if (status === 200 && body.success) {
+                    closeAddUserModal();
+                    let msg = 'Account created successfully for ' + body.fullName + ' (' + body.email + ')';
+                    if (body.temporaryPassword) {
+                        msg += '\n\nAuto-Generated Temporary Password (save now): ' + body.temporaryPassword;
+                    }
+                    alert(msg);
+                    loadUsers();
+                } else {
+                    errBox.innerText = body.message || 'Failed to create user account.';
+                    errBox.style.display = 'block';
+                }
+            })
+            .catch(() => {
+                errBox.innerText = 'Network error while contacting server API.';
+                errBox.style.display = 'block';
+            });
+        }
+
+        function loadUsers() {
+            const token = localStorage.getItem('kms_token');
+            const tbody = document.getElementById('users-tbody');
+            if (!tbody) return;
+
+            if (!token) {
+                tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:#dc2626; padding:1.5rem;">Authentication token missing. Please sign in as Administrator.</td></tr>';
+                return;
+            }
+
+            fetch('/api/v1/users', {
+                headers: { 'Authorization': 'Bearer ' + token }
+            })
+            .then(r => r.json().then(data => ({ status: r.status, body: data })))
+            .then(({ status, body }) => {
+                if (status === 200 && body.users) {
+                    if (body.users.length === 0) {
+                        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:var(--text-muted); padding:1.5rem;">No user accounts found in database.</td></tr>';
+                        return;
+                    }
+                    tbody.innerHTML = body.users.map(u => {
+                        let badgeClass = 'badge-student';
+                        if (u.role === 'Admin') badgeClass = 'badge-admin';
+                        else if (u.role === 'Faculty') badgeClass = 'badge-faculty';
+                        return `
+                            <tr>
+                                <td><code>${u.userId}</code></td>
+                                <td><strong>${u.fullName || u.username}</strong></td>
+                                <td>${u.email}</td>
+                                <td><span class="badge-role ${badgeClass}">${u.role}</span></td>
+                                <td>${u.department || u.registrationNumber || u.employeeId || 'General'}</td>
+                                <td><span style="color: ${u.isActive ? 'var(--accent-green)' : '#dc2626'}; font-weight: 600;">● ${u.isActive ? 'Active' : 'Inactive'}</span></td>
+                            </tr>
+                        `;
+                    }).join('');
+                } else {
+                    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:#dc2626; padding:1.5rem;">${body.message || 'Failed to load user accounts.'}</td></tr>`;
+                }
+            })
+            .catch(() => {
+                tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:#dc2626; padding:1.5rem;">Database or API service unavailable.</td></tr>';
+            });
+        }
+
+        document.addEventListener('DOMContentLoaded', loadUsers);
     </script>
 </body>
 </html>)rawhtml";
@@ -1390,6 +1614,7 @@ std::string WebPortalController::getLoginPortalHtml() {
             const u = document.getElementById('username').value.trim();
             const p = document.getElementById('password').value;
             const errBox = document.getElementById('error-box');
+            errBox.style.display = 'none';
 
             fetch('/api/v1/auth/login', {
                 method: 'POST',
@@ -1401,18 +1626,22 @@ std::string WebPortalController::getLoginPortalHtml() {
                 if (status === 200 && body.token) {
                     localStorage.setItem('kms_token', body.token);
                     localStorage.setItem('kms_role', body.role);
+                    localStorage.setItem('kms_userId', body.userId);
+                    localStorage.setItem('kms_username', body.username);
+                    localStorage.setItem('kms_fullName', body.fullName);
+
                     if (body.role === 'Student') window.location.href = '/student';
                     else if (body.role === 'Faculty') window.location.href = '/faculty';
-                    else window.location.href = '/admin';
+                    else if (body.role === 'Admin') window.location.href = '/admin';
+                    else window.location.href = '/';
                 } else {
                     errBox.innerText = body.message || 'Authentication failed. Please check credentials.';
                     errBox.style.display = 'block';
                 }
             })
             .catch(() => {
-                if (u.includes('student')) window.location.href = '/student';
-                else if (u.includes('faculty')) window.location.href = '/faculty';
-                else window.location.href = '/admin';
+                errBox.innerText = 'Unable to connect to authentication server API.';
+                errBox.style.display = 'block';
             });
         }
     </script>
