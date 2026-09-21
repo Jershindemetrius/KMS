@@ -741,7 +741,6 @@ std::string DatabaseManager::exportFullDatabaseJson() const {
         uObj["courseCoordinator"] = u.courseCoordinator;
         uObj["assignedClassId"] = u.assignedClassId;
         uObj["assignedClassName"] = u.assignedClassName;
-        uObj["dobPassword"] = u.dobPassword;
         uObj["revision"] = static_cast<int64_t>(u.revision);
         uObj["updatedAtMs"] = u.updatedAtMs;
         uObj["deleted"] = u.deleted;

@@ -217,6 +217,7 @@ void testHttpRouterAndApi() {
     peerUsersArr.push_back(pUserVal);
     peerExportObj["users"] = peerUsersArr;
 
+    PeerSyncService::instance().setSyncToken("test-sync-token-secret-12345");
     std::string syncTokenVal = PeerSyncService::instance().getSyncToken();
 
     HttpRequest mergeReq;

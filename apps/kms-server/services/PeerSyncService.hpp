@@ -48,7 +48,7 @@ private:
     uint16_t m_udpPort{8081};
     std::unique_ptr<std::thread> m_workerThread;
     mutable std::mutex m_syncMutex;
-    std::string m_syncToken{"kms-peer-sync-token-secret-2026"};
+    std::string m_syncToken{""};
     std::string m_lastSyncedPeer;
     std::string m_lastSyncTime;
     std::string m_lastSyncStatus{"IDLE"};

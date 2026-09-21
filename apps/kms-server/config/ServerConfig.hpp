@@ -26,7 +26,7 @@ struct NetworkSettings {
     std::string tlsKeyPath{"configs/server.key"};
     bool enableMdnsDiscovery{true};
     uint16_t discoveryPort{8081};
-    std::string syncToken{"kms-peer-sync-token-secret-2026"};
+    std::string syncToken{""};
 };
 
 struct MonitoringSettings {

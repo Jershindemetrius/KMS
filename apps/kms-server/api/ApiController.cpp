@@ -27,7 +27,7 @@ static bool isSyncAuthorized(const HttpRequest& req) {
     }
 
     std::string configuredToken = PeerSyncService::instance().getSyncToken();
-    if (!tokenHeader.empty() && tokenHeader == configuredToken) {
+    if (!configuredToken.empty() && !tokenHeader.empty() && tokenHeader == configuredToken) {
         return true;
     }
 

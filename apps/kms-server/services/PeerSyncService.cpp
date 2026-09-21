@@ -181,6 +181,13 @@ std::string PeerSyncService::httpGet(const std::string& host, uint16_t port, con
 bool PeerSyncService::syncWithPeer(const std::string& peerHostAndPort) {
     std::lock_guard<std::mutex> lock(m_syncMutex);
 
+    if (m_syncToken.empty()) {
+        m_lastSyncStatus = "DISABLED";
+        m_lastSyncError = "Peer synchronization disabled: KMS_SYNC_TOKEN is not configured.";
+        KMS_LOG_WARN("Peer synchronization disabled: KMS_SYNC_TOKEN is not configured.");
+        return false;
+    }
+
     size_t colon = peerHostAndPort.find(':');
     if (colon == std::string::npos) return false;
 
