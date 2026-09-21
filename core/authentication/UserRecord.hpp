@@ -2,6 +2,7 @@
 
 #include "core/common/Types.hpp"
 #include <string>
+#include <cstdint>
 
 namespace kms::core {
 
@@ -22,6 +23,10 @@ struct UserRecord {
     std::string assignedClassId;    // Respective Class ID
     std::string assignedClassName;  // Respective Class Name/Section
     std::string dobPassword;        // Initial DOB password
+
+    uint64_t revision{1};
+    int64_t updatedAtMs{0};
+    bool deleted{false};
 };
 
 } // namespace kms::core

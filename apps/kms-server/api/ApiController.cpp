@@ -5,6 +5,8 @@
 #include "apps/kms-server/services/SessionCoordinatorService.hpp"
 #include "apps/kms-server/services/AuditService.hpp"
 #include "apps/kms-server/services/BulkImportService.hpp"
+#include "apps/kms-server/services/PeerSyncService.hpp"
+#include "apps/kms-server/services/MasterDiscoveryBroadcaster.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "core/security/CryptoUtils.hpp"
 #include "core/common/Constants.hpp"
@@ -15,6 +17,30 @@ namespace kms::server::api {
 
 using namespace http;
 using namespace services;
+
+static bool isSyncAuthorized(const HttpRequest& req) {
+    std::string tokenHeader;
+    if (req.headers.count("x-kms-sync-token")) {
+        tokenHeader = req.headers.at("x-kms-sync-token");
+    } else if (req.headers.count("X-KMS-Sync-Token")) {
+        tokenHeader = req.headers.at("X-KMS-Sync-Token");
+    }
+
+    std::string configuredToken = PeerSyncService::instance().getSyncToken();
+    if (!tokenHeader.empty() && tokenHeader == configuredToken) {
+        return true;
+    }
+
+    std::string bearer = req.getBearerToken();
+    if (!bearer.empty()) {
+        auto sess = AuthService::instance().validateToken(bearer);
+        if (sess && sess->role == core::UserRole::Admin) {
+            return true;
+        }
+    }
+
+    return false;
+}
 
 void ApiController::registerRoutes(HttpRouter& router) {
     // 0. Register HTML Web Portals (/, /student, /faculty, /admin, /login)
@@ -302,6 +328,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         auto users = AuthService::instance().getAllUsers();
         core::json::Value arr(core::json::Array{});
         for (const auto& u : users) {
+            if (u.deleted) continue;
             core::json::Value obj(core::json::Object{});
             obj["userId"] = u.userId;
             obj["username"] = u.username;
@@ -309,12 +336,96 @@ void ApiController::registerRoutes(HttpRouter& router) {
             obj["email"] = u.email;
             obj["role"] = std::string(core::roleToString(u.role));
             obj["department"] = u.department;
+            obj["registrationNumber"] = u.registrationNumber;
+            obj["employeeId"] = u.employeeId;
+            obj["assignedClassId"] = u.assignedClassId;
+            obj["assignedClassName"] = u.assignedClassName;
             obj["isActive"] = u.isActive;
             arr.push_back(obj);
         }
 
         core::json::Value resp(core::json::Object{});
         resp["users"] = arr;
+        return HttpResponse::ok(resp);
+    });
+
+    // 12b. User Management: Create User
+    router.post("/api/v1/users", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
+
+        auto body = req.json();
+        std::string email = body["email"].asString();
+        std::string fullName = body["fullName"].asString();
+        std::string roleStr = body["role"].asString();
+        std::string username = body["username"].isString() ? body["username"].asString() : "";
+        if (username.empty()) username = email;
+
+        if (email.empty() || fullName.empty() || roleStr.empty()) {
+            return HttpResponse::error(400, "email, fullName, and role are required");
+        }
+
+        core::UserRole role = core::UserRole::Unknown;
+        if (core::iequals(roleStr, "Admin")) role = core::UserRole::Admin;
+        else if (core::iequals(roleStr, "Faculty")) role = core::UserRole::Faculty;
+        else if (core::iequals(roleStr, "Student")) role = core::UserRole::Student;
+
+        if (role == core::UserRole::Unknown) {
+            return HttpResponse::error(400, "Invalid role. Allowed values: Admin, Faculty, Student");
+        }
+
+        std::string initialPassword = body["initialPassword"].asString();
+        std::string temporaryPassword;
+        std::string hashedPassword;
+
+        if (!initialPassword.empty()) {
+            hashedPassword = core::security::CryptoUtils::hashPassword(initialPassword);
+        } else {
+            temporaryPassword = "kms_" + core::Uuid::generateV4().substr(0, 8);
+            hashedPassword = core::security::CryptoUtils::hashPassword(temporaryPassword);
+        }
+
+        core::UserRecord u;
+        u.userId = core::Uuid::generateV4();
+        u.email = email;
+        u.username = username;
+        u.fullName = fullName;
+        u.role = role;
+        u.passwordHash = hashedPassword;
+        u.department = body["department"].asString();
+        u.registrationNumber = body["registrationNumber"].asString();
+        u.employeeId = body["employeeId"].asString();
+        u.assignedClassId = body["assignedClassId"].asString();
+        u.assignedClassName = body["assignedClassName"].asString();
+        u.isActive = body.hasKey("isActive") ? body["isActive"].asBool(true) : true;
+
+        auto createRes = AuthService::instance().createUser(u);
+        if (!createRes.isOk()) {
+            return HttpResponse::error(400, createRes.error());
+        }
+
+        AuditService::instance().recordEvent(sess->userId, sess->role, "USER_CREATED", "SUCCESS", "{\"createdUserId\":\"" + u.userId + "\",\"role\":\"" + roleStr + "\"}", "", req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["userId"] = u.userId;
+        resp["username"] = u.username;
+        resp["email"] = u.email;
+        resp["fullName"] = u.fullName;
+        resp["role"] = std::string(core::roleToString(u.role));
+        resp["department"] = u.department;
+        resp["registrationNumber"] = u.registrationNumber;
+        resp["employeeId"] = u.employeeId;
+        resp["assignedClassId"] = u.assignedClassId;
+        resp["assignedClassName"] = u.assignedClassName;
+        resp["isActive"] = u.isActive;
+        if (!temporaryPassword.empty()) {
+            resp["temporaryPassword"] = temporaryPassword;
+        }
+
         return HttpResponse::ok(resp);
     });
 
@@ -603,24 +714,44 @@ void ApiController::registerRoutes(HttpRouter& router) {
     });
 
     // 24. Wireless Mesh Sync: State & Version Query
-    router.get("/api/v1/sync/state", [](const HttpRequest&) {
+    router.get("/api/v1/sync/state", [](const HttpRequest& req) {
+        if (!isSyncAuthorized(req)) {
+            return HttpResponse::error(401, "Unauthorized peer sync request");
+        }
+
+        std::string localIp = MasterDiscoveryBroadcaster::getLocalIpAddress();
         core::json::Value resp(core::json::Object{});
+        resp["nodeIdentity"] = localIp + ":8080";
+        resp["localIp"] = localIp;
+        resp["httpPort"] = 8080;
         resp["dbVersion"] = static_cast<int64_t>(db::DatabaseManager::instance().getDatabaseVersion());
         resp["usersCount"] = static_cast<int>(db::DatabaseManager::instance().getAllUsers().size());
         resp["classesCount"] = static_cast<int>(db::DatabaseManager::instance().getAllClasses().size());
         resp["devicesCount"] = static_cast<int>(db::DatabaseManager::instance().getAllDevices().size());
+        resp["lastSyncPeer"] = PeerSyncService::instance().getLastSyncedPeer();
+        resp["lastSyncTime"] = PeerSyncService::instance().getLastSyncTime();
+        resp["syncStatus"] = PeerSyncService::instance().getLastSyncStatus();
+        resp["lastSyncError"] = PeerSyncService::instance().getLastSyncError();
         resp["timestamp"] = core::DateTime::nowIso8601();
         return HttpResponse::ok(resp);
     });
 
     // 25. Wireless Mesh Sync: Full Database Export
-    router.get("/api/v1/sync/database", [](const HttpRequest&) {
+    router.get("/api/v1/sync/database", [](const HttpRequest& req) {
+        if (!isSyncAuthorized(req)) {
+            return HttpResponse::error(401, "Unauthorized peer sync request");
+        }
+
         std::string dbJson = db::DatabaseManager::instance().exportFullDatabaseJson();
         return HttpResponse::raw(200, "application/json; charset=utf-8", dbJson);
     });
 
     // 26. Wireless Mesh Sync: Database Merge Payload
     router.post("/api/v1/sync/merge", [](const HttpRequest& req) {
+        if (!isSyncAuthorized(req)) {
+            return HttpResponse::error(401, "Unauthorized peer sync request");
+        }
+
         auto res = db::DatabaseManager::instance().mergeDatabaseJson(req.body);
         if (!res.isOk()) {
             return HttpResponse::error(400, res.error());
@@ -632,6 +763,36 @@ void ApiController::registerRoutes(HttpRouter& router) {
         resp["mergedRecords"] = res.value();
         resp["newDbVersion"] = static_cast<int64_t>(db::DatabaseManager::instance().getDatabaseVersion());
         return HttpResponse::ok(resp);
+    });
+
+    // 26b. Wireless Mesh Sync: Test Peer Connectivity
+    router.post("/api/v1/sync/test-peer", [](const HttpRequest& req) {
+        if (!isSyncAuthorized(req)) {
+            return HttpResponse::error(401, "Unauthorized peer sync test");
+        }
+
+        auto body = req.json();
+        std::string peer = body["peer"].isString() ? body["peer"].asString() : (req.queryParams.count("peer") ? req.queryParams.at("peer") : "");
+        if (peer.empty()) {
+            return HttpResponse::error(400, "peer (host:port) parameter is required");
+        }
+
+        bool success = PeerSyncService::instance().syncWithPeer(peer);
+        core::json::Value resp(core::json::Object{});
+        resp["peer"] = peer;
+        resp["success"] = success;
+        resp["lastSyncPeer"] = PeerSyncService::instance().getLastSyncedPeer();
+        resp["lastSyncTime"] = PeerSyncService::instance().getLastSyncTime();
+        resp["syncStatus"] = PeerSyncService::instance().getLastSyncStatus();
+        resp["lastSyncError"] = PeerSyncService::instance().getLastSyncError();
+        resp["usersCount"] = static_cast<int>(db::DatabaseManager::instance().getAllUsers().size());
+        resp["databaseVersion"] = static_cast<int64_t>(db::DatabaseManager::instance().getDatabaseVersion());
+
+        if (success) {
+            return HttpResponse::ok(resp);
+        } else {
+            return HttpResponse::error(400, "Peer sync test failed: " + PeerSyncService::instance().getLastSyncError());
+        }
     });
 
     // 27. Admin User Management: Edit/Update User

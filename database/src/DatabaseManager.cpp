@@ -206,6 +206,9 @@ core::Result<void> DatabaseManager::loadFromDisk() {
             u.assignedClassId = uVal["assignedClassId"].asString();
             u.assignedClassName = uVal["assignedClassName"].asString();
             u.dobPassword = uVal["dobPassword"].asString();
+            u.revision = static_cast<uint64_t>(uVal["revision"].asInt64(1));
+            u.updatedAtMs = uVal["updatedAtMs"].asInt64(0);
+            u.deleted = uVal["deleted"].asBool(false);
             if (!u.userId.empty()) {
                 m_users[u.userId] = u;
             }
@@ -354,6 +357,9 @@ core::Result<void> DatabaseManager::saveToDisk() {
         uObj["assignedClassId"] = u.assignedClassId;
         uObj["assignedClassName"] = u.assignedClassName;
         uObj["dobPassword"] = u.dobPassword;
+        uObj["revision"] = static_cast<int64_t>(u.revision);
+        uObj["updatedAtMs"] = u.updatedAtMs;
+        uObj["deleted"] = u.deleted;
         usersArr.push_back(uObj);
     }
     root["users"] = usersArr;
@@ -469,14 +475,38 @@ core::Result<void> DatabaseManager::saveUser(const core::UserRecord& user) {
     if (user.userId.empty()) {
         return core::Result<void>::err("Cannot save user with empty userId");
     }
-    m_users[user.userId] = user;
+    core::UserRecord u = user;
+    int64_t nowMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
+    if (u.updatedAtMs <= 0) {
+        u.updatedAtMs = nowMs;
+    }
+    auto it = m_users.find(u.userId);
+    if (it != m_users.end()) {
+        if (u.revision <= it->second.revision) {
+            u.revision = it->second.revision + 1;
+        }
+    } else {
+        if (u.revision == 0) u.revision = 1;
+    }
+    u.deleted = false;
+    m_users[u.userId] = u;
+    incrementDatabaseVersion();
     return saveToDisk();
 }
 
 core::Result<void> DatabaseManager::deleteUser(const core::UserId& userId) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
-    m_users.erase(userId);
-    return saveToDisk();
+    auto it = m_users.find(userId);
+    if (it != m_users.end()) {
+        it->second.deleted = true;
+        it->second.revision += 1;
+        it->second.updatedAtMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
+        incrementDatabaseVersion();
+        return saveToDisk();
+    }
+    return core::Result<void>::ok();
 }
 
 std::vector<core::UserRecord> DatabaseManager::getAllUsers() const {
@@ -484,7 +514,9 @@ std::vector<core::UserRecord> DatabaseManager::getAllUsers() const {
     std::vector<core::UserRecord> list;
     list.reserve(m_users.size());
     for (const auto& [_, u] : m_users) {
-        list.push_back(u);
+        if (!u.deleted) {
+            list.push_back(u);
+        }
     }
     return list;
 }
@@ -493,7 +525,7 @@ std::vector<core::UserRecord> DatabaseManager::getUsersByRole(core::UserRole rol
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     std::vector<core::UserRecord> list;
     for (const auto& [_, u] : m_users) {
-        if (u.role == role) {
+        if (!u.deleted && u.role == role) {
             list.push_back(u);
         }
     }
@@ -503,14 +535,14 @@ std::vector<core::UserRecord> DatabaseManager::getUsersByRole(core::UserRole rol
 std::optional<core::UserRecord> DatabaseManager::getUserById(const core::UserId& userId) const {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     auto it = m_users.find(userId);
-    if (it != m_users.end()) return it->second;
+    if (it != m_users.end() && !it->second.deleted) return it->second;
     return std::nullopt;
 }
 
 std::optional<core::UserRecord> DatabaseManager::getUserByEmail(const std::string& email) const {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     for (const auto& [_, u] : m_users) {
-        if (core::iequals(u.email, email)) return u;
+        if (!u.deleted && core::iequals(u.email, email)) return u;
     }
     return std::nullopt;
 }
@@ -518,8 +550,7 @@ std::optional<core::UserRecord> DatabaseManager::getUserByEmail(const std::strin
 std::optional<core::UserRecord> DatabaseManager::getUserByUsername(const std::string& username) const {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     for (const auto& [_, u] : m_users) {
-        if (core::iequals(u.username, username) ||
-            core::iequals(u.email, username)) return u;
+        if (!u.deleted && (core::iequals(u.username, username) || core::iequals(u.email, username))) return u;
     }
     return std::nullopt;
 }
@@ -527,7 +558,7 @@ std::optional<core::UserRecord> DatabaseManager::getUserByUsername(const std::st
 std::optional<core::UserRecord> DatabaseManager::getUserByRegistrationNumber(const std::string& regNo) const {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     for (const auto& [_, u] : m_users) {
-        if (!u.registrationNumber.empty() && core::iequals(u.registrationNumber, regNo)) return u;
+        if (!u.deleted && !u.registrationNumber.empty() && core::iequals(u.registrationNumber, regNo)) return u;
     }
     return std::nullopt;
 }
@@ -711,6 +742,9 @@ std::string DatabaseManager::exportFullDatabaseJson() const {
         uObj["assignedClassId"] = u.assignedClassId;
         uObj["assignedClassName"] = u.assignedClassName;
         uObj["dobPassword"] = u.dobPassword;
+        uObj["revision"] = static_cast<int64_t>(u.revision);
+        uObj["updatedAtMs"] = u.updatedAtMs;
+        uObj["deleted"] = u.deleted;
         usersArr.push_back(uObj);
     }
     root["users"] = usersArr;
@@ -799,19 +833,21 @@ core::Result<int> DatabaseManager::mergeDatabaseJson(std::string_view jsonStr) {
             u.assignedClassId = uVal["assignedClassId"].asString();
             u.assignedClassName = uVal["assignedClassName"].asString();
             u.dobPassword = uVal["dobPassword"].asString();
+            u.revision = static_cast<uint64_t>(uVal["revision"].asInt64(1));
+            u.updatedAtMs = uVal["updatedAtMs"].asInt64(0);
+            u.deleted = uVal["deleted"].asBool(false);
 
             auto it = m_users.find(uId);
             if (it == m_users.end()) {
                 m_users[uId] = u;
                 changesCount++;
             } else {
-                // Update non-empty fields if changed
-                if (!u.fullName.empty() && it->second.fullName != u.fullName) { it->second.fullName = u.fullName; changesCount++; }
-                if (!u.passwordHash.empty() && it->second.passwordHash != u.passwordHash) { it->second.passwordHash = u.passwordHash; changesCount++; }
-                if (!u.dobPassword.empty() && it->second.dobPassword != u.dobPassword) { it->second.dobPassword = u.dobPassword; changesCount++; }
-                if (!u.assignedClassName.empty() && it->second.assignedClassName != u.assignedClassName) { it->second.assignedClassName = u.assignedClassName; changesCount++; }
-                if (!u.assignedClassId.empty() && it->second.assignedClassId != u.assignedClassId) { it->second.assignedClassId = u.assignedClassId; changesCount++; }
-                it->second.isActive = u.isActive;
+                bool incomingIsNewer = (u.revision > it->second.revision) ||
+                    (u.revision == it->second.revision && u.updatedAtMs > it->second.updatedAtMs);
+                if (incomingIsNewer) {
+                    it->second = u;
+                    changesCount++;
+                }
             }
         }
     }

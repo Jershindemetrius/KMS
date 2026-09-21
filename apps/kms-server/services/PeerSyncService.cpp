@@ -77,11 +77,43 @@ void PeerSyncService::notifyDatabaseChanged() {
     m_notifyPending = true;
 }
 
+#include "core/common/DateTime.hpp"
+
 void PeerSyncService::triggerSync() {
     m_notifyPending = true;
 }
 
-std::string PeerSyncService::httpGet(const std::string& host, uint16_t port, const std::string& path, uint32_t timeoutMs) {
+void PeerSyncService::setSyncToken(const std::string& token) {
+    std::lock_guard<std::mutex> lock(m_syncMutex);
+    m_syncToken = token;
+}
+
+std::string PeerSyncService::getSyncToken() const {
+    std::lock_guard<std::mutex> lock(m_syncMutex);
+    return m_syncToken;
+}
+
+std::string PeerSyncService::getLastSyncedPeer() const {
+    std::lock_guard<std::mutex> lock(m_syncMutex);
+    return m_lastSyncedPeer;
+}
+
+std::string PeerSyncService::getLastSyncTime() const {
+    std::lock_guard<std::mutex> lock(m_syncMutex);
+    return m_lastSyncTime;
+}
+
+std::string PeerSyncService::getLastSyncStatus() const {
+    std::lock_guard<std::mutex> lock(m_syncMutex);
+    return m_lastSyncStatus;
+}
+
+std::string PeerSyncService::getLastSyncError() const {
+    std::lock_guard<std::mutex> lock(m_syncMutex);
+    return m_lastSyncError;
+}
+
+std::string PeerSyncService::httpGet(const std::string& host, uint16_t port, const std::string& path, const std::string& syncToken, uint32_t timeoutMs) {
 #ifdef _WIN32
     WSADATA wsaData;
     (void)WSAStartup(MAKEWORD(2, 2), &wsaData);
@@ -123,8 +155,11 @@ std::string PeerSyncService::httpGet(const std::string& host, uint16_t port, con
     }
 
     std::string req = "GET " + path + " HTTP/1.1\r\n" +
-                      "Host: " + host + ":" + std::to_string(port) + "\r\n" +
-                      "Connection: close\r\n\r\n";
+                      "Host: " + host + ":" + std::to_string(port) + "\r\n";
+    if (!syncToken.empty()) {
+        req += "X-KMS-Sync-Token: " + syncToken + "\r\n";
+    }
+    req += "Connection: close\r\n\r\n";
 
     send(sock, req.c_str(), static_cast<int>(req.size()), 0);
 
@@ -160,8 +195,13 @@ bool PeerSyncService::syncWithPeer(const std::string& peerHostAndPort) {
 
     KMS_LOG_INFO("Connecting to Peer KMS node at " + peerHostAndPort + " for wireless database synchronization...");
 
-    std::string jsonPayload = httpGet(host, port, "/api/v1/sync/database", 3000);
+    m_lastSyncedPeer = peerHostAndPort;
+    m_lastSyncTime = core::DateTime::nowIso8601();
+
+    std::string jsonPayload = httpGet(host, port, "/api/v1/sync/database", m_syncToken, 3000);
     if (jsonPayload.empty()) {
+        m_lastSyncStatus = "FAILED";
+        m_lastSyncError = "Empty database payload or network timeout from peer: " + peerHostAndPort;
         KMS_LOG_WARN("Could not retrieve database payload from peer: " + peerHostAndPort);
         return false;
     }
@@ -169,10 +209,13 @@ bool PeerSyncService::syncWithPeer(const std::string& peerHostAndPort) {
     auto mergeRes = db::DatabaseManager::instance().mergeDatabaseJson(jsonPayload);
     if (mergeRes.isOk()) {
         AuthService::instance().reloadFromDatabase();
-        m_lastSyncedPeer = peerHostAndPort;
+        m_lastSyncStatus = "SUCCESS";
+        m_lastSyncError.clear();
         KMS_LOG_INFO("Wireless Database Synchronization Successful! Merged " + std::to_string(mergeRes.value()) + " records from peer " + peerHostAndPort);
         return true;
     } else {
+        m_lastSyncStatus = "FAILED";
+        m_lastSyncError = mergeRes.error();
         KMS_LOG_WARN("Failed to merge peer database payload: " + mergeRes.error());
         return false;
     }

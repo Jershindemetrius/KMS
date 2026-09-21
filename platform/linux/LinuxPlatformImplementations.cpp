@@ -163,9 +163,9 @@ core::DeviceCapabilities LinuxSystemInfo::getCapabilities() {
         .canCaptureScreen = true,
         .canInjectKeyboard = true,
         .canInjectMouse = true,
-        .canLockScreen = true,
         .canRestrictAppSwitching = true,
-        .canBlockClipboard = true
+        .canBlockClipboard = true,
+        .canLockScreen = true
     };
 }
 

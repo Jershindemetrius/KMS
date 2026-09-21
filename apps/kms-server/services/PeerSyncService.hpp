@@ -30,17 +30,29 @@ public:
     // Fetch and merge database from a specific peer host:port
     bool syncWithPeer(const std::string& peerHostAndPort);
 
+    void setSyncToken(const std::string& token);
+    std::string getSyncToken() const;
+
+    std::string getLastSyncedPeer() const;
+    std::string getLastSyncTime() const;
+    std::string getLastSyncStatus() const;
+    std::string getLastSyncError() const;
+
 private:
     void syncWorkerLoop();
-    static std::string httpGet(const std::string& host, uint16_t port, const std::string& path, uint32_t timeoutMs = 2500);
+    static std::string httpGet(const std::string& host, uint16_t port, const std::string& path, const std::string& syncToken = "", uint32_t timeoutMs = 2500);
 
     std::atomic<bool> m_running{false};
     std::atomic<bool> m_notifyPending{false};
     uint16_t m_httpPort{8080};
     uint16_t m_udpPort{8081};
     std::unique_ptr<std::thread> m_workerThread;
-    std::mutex m_syncMutex;
+    mutable std::mutex m_syncMutex;
+    std::string m_syncToken{"kms-peer-sync-token-secret-2026"};
     std::string m_lastSyncedPeer;
+    std::string m_lastSyncTime;
+    std::string m_lastSyncStatus{"IDLE"};
+    std::string m_lastSyncError;
 };
 
 } // namespace kms::server::services

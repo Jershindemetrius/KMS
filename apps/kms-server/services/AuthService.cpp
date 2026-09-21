@@ -148,10 +148,10 @@ std::optional<ActiveSession> AuthService::validateToken(const std::string& token
 core::Result<void> AuthService::createUser(const UserRecord& user) {
     std::lock_guard<std::mutex> lock(m_mutex);
     for (const auto& [_, u] : m_users) {
-        if (!user.email.empty() && core::iequals(u.email, user.email)) {
+        if (!u.deleted && !user.email.empty() && core::iequals(u.email, user.email)) {
             return core::Result<void>::err("Email already exists: " + user.email);
         }
-        if (!user.registrationNumber.empty() && core::iequals(u.registrationNumber, user.registrationNumber)) {
+        if (!u.deleted && !user.registrationNumber.empty() && core::iequals(u.registrationNumber, user.registrationNumber)) {
             return core::Result<void>::err("Registration number already exists: " + user.registrationNumber);
         }
     }
@@ -163,15 +163,16 @@ core::Result<void> AuthService::createUser(const UserRecord& user) {
     if (newRecord.username.empty()) {
         newRecord.username = newRecord.email;
     }
-    m_users[newRecord.userId] = newRecord;
 
     // Persist to Database on disk
     auto dbRes = db::DatabaseManager::instance().saveUser(newRecord);
     if (!dbRes.isOk()) {
         KMS_LOG_WARN("Failed to persist user to database: " + dbRes.error());
-    } else {
-        PeerSyncService::instance().notifyDatabaseChanged();
+        return core::Result<void>::err("Failed to persist user: " + dbRes.error());
     }
+
+    m_users[newRecord.userId] = newRecord;
+    PeerSyncService::instance().notifyDatabaseChanged();
 
     return core::Result<void>::ok();
 }
@@ -179,34 +180,38 @@ core::Result<void> AuthService::createUser(const UserRecord& user) {
 core::Result<void> AuthService::updateUser(const UserRecord& user) {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_users.find(user.userId);
-    if (it == m_users.end()) {
+    if (it == m_users.end() || it->second.deleted) {
         return core::Result<void>::err("User not found");
     }
-    it->second = user;
 
     // Persist to Database on disk
     auto dbRes = db::DatabaseManager::instance().saveUser(user);
     if (!dbRes.isOk()) {
         KMS_LOG_WARN("Failed to persist updated user to database: " + dbRes.error());
-    } else {
-        PeerSyncService::instance().notifyDatabaseChanged();
+        return core::Result<void>::err("Failed to persist user update: " + dbRes.error());
     }
+
+    it->second = user;
+    PeerSyncService::instance().notifyDatabaseChanged();
 
     return core::Result<void>::ok();
 }
 
 core::Result<void> AuthService::deleteUser(const core::UserId& userId) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_users.erase(userId);
+    auto it = m_users.find(userId);
+    if (it != m_users.end()) {
+        m_users.erase(it);
+    }
 
     // Persist deletion to Database on disk
     auto dbRes = db::DatabaseManager::instance().deleteUser(userId);
     if (!dbRes.isOk()) {
         KMS_LOG_WARN("Failed to delete user from database: " + dbRes.error());
-    } else {
-        PeerSyncService::instance().notifyDatabaseChanged();
+        return core::Result<void>::err("Failed to persist user deletion: " + dbRes.error());
     }
 
+    PeerSyncService::instance().notifyDatabaseChanged();
     return core::Result<void>::ok();
 }
 

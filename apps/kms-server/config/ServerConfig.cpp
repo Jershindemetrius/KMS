@@ -27,6 +27,7 @@ std::string ServerConfig::serialize() const {
     netObj["enableTls"] = network.enableTls;
     netObj["enableMdnsDiscovery"] = network.enableMdnsDiscovery;
     netObj["discoveryPort"] = static_cast<int>(network.discoveryPort);
+    netObj["syncToken"] = network.syncToken;
     root["network"] = netObj;
 
     core::json::Value monObj(core::json::Object{});
@@ -68,6 +69,13 @@ ServerConfig ServerConfig::deserialize(std::string_view jsonStr) {
         cfg.network.enableTls = net["enableTls"].asBool(false);
         cfg.network.enableMdnsDiscovery = net["enableMdnsDiscovery"].asBool(true);
         cfg.network.discoveryPort = static_cast<uint16_t>(net["discoveryPort"].asInt(8081));
+        cfg.network.syncToken = net["syncToken"].asStringOr("kms-peer-sync-token-secret-2026");
+    }
+
+    if (const char* envToken = std::getenv("KMS_SYNC_TOKEN")) {
+        if (envToken && std::strlen(envToken) > 0) {
+            cfg.network.syncToken = std::string(envToken);
+        }
     }
 
     if (root.hasKey("monitoring")) {
