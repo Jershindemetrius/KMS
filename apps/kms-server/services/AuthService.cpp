@@ -238,11 +238,31 @@ core::Result<void> AuthService::changePassword(const core::UserId& userId, const
         return core::Result<void>::err("Incorrect old password");
     }
 
-    it->second.passwordHash = core::security::CryptoUtils::hashPassword(newPassword);
-    (void)db::DatabaseManager::instance().saveUser(it->second);
-    PeerSyncService::instance().notifyDatabaseChanged();
+    // 1. Create candidate for persistence check
+    UserRecord updatedUser = it->second;
+    updatedUser.passwordHash = core::security::CryptoUtils::hashPassword(newPassword);
 
-    KMS_LOG_INFO("Password changed for user: " + it->second.email);
+    // 2. Persist to Database on disk first
+    auto dbRes = db::DatabaseManager::instance().saveUser(updatedUser);
+    if (!dbRes.isOk()) {
+        KMS_LOG_WARN("Failed to persist password change to database: " + dbRes.error());
+        return dbRes;
+    }
+
+    // 3. Only update memory cache on successful persistence
+    it->second = updatedUser;
+
+    // 4. Security: Invalidate all active sessions for this user
+    for (auto sessionIt = m_activeSessions.begin(); sessionIt != m_activeSessions.end(); ) {
+        if (sessionIt->second.userId == userId) {
+            sessionIt = m_activeSessions.erase(sessionIt);
+        } else {
+            ++sessionIt;
+        }
+    }
+
+    PeerSyncService::instance().notifyDatabaseChanged();
+    KMS_LOG_INFO("Password changed and sessions invalidated for user: " + it->second.email);
     return core::Result<void>::ok();
 }
 
@@ -253,10 +273,31 @@ core::Result<void> AuthService::changePasswordByEmail(const std::string& email, 
             if (!core::security::CryptoUtils::verifyPassword(oldPassword, u.passwordHash)) {
                 return core::Result<void>::err("Current password is incorrect");
             }
-            u.passwordHash = core::security::CryptoUtils::hashPassword(newPassword);
-            (void)db::DatabaseManager::instance().saveUser(u);
-            PeerSyncService::instance().notifyDatabaseChanged();
 
+            // 1. Create candidate for persistence check
+            UserRecord updatedUser = u;
+            updatedUser.passwordHash = core::security::CryptoUtils::hashPassword(newPassword);
+
+            // 2. Persist to Database on disk first
+            auto dbRes = db::DatabaseManager::instance().saveUser(updatedUser);
+            if (!dbRes.isOk()) {
+                KMS_LOG_WARN("Failed to persist password change by email to database: " + dbRes.error());
+                return dbRes;
+            }
+
+            // 3. Only update memory cache on successful persistence
+            u = updatedUser;
+
+            // 4. Security: Invalidate all active sessions for this user
+            for (auto sessionIt = m_activeSessions.begin(); sessionIt != m_activeSessions.end(); ) {
+                if (sessionIt->second.userId == u.userId) {
+                    sessionIt = m_activeSessions.erase(sessionIt);
+                } else {
+                    ++sessionIt;
+                }
+            }
+
+            PeerSyncService::instance().notifyDatabaseChanged();
             KMS_LOG_INFO("Password changed successfully for: " + u.email);
             return core::Result<void>::ok();
         }
@@ -271,10 +312,30 @@ core::Result<void> AuthService::adminResetPassword(const core::UserId& userId, c
         return core::Result<void>::err("User not found");
     }
 
-    it->second.passwordHash = core::security::CryptoUtils::hashPassword(newPassword);
-    (void)db::DatabaseManager::instance().saveUser(it->second);
-    PeerSyncService::instance().notifyDatabaseChanged();
+    // 1. Create candidate for persistence check
+    UserRecord updatedUser = it->second;
+    updatedUser.passwordHash = core::security::CryptoUtils::hashPassword(newPassword);
 
+    // 2. Persist to Database on disk first
+    auto dbRes = db::DatabaseManager::instance().saveUser(updatedUser);
+    if (!dbRes.isOk()) {
+        KMS_LOG_WARN("Failed to persist admin password reset to database: " + dbRes.error());
+        return dbRes;
+    }
+
+    // 3. Only update memory cache on successful persistence
+    it->second = updatedUser;
+
+    // 4. Security: Invalidate all active sessions for this user
+    for (auto sessionIt = m_activeSessions.begin(); sessionIt != m_activeSessions.end(); ) {
+        if (sessionIt->second.userId == userId) {
+            sessionIt = m_activeSessions.erase(sessionIt);
+        } else {
+            ++sessionIt;
+        }
+    }
+
+    PeerSyncService::instance().notifyDatabaseChanged();
     KMS_LOG_INFO("Password reset by administrator for user: " + it->second.email);
     return core::Result<void>::ok();
 }
@@ -285,9 +346,21 @@ core::Result<void> AuthService::assignStudentToClass(const std::string& emailOrR
         if (core::iequals(u.email, emailOrRegNo) ||
             core::iequals(u.registrationNumber, emailOrRegNo) ||
             core::iequals(u.userId, emailOrRegNo)) {
-            u.assignedClassId = classId;
-            u.assignedClassName = className;
-            (void)db::DatabaseManager::instance().saveUser(u);
+
+            // 1. Create candidate for persistence check
+            UserRecord updatedUser = u;
+            updatedUser.assignedClassId = classId;
+            updatedUser.assignedClassName = className;
+
+            // 2. Persist to Database on disk first
+            auto dbRes = db::DatabaseManager::instance().saveUser(updatedUser);
+            if (!dbRes.isOk()) {
+                KMS_LOG_WARN("Failed to persist student class assignment to database: " + dbRes.error());
+                return dbRes;
+            }
+
+            // 3. Only update memory cache on successful persistence
+            u = updatedUser;
             PeerSyncService::instance().notifyDatabaseChanged();
             return core::Result<void>::ok();
         }

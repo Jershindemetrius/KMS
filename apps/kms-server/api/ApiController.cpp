@@ -125,6 +125,9 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (!sess) {
             return HttpResponse::error(401, "Unauthorized");
         }
+        if (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty) {
+            return HttpResponse::error(403, "Forbidden: Admin or Faculty role required");
+        }
 
         auto devices = DeviceRegistryService::instance().getAllDevices();
         core::json::Value arr(core::json::Array{});
@@ -185,6 +188,9 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (!sess) {
             return HttpResponse::error(401, "Unauthorized");
         }
+        if (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty) {
+            return HttpResponse::error(403, "Forbidden: Admin or Faculty role required");
+        }
 
         std::vector<ClassRecord> classes;
         if (sess->role == core::UserRole::Faculty) {
@@ -218,6 +224,9 @@ void ApiController::registerRoutes(HttpRouter& router) {
         auto sess = AuthService::instance().validateToken(token);
         if (!sess) {
             return HttpResponse::error(401, "Unauthorized");
+        }
+        if (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty) {
+            return HttpResponse::error(403, "Forbidden: Admin or Faculty role required");
         }
 
         auto sessions = SessionCoordinatorService::instance().getAllSessions();

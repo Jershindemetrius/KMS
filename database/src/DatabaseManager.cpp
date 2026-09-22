@@ -476,6 +476,7 @@ core::Result<void> DatabaseManager::saveUser(const core::UserRecord& user) {
     if (user.userId.empty()) {
         return core::Result<void>::err("Cannot save user with empty userId");
     }
+
     core::UserRecord u = user;
     int64_t nowMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count());
@@ -491,23 +492,59 @@ core::Result<void> DatabaseManager::saveUser(const core::UserRecord& user) {
         if (u.revision == 0) u.revision = 1;
     }
     u.deleted = false;
+
+    // Transactional mutation:
+    // 1. Save current state for rollback
+    core::UserRecord oldRecord;
+    bool existed = (it != m_users.end());
+    if (existed) {
+        oldRecord = it->second;
+    }
+
+    // 2. Update in-memory state (Candidate)
     m_users[u.userId] = u;
-    incrementDatabaseVersion();
-    return saveToDisk();
+
+    // 3. Persist to disk
+    auto res = saveToDisk();
+
+    if (res.isOk()) {
+        // Success: Increment version and keep change
+        incrementDatabaseVersion();
+        return core::Result<void>::ok();
+    } else {
+        // Failure: Rollback in-memory state
+        if (existed) {
+            m_users[u.userId] = oldRecord;
+        } else {
+            m_users.erase(u.userId);
+        }
+        return res;
+    }
 }
 
 core::Result<void> DatabaseManager::deleteUser(const core::UserId& userId) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     auto it = m_users.find(userId);
-    if (it != m_users.end()) {
-        it->second.deleted = true;
-        it->second.revision += 1;
-        it->second.updatedAtMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count());
-        incrementDatabaseVersion();
-        return saveToDisk();
+    if (it == m_users.end()) {
+        return core::Result<void>::ok();
     }
-    return core::Result<void>::ok();
+
+    // Transactional mutation:
+    core::UserRecord oldRecord = it->second;
+
+    it->second.deleted = true;
+    it->second.revision += 1;
+    it->second.updatedAtMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
+
+    auto res = saveToDisk();
+    if (res.isOk()) {
+        incrementDatabaseVersion();
+        return core::Result<void>::ok();
+    } else {
+        m_users[userId] = oldRecord;
+        return res;
+    }
 }
 
 std::vector<core::UserRecord> DatabaseManager::getAllUsers() const {
@@ -571,14 +608,48 @@ core::Result<void> DatabaseManager::saveClass(const core::ClassRecord& classRec)
     if (classRec.classId.empty()) {
         return core::Result<void>::err("Cannot save class with empty classId");
     }
+
+    // Transactional mutation:
+    core::ClassRecord oldRecord;
+    bool existed = (m_classes.count(classRec.classId) > 0);
+    if (existed) {
+        oldRecord = m_classes[classRec.classId];
+    }
+
     m_classes[classRec.classId] = classRec;
-    return saveToDisk();
+
+    auto res = saveToDisk();
+    if (res.isOk()) {
+        incrementDatabaseVersion();
+        return core::Result<void>::ok();
+    } else {
+        if (existed) {
+            m_classes[classRec.classId] = oldRecord;
+        } else {
+            m_classes.erase(classRec.classId);
+        }
+        return res;
+    }
 }
 
 core::Result<void> DatabaseManager::deleteClass(const core::ClassId& classId) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    auto it = m_classes.find(classId);
+    if (it == m_classes.end()) {
+        return core::Result<void>::ok();
+    }
+
+    core::ClassRecord oldRecord = it->second;
     m_classes.erase(classId);
-    return saveToDisk();
+
+    auto res = saveToDisk();
+    if (res.isOk()) {
+        incrementDatabaseVersion();
+        return core::Result<void>::ok();
+    } else {
+        m_classes[classId] = oldRecord;
+        return res;
+    }
 }
 
 std::vector<core::ClassRecord> DatabaseManager::getAllClasses() const {
@@ -617,14 +688,48 @@ core::Result<void> DatabaseManager::saveDevice(const core::DeviceInfo& device) {
     if (device.deviceId.empty()) {
         return core::Result<void>::err("Cannot save device with empty deviceId");
     }
+
+    // Transactional mutation:
+    core::DeviceInfo oldRecord;
+    bool existed = (m_devices.count(device.deviceId) > 0);
+    if (existed) {
+        oldRecord = m_devices[device.deviceId];
+    }
+
     m_devices[device.deviceId] = device;
-    return saveToDisk();
+
+    auto res = saveToDisk();
+    if (res.isOk()) {
+        incrementDatabaseVersion();
+        return core::Result<void>::ok();
+    } else {
+        if (existed) {
+            m_devices[device.deviceId] = oldRecord;
+        } else {
+            m_devices.erase(device.deviceId);
+        }
+        return res;
+    }
 }
 
 core::Result<void> DatabaseManager::deleteDevice(const core::DeviceId& deviceId) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    auto it = m_devices.find(deviceId);
+    if (it == m_devices.end()) {
+        return core::Result<void>::ok();
+    }
+
+    core::DeviceInfo oldRecord = it->second;
     m_devices.erase(deviceId);
-    return saveToDisk();
+
+    auto res = saveToDisk();
+    if (res.isOk()) {
+        incrementDatabaseVersion();
+        return core::Result<void>::ok();
+    } else {
+        m_devices[deviceId] = oldRecord;
+        return res;
+    }
 }
 
 std::vector<core::DeviceInfo> DatabaseManager::getAllDevices() const {
@@ -892,8 +997,23 @@ core::Result<int> DatabaseManager::mergeDatabaseJson(std::string_view jsonStr) {
                 m_classes[cId] = c;
                 changesCount++;
             } else {
-                it->second = c;
-                changesCount++;
+                // Deep comparison to avoid no-op version increments
+                bool changed = (it->second.courseCode != c.courseCode ||
+                                it->second.courseName != c.courseName ||
+                                it->second.section != c.section ||
+                                it->second.academicYear != c.academicYear ||
+                                it->second.semester != c.semester ||
+                                it->second.assignedFacultyId != c.assignedFacultyId ||
+                                it->second.assignedFacultyEmail != c.assignedFacultyEmail ||
+                                it->second.assignedFacultyName != c.assignedFacultyName ||
+                                it->second.labRoom != c.labRoom ||
+                                it->second.scheduleTiming != c.scheduleTiming ||
+                                it->second.enrolledStudentIds != c.enrolledStudentIds);
+
+                if (changed) {
+                    it->second = c;
+                    changesCount++;
+                }
             }
         }
     }
@@ -927,7 +1047,21 @@ core::Result<int> DatabaseManager::mergeDatabaseJson(std::string_view jsonStr) {
                 m_devices[dId] = d;
                 changesCount++;
             } else {
-                it->second = d;
+                // Deep comparison to avoid no-op version increments
+                bool changed = (it->second.hostname != d.hostname ||
+                                it->second.currentIpAddress != d.currentIpAddress ||
+                                it->second.osType != d.osType ||
+                                it->second.osVersion != d.osVersion ||
+                                it->second.cpuArchitecture != d.cpuArchitecture ||
+                                it->second.agentVersion != d.agentVersion ||
+                                it->second.status != d.status ||
+                                it->second.assignedSeat != d.assignedSeat ||
+                                it->second.macAddresses != d.macAddresses);
+
+                if (changed) {
+                    it->second = d;
+                    changesCount++;
+                }
             }
         }
     }

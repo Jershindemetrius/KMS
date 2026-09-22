@@ -31,17 +31,47 @@ core::Result<void> DeviceRegistryService::updateDevice(const core::DeviceInfo& d
     if (it == m_devices.end()) {
         return core::Result<void>::err("Device not found: " + device.deviceId);
     }
-    it->second = device;
-    (void)db::DatabaseManager::instance().saveDevice(device);
+
+    // 1. Candidate for persistence check
+    core::DeviceInfo updatedDev = it->second;
+    updatedDev = device;
+
+    // 2. Persist to Database on disk first
+    auto dbRes = db::DatabaseManager::instance().saveDevice(updatedDev);
+    if (!dbRes.isOk()) {
+        KMS_LOG_WARN("Failed to persist device update to database: " + dbRes.error());
+        return dbRes;
+    }
+
+    // 3. Only update memory cache on successful persistence
+    it->second = updatedDev;
     PeerSyncService::instance().notifyDatabaseChanged();
     return core::Result<void>::ok();
 }
 
 core::Result<void> DeviceRegistryService::deleteDevice(const core::DeviceId& deviceId) {
     std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_devices.find(deviceId);
+    if (it == m_devices.end()) {
+        return core::Result<void>::ok();
+    }
+
+    // 1. Save current state for rollback
+    core::DeviceInfo oldDev = it->second;
+
+    // 2. Remove from memory (Candidate)
     m_devices.erase(deviceId);
     m_screenFrames.erase(deviceId);
-    (void)db::DatabaseManager::instance().deleteDevice(deviceId);
+
+    // 3. Persist deletion to Database on disk
+    auto dbRes = db::DatabaseManager::instance().deleteDevice(deviceId);
+    if (!dbRes.isOk()) {
+        KMS_LOG_WARN("Failed to delete device from database: " + dbRes.error());
+        // Rollback memory
+        m_devices[deviceId] = oldDev;
+        return dbRes;
+    }
+
     PeerSyncService::instance().notifyDatabaseChanged();
     KMS_LOG_INFO("Device deleted from registry & database: " + deviceId);
     return core::Result<void>::ok();
@@ -50,31 +80,48 @@ core::Result<void> DeviceRegistryService::deleteDevice(const core::DeviceId& dev
 core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::DeviceInfo& device) {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_devices.find(device.deviceId);
+
     if (it != m_devices.end()) {
-        it->second.hostname = device.hostname;
-        it->second.currentIpAddress = device.currentIpAddress;
-        it->second.osType = device.osType;
-        it->second.osVersion = device.osVersion;
-        it->second.cpuArchitecture = device.cpuArchitecture;
-        it->second.agentVersion = device.agentVersion;
-        it->second.capabilities = device.capabilities;
-        it->second.lastSeen = std::chrono::system_clock::now();
-        if (it->second.status == core::DeviceStatus::Approved || it->second.status == core::DeviceStatus::Offline) {
-            it->second.status = core::DeviceStatus::Online;
+        // Update existing
+        core::DeviceInfo updatedDev = it->second;
+        updatedDev.hostname = device.hostname;
+        updatedDev.currentIpAddress = device.currentIpAddress;
+        updatedDev.osType = device.osType;
+        updatedDev.osVersion = device.osVersion;
+        updatedDev.cpuArchitecture = device.cpuArchitecture;
+        updatedDev.agentVersion = device.agentVersion;
+        updatedDev.capabilities = device.capabilities;
+        updatedDev.lastSeen = std::chrono::system_clock::now();
+        if (updatedDev.status == core::DeviceStatus::Approved || updatedDev.status == core::DeviceStatus::Offline) {
+            updatedDev.status = core::DeviceStatus::Online;
         }
-        (void)db::DatabaseManager::instance().saveDevice(it->second);
+
+        auto dbRes = db::DatabaseManager::instance().saveDevice(updatedDev);
+        if (!dbRes.isOk()) {
+            KMS_LOG_WARN("Failed to persist device update to database: " + dbRes.error());
+            return dbRes;
+        }
+
+        it->second = updatedDev;
         PeerSyncService::instance().notifyDatabaseChanged();
-        KMS_LOG_INFO("Device updated in registry & database: " + device.hostname + " (" + device.deviceId + ")");
+        KMS_LOG_INFO("Device updated in registry & database: " + updatedDev.hostname + " (" + updatedDev.deviceId + ")");
     } else {
+        // New registration
         core::DeviceInfo newDev = device;
         if (newDev.status == core::DeviceStatus::Unregistered) {
             newDev.status = core::DeviceStatus::PendingApproval;
         }
         newDev.lastSeen = std::chrono::system_clock::now();
+
+        auto dbRes = db::DatabaseManager::instance().saveDevice(newDev);
+        if (!dbRes.isOk()) {
+            KMS_LOG_WARN("Failed to persist new device registration to database: " + dbRes.error());
+            return dbRes;
+        }
+
         m_devices[device.deviceId] = newDev;
-        (void)db::DatabaseManager::instance().saveDevice(newDev);
         PeerSyncService::instance().notifyDatabaseChanged();
-        KMS_LOG_INFO("New device registered in database: " + device.hostname + " (" + device.deviceId + ")");
+        KMS_LOG_INFO("New device registered in database: " + newDev.hostname + " (" + newDev.deviceId + ")");
     }
     return core::Result<void>::ok();
 }
@@ -85,8 +132,18 @@ core::Result<void> DeviceRegistryService::approveDevice(const core::DeviceId& de
     if (it == m_devices.end()) {
         return core::Result<void>::err("Device not found: " + deviceId);
     }
-    it->second.status = core::DeviceStatus::Approved;
-    (void)db::DatabaseManager::instance().saveDevice(it->second);
+
+    core::DeviceInfo updatedDev = it->second;
+    updatedDev.status = core::DeviceStatus::Approved;
+
+    auto dbRes = db::DatabaseManager::instance().saveDevice(updatedDev);
+    if (!dbRes.isOk()) {
+        KMS_LOG_WARN("Failed to persist device approval to database: " + dbRes.error());
+        return dbRes;
+    }
+
+    it->second = updatedDev;
+    PeerSyncService::instance().notifyDatabaseChanged();
     KMS_LOG_INFO("Device approved by administrator & saved: " + it->second.hostname + " (" + deviceId + ")");
     return core::Result<void>::ok();
 }
@@ -97,8 +154,18 @@ core::Result<void> DeviceRegistryService::rejectDevice(const core::DeviceId& dev
     if (it == m_devices.end()) {
         return core::Result<void>::err("Device not found: " + deviceId);
     }
-    it->second.status = core::DeviceStatus::Disabled;
-    (void)db::DatabaseManager::instance().saveDevice(it->second);
+
+    core::DeviceInfo updatedDev = it->second;
+    updatedDev.status = core::DeviceStatus::Disabled;
+
+    auto dbRes = db::DatabaseManager::instance().saveDevice(updatedDev);
+    if (!dbRes.isOk()) {
+        KMS_LOG_WARN("Failed to persist device rejection to database: " + dbRes.error());
+        return dbRes;
+    }
+
+    it->second = updatedDev;
+    PeerSyncService::instance().notifyDatabaseChanged();
     KMS_LOG_INFO("Device rejected/disabled & saved: " + it->second.hostname + " (" + deviceId + ")");
     return core::Result<void>::ok();
 }
@@ -125,8 +192,18 @@ core::Result<void> DeviceRegistryService::setDeviceStatus(const core::DeviceId& 
     if (it == m_devices.end()) {
         return core::Result<void>::err("Device not found: " + deviceId);
     }
-    it->second.status = status;
-    (void)db::DatabaseManager::instance().saveDevice(it->second);
+
+    core::DeviceInfo updatedDev = it->second;
+    updatedDev.status = status;
+
+    auto dbRes = db::DatabaseManager::instance().saveDevice(updatedDev);
+    if (!dbRes.isOk()) {
+        KMS_LOG_WARN("Failed to persist device status update to database: " + dbRes.error());
+        return dbRes;
+    }
+
+    it->second = updatedDev;
+    PeerSyncService::instance().notifyDatabaseChanged();
     return core::Result<void>::ok();
 }
 
