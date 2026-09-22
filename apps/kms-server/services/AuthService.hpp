@@ -44,6 +44,7 @@ public:
     [[nodiscard]] std::optional<UserRecord> getUserByUsername(const std::string& username) const;
     [[nodiscard]] std::optional<UserRecord> getUserByEmail(const std::string& email) const;
     [[nodiscard]] std::optional<UserRecord> getUserByRegistrationNumber(const std::string& regNo) const;
+    void invalidateUserSessions(const core::UserId& userId);
 
     void reloadFromDatabase();
 

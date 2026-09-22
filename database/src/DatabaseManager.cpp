@@ -494,32 +494,32 @@ core::Result<void> DatabaseManager::saveUser(const core::UserRecord& user) {
     u.deleted = false;
 
     // Transactional mutation:
-    // 1. Save current state for rollback
-    core::UserRecord oldRecord;
-    bool existed = (it != m_users.end());
-    if (existed) {
-        oldRecord = it->second;
+    // 1. Create candidate state
+    auto candidateUsers = m_users;
+    auto candidateClasses = m_classes;
+    auto candidateDevices = m_devices;
+
+    // 2. Apply mutation to candidate
+    core::UserRecord u = user;
+    int64_t nowMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
+    if (u.updatedAtMs <= 0) {
+        u.updatedAtMs = nowMs;
     }
-
-    // 2. Update in-memory state (Candidate)
-    m_users[u.userId] = u;
-
-    // 3. Persist to disk
-    auto res = saveToDisk();
-
-    if (res.isOk()) {
-        // Success: Increment version and keep change
-        incrementDatabaseVersion();
-        return core::Result<void>::ok();
-    } else {
-        // Failure: Rollback in-memory state
-        if (existed) {
-            m_users[u.userId] = oldRecord;
-        } else {
-            m_users.erase(u.userId);
+    auto it = candidateUsers.find(u.userId);
+    if (it != candidateUsers.end()) {
+        if (u.revision <= it->second.revision) {
+            u.revision = it->second.revision + 1;
         }
-        return res;
+    } else {
+        if (u.revision == 0) u.revision = 1;
     }
+    u.deleted = false;
+    candidateUsers[u.userId] = u;
+
+    // 3. Commit candidate state atomically
+    return commitCandidateState(std::move(candidateUsers), std::move(candidateClasses), std::move(candidateDevices), m_dbVersion + 1);
+
 }
 
 core::Result<void> DatabaseManager::deleteUser(const core::UserId& userId) {
@@ -530,21 +530,26 @@ core::Result<void> DatabaseManager::deleteUser(const core::UserId& userId) {
     }
 
     // Transactional mutation:
-    core::UserRecord oldRecord = it->second;
+    // 1. Create candidate state
+    auto candidateUsers = m_users;
+    auto candidateClasses = m_classes;
+    auto candidateDevices = m_devices;
 
-    it->second.deleted = true;
-    it->second.revision += 1;
-    it->second.updatedAtMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+    // 2. Apply mutation to candidate
+    auto it = candidateUsers.find(userId);
+    if (it == candidateUsers.end()) {
+        return core::Result<void>::ok();
+    }
+
+    core::UserRecord& u = it->second;
+    u.deleted = true;
+    u.revision += 1;
+    u.updatedAtMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count());
 
-    auto res = saveToDisk();
-    if (res.isOk()) {
-        incrementDatabaseVersion();
-        return core::Result<void>::ok();
-    } else {
-        m_users[userId] = oldRecord;
-        return res;
-    }
+    // 3. Commit candidate state atomically
+    return commitCandidateState(std::move(candidateUsers), std::move(candidateClasses), std::move(candidateDevices), m_dbVersion + 1);
+
 }
 
 std::vector<core::UserRecord> DatabaseManager::getAllUsers() const {
@@ -610,46 +615,40 @@ core::Result<void> DatabaseManager::saveClass(const core::ClassRecord& classRec)
     }
 
     // Transactional mutation:
-    core::ClassRecord oldRecord;
-    bool existed = (m_classes.count(classRec.classId) > 0);
-    if (existed) {
-        oldRecord = m_classes[classRec.classId];
-    }
+    // 1. Create candidate state
+    auto candidateUsers = m_users;
+    auto candidateClasses = m_classes;
+    auto candidateDevices = m_devices;
 
-    m_classes[classRec.classId] = classRec;
-
-    auto res = saveToDisk();
-    if (res.isOk()) {
-        incrementDatabaseVersion();
-        return core::Result<void>::ok();
-    } else {
-        if (existed) {
-            m_classes[classRec.classId] = oldRecord;
-        } else {
-            m_classes.erase(classRec.classId);
-        }
-        return res;
+    // 2. Apply mutation to candidate
+    if (classRec.classId.empty()) {
+        return core::Result<void>::err("Cannot save class with empty classId");
     }
+    candidateClasses[classRec.classId] = classRec;
+
+    // 3. Commit candidate state atomically
+    return commitCandidateState(std::move(candidateUsers), std::move(candidateClasses), std::move(candidateDevices), m_dbVersion + 1);
+
 }
 
 core::Result<void> DatabaseManager::deleteClass(const core::ClassId& classId) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
-    auto it = m_classes.find(classId);
-    if (it == m_classes.end()) {
+
+    // Transactional mutation:
+    // 1. Create candidate state
+    auto candidateUsers = m_users;
+    auto candidateClasses = m_classes;
+    auto candidateDevices = m_devices;
+
+    // 2. Apply mutation to candidate
+    auto it = candidateClasses.find(classId);
+    if (it == candidateClasses.end()) {
         return core::Result<void>::ok();
     }
+    candidateClasses.erase(it);
 
-    core::ClassRecord oldRecord = it->second;
-    m_classes.erase(classId);
-
-    auto res = saveToDisk();
-    if (res.isOk()) {
-        incrementDatabaseVersion();
-        return core::Result<void>::ok();
-    } else {
-        m_classes[classId] = oldRecord;
-        return res;
-    }
+    // 3. Commit candidate state atomically
+    return commitCandidateState(std::move(candidateUsers), std::move(candidateClasses), std::move(candidateDevices), m_dbVersion + 1);
 }
 
 std::vector<core::ClassRecord> DatabaseManager::getAllClasses() const {
@@ -690,46 +689,36 @@ core::Result<void> DatabaseManager::saveDevice(const core::DeviceInfo& device) {
     }
 
     // Transactional mutation:
-    core::DeviceInfo oldRecord;
-    bool existed = (m_devices.count(device.deviceId) > 0);
-    if (existed) {
-        oldRecord = m_devices[device.deviceId];
-    }
+    // 1. Create candidate state
+    auto candidateUsers = m_users;
+    auto candidateClasses = m_classes;
+    auto candidateDevices = m_devices;
 
-    m_devices[device.deviceId] = device;
+    // 2. Apply mutation to candidate
+    candidateDevices[device.deviceId] = device;
 
-    auto res = saveToDisk();
-    if (res.isOk()) {
-        incrementDatabaseVersion();
-        return core::Result<void>::ok();
-    } else {
-        if (existed) {
-            m_devices[device.deviceId] = oldRecord;
-        } else {
-            m_devices.erase(device.deviceId);
-        }
-        return res;
-    }
+    // 3. Commit candidate state atomically
+    return commitCandidateState(std::move(candidateUsers), std::move(candidateClasses), std::move(candidateDevices), m_dbVersion + 1);
 }
 
 core::Result<void> DatabaseManager::deleteDevice(const core::DeviceId& deviceId) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
-    auto it = m_devices.find(deviceId);
-    if (it == m_devices.end()) {
+
+    // Transactional mutation:
+    // 1. Create candidate state
+    auto candidateUsers = m_users;
+    auto candidateClasses = m_classes;
+    auto candidateDevices = m_devices;
+
+    // 2. Apply mutation to candidate
+    auto it = candidateDevices.find(deviceId);
+    if (it == candidateDevices.end()) {
         return core::Result<void>::ok();
     }
+    candidateDevices.erase(it);
 
-    core::DeviceInfo oldRecord = it->second;
-    m_devices.erase(deviceId);
-
-    auto res = saveToDisk();
-    if (res.isOk()) {
-        incrementDatabaseVersion();
-        return core::Result<void>::ok();
-    } else {
-        m_devices[deviceId] = oldRecord;
-        return res;
-    }
+    // 3. Commit candidate state atomically
+    return commitCandidateState(std::move(candidateUsers), std::move(candidateClasses), std::move(candidateDevices), m_dbVersion + 1);
 }
 
 std::vector<core::DeviceInfo> DatabaseManager::getAllDevices() const {
@@ -805,13 +794,169 @@ std::vector<core::AuditEvent> DatabaseManager::searchAuditEvents(const std::stri
     return results;
 }
 
-uint64_t DatabaseManager::getDatabaseVersion() const noexcept {
-    return m_dbVersion;
+core::Result<void> DatabaseManager::commitCandidateState(
+    std::map<core::UserId, core::UserRecord> users,
+    std::map<core::ClassId, core::ClassRecord> classes,
+    std::map<core::DeviceId, core::DeviceInfo> devices,
+    uint64_t candidateVersion) {
+
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    std::string path = m_config.filePath;
+
+    try {
+        fs::path p(path);
+        if (p.has_parent_path()) {
+            fs::create_directories(p.parent_path());
+        }
+    } catch (const std::exception& e) {
+        return core::Result<void>::err("Failed to create database directory: " + std::string(e.what()));
+    }
+
+    core::json::Value root(core::json::Object{});
+
+    // Metadata
+    core::json::Value meta(core::json::Object{});
+    meta["version"] = "1.0.0";
+    meta["dbVersion"] = static_cast<int64_t>(candidateVersion);
+    meta["format"] = "kms-database";
+    meta["lastUpdated"] = core::DateTime::nowIso8601();
+    root["metadata"] = meta;
+
+    // 1. Users Array
+    core::json::Value usersArr(core::json::Array{});
+    for (const auto& [_, u] : users) {
+        core::json::Value uObj(core::json::Object{});
+        uObj["userId"] = u.userId;
+        uObj["username"] = u.username;
+        uObj["passwordHash"] = u.passwordHash;
+        uObj["fullName"] = u.fullName;
+        uObj["email"] = u.email;
+        uObj["role"] = std::string(core::roleToString(u.role));
+        uObj["isActive"] = u.isActive;
+        uObj["registrationNumber"] = u.registrationNumber;
+        uObj["employeeId"] = u.employeeId;
+        uObj["department"] = u.department;
+        uObj["macAddress"] = u.macAddress;
+        uObj["ipOrHostname"] = u.ipOrHostname;
+        uObj["courseCoordinator"] = u.courseCoordinator;
+        uObj["assignedClassId"] = u.assignedClassId;
+        uObj["assignedClassName"] = u.assignedClassName;
+        uObj["revision"] = static_cast<int64_t>(u.revision);
+        uObj["updatedAtMs"] = u.updatedAtMs;
+        uObj["deleted"] = u.deleted;
+        usersArr.push_back(uObj);
+    }
+    root["users"] = usersArr;
+
+    // 2. Classes Array
+    core::json::Value classesArr(core::json::Array{});
+    for (const auto& [_, c] : classes) {
+        core::json::Value cObj(core::json::Object{});
+        cObj["classId"] = c.classId;
+        cObj["courseCode"] = c.courseCode;
+        cObj["courseName"] = c.courseName;
+        cObj["section"] = c.section;
+        cObj["academicYear"] = c.academicYear;
+        cObj["semester"] = c.semester;
+        cObj["assignedFacultyId"] = c.assignedFacultyId;
+        cObj["assignedFacultyEmail"] = c.assignedFacultyEmail;
+        cObj["assignedFacultyName"] = c.assignedFacultyName;
+        cObj["labRoom"] = c.labRoom;
+        cObj["scheduleTiming"] = c.scheduleTiming;
+
+        core::json::Value stArr(core::json::Array{});
+        for (const auto& s : c.enrolledStudentIds) {
+            stArr.push_back(core::json::Value(s));
+        }
+        cObj["enrolledStudentIds"] = stArr;
+        classesArr.push_back(cObj);
+    }
+    root["classes"] = classesArr;
+
+    // 3. Devices Array
+    core::json::Value devArr(core::json::Array{});
+    for (const auto& [_, d] : devices) {
+        core::json::Value dObj(core::json::Object{});
+        dObj["deviceId"] = d.deviceId;
+        dObj["hostname"] = d.hostname;
+        dObj["currentIpAddress"] = d.currentIpAddress;
+        dObj["osType"] = std::string(core::osTypeToString(d.osType));
+        dObj["osVersion"] = d.osVersion;
+        dObj["cpuArchitecture"] = d.cpuArchitecture;
+        dObj["agentVersion"] = d.agentVersion;
+        dObj["status"] = std::string(core::deviceStatusToString(d.status));
+        dObj["assignedSeat"] = d.assignedSeat;
+
+        core::json::Value caps(core::json::Object{});
+        caps["canCaptureScreen"] = d.capabilities.canCaptureScreen;
+        caps["canInjectKeyboard"] = d.capabilities.canInjectKeyboard;
+        caps["canInjectMouse"] = d.capabilities.canInjectMouse;
+        caps["canRestrictAppSwitching"] = d.capabilities.canRestrictAppSwitching;
+        caps["canBlockClipboard"] = d.capabilities.canBlockClipboard;
+        caps["canLockScreen"] = d.capabilities.canLockScreen;
+        caps["canEnumerateProcesses"] = d.capabilities.canEnumerateProcesses;
+        caps["canTerminateProcess"] = d.capabilities.canTerminateProcess;
+        caps["hasAdminPrivileges"] = d.capabilities.hasAdminPrivileges;
+        dObj["capabilities"] = caps;
+
+        core::json::Value macArr(core::json::Array{});
+        for (const auto& m : d.macAddresses) {
+            macArr.push_back(core::json::Value(m));
+        }
+        dObj["macAddresses"] = macArr;
+        devArr.push_back(dObj);
+    }
+    root["devices"] = devArr;
+
+    // 4. Audit Events Array (Always persist current audit state)
+    core::json::Value auditArr(core::json::Array{});
+    for (const auto& a : m_auditEvents) {
+        core::json::Value aObj(core::json::Object{});
+        aObj["eventId"] = a.eventId;
+        aObj["actorId"] = a.actorId;
+        aObj["actorRole"] = std::string(core::roleToString(a.actorRole));
+        aObj["action"] = a.action;
+        aObj["outcome"] = a.outcome;
+        aObj["detailsJson"] = a.detailsJson;
+        aObj["targetDeviceId"] = a.targetDeviceId;
+        aObj["ipAddress"] = a.ipAddress;
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(a.timestamp.time_since_epoch()).count();
+        aObj["timestampMs"] = ms;
+        auditArr.push_back(aObj);
+    }
+    root["auditEvents"] = auditArr;
+
+    std::string jsonStr = root.serialize();
+    std::string tempPath = path + ".tmp";
+
+    {
+        std::ofstream tempFile(tempPath, std::ios::out | std::ios::trunc | std::ios::binary);
+        if (!tempFile.is_open()) {
+            return core::Result<void>::err("Failed to open temp database file for writing: " + tempPath);
+        }
+        tempFile.write(jsonStr.data(), static_cast<std::streamsize>(jsonStr.size()));
+        tempFile.flush();
+    }
+
+    std::error_code ec;
+    fs::rename(tempPath, path, ec);
+    if (ec) {
+        fs::remove(path, ec);
+        fs::rename(tempPath, path, ec);
+        if (ec) {
+            return core::Result<void>::err("Failed to commit database file to: " + path + " (" + ec.message() + ")");
+        }
+    }
+
+    // ATOMIC COMMIT: Only update memory if disk write succeeded
+    m_users = std::move(users);
+    m_classes = std::move(classes);
+    m_devices = std::move(devices);
+    m_dbVersion = candidateVersion;
+
+    return core::Result<void>::ok();
 }
 
-void DatabaseManager::incrementDatabaseVersion() noexcept {
-    ++m_dbVersion;
-}
 
 std::string DatabaseManager::exportFullDatabaseJson() const {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
@@ -914,9 +1059,13 @@ core::Result<int> DatabaseManager::mergeDatabaseJson(std::string_view jsonStr) {
         return core::Result<int>::err("Invalid database JSON payload");
     }
 
+    // 1. Create candidate state for atomic commit
+    auto candidateUsers = m_users;
+    auto candidateClasses = m_classes;
+    auto candidateDevices = m_devices;
     int changesCount = 0;
 
-    // 1. Merge Users
+    // 2. Merge Users into candidate
     if (root.hasKey("users") && root["users"].isArray()) {
         for (const auto& uVal : root["users"].asArray()) {
             if (!uVal.isObject()) continue;
@@ -939,24 +1088,31 @@ core::Result<int> DatabaseManager::mergeDatabaseJson(std::string_view jsonStr) {
             u.courseCoordinator = uVal["courseCoordinator"].asString();
             u.assignedClassId = uVal["assignedClassId"].asString();
             u.assignedClassName = uVal["assignedClassName"].asString();
-            u.dobPassword = uVal["dobPassword"].asString();
+
+            // Peer Sensitive Field Handling: preserve local dobPassword if not provided
+            if (uVal.hasKey("dobPassword")) {
+                u.dobPassword = uVal["dobPassword"].asString();
+            } else {
+                auto itLocal = m_users.find(uId);
+                if (itLocal != m_users.end()) {
+                    u.dobPassword = itLocal->second.dobPassword;
+                }
+            }
+
             u.revision = static_cast<uint64_t>(uVal["revision"].asInt64(1));
             u.updatedAtMs = uVal["updatedAtMs"].asInt64(0);
             u.deleted = uVal["deleted"].asBool(false);
 
-            auto it = m_users.find(uId);
-            if (it == m_users.end()) {
-                m_users[uId] = u;
+            auto it = candidateUsers.find(uId);
+            if (it == candidateUsers.end()) {
+                candidateUsers[uId] = u;
                 changesCount++;
             } else {
+                // Conflict Resolution: revision -> updatedAtMs tie-break
                 bool incomingIsNewer = (u.revision > it->second.revision) ||
                     (u.revision == it->second.revision && u.updatedAtMs > it->second.updatedAtMs);
+
                 if (incomingIsNewer) {
-                    // Preserve local-only sensitive fields (like dobPassword)
-                    // if the incoming record doesn't provide a new one.
-                    if (u.dobPassword.empty() && !it->second.dobPassword.empty()) {
-                        u.dobPassword = it->second.dobPassword;
-                    }
                     it->second = u;
                     changesCount++;
                 }
@@ -964,7 +1120,7 @@ core::Result<int> DatabaseManager::mergeDatabaseJson(std::string_view jsonStr) {
         }
     }
 
-    // 2. Merge Classes
+    // 3. Merge Classes into candidate
     if (root.hasKey("classes") && root["classes"].isArray()) {
         for (const auto& cVal : root["classes"].asArray()) {
             if (!cVal.isObject()) continue;
@@ -992,9 +1148,9 @@ core::Result<int> DatabaseManager::mergeDatabaseJson(std::string_view jsonStr) {
                 }
             }
 
-            auto it = m_classes.find(cId);
-            if (it == m_classes.end()) {
-                m_classes[cId] = c;
+            auto it = candidateClasses.find(cId);
+            if (it == candidateClasses.end()) {
+                candidateClasses[cId] = c;
                 changesCount++;
             } else {
                 // Deep comparison to avoid no-op version increments
@@ -1018,7 +1174,7 @@ core::Result<int> DatabaseManager::mergeDatabaseJson(std::string_view jsonStr) {
         }
     }
 
-    // 3. Merge Devices
+    // 4. Merge Devices into candidate
     if (root.hasKey("devices") && root["devices"].isArray()) {
         for (const auto& dVal : root["devices"].asArray()) {
             if (!dVal.isObject()) continue;
@@ -1042,9 +1198,9 @@ core::Result<int> DatabaseManager::mergeDatabaseJson(std::string_view jsonStr) {
                 }
             }
 
-            auto it = m_devices.find(dId);
-            if (it == m_devices.end()) {
-                m_devices[dId] = d;
+            auto it = candidateDevices.find(dId);
+            if (it == candidateDevices.end()) {
+                candidateDevices[dId] = d;
                 changesCount++;
             } else {
                 // Deep comparison to avoid no-op version increments
@@ -1066,12 +1222,17 @@ core::Result<int> DatabaseManager::mergeDatabaseJson(std::string_view jsonStr) {
         }
     }
 
-    if (changesCount > 0) {
-        incrementDatabaseVersion();
-        (void)saveToDisk();
-        KMS_LOG_INFO("Wireless Mesh Database Sync merged " + std::to_string(changesCount) + " records (New DB Version: " + std::to_string(m_dbVersion) + ")");
+    if (changesCount == 0) {
+        return core::Result<int>::ok(0);
     }
 
+    // 5. Atomic Commit of merged state
+    auto res = commitCandidateState(std::move(candidateUsers), std::move(candidateClasses), std::move(candidateDevices), m_dbVersion + 1);
+    if (!res.isOk()) {
+        return core::Result<int>::err(res.error());
+    }
+
+    KMS_LOG_INFO("Wireless Mesh Database Sync merged " + std::to_string(changesCount) + " records (New DB Version: " + std::to_string(m_dbVersion) + ")");
     return core::Result<int>::ok(changesCount);
 }
 

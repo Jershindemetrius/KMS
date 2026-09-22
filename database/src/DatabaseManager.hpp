@@ -81,6 +81,14 @@ public:
     [[nodiscard]] uint64_t getDatabaseVersion() const noexcept;
     void incrementDatabaseVersion() noexcept;
 
+    // Transactional Commit Path
+    [[nodiscard]] core::Result<void> commitCandidateState(
+        std::map<core::UserId, core::UserRecord> users,
+        std::map<core::ClassId, core::ClassRecord> classes,
+        std::map<core::DeviceId, core::DeviceInfo> devices,
+        uint64_t candidateVersion
+    );
+
 private:
     DatabaseConfig m_config;
     bool m_connected{false};

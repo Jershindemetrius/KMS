@@ -197,6 +197,18 @@ core::Result<void> AuthService::updateUser(const UserRecord& user) {
     return core::Result<void>::ok();
 }
 
+void AuthService::invalidateUserSessions(const core::UserId& userId) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto sessionIt = m_activeSessions.begin(); sessionIt != m_activeSessions.end(); ) {
+        if (sessionIt->second.userId == userId) {
+            sessionIt = m_activeSessions.erase(sessionIt);
+        } else {
+            ++sessionIt;
+        }
+    }
+    KMS_LOG_INFO("Invalidated all active sessions for user: " + userId);
+}
+
 core::Result<void> AuthService::deleteUser(const core::UserId& userId) {
     std::lock_guard<std::mutex> lock(m_mutex);
 
@@ -214,13 +226,7 @@ core::Result<void> AuthService::deleteUser(const core::UserId& userId) {
     }
 
     // 3. Security: Invalidate all active sessions for this user
-    for (auto sessionIt = m_activeSessions.begin(); sessionIt != m_activeSessions.end(); ) {
-        if (sessionIt->second.userId == userId) {
-            sessionIt = m_activeSessions.erase(sessionIt);
-        } else {
-            ++sessionIt;
-        }
-    }
+    invalidateUserSessions(userId);
 
     PeerSyncService::instance().notifyDatabaseChanged();
     KMS_LOG_INFO("User " + userId + " deleted and sessions invalidated");
@@ -253,13 +259,7 @@ core::Result<void> AuthService::changePassword(const core::UserId& userId, const
     it->second = updatedUser;
 
     // 4. Security: Invalidate all active sessions for this user
-    for (auto sessionIt = m_activeSessions.begin(); sessionIt != m_activeSessions.end(); ) {
-        if (sessionIt->second.userId == userId) {
-            sessionIt = m_activeSessions.erase(sessionIt);
-        } else {
-            ++sessionIt;
-        }
-    }
+    invalidateUserSessions(userId);
 
     PeerSyncService::instance().notifyDatabaseChanged();
     KMS_LOG_INFO("Password changed and sessions invalidated for user: " + it->second.email);
@@ -327,13 +327,7 @@ core::Result<void> AuthService::adminResetPassword(const core::UserId& userId, c
     it->second = updatedUser;
 
     // 4. Security: Invalidate all active sessions for this user
-    for (auto sessionIt = m_activeSessions.begin(); sessionIt != m_activeSessions.end(); ) {
-        if (sessionIt->second.userId == userId) {
-            sessionIt = m_activeSessions.erase(sessionIt);
-        } else {
-            ++sessionIt;
-        }
-    }
+    invalidateUserSessions(userId);
 
     PeerSyncService::instance().notifyDatabaseChanged();
     KMS_LOG_INFO("Password reset by administrator for user: " + it->second.email);
