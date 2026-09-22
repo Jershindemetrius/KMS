@@ -145,8 +145,14 @@ core::Result<void> AuthService::createUser(const UserRecord& user) {
         if (!u.deleted && !user.email.empty() && core::iequals(u.email, user.email)) {
             return core::Result<void>::err("Email already exists: " + user.email);
         }
+        if (!u.deleted && !user.username.empty() && core::iequals(u.username, user.username)) {
+            return core::Result<void>::err("Username already exists: " + user.username);
+        }
         if (!u.deleted && !user.registrationNumber.empty() && core::iequals(u.registrationNumber, user.registrationNumber)) {
             return core::Result<void>::err("Registration number already exists: " + user.registrationNumber);
+        }
+        if (!u.deleted && !user.employeeId.empty() && core::iequals(u.employeeId, user.employeeId)) {
+            return core::Result<void>::err("Employee ID already exists: " + user.employeeId);
         }
     }
 

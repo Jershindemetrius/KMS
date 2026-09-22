@@ -369,6 +369,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(400, "email, fullName, and role are required");
         }
 
+        // Basic email validation
+        if (email.find('@') == std::string::npos || email.find('.') == std::string::npos) {
+            return HttpResponse::error(400, "Invalid email format");
+        }
+
         core::UserRole role = core::UserRole::Unknown;
         if (core::iequals(roleStr, "Admin")) role = core::UserRole::Admin;
         else if (core::iequals(roleStr, "Faculty")) role = core::UserRole::Faculty;
@@ -385,6 +390,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (!initialPassword.empty()) {
             hashedPassword = core::security::CryptoUtils::hashPassword(initialPassword);
         } else {
+            // Secure temporary password generation
             temporaryPassword = "kms_" + core::Uuid::generateV4().substr(0, 8);
             hashedPassword = core::security::CryptoUtils::hashPassword(temporaryPassword);
         }
@@ -798,11 +804,17 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
     // 27. Admin User Management: Edit/Update User
     router.put("/api/v1/users/:id", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
+
         auto body = req.json();
         std::string userId = req.queryParams.count("id") ? req.queryParams.at("id") : body["userId"].asString();
         if (userId.empty()) return HttpResponse::error(400, "userId is required");
 
-        auto existing = db::DatabaseManager::instance().getUserById(userId);
+        auto existing = AuthService::instance().getUserById(userId);
         if (!existing.has_value()) return HttpResponse::error(404, "User not found");
 
         core::UserRecord u = existing.value();
@@ -833,6 +845,12 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
     // 28. Admin User Management: Delete User
     router.del("/api/v1/users/:id", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
+
         std::string userId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
         if (userId.empty()) return HttpResponse::error(400, "userId is required");
 
@@ -847,6 +865,12 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
     // 29. Admin Class Management: Edit/Update Class
     router.put("/api/v1/classes/:id", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
+
         auto body = req.json();
         std::string classId = req.queryParams.count("id") ? req.queryParams.at("id") : body["classId"].asString();
         if (classId.empty()) return HttpResponse::error(400, "classId is required");
@@ -873,6 +897,12 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
     // 30. Admin Class Management: Delete Class
     router.del("/api/v1/classes/:id", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
+
         std::string classId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
         if (classId.empty()) return HttpResponse::error(400, "classId is required");
 
@@ -887,6 +917,12 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
     // 31. Admin Device Management: Delete/Unregister Device
     router.del("/api/v1/devices/:id", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
+
         std::string deviceId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
         if (deviceId.empty()) return HttpResponse::error(400, "deviceId is required");
 

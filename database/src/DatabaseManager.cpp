@@ -356,7 +356,8 @@ core::Result<void> DatabaseManager::saveToDisk() {
         uObj["courseCoordinator"] = u.courseCoordinator;
         uObj["assignedClassId"] = u.assignedClassId;
         uObj["assignedClassName"] = u.assignedClassName;
-        uObj["dobPassword"] = u.dobPassword;
+        // dobPassword is excluded from the regular export to prevent accidental leakage
+        // unless specifically handled by a secure synchronization mechanism.
         uObj["revision"] = static_cast<int64_t>(u.revision);
         uObj["updatedAtMs"] = u.updatedAtMs;
         uObj["deleted"] = u.deleted;
@@ -741,6 +742,8 @@ std::string DatabaseManager::exportFullDatabaseJson() const {
         uObj["courseCoordinator"] = u.courseCoordinator;
         uObj["assignedClassId"] = u.assignedClassId;
         uObj["assignedClassName"] = u.assignedClassName;
+        // dobPassword is excluded from the regular export to prevent accidental leakage
+        // unless specifically handled by a secure synchronization mechanism.
         uObj["revision"] = static_cast<int64_t>(u.revision);
         uObj["updatedAtMs"] = u.updatedAtMs;
         uObj["deleted"] = u.deleted;
@@ -844,6 +847,11 @@ core::Result<int> DatabaseManager::mergeDatabaseJson(std::string_view jsonStr) {
                 bool incomingIsNewer = (u.revision > it->second.revision) ||
                     (u.revision == it->second.revision && u.updatedAtMs > it->second.updatedAtMs);
                 if (incomingIsNewer) {
+                    // Preserve local-only sensitive fields (like dobPassword)
+                    // if the incoming record doesn't provide a new one.
+                    if (u.dobPassword.empty() && !it->second.dobPassword.empty()) {
+                        u.dobPassword = it->second.dobPassword;
+                    }
                     it->second = u;
                     changesCount++;
                 }
@@ -925,7 +933,7 @@ core::Result<int> DatabaseManager::mergeDatabaseJson(std::string_view jsonStr) {
     }
 
     if (changesCount > 0) {
-        ++m_dbVersion;
+        incrementDatabaseVersion();
         (void)saveToDisk();
         KMS_LOG_INFO("Wireless Mesh Database Sync merged " + std::to_string(changesCount) + " records (New DB Version: " + std::to_string(m_dbVersion) + ")");
     }
