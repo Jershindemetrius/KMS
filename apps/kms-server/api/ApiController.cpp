@@ -12,6 +12,7 @@
 #include "core/common/Constants.hpp"
 #include "core/common/DateTime.hpp"
 #include "core/common/Uuid.hpp"
+#include "core/authentication/UserResponseDto.hpp"
 
 namespace kms::server::api {
 
@@ -339,18 +340,20 @@ void ApiController::registerRoutes(HttpRouter& router) {
         core::json::Value arr(core::json::Array{});
         for (const auto& u : users) {
             if (u.deleted) continue;
+
+            auto dto = core::UserResponseDto::fromRecord(u);
             core::json::Value obj(core::json::Object{});
-            obj["userId"] = u.userId;
-            obj["username"] = u.username;
-            obj["fullName"] = u.fullName;
-            obj["email"] = u.email;
-            obj["role"] = std::string(core::roleToString(u.role));
-            obj["department"] = u.department;
-            obj["registrationNumber"] = u.registrationNumber;
-            obj["employeeId"] = u.employeeId;
-            obj["assignedClassId"] = u.assignedClassId;
-            obj["assignedClassName"] = u.assignedClassName;
-            obj["isActive"] = u.isActive;
+            obj["userId"] = dto.userId;
+            obj["username"] = dto.username;
+            obj["fullName"] = dto.fullName;
+            obj["email"] = dto.email;
+            obj["role"] = std::string(core::roleToString(dto.role));
+            obj["department"] = dto.department;
+            obj["registrationNumber"] = dto.registrationNumber;
+            obj["employeeId"] = dto.employeeId;
+            obj["assignedClassId"] = dto.assignedClassId;
+            obj["assignedClassName"] = dto.assignedClassName;
+            obj["isActive"] = dto.isActive;
             arr.push_back(obj);
         }
 

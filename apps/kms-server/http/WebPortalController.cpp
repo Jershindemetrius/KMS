@@ -1044,18 +1044,9 @@ std::string WebPortalController::getFacultyPortalHtml() {
                     } else {
                         if (demoBanner && !demoBanner.innerText.includes('No classes assigned')) {
                             demoBanner.style.display = 'block';
-                            demoBanner.innerText = 'DEVELOPMENT DEMO DATA — No Connected Agents (Agent↔Server transport is a Phase-1 target)';
+                            demoBanner.innerText = 'No connected student workstations found in the registry.';
                         }
-                        stations = [
-                            { deviceId: 'dev-1', hostname: 'DEMO-PC01', studentName: 'Demo Student 01', studentReg: 'URK20CS001 (Demo)', isLocked: false },
-                            { deviceId: 'dev-2', hostname: 'DEMO-PC02', studentName: 'Demo Student 02', studentReg: 'URK20CS002 (Demo)', isLocked: false },
-                            { deviceId: 'dev-3', hostname: 'DEMO-PC03', studentName: 'Demo Student 03', studentReg: 'URK20CS003 (Demo)', isLocked: false },
-                            { deviceId: 'dev-4', hostname: 'DEMO-PC04', studentName: 'Demo Student 04', studentReg: 'URK20CS004 (Demo)', isLocked: false },
-                            { deviceId: 'dev-5', hostname: 'DEMO-PC05', studentName: 'Demo Student 05', studentReg: 'URK20CS005 (Demo)', isLocked: false },
-                            { deviceId: 'dev-6', hostname: 'DEMO-PC06', studentName: 'Demo Student 06', studentReg: 'URK20CS006 (Demo)', isLocked: false },
-                            { deviceId: 'dev-7', hostname: 'DEMO-PC07', studentName: 'Demo Student 07', studentReg: 'URK20CS007 (Demo)', isLocked: false },
-                            { deviceId: 'dev-8', hostname: 'DEMO-PC08', studentName: 'Demo Student 08', studentReg: 'URK20CS008 (Demo)', isLocked: false }
-                        ];
+                        stations = [];
                     }
                     renderGrid();
                 })
