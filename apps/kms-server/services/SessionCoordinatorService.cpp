@@ -4,6 +4,7 @@
 #include "core/common/Uuid.hpp"
 #include "core/logging/Logger.hpp"
 #include <algorithm>
+#include <optional>
 
 namespace kms::server::services {
 
@@ -42,15 +43,17 @@ core::Result<void> SessionCoordinatorService::createClass(const ClassRecord& cla
     if (rec.classId.empty()) {
         rec.classId = core::Uuid::generateV4();
     }
-    m_classes[rec.classId] = rec;
 
-    // Persist to Database on disk
+    // Persist to Database on disk first
     auto dbRes = db::DatabaseManager::instance().saveClass(rec);
     if (!dbRes.isOk()) {
         KMS_LOG_WARN("Failed to persist class to database: " + dbRes.error());
-    } else {
-        PeerSyncService::instance().notifyDatabaseChanged();
+        return dbRes;
     }
+
+    // Only update memory cache on successful persistence
+    m_classes[rec.classId] = rec;
+    PeerSyncService::instance().notifyDatabaseChanged();
 
     KMS_LOG_INFO("Created academic class: " + rec.courseCode + " - " + rec.courseName + " (" + rec.section + ") and stored in database");
     return core::Result<void>::ok();
@@ -62,28 +65,34 @@ core::Result<void> SessionCoordinatorService::updateClass(const ClassRecord& cla
     if (it == m_classes.end()) {
         return core::Result<void>::err("Class not found: " + classRec.classId);
     }
-    it->second = classRec;
 
+    // Persist to Database on disk first
     auto dbRes = db::DatabaseManager::instance().saveClass(classRec);
     if (!dbRes.isOk()) {
         KMS_LOG_WARN("Failed to persist updated class to database: " + dbRes.error());
-    } else {
-        PeerSyncService::instance().notifyDatabaseChanged();
+        return dbRes;
     }
+
+    // Only update memory cache on successful persistence
+    it->second = classRec;
+    PeerSyncService::instance().notifyDatabaseChanged();
 
     return core::Result<void>::ok();
 }
 
 core::Result<void> SessionCoordinatorService::deleteClass(const core::ClassId& classId) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_classes.erase(classId);
 
+    // Persist deletion to Database on disk first
     auto dbRes = db::DatabaseManager::instance().deleteClass(classId);
     if (!dbRes.isOk()) {
         KMS_LOG_WARN("Failed to delete class from database: " + dbRes.error());
-    } else {
-        PeerSyncService::instance().notifyDatabaseChanged();
+        return dbRes;
     }
+
+    // Only remove from memory cache on successful persistence
+    m_classes.erase(classId);
+    PeerSyncService::instance().notifyDatabaseChanged();
 
     return core::Result<void>::ok();
 }
@@ -94,11 +103,22 @@ core::Result<void> SessionCoordinatorService::assignFacultyToClass(const core::C
     if (it == m_classes.end()) {
         return core::Result<void>::err("Class not found: " + classId);
     }
-    it->second.assignedFacultyId = facultyId;
-    it->second.assignedFacultyEmail = facultyEmail;
-    it->second.assignedFacultyName = facultyName;
 
-    (void)db::DatabaseManager::instance().saveClass(it->second);
+    // Create a candidate copy for persistence check
+    ClassRecord updatedRec = it->second;
+    updatedRec.assignedFacultyId = facultyId;
+    updatedRec.assignedFacultyEmail = facultyEmail;
+    updatedRec.assignedFacultyName = facultyName;
+
+    // Persist to Database on disk first
+    auto dbRes = db::DatabaseManager::instance().saveClass(updatedRec);
+    if (!dbRes.isOk()) {
+        KMS_LOG_WARN("Failed to persist faculty assignment to database: " + dbRes.error());
+        return dbRes;
+    }
+
+    // Only update memory cache on successful persistence
+    it->second = updatedRec;
     PeerSyncService::instance().notifyDatabaseChanged();
     KMS_LOG_INFO("Assigned faculty " + facultyEmail + " to class " + it->second.courseCode);
     return core::Result<void>::ok();
@@ -111,8 +131,19 @@ core::Result<void> SessionCoordinatorService::assignStudentToClass(const core::C
         return core::Result<void>::err("Class not found: " + classId);
     }
     if (std::find(it->second.enrolledStudentIds.begin(), it->second.enrolledStudentIds.end(), studentIdOrEmail) == it->second.enrolledStudentIds.end()) {
-        it->second.enrolledStudentIds.push_back(studentIdOrEmail);
-        (void)db::DatabaseManager::instance().saveClass(it->second);
+        // Create candidate for persistence check
+        ClassRecord updatedRec = it->second;
+        updatedRec.enrolledStudentIds.push_back(studentIdOrEmail);
+
+        // Persist to Database on disk first
+        auto dbRes = db::DatabaseManager::instance().saveClass(updatedRec);
+        if (!dbRes.isOk()) {
+            KMS_LOG_WARN("Failed to persist student assignment to database: " + dbRes.error());
+            return dbRes;
+        }
+
+        // Only update memory cache on successful persistence
+        it->second = updatedRec;
         PeerSyncService::instance().notifyDatabaseChanged();
     }
     KMS_LOG_INFO("Assigned student " + studentIdOrEmail + " to class " + it->second.courseCode);
@@ -216,11 +247,21 @@ core::Result<void> SessionCoordinatorService::configureActiveSessionTiming(const
         return core::Result<void>::err("Class not found: " + classId);
     }
 
-    if (!section.empty()) it->second.section = section;
-    if (!timing.empty()) it->second.scheduleTiming = timing;
-    if (!room.empty()) it->second.labRoom = room;
+    // Create candidate for persistence check
+    ClassRecord updatedRec = it->second;
+    if (!section.empty()) updatedRec.section = section;
+    if (!timing.empty()) updatedRec.scheduleTiming = timing;
+    if (!room.empty()) updatedRec.labRoom = room;
 
-    (void)db::DatabaseManager::instance().saveClass(it->second);
+    // Persist to Database on disk first
+    auto dbRes = db::DatabaseManager::instance().saveClass(updatedRec);
+    if (!dbRes.isOk()) {
+        KMS_LOG_WARN("Failed to persist session timing update to database: " + dbRes.error());
+        return dbRes;
+    }
+
+    // Only update memory cache on successful persistence
+    it->second = updatedRec;
     KMS_LOG_INFO("Updated class " + it->second.courseCode + " section to " + it->second.section + ", timing: " + it->second.scheduleTiming);
     return core::Result<void>::ok();
 }

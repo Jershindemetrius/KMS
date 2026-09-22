@@ -199,19 +199,31 @@ core::Result<void> AuthService::updateUser(const UserRecord& user) {
 
 core::Result<void> AuthService::deleteUser(const core::UserId& userId) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    auto it = m_users.find(userId);
-    if (it != m_users.end()) {
-        m_users.erase(it);
-    }
 
-    // Persist deletion to Database on disk
+    // 1. Persist deletion to Database on disk first
     auto dbRes = db::DatabaseManager::instance().deleteUser(userId);
     if (!dbRes.isOk()) {
         KMS_LOG_WARN("Failed to delete user from database: " + dbRes.error());
         return core::Result<void>::err("Failed to persist user deletion: " + dbRes.error());
     }
 
+    // 2. Only remove from memory cache on successful persistence
+    auto it = m_users.find(userId);
+    if (it != m_users.end()) {
+        m_users.erase(it);
+    }
+
+    // 3. Security: Invalidate all active sessions for this user
+    for (auto sessionIt = m_activeSessions.begin(); sessionIt != m_activeSessions.end(); ) {
+        if (sessionIt->second.userId == userId) {
+            sessionIt = m_activeSessions.erase(sessionIt);
+        } else {
+            ++sessionIt;
+        }
+    }
+
     PeerSyncService::instance().notifyDatabaseChanged();
+    KMS_LOG_INFO("User " + userId + " deleted and sessions invalidated");
     return core::Result<void>::ok();
 }
 

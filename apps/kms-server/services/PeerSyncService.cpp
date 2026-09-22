@@ -81,7 +81,6 @@ bool PeerSyncService::isRunning() const noexcept {
 }
 
 void PeerSyncService::notifyDatabaseChanged() {
-    db::DatabaseManager::instance().incrementDatabaseVersion();
     m_notifyPending = true;
 }
 
