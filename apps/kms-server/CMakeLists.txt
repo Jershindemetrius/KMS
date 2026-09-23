@@ -44,6 +44,12 @@ if(WIN32)
         gui/NativeDesktopApp.cpp
         ${RC_OUTPUT}
     )
+elseif(APPLE)
+    enable_language(OBJCXX)
+    list(APPEND SERVER_SOURCES
+        gui/MacOSNativeApp.hpp
+        gui/MacOSNativeApp.mm
+    )
 endif()
 
 if(WIN32)
@@ -71,6 +77,11 @@ if(WIN32)
         gdi32
         user32
         shell32
+    )
+elseif(APPLE)
+    target_link_libraries(kms-server PRIVATE
+        "-framework Cocoa"
+        "-framework WebKit"
     )
 endif()
 

@@ -18,6 +18,8 @@
 #include <windows.h>
 #include <shellapi.h>
 #include "apps/kms-server/gui/NativeDesktopApp.hpp"
+#elif defined(__APPLE__)
+#include "apps/kms-server/gui/MacOSNativeApp.hpp"
 #endif
 
 namespace kms::server {
@@ -106,8 +108,13 @@ int ServerApplication::run(int argc, char* argv[]) {
     int exitCode = gui::NativeDesktopApp::run(GetModuleHandle(nullptr), SW_SHOWNORMAL);
     shutdown();
     return exitCode;
+#elif defined(__APPLE__)
+    // Launch Native macOS Cocoa Desktop GUI window
+    int exitCode = gui::MacOSNativeApp::run(m_config.network.httpPort);
+    shutdown();
+    return exitCode;
 #else
-    // Keep server running on non-Windows
+    // Keep server running on non-Windows/non-macOS (e.g. Linux headless daemon)
     while (m_running) {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
