@@ -329,6 +329,8 @@ if %errorlevel% neq 0 goto :VCEnd</Command>
     <ClInclude Include="C:\Karunya\KITS\KMS\core\authentication\IDeviceAuthenticator.hpp" />
     <ClInclude Include="C:\Karunya\KITS\KMS\core\authentication\IUserAuthenticator.hpp" />
     <ClInclude Include="C:\Karunya\KITS\KMS\core\authentication\UserRecord.hpp" />
+    <ClInclude Include="C:\Karunya\KITS\KMS\core\authentication\UserResponseDto.hpp" />
+    <ClCompile Include="C:\Karunya\KITS\KMS\core\authentication\UserResponseDto.cpp" />
     <ClInclude Include="C:\Karunya\KITS\KMS\core\sessions\SessionState.hpp" />
     <ClInclude Include="C:\Karunya\KITS\KMS\core\sessions\ClassRecord.hpp" />
     <ClInclude Include="C:\Karunya\KITS\KMS\core\logging\ILogger.hpp" />

@@ -356,8 +356,7 @@ core::Result<void> DatabaseManager::saveToDisk() {
         uObj["courseCoordinator"] = u.courseCoordinator;
         uObj["assignedClassId"] = u.assignedClassId;
         uObj["assignedClassName"] = u.assignedClassName;
-        // dobPassword is excluded from the regular export to prevent accidental leakage
-        // unless specifically handled by a secure synchronization mechanism.
+        uObj["dobPassword"] = u.dobPassword;
         uObj["revision"] = static_cast<int64_t>(u.revision);
         uObj["updatedAtMs"] = u.updatedAtMs;
         uObj["deleted"] = u.deleted;
@@ -477,22 +476,6 @@ core::Result<void> DatabaseManager::saveUser(const core::UserRecord& user) {
         return core::Result<void>::err("Cannot save user with empty userId");
     }
 
-    core::UserRecord u = user;
-    int64_t nowMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count());
-    if (u.updatedAtMs <= 0) {
-        u.updatedAtMs = nowMs;
-    }
-    auto it = m_users.find(u.userId);
-    if (it != m_users.end()) {
-        if (u.revision <= it->second.revision) {
-            u.revision = it->second.revision + 1;
-        }
-    } else {
-        if (u.revision == 0) u.revision = 1;
-    }
-    u.deleted = false;
-
     // Transactional mutation:
     // 1. Create candidate state
     auto candidateUsers = m_users;
@@ -506,10 +489,10 @@ core::Result<void> DatabaseManager::saveUser(const core::UserRecord& user) {
     if (u.updatedAtMs <= 0) {
         u.updatedAtMs = nowMs;
     }
-    auto it = candidateUsers.find(u.userId);
-    if (it != candidateUsers.end()) {
-        if (u.revision <= it->second.revision) {
-            u.revision = it->second.revision + 1;
+    auto itCandidate = candidateUsers.find(u.userId);
+    if (itCandidate != candidateUsers.end()) {
+        if (u.revision <= itCandidate->second.revision) {
+            u.revision = itCandidate->second.revision + 1;
         }
     } else {
         if (u.revision == 0) u.revision = 1;
@@ -519,13 +502,12 @@ core::Result<void> DatabaseManager::saveUser(const core::UserRecord& user) {
 
     // 3. Commit candidate state atomically
     return commitCandidateState(std::move(candidateUsers), std::move(candidateClasses), std::move(candidateDevices), m_dbVersion + 1);
-
 }
 
 core::Result<void> DatabaseManager::deleteUser(const core::UserId& userId) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
-    auto it = m_users.find(userId);
-    if (it == m_users.end()) {
+    auto itOuter = m_users.find(userId);
+    if (itOuter == m_users.end()) {
         return core::Result<void>::ok();
     }
 
@@ -536,12 +518,12 @@ core::Result<void> DatabaseManager::deleteUser(const core::UserId& userId) {
     auto candidateDevices = m_devices;
 
     // 2. Apply mutation to candidate
-    auto it = candidateUsers.find(userId);
-    if (it == candidateUsers.end()) {
+    auto itCandidate = candidateUsers.find(userId);
+    if (itCandidate == candidateUsers.end()) {
         return core::Result<void>::ok();
     }
 
-    core::UserRecord& u = it->second;
+    core::UserRecord& u = itCandidate->second;
     u.deleted = true;
     u.revision += 1;
     u.updatedAtMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -549,7 +531,6 @@ core::Result<void> DatabaseManager::deleteUser(const core::UserId& userId) {
 
     // 3. Commit candidate state atomically
     return commitCandidateState(std::move(candidateUsers), std::move(candidateClasses), std::move(candidateDevices), m_dbVersion + 1);
-
 }
 
 std::vector<core::UserRecord> DatabaseManager::getAllUsers() const {
@@ -1234,6 +1215,16 @@ core::Result<int> DatabaseManager::mergeDatabaseJson(std::string_view jsonStr) {
 
     KMS_LOG_INFO("Wireless Mesh Database Sync merged " + std::to_string(changesCount) + " records (New DB Version: " + std::to_string(m_dbVersion) + ")");
     return core::Result<int>::ok(changesCount);
+}
+
+uint64_t DatabaseManager::getDatabaseVersion() const noexcept {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    return m_dbVersion;
+}
+
+void DatabaseManager::incrementDatabaseVersion() noexcept {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    ++m_dbVersion;
 }
 
 } // namespace kms::db

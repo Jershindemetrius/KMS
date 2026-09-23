@@ -304,6 +304,38 @@ private:
                     case 'n': res += '\n'; break;
                     case 'r': res += '\r'; break;
                     case 't': res += '\t'; break;
+                    case 'u': {
+                        if (pos + 4 <= s.length()) {
+                            uint32_t codepoint = 0;
+                            bool validHex = true;
+                            for (int i = 0; i < 4; ++i) {
+                                char hc = s[pos + i];
+                                codepoint <<= 4;
+                                if (hc >= '0' && hc <= '9') codepoint |= (hc - '0');
+                                else if (hc >= 'a' && hc <= 'f') codepoint |= (hc - 'a' + 10);
+                                else if (hc >= 'A' && hc <= 'F') codepoint |= (hc - 'A' + 10);
+                                else { validHex = false; break; }
+                            }
+                            if (validHex) {
+                                pos += 4;
+                                if (codepoint <= 0x7F) {
+                                    res += static_cast<char>(codepoint);
+                                } else if (codepoint <= 0x7FF) {
+                                    res += static_cast<char>(0xC0 | (codepoint >> 6));
+                                    res += static_cast<char>(0x80 | (codepoint & 0x3F));
+                                } else {
+                                    res += static_cast<char>(0xE0 | (codepoint >> 12));
+                                    res += static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F));
+                                    res += static_cast<char>(0x80 | (codepoint & 0x3F));
+                                }
+                            } else {
+                                res += 'u';
+                            }
+                        } else {
+                            res += 'u';
+                        }
+                        break;
+                    }
                     default: res += esc; break;
                 }
             } else {
@@ -339,6 +371,11 @@ private:
         while (pos < s.length() && (s[pos] >= '0' && s[pos] <= '9')) ++pos;
         if (pos < s.length() && s[pos] == '.') {
             ++pos;
+            while (pos < s.length() && (s[pos] >= '0' && s[pos] <= '9')) ++pos;
+        }
+        if (pos < s.length() && (s[pos] == 'e' || s[pos] == 'E')) {
+            ++pos;
+            if (pos < s.length() && (s[pos] == '+' || s[pos] == '-')) ++pos;
             while (pos < s.length() && (s[pos] >= '0' && s[pos] <= '9')) ++pos;
         }
         std::string numStr(s.substr(start, pos - start));

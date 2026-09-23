@@ -60,8 +60,7 @@ core::Result<void> WindowsSessionManager::displayBroadcastMessage(std::string_vi
     std::string sTitle = std::string(title);
     std::string sBody = std::string(body);
 
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_dialogThreads.emplace_back([sTitle, sBody]() {
+    std::thread([sTitle, sBody]() {
         int wideTitleLen = MultiByteToWideChar(CP_UTF8, 0, sTitle.data(), static_cast<int>(sTitle.size()), nullptr, 0);
         std::wstring wTitle(wideTitleLen, 0);
         MultiByteToWideChar(CP_UTF8, 0, sTitle.data(), static_cast<int>(sTitle.size()), wTitle.data(), wideTitleLen);
@@ -71,7 +70,7 @@ core::Result<void> WindowsSessionManager::displayBroadcastMessage(std::string_vi
         MultiByteToWideChar(CP_UTF8, 0, sBody.data(), static_cast<int>(sBody.size()), wBody.data(), wideBodyLen);
 
         MessageBoxW(nullptr, wBody.c_str(), wTitle.c_str(), MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
-    });
+    }).detach();
 
     return core::Result<void>::ok();
 }

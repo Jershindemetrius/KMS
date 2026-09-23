@@ -4,6 +4,9 @@
     <ClCompile Include="C:\Karunya\KITS\KMS\core\common\PathManager.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="C:\Karunya\KITS\KMS\core\authentication\UserResponseDto.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="C:\Karunya\KITS\KMS\core\logging\Logger.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -55,6 +58,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="C:\Karunya\KITS\KMS\core\authentication\UserRecord.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="C:\Karunya\KITS\KMS\core\authentication\UserResponseDto.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="C:\Karunya\KITS\KMS\core\sessions\SessionState.hpp">

@@ -147,14 +147,74 @@ void HttpServer::serverLoop() {
     }
 }
 
+static std::string urlDecode(std::string_view in) {
+    std::string out;
+    out.reserve(in.size());
+    for (size_t i = 0; i < in.size(); ++i) {
+        if (in[i] == '%' && i + 2 < in.size()) {
+            int h1 = in[i + 1];
+            int h2 = in[i + 2];
+            int v1 = (h1 >= '0' && h1 <= '9') ? (h1 - '0') : ((h1 >= 'a' && h1 <= 'f') ? (h1 - 'a' + 10) : ((h1 >= 'A' && h1 <= 'F') ? (h1 - 'A' + 10) : -1));
+            int v2 = (h2 >= '0' && h2 <= '9') ? (h2 - '0') : ((h2 >= 'a' && h2 <= 'f') ? (h2 - 'a' + 10) : ((h2 >= 'A' && h2 <= 'F') ? (h2 - 'A' + 10) : -1));
+            if (v1 != -1 && v2 != -1) {
+                out += static_cast<char>((v1 << 4) | v2);
+                i += 2;
+                continue;
+            }
+        } else if (in[i] == '+') {
+            out += ' ';
+            continue;
+        }
+        out += in[i];
+    }
+    return out;
+}
+
 void HttpServer::handleClient(uintptr_t clientSocket, std::string clientIp) {
     socket_t sock = static_cast<socket_t>(clientSocket);
     std::vector<char> buffer(8192);
     int bytesRead = recv(sock, buffer.data(), static_cast<int>(buffer.size()) - 1, 0);
 
     if (bytesRead > 0) {
-        buffer[bytesRead] = '\0';
         std::string rawHttp(buffer.data(), bytesRead);
+
+        // Check for Content-Length header to determine if more data needs to be read
+        size_t headerEnd = rawHttp.find("\r\n\r\n");
+        size_t headerDelimiterLen = 4;
+        if (headerEnd == std::string::npos) {
+            headerEnd = rawHttp.find("\n\n");
+            headerDelimiterLen = 2;
+        }
+
+        if (headerEnd != std::string::npos) {
+            std::string headersPart = rawHttp.substr(0, headerEnd);
+            size_t bodyStart = headerEnd + headerDelimiterLen;
+            size_t initialBodyBytes = rawHttp.size() - bodyStart;
+
+            size_t clPos = std::string::npos;
+            for (std::string_view target : {"content-length:", "Content-Length:", "CONTENT-LENGTH:"}) {
+                clPos = headersPart.find(target);
+                if (clPos != std::string::npos) break;
+            }
+
+            if (clPos != std::string::npos) {
+                size_t valStart = headersPart.find_first_not_of(" \t", clPos + 15);
+                size_t valEnd = headersPart.find_first_of("\r\n", valStart);
+                if (valStart != std::string::npos) {
+                    std::string clStr = headersPart.substr(valStart, (valEnd != std::string::npos ? valEnd - valStart : std::string::npos));
+                    try {
+                        size_t contentLength = std::stoull(clStr);
+                        while (initialBodyBytes < contentLength) {
+                            int r = recv(sock, buffer.data(), static_cast<int>(buffer.size()), 0);
+                            if (r <= 0) break;
+                            rawHttp.append(buffer.data(), r);
+                            initialBodyBytes += r;
+                        }
+                    } catch (...) {}
+                }
+            }
+        }
+
         HttpRequest req = parseRawRequest(rawHttp, std::move(clientIp));
 
         HttpResponse resp;
@@ -204,7 +264,7 @@ HttpRequest HttpServer::parseRawRequest(std::string_view rawHttp, std::string cl
     // Split path and query string
     size_t qPos = fullPath.find('?');
     if (qPos != std::string::npos) {
-        req.path = fullPath.substr(0, qPos);
+        req.path = urlDecode(fullPath.substr(0, qPos));
         req.queryString = fullPath.substr(qPos + 1);
 
         std::string qStr(req.queryString);
@@ -213,13 +273,13 @@ HttpRequest HttpServer::parseRawRequest(std::string_view rawHttp, std::string cl
         while (std::getline(ssQuery, pair, '&')) {
             size_t eqPos = pair.find('=');
             if (eqPos != std::string::npos) {
-                req.queryParams[pair.substr(0, eqPos)] = pair.substr(eqPos + 1);
+                req.queryParams[urlDecode(pair.substr(0, eqPos))] = urlDecode(pair.substr(eqPos + 1));
             } else if (!pair.empty()) {
-                req.queryParams[pair] = "";
+                req.queryParams[urlDecode(pair)] = "";
             }
         }
     } else {
-        req.path = fullPath;
+        req.path = urlDecode(fullPath);
     }
 
     // Parse headers

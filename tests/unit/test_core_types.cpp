@@ -109,6 +109,11 @@ void testJsonSerializer() {
     KMS_TEST_CHECK(parsed["features"].asArray().size() == 3, "parsed features size 3");
     KMS_TEST_CHECK(parsed["features"][0].asString() == "monitoring", "parsed feature 0");
 
+    // Test Unicode Hex Escape & Exponent Parsing Fixes
+    auto unicodeParsed = core::json::Value::parse(R"({"msg": "Hello \u0020World", "val": 1.5e-3})");
+    KMS_TEST_CHECK(unicodeParsed["msg"].asString() == "Hello  World", "parsed unicode escape \\u0020");
+    KMS_TEST_CHECK(unicodeParsed["val"].asDouble() == 0.0015, "parsed exponent number 1.5e-3");
+
     std::cout << "[PASS] testJsonSerializer" << std::endl;
 }
 
@@ -198,6 +203,7 @@ void testDatabasePersistence() {
     stu.fullName = "Alice Student";
     stu.role = core::UserRole::Student;
     stu.department = "CSE";
+    stu.dobPassword = "01-01-2005";
     stu.passwordHash = core::security::CryptoUtils::hashPassword("alice123");
     auto stuRes = dbManager.saveUser(stu);
     KMS_TEST_CHECK(stuRes.isOk(), "stu saveUser");
@@ -253,6 +259,7 @@ void testDatabasePersistence() {
     auto reloadedStu = dbManagerReloaded.getUserByRegistrationNumber("URK19CS001");
     KMS_TEST_CHECK(reloadedStu.has_value(), "reloadedStu exists");
     KMS_TEST_CHECK(reloadedStu->email == "ur19cs001@karunya.edu", "reloadedStu email");
+    KMS_TEST_CHECK(reloadedStu->dobPassword == "01-01-2005", "reloadedStu dobPassword persisted");
 
     auto reloadedCls = dbManagerReloaded.getClassById("class-101");
     KMS_TEST_CHECK(reloadedCls.has_value(), "reloadedCls exists");

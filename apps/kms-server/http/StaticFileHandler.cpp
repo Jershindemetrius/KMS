@@ -29,7 +29,16 @@ std::string StaticFileHandler::getMimeType(std::string_view filePath) {
 }
 
 HttpResponse StaticFileHandler::serveFile(const HttpRequest& request) const {
-    std::filesystem::path fullPath = std::filesystem::path(m_basePath) / (request.path.starts_with('/') ? request.path.substr(1) : request.path);
+    std::filesystem::path base = std::filesystem::weakly_canonical(m_basePath);
+    std::filesystem::path relPath = request.path.starts_with('/') ? request.path.substr(1) : request.path;
+    std::filesystem::path fullPath = std::filesystem::weakly_canonical(base / relPath);
+
+    // Security: Prevent path traversal exploits outside the base assets directory
+    std::string baseStr = base.string();
+    std::string fullStr = fullPath.string();
+    if (!fullStr.starts_with(baseStr)) {
+        return HttpResponse::error(403, "Forbidden: Path traversal attempt blocked");
+    }
 
     if (!std::filesystem::exists(fullPath) || std::filesystem::is_directory(fullPath)) {
         return HttpResponse::error(404, "KMS Native Server: Route not found (" + request.path + ")");

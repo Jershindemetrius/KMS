@@ -18,6 +18,8 @@ add_library(kms_core STATIC
     authentication/IDeviceAuthenticator.hpp
     authentication/IUserAuthenticator.hpp
     authentication/UserRecord.hpp
+    authentication/UserResponseDto.hpp
+    authentication/UserResponseDto.cpp
     sessions/SessionState.hpp
     sessions/ClassRecord.hpp
     logging/ILogger.hpp

@@ -51,6 +51,7 @@ public:
 private:
     AuthService();
     void seedInitialUsers();
+    void invalidateUserSessionsLocked(const core::UserId& userId);
 
     mutable std::mutex m_mutex;
     std::map<core::UserId, UserRecord> m_users;
