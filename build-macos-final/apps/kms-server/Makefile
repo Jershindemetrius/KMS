@@ -253,13 +253,13 @@ config/ServerConfig.cpp.s:
 	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/config/ServerConfig.cpp.s
 .PHONY : config/ServerConfig.cpp.s
 
-gui/MacOSNativeApp.o: gui/MacOSNativeApp.mm.o
-.PHONY : gui/MacOSNativeApp.o
+gui/NativeDesktopApp_mac.o: gui/NativeDesktopApp_mac.mm.o
+.PHONY : gui/NativeDesktopApp_mac.o
 
 # target to build an object file
-gui/MacOSNativeApp.mm.o:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/gui/MacOSNativeApp.mm.o
-.PHONY : gui/MacOSNativeApp.mm.o
+gui/NativeDesktopApp_mac.mm.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/gui/NativeDesktopApp_mac.mm.o
+.PHONY : gui/NativeDesktopApp_mac.mm.o
 
 http/HttpRouter.o: http/HttpRouter.cpp.o
 .PHONY : http/HttpRouter.o
@@ -595,7 +595,7 @@ help:
 	@echo "... config/ServerConfig.o"
 	@echo "... config/ServerConfig.i"
 	@echo "... config/ServerConfig.s"
-	@echo "... gui/MacOSNativeApp.o"
+	@echo "... gui/NativeDesktopApp_mac.o"
 	@echo "... http/HttpRouter.o"
 	@echo "... http/HttpRouter.i"
 	@echo "... http/HttpRouter.s"
