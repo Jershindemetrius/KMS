@@ -47,8 +47,8 @@ if(WIN32)
 elseif(APPLE)
     enable_language(OBJCXX)
     list(APPEND SERVER_SOURCES
-        gui/MacOSNativeApp.hpp
-        gui/MacOSNativeApp.mm
+        gui/NativeDesktopApp.hpp
+        gui/NativeDesktopApp_mac.mm
     )
 endif()
 

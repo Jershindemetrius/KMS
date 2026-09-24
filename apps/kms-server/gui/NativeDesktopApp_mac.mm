@@ -1,7 +1,6 @@
-#include "MacOSNativeApp.hpp"
-
 #ifdef __APPLE__
 #import <Cocoa/Cocoa.h>
+#include "NativeDesktopApp.hpp"
 #include <string>
 #include <vector>
 #include <memory>
@@ -18,49 +17,6 @@
 #include "core/common/Uuid.hpp"
 #include "core/common/DateTime.hpp"
 #include "core/logging/Logger.hpp"
-
-namespace kms::server::gui {
-
-enum class AdminTab {
-    FacultyData,
-    StudentData,
-    Classes,
-    DeviceRegistry,
-    AuditLogs,
-    Profile
-};
-
-enum class FacultyTab {
-    LiveGrid,
-    ClassSectionTiming,
-    StudentManagement,
-    RemoteControls,
-    HandRaises,
-    Profile
-};
-
-enum class StudentTab {
-    ActiveSession,
-    EnforcedRules,
-    Telemetry,
-    Profile
-};
-
-struct UiStationCard {
-    std::string deviceId;
-    std::string hostname;
-    std::string ipAddress;
-    std::string macAddress;
-    std::string studentName;
-    std::string studentReg;
-    std::string osInfo;
-    bool isOnline{false};
-    bool isLocked{false};
-    bool handRaised{false};
-    NSRect cardRect{};
-};
-
-} // namespace kms::server::gui
 
 using namespace kms::server::gui;
 
@@ -1943,7 +1899,11 @@ static void setupApplicationMenu() {
 
 namespace kms::server::gui {
 
-int MacOSNativeApp::run(uint16_t httpPort) {
+int NativeDesktopApp::run(uint16_t httpPort) {
+    return runMacOS(httpPort);
+}
+
+int NativeDesktopApp::runMacOS(uint16_t httpPort) {
     @autoreleasepool {
         NSApplication *app = [NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];
@@ -1963,7 +1923,7 @@ int MacOSNativeApp::run(uint16_t httpPort) {
 
 namespace kms::server::gui {
 
-int MacOSNativeApp::run(uint16_t /*httpPort*/) {
+int NativeDesktopApp::run(uint16_t /*httpPort*/) {
     return 0;
 }
 

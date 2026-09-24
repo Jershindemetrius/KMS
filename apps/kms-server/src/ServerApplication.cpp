@@ -17,9 +17,10 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#endif
+
+#if defined(_WIN32) || defined(__APPLE__)
 #include "apps/kms-server/gui/NativeDesktopApp.hpp"
-#elif defined(__APPLE__)
-#include "apps/kms-server/gui/MacOSNativeApp.hpp"
 #endif
 
 namespace kms::server {
@@ -103,14 +104,9 @@ int ServerApplication::run(int argc, char* argv[]) {
 
     m_running = true;
 
-#ifdef _WIN32
-    // Launch Native Win32 Desktop GUI window
-    int exitCode = gui::NativeDesktopApp::run(GetModuleHandle(nullptr), SW_SHOWNORMAL);
-    shutdown();
-    return exitCode;
-#elif defined(__APPLE__)
-    // Launch Native macOS Cocoa Desktop GUI window
-    int exitCode = gui::MacOSNativeApp::run(m_config.network.httpPort);
+#if defined(_WIN32) || defined(__APPLE__)
+    // Launch Native Desktop GUI window (Unified KMS client for Windows and macOS)
+    int exitCode = gui::NativeDesktopApp::run(m_config.network.httpPort);
     shutdown();
     return exitCode;
 #else

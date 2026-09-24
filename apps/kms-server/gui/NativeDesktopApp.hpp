@@ -1,19 +1,24 @@
 #pragma once
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
 #include <string>
 #include <vector>
 #include <memory>
+#include <cstdint>
 #include "core/common/Types.hpp"
 #include "apps/kms-server/services/DeviceRegistryService.hpp"
 #include "apps/kms-server/services/SessionCoordinatorService.hpp"
 #include "apps/kms-server/services/AuthService.hpp"
 #include "apps/kms-server/services/AuditService.hpp"
 #include "apps/kms-server/services/BulkImportService.hpp"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#elif defined(__APPLE__) && defined(__OBJC__)
+#import <Foundation/NSGeometry.h>
+#endif
 
 namespace kms::server::gui {
 
@@ -53,14 +58,23 @@ struct UiStationCard {
     bool isOnline{false};
     bool isLocked{false};
     bool handRaised{false};
+#ifdef _WIN32
     RECT cardRect{};
     RECT btnFocusRect{};
     RECT btnLockRect{};
     RECT btnMsgRect{};
+#elif defined(__APPLE__) && defined(__OBJC__)
+    NSRect cardRect{};
+#endif
 };
 
 class NativeDesktopApp {
 public:
+    // Unified cross-platform entry point for both Windows & macOS
+    static int run(uint16_t httpPort = 8080);
+
+#ifdef _WIN32
+    // Windows WinMain native entry point
     static int run(HINSTANCE hInstance, int nCmdShow);
 
 private:
@@ -229,7 +243,11 @@ private:
     HFONT m_fontSmall{nullptr};
     HFONT m_fontSmallBold{nullptr};
     HFONT m_fontCode{nullptr};
+
+#elif defined(__APPLE__)
+private:
+    static int runMacOS(uint16_t httpPort);
+#endif
 };
 
 } // namespace kms::server::gui
-#endif

@@ -57,6 +57,10 @@ inline HMENU toHMenu(int id) {
     return reinterpret_cast<HMENU>(static_cast<INT_PTR>(id));
 }
 
+int NativeDesktopApp::run(uint16_t /*httpPort*/) {
+    return run(GetModuleHandle(nullptr), SW_SHOWNORMAL);
+}
+
 int NativeDesktopApp::run(HINSTANCE hInstance, int nCmdShow) {
     INITCOMMONCONTROLSEX icex;
     icex.dwSize = sizeof(INITCOMMONCONTROLSEX);
