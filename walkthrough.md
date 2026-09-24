@@ -10,7 +10,8 @@ The **KMS (Karunya Monitoring System)** repository baseline is cleanly structure
 - **C++20 Clean Architecture**: Strictly enforced standard (`CMAKE_CXX_STANDARD 20`), zero compiler warnings across all targets (`kms-server`, `kms-agent`, `kms-certgen`, `kms_unit_tests`).
 - **Offline-First Core Engine**: Local JSON persistence, cryptographic UUID device identity vaulting, and Argon2id salted user password hashing.
 - **REST & Web Server**: Custom multi-threaded HTTP server (`HttpServer.cpp`), parameterized REST router (`HttpRouter.cpp`), static file handler, and JWT/Bearer token authentication.
-- **Role-Based Web & Native Consoles**: Modern white-theme Web Faculty/Student/Admin portals (`WebPortalController.cpp`) and native desktop management interface (`NativeDesktopApp.cpp`).
+- **Role-Based Web & Native Consoles**: Modern white-theme Web Faculty/Student/Admin portals (`WebPortalController.cpp`), native desktop management interface (`NativeDesktopApp.cpp` on Windows), and the unified full-featured Desktop Management Console (`DesktopAppHtml.hpp`) hosted inside `MacOSNativeApp.mm` via `WKWebView` at `/desktop` with 100% UI and feature parity.
+- **Cross-Platform Feature Parity**: Full authentication with server auto-detection and 1-click quick demo sign-ins, role-based workspaces (Admin, Faculty, Student), real-time animated workstation grid (DEMO-PC01 to DEMO-PC08), interactive Focus View modal with remote control simulation, 18 functional modals (roster import, class scheduling, device approval, lock/unlock, etc.), and real-time status bar on both Windows and macOS.
 - **Database & Roster Services**: Persistence manager (`DatabaseManager.cpp`), student/faculty user directories, device approval workflows, academic class scheduling, and transactional CSV roster import (`BulkImportService.cpp`).
 - **Tamper-Evident Audit Trail**: Audit logging service (`AuditService.cpp`) recording security and administrative actions.
 

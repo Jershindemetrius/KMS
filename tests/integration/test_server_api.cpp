@@ -385,7 +385,76 @@ void testHttpRouterAndApi() {
     KMS_TEST_CHECK(authSyncResp.statusCode == 200, "Authorized sync GET must return 200");
     KMS_TEST_CHECK(!authSyncResp.body.empty(), "Authorized sync GET body not empty");
 
-    std::cout << "[PASS] testHttpRouterAndApi (including 12 Phase 1A Integration Scenarios)" << std::endl;
+    // Scenario 13: Desktop Management Console HTML endpoint (/desktop and /app)
+    HttpRequest desktopReq;
+    desktopReq.method = HttpMethod::Get;
+    desktopReq.path = "/desktop";
+    auto desktopResp = router.route(desktopReq);
+    KMS_TEST_CHECK(desktopResp.statusCode == 200, "Desktop console route must return 200");
+    std::string ct = desktopResp.headers.count("Content-Type") ? desktopResp.headers.at("Content-Type") : (desktopResp.headers.count("content-type") ? desktopResp.headers.at("content-type") : "");
+    KMS_TEST_CHECK(ct.find("text/html") != std::string::npos, "Desktop console content-type must be HTML");
+    KMS_TEST_CHECK(desktopResp.body.find("Campus Management Console") != std::string::npos, "Desktop console HTML must contain Campus Management Console");
+    KMS_TEST_CHECK(desktopResp.body.find("DEMO-PC01") != std::string::npos, "Desktop console HTML must contain DEMO-PC01");
+
+    // Scenario 14: Remote Control - Lock All and Unlock All Workstations
+    HttpRequest lockAllReq;
+    lockAllReq.method = HttpMethod::Post;
+    lockAllReq.path = "/api/v1/remote/lock-all";
+    lockAllReq.headers["Authorization"] = "Bearer " + token;
+    auto lockAllResp = router.route(lockAllReq);
+    KMS_TEST_CHECK(lockAllResp.statusCode == 200, "Remote lock-all status must be 200");
+    auto lockAllJson = core::json::Value::parse(lockAllResp.body);
+    KMS_TEST_CHECK(lockAllJson["locked"].asBool() == true, "Remote lock-all must set locked true");
+
+    HttpRequest unlockAllReq;
+    unlockAllReq.method = HttpMethod::Post;
+    unlockAllReq.path = "/api/v1/remote/unlock-all";
+    unlockAllReq.headers["Authorization"] = "Bearer " + token;
+    auto unlockAllResp = router.route(unlockAllReq);
+    KMS_TEST_CHECK(unlockAllResp.statusCode == 200, "Remote unlock-all status must be 200");
+    auto unlockAllJson = core::json::Value::parse(unlockAllResp.body);
+    KMS_TEST_CHECK(unlockAllJson["locked"].asBool() == false, "Remote unlock-all must set locked false");
+
+    // Scenario 15: Remote Control - Send Message & Open URL
+    HttpRequest remoteMsgReq;
+    remoteMsgReq.method = HttpMethod::Post;
+    remoteMsgReq.path = "/api/v1/remote/message";
+    remoteMsgReq.headers["Authorization"] = "Bearer " + token;
+    core::json::Value msgObj(core::json::Object{});
+    msgObj["target"] = "DEMO-PC01";
+    msgObj["message"] = "Test Announcement";
+    remoteMsgReq.body = msgObj.serialize();
+    auto remoteMsgResp = router.route(remoteMsgReq);
+    KMS_TEST_CHECK(remoteMsgResp.statusCode == 200, "Remote message status must be 200");
+
+    HttpRequest openUrlReq;
+    openUrlReq.method = HttpMethod::Post;
+    openUrlReq.path = "/api/v1/remote/open-url";
+    openUrlReq.headers["Authorization"] = "Bearer " + token;
+    core::json::Value urlObj(core::json::Object{});
+    urlObj["target"] = "All Lab Workstations";
+    urlObj["url"] = "https://classroom.google.com";
+    openUrlReq.body = urlObj.serialize();
+    auto openUrlResp = router.route(openUrlReq);
+    KMS_TEST_CHECK(openUrlResp.statusCode == 200, "Remote open URL status must be 200");
+
+    // Scenario 16: Configure Section & Timing
+    HttpRequest cfgTimingReq;
+    cfgTimingReq.method = HttpMethod::Post;
+    cfgTimingReq.path = "/api/v1/sessions/configure-timing";
+    cfgTimingReq.headers["Authorization"] = "Bearer " + token;
+    core::json::Value timingObj(core::json::Object{});
+    timingObj["classId"] = "test-class-01";
+    timingObj["courseCode"] = "CS3012";
+    timingObj["courseName"] = "Operating Systems Lab";
+    timingObj["section"] = "Section A";
+    timingObj["scheduleTiming"] = "08:30 AM - 11:00 AM";
+    timingObj["labRoom"] = "Euler Lab 304";
+    cfgTimingReq.body = timingObj.serialize();
+    auto cfgTimingResp = router.route(cfgTimingReq);
+    KMS_TEST_CHECK(cfgTimingResp.statusCode == 200, "Configure timing status must be 200");
+
+    std::cout << "[PASS] testHttpRouterAndApi (including 16 Phase 1A Integration Scenarios & Desktop Console)" << std::endl;
 }
 
 } // namespace kms::tests

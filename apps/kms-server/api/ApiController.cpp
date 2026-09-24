@@ -946,6 +946,171 @@ void ApiController::registerRoutes(HttpRouter& router) {
         resp["deletedDeviceId"] = deviceId;
         return HttpResponse::ok(resp);
     });
+
+    // 32. Remote Controls: Lock All Workstations
+    router.post("/api/v1/remote/lock-all", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+            return HttpResponse::error(403, "Forbidden");
+        }
+
+        AuditService::instance().recordEvent(sess->userId, sess->role, "LOCK_ALL_SCREENS", "SIMULATED", "All student workstation screens lock state toggled (simulated)", "", req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["locked"] = true;
+        resp["message"] = "Lock command applied to all workstations (Simulation; Phase 1 target)";
+        return HttpResponse::ok(resp);
+    });
+
+    // 33. Remote Controls: Unlock All Workstations
+    router.post("/api/v1/remote/unlock-all", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+            return HttpResponse::error(403, "Forbidden");
+        }
+
+        AuditService::instance().recordEvent(sess->userId, sess->role, "UNLOCK_ALL_SCREENS", "SIMULATED", "All student workstation screens unlock state toggled (simulated)", "", req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["locked"] = false;
+        resp["message"] = "Unlock command applied to all workstations (Simulation; Phase 1 target)";
+        return HttpResponse::ok(resp);
+    });
+
+    // 34. Remote Controls: Send Message / Announcement
+    router.post("/api/v1/remote/message", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+            return HttpResponse::error(403, "Forbidden");
+        }
+
+        auto body = req.json();
+        std::string message = body["message"].asString();
+        std::string target = body["target"].isString() ? body["target"].asString() : "All Connected Workstations";
+
+        AuditService::instance().recordEvent(sess->userId, sess->role, "SEND_MESSAGE", "QUEUED", "Message queued: " + message + " for " + target, "", req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["queued"] = true;
+        resp["target"] = target;
+        resp["message"] = message;
+        return HttpResponse::ok(resp);
+    });
+
+    // 35. Remote Controls: Broadcast Notice
+    router.post("/api/v1/remote/broadcast", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+            return HttpResponse::error(403, "Forbidden");
+        }
+
+        auto body = req.json();
+        std::string title = body["title"].asString();
+        std::string content = body["content"].asString();
+
+        AuditService::instance().recordEvent(sess->userId, sess->role, "BROADCAST_NOTICE", "QUEUED", title + ": " + content, "", req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["broadcasted"] = true;
+        return HttpResponse::ok(resp);
+    });
+
+    // 36. Remote Controls: Open URL
+    router.post("/api/v1/remote/open-url", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+            return HttpResponse::error(403, "Forbidden");
+        }
+
+        auto body = req.json();
+        std::string url = body["url"].asString();
+        std::string target = body["target"].isString() ? body["target"].asString() : "All Lab Workstations";
+
+        AuditService::instance().recordEvent(sess->userId, sess->role, "REMOTE_LAUNCH_URL", "QUEUED", "URL dispatch queued: " + url + " for " + target, "", req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["url"] = url;
+        resp["target"] = target;
+        return HttpResponse::ok(resp);
+    });
+
+    // 37. Remote Controls: Power Management (Reboot, Shutdown, Log Off)
+    router.post("/api/v1/remote/power", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+            return HttpResponse::error(403, "Forbidden");
+        }
+
+        auto body = req.json();
+        std::string action = body["action"].asString();
+        std::string target = body["target"].isString() ? body["target"].asString() : "All Lab Workstations";
+
+        std::string eventName = "POWER_" + action;
+        AuditService::instance().recordEvent(sess->userId, sess->role, eventName, "QUEUED", action + " signal queued for " + target, "", req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["action"] = action;
+        resp["target"] = target;
+        resp["statusNote"] = action + " signal queued/simulated (network transport unattached; Phase 1 target)";
+        return HttpResponse::ok(resp);
+    });
+
+    // 38. Remote Controls: Enforce Lab Rules
+    router.post("/api/v1/remote/enforce-rules", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+            return HttpResponse::error(403, "Forbidden");
+        }
+
+        auto body = req.json();
+        AuditService::instance().recordEvent(sess->userId, sess->role, "ENFORCE_LAB_RULES", "SIMULATED", "Lab security rules updated in session policy: " + body.serialize(), "", req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["policyUpdated"] = true;
+        return HttpResponse::ok(resp);
+    });
+
+    // 39. Session Coordinator: Configure Timing & Details
+    router.post("/api/v1/sessions/configure-timing", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+            return HttpResponse::error(403, "Forbidden");
+        }
+
+        auto body = req.json();
+        std::string classId = body["classId"].asString();
+        auto classOpt = db::DatabaseManager::instance().getClassById(classId);
+        if (classOpt) {
+            core::ClassRecord c = *classOpt;
+            if (body.hasKey("courseCode")) c.courseCode = body["courseCode"].asString();
+            if (body.hasKey("courseName")) c.courseName = body["courseName"].asString();
+            if (body.hasKey("section")) c.section = body["section"].asString();
+            if (body.hasKey("labRoom")) c.labRoom = body["labRoom"].asString();
+            if (body.hasKey("scheduleTiming")) c.scheduleTiming = body["scheduleTiming"].asString();
+            (void)db::DatabaseManager::instance().saveClass(c);
+        }
+
+        AuditService::instance().recordEvent(sess->userId, sess->role, "CONFIGURE_SECTION_TIMING", "SUCCESS", body.serialize(), classId, req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        return HttpResponse::ok(resp);
+    });
 }
 
 } // namespace kms::server::api

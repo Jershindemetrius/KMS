@@ -22,15 +22,15 @@
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
-    NSRect frame = NSMakeRect(100, 100, 1280, 830);
+    NSRect frame = NSMakeRect(100, 100, 1360, 860);
     NSUInteger styleMask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
 
     self.window = [[NSWindow alloc] initWithContentRect:frame
                                               styleMask:styleMask
                                                 backing:NSBackingStoreBuffered
                                                   defer:NO];
-    [self.window setTitle:@"Karunya Monitoring System (KMS) — macOS Console"];
-    [self.window setMinSize:NSMakeSize(900, 600)];
+    [self.window setTitle:@"Karunya Monitoring System (KMS) — Campus Management Console"];
+    [self.window setMinSize:NSMakeSize(1000, 650)];
     [self.window center];
     [self.window setDelegate:self];
 
@@ -39,7 +39,7 @@
     [self.webView setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
     [[self.window contentView] addSubview:self.webView];
 
-    NSString *urlString = [NSString stringWithFormat:@"http://127.0.0.1:%u/", self.port];
+    NSString *urlString = [NSString stringWithFormat:@"http://127.0.0.1:%u/desktop", self.port];
     NSURL *url = [NSURL URLWithString:urlString];
     NSURLRequest *request = [NSURLRequest requestWithURL:url];
     [self.webView loadRequest:request];

@@ -1,4 +1,5 @@
 #include "WebPortalController.hpp"
+#include "DesktopAppHtml.hpp"
 #include "apps/kms-server/services/DeviceRegistryService.hpp"
 #include "apps/kms-server/services/SessionCoordinatorService.hpp"
 #include "apps/kms-server/services/AuthService.hpp"
@@ -8,6 +9,15 @@
 namespace kms::server::http {
 
 void WebPortalController::registerRoutes(HttpRouter& router) {
+    // 0. Desktop Management Console (Matching Windows Native Desktop App)
+    auto desktopHandler = [](const HttpRequest&) {
+        return HttpResponse::raw(200, "text/html; charset=utf-8", getDesktopAppHtml());
+    };
+    router.get("/desktop", desktopHandler);
+    router.get("/desktop/", desktopHandler);
+    router.get("/app", desktopHandler);
+    router.get("/console", desktopHandler);
+
     // 1. Root Portal Hub
     auto hubHandler = [](const HttpRequest&) {
         return HttpResponse::raw(200, "text/html; charset=utf-8", getPortalHubHtml());
@@ -49,6 +59,13 @@ void WebPortalController::registerRoutes(HttpRouter& router) {
     router.get("/login", loginHandler);
     router.get("/login/", loginHandler);
     router.get("/auth", loginHandler);
+}
+
+// -------------------------------------------------------------------------------------------------
+// 0. DESKTOP MANAGEMENT CONSOLE HTML (PORTED FROM WINDOWS NATIVE DESKTOP APP)
+// -------------------------------------------------------------------------------------------------
+std::string WebPortalController::getDesktopAppHtml() {
+    return getDesktopAppHtmlContent();
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -340,6 +357,7 @@ std::string WebPortalController::getPortalHubHtml() {
             </div>
         </div>
         <div class="nav-links">
+            <a href="/desktop" class="nav-link" style="color:var(--accent-blue);font-weight:700;">🖥️ Desktop Console</a>
             <a href="/student" class="nav-link">Student</a>
             <a href="/faculty" class="nav-link">Faculty</a>
             <a href="/admin" class="nav-link">Admin</a>
@@ -354,9 +372,24 @@ std::string WebPortalController::getPortalHubHtml() {
         </div>
         <h2>Enterprise University Laboratory Portal</h2>
         <p>KMS Phase 0 monitoring console with development/demo telemetry, policy status, and planned remote workstation management.</p>
+        <div style="margin-top:1.5rem;">
+            <a href="/desktop" class="btn-auth" style="display:inline-flex;align-items:center;gap:0.5rem;padding:0.85rem 2rem;font-size:1.05rem;border-radius:10px;">
+                🖥️ Launch KMS Desktop Management Console &rarr;
+            </a>
+        </div>
     </main>
 
     <section class="portals-grid">
+        <!-- Desktop Management Console Card -->
+        <div class="portal-card" style="--card-accent: var(--accent-blue);border-color:#bfdbfe;background:#eff6ff;">
+            <div>
+                <div class="card-icon" style="background:#dbeafe;color:var(--accent-blue);">🖥️</div>
+                <h3>Desktop Management Console</h3>
+                <p>The complete native-style desktop management console featuring real-time workstation grid, live canvas preview, interactive remote control, session scheduling, and admin governance.</p>
+            </div>
+            <a href="/desktop" id="btn-portal-desktop" class="portal-link" style="background:var(--accent-blue);color:#fff;">Launch Desktop Console &rarr;</a>
+        </div>
+
         <!-- Student Portal Card -->
         <div class="portal-card" style="--card-accent: var(--accent-cyan);">
             <div>
