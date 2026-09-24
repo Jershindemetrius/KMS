@@ -405,6 +405,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
             obj["assignedClassId"] = dto.assignedClassId;
             obj["assignedClassName"] = dto.assignedClassName;
             obj["courseCoordinator"] = u.courseCoordinator;
+            obj["macAddress"] = u.macAddress;
+            obj["ipOrHostname"] = u.ipOrHostname;
             obj["isActive"] = dto.isActive;
             arr.push_back(obj);
         }
@@ -469,6 +471,9 @@ void ApiController::registerRoutes(HttpRouter& router) {
         u.department = body["department"].asString();
         u.registrationNumber = body["registrationNumber"].asString();
         u.employeeId = body["employeeId"].asString();
+        u.courseCoordinator = body.hasKey("courseCoordinator") ? body["courseCoordinator"].asString() : "";
+        u.macAddress = body.hasKey("macAddress") ? body["macAddress"].asString() : "";
+        u.ipOrHostname = body.hasKey("ipOrHostname") ? body["ipOrHostname"].asString() : "";
         u.assignedClassId = body["assignedClassId"].asString();
         u.assignedClassName = body["assignedClassName"].asString();
         u.isActive = body.hasKey("isActive") ? body["isActive"].asBool(true) : true;
@@ -888,6 +893,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (body.hasKey("registrationNumber")) u.registrationNumber = body["registrationNumber"].asString();
         if (body.hasKey("assignedClassName")) u.assignedClassName = body["assignedClassName"].asString();
         if (body.hasKey("assignedClassId")) u.assignedClassId = body["assignedClassId"].asString();
+        if (body.hasKey("macAddress")) u.macAddress = body["macAddress"].asString();
+        if (body.hasKey("ipOrHostname")) u.ipOrHostname = body["ipOrHostname"].asString();
         if (body.hasKey("dobPassword")) {
             u.dobPassword = body["dobPassword"].asString();
             if (!u.dobPassword.empty()) {

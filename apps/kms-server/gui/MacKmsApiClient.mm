@@ -49,7 +49,20 @@
 
 - (void)updateServerHost:(NSString *)host port:(uint16_t)port {
     if (host && host.length > 0) {
-        self.serverHost = host;
+        NSString *clean = [host stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        clean = [clean stringByReplacingOccurrencesOfString:@"http://" withString:@""];
+        clean = [clean stringByReplacingOccurrencesOfString:@"https://" withString:@""];
+        NSRange colon = [clean rangeOfString:@":"];
+        if (colon.location != NSNotFound) {
+            NSString *h = [clean substringToIndex:colon.location];
+            NSString *p = [clean substringFromIndex:colon.location + 1];
+            self.serverHost = h;
+            if (p.intValue > 0) {
+                self.serverPort = (uint16_t)p.intValue;
+            }
+        } else {
+            self.serverHost = clean;
+        }
     }
     if (port > 0) {
         self.serverPort = port;
@@ -57,7 +70,15 @@
 }
 
 - (NSString *)baseUrl {
-    return [NSString stringWithFormat:@"http://%@:%u", self.serverHost, self.serverPort];
+    NSString *clean = self.serverHost ?: @"127.0.0.1";
+    clean = [clean stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    clean = [clean stringByReplacingOccurrencesOfString:@"http://" withString:@""];
+    clean = [clean stringByReplacingOccurrencesOfString:@"https://" withString:@""];
+    NSRange colon = [clean rangeOfString:@":"];
+    if (colon.location != NSNotFound) {
+        clean = [clean substringToIndex:colon.location];
+    }
+    return [NSString stringWithFormat:@"http://%@:%u", clean, self.serverPort];
 }
 
 - (void)clearAuth {

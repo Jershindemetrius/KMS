@@ -64,6 +64,10 @@ chmod +x "${APP_BUNDLE}/Contents/MacOS/"* 2>/dev/null || true
 printf "APPLKMS1" > "${APP_BUNDLE}/Contents/PkgInfo"
 cp "${SCRIPT_DIR}/Info.plist" "${APP_BUNDLE}/Contents/"
 [ -f "${ROOT_DIR}/README.md" ] && cp "${ROOT_DIR}/README.md" "${APP_BUNDLE}/Contents/Resources/"
+if [ -d "${ROOT_DIR}/assets" ]; then
+    cp -R "${ROOT_DIR}/assets" "${APP_BUNDLE}/Contents/Resources/"
+    cp "${ROOT_DIR}/assets/kms_logo.png" "${APP_BUNDLE}/Contents/Resources/" 2>/dev/null || true
+fi
 
 # NOTE: Live mutable runtime database is NOT installed inside the app bundle.
 # PathManager defaults to ~/Library/Application Support/KMS/data/kms_database.json

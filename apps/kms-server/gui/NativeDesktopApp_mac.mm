@@ -3,6 +3,7 @@
 #import "MacKmsApiClient.hpp"
 #include "NativeDesktopApp.hpp"
 #include "core/common/Types.hpp"
+#include "core/common/PathManager.hpp"
 #import <objc/runtime.h>
 #include <string>
 #include <vector>
@@ -106,6 +107,9 @@ struct UiUserRecord {
     std::string registrationNumber;
     std::string employeeId;
     std::string courseCoordinator;
+    std::string assignedClassName;
+    std::string macAddress;
+    std::string ipOrHostname;
     bool isActive{true};
 };
 
@@ -146,6 +150,7 @@ enum class ServerState {
     ServerState m_serverState;
     NSString *m_configuredHost;
     uint16_t m_configuredPort;
+    NSImage *m_logoImage;
 
     BOOL m_isAuthenticated;
     kms::core::UserRole m_userRole;
@@ -186,17 +191,50 @@ enum class ServerState {
 @property (strong) NSButton *retryButton;
 @property (strong) NSButton *quitButton;
 
+- (void)loadLogoImage;
 - (void)checkServerReadiness;
 - (void)performLogin;
 - (void)performLogout;
 - (void)refreshData;
 - (void)updateControlsVisibility;
+- (void)promptEditFacultyModal:(const UiUserRecord &)u;
+- (void)promptDeleteFacultyModal:(const UiUserRecord &)u;
+- (void)promptEditStudentModal:(const UiUserRecord &)u;
+- (void)promptDeleteStudentModal:(const UiUserRecord &)u;
+- (void)promptAssignFacultyModal;
+- (void)promptAssignStudentModal;
+- (void)promptEditClassModal:(const UiClassRecord &)c;
+- (void)promptDeleteClassModal:(const UiClassRecord &)c;
+- (void)promptEditDeviceModal:(const UiStationCard &)st;
+- (void)promptDeleteDeviceModal:(const UiStationCard &)st;
 @end
 
 @implementation KMSDesktopView
 
 - (BOOL)isFlipped {
     return YES; // Coordinates originate at top-left: 0,0 is top-left
+}
+
+- (void)loadLogoImage {
+    if (m_logoImage) return;
+    NSArray *possiblePaths = @[
+        [[NSBundle mainBundle] pathForResource:@"kms_logo" ofType:@"png"],
+        [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"assets/kms_logo.png"],
+        [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"kms_logo.png"],
+        [[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:@"Contents/Resources/assets/kms_logo.png"],
+        [[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:@"Contents/Resources/kms_logo.png"],
+        @"assets/kms_logo.png",
+        @"../../assets/kms_logo.png",
+        @"../../../assets/kms_logo.png",
+        [NSString stringWithUTF8String:(kms::core::PathManager::instance().getBinDirectory() + "/../../assets/kms_logo.png").c_str()],
+        [NSString stringWithUTF8String:(kms::core::PathManager::instance().getBinDirectory() + "/../../../assets/kms_logo.png").c_str()]
+    ];
+    for (NSString *p in possiblePaths) {
+        if (p && [[NSFileManager defaultManager] fileExistsAtPath:p]) {
+            m_logoImage = [[NSImage alloc] initWithContentsOfFile:p];
+            if (m_logoImage) break;
+        }
+    }
 }
 
 - (instancetype)initWithFrame:(NSRect)frameRect port:(uint16_t)port {
@@ -225,6 +263,7 @@ enum class ServerState {
         m_activeFacultyName.clear();
         m_activeFacultyEmail.clear();
 
+        [self loadLogoImage];
         [self initLoginControls];
         [self checkServerReadiness];
 
@@ -255,7 +294,6 @@ enum class ServerState {
         } else {
             self->m_serverState = ServerState::Unreachable;
             if (self->m_isAuthenticated) {
-                // If server became unreachable while authenticated, display server unavailable
                 self->m_loginErrorMessage = "KMS server unavailable.";
             }
         }
@@ -273,6 +311,10 @@ enum class ServerState {
     [self.emailField setDelegate:self];
     [self.emailField setFocusRingType:NSFocusRingTypeNone];
     [self.emailField setBezelStyle:NSTextFieldSquareBezel];
+    [self.emailField setWantsLayer:YES];
+    self.emailField.layer.borderColor = [NSColorFromRGB(203, 213, 225) CGColor];
+    self.emailField.layer.borderWidth = 1.0;
+    self.emailField.layer.cornerRadius = 6.0;
     [self addSubview:self.emailField];
 
     self.passwordField = [[NSSecureTextField alloc] initWithFrame:NSZeroRect];
@@ -283,6 +325,10 @@ enum class ServerState {
     [self.passwordField setDelegate:self];
     [self.passwordField setFocusRingType:NSFocusRingTypeNone];
     [self.passwordField setBezelStyle:NSTextFieldSquareBezel];
+    [self.passwordField setWantsLayer:YES];
+    self.passwordField.layer.borderColor = [NSColorFromRGB(203, 213, 225) CGColor];
+    self.passwordField.layer.borderWidth = 1.0;
+    self.passwordField.layer.cornerRadius = 6.0;
     [self addSubview:self.passwordField];
 
     self.signInButton = [[NSButton alloc] initWithFrame:NSZeroRect];
@@ -292,18 +338,22 @@ enum class ServerState {
     [self.signInButton setAction:@selector(onLoginAction:)];
     [self.signInButton setFont:[NSFont boldSystemFontOfSize:14]];
     [self.signInButton setWantsLayer:YES];
-    self.signInButton.layer.backgroundColor = [NSColorFromRGB(37, 99, 235) CGColor];
-    self.signInButton.layer.cornerRadius = 8.0;
+    self.signInButton.layer.backgroundColor = [NSColorFromRGB(241, 245, 249) CGColor];
+    self.signInButton.layer.borderColor = [NSColorFromRGB(203, 213, 225) CGColor];
+    self.signInButton.layer.borderWidth = 1.0;
+    self.signInButton.layer.cornerRadius = 6.0;
     [self addSubview:self.signInButton];
 
     self.settingsButton = [[NSButton alloc] initWithFrame:NSZeroRect];
-    [self.settingsButton setTitle:@"⚙️ Connection Settings"];
+    [self.settingsButton setTitle:@"⚙️ Campus Server Connection Settings"];
     [self.settingsButton setBezelStyle:NSBezelStyleRegularSquare];
     [self.settingsButton setTarget:self];
     [self.settingsButton setAction:@selector(onSettingsAction:)];
     [self.settingsButton setFont:[NSFont systemFontOfSize:12 weight:NSFontWeightMedium]];
     [self.settingsButton setWantsLayer:YES];
     self.settingsButton.layer.backgroundColor = [NSColorFromRGB(241, 245, 249) CGColor];
+    self.settingsButton.layer.borderColor = [NSColorFromRGB(203, 213, 225) CGColor];
+    self.settingsButton.layer.borderWidth = 1.0;
     self.settingsButton.layer.cornerRadius = 6.0;
     [self addSubview:self.settingsButton];
 
@@ -406,6 +456,9 @@ enum class ServerState {
                     rec.registrationNumber = nsToStdString(u[@"registrationNumber"]);
                     rec.employeeId = nsToStdString(u[@"employeeId"]);
                     rec.courseCoordinator = nsToStdString(u[@"courseCoordinator"]);
+                    rec.assignedClassName = nsToStdString(u[@"assignedClassName"]);
+                    rec.macAddress = nsToStdString(u[@"macAddress"]);
+                    rec.ipOrHostname = nsToStdString(u[@"ipOrHostname"]);
                     rec.isActive = [u[@"isActive"] boolValue];
                     self->m_adminUsers.push_back(rec);
                 }
@@ -556,16 +609,10 @@ enum class ServerState {
     CGFloat cardX = (w - cardW) / 2.0;
     CGFloat cardY = (h - cardH) / 2.0 + 10;
 
-    if (m_serverState == ServerState::Unreachable) {
-        [self.retryButton setFrame:NSMakeRect(cardX + 35, cardY + 120, cardW - 70, 38)];
-        [self.settingsButton setFrame:NSMakeRect(cardX + 35, cardY + 170, cardW - 70, 32)];
-        [self.quitButton setFrame:NSMakeRect(cardX + 35, cardY + 215, cardW - 70, 32)];
-    } else {
-        [self.emailField setFrame:NSMakeRect(cardX + 35, cardY + 95, cardW - 70, 30)];
-        [self.passwordField setFrame:NSMakeRect(cardX + 35, cardY + 155, cardW - 70, 30)];
-        [self.signInButton setFrame:NSMakeRect(cardX + 35, cardY + 205, cardW - 70, 38)];
-        [self.settingsButton setFrame:NSMakeRect(cardX + 35, cardY + 285, cardW - 70, 30)];
-    }
+    [self.emailField setFrame:NSMakeRect(cardX + 35, cardY + 95, cardW - 70, 32)];
+    [self.passwordField setFrame:NSMakeRect(cardX + 35, cardY + 155, cardW - 70, 32)];
+    [self.signInButton setFrame:NSMakeRect(cardX + 35, cardY + 205, cardW - 70, 38)];
+    [self.settingsButton setFrame:NSMakeRect(cardX + 35, cardY + 284, cardW - 70, 32)];
 }
 
 - (void)updateControlsVisibility {
@@ -577,28 +624,12 @@ enum class ServerState {
         [self.retryButton setHidden:YES];
         [self.quitButton setHidden:YES];
     } else {
-        if (m_serverState == ServerState::Ready) {
-            [self.emailField setHidden:NO];
-            [self.passwordField setHidden:NO];
-            [self.signInButton setHidden:NO];
-            [self.settingsButton setHidden:NO];
-            [self.retryButton setHidden:YES];
-            [self.quitButton setHidden:YES];
-        } else if (m_serverState == ServerState::Unreachable) {
-            [self.emailField setHidden:YES];
-            [self.passwordField setHidden:YES];
-            [self.signInButton setHidden:YES];
-            [self.settingsButton setHidden:NO];
-            [self.retryButton setHidden:NO];
-            [self.quitButton setHidden:NO];
-        } else { // Starting
-            [self.emailField setHidden:YES];
-            [self.passwordField setHidden:YES];
-            [self.signInButton setHidden:YES];
-            [self.settingsButton setHidden:NO];
-            [self.retryButton setHidden:YES];
-            [self.quitButton setHidden:YES];
-        }
+        [self.emailField setHidden:NO];
+        [self.passwordField setHidden:NO];
+        [self.signInButton setHidden:NO];
+        [self.settingsButton setHidden:NO];
+        [self.retryButton setHidden:YES];
+        [self.quitButton setHidden:YES];
         [self layoutLoginControls];
     }
 }
@@ -859,13 +890,17 @@ enum class ServerState {
     drawRoundedCard(bannerRc, 0, [NSColor whiteColor], NSColorFromRGB(226, 232, 240), 1.0);
 
     // Karunya Logo Badge
-    NSRect logoRc = NSMakeRect(40, 28, 64, 64);
-    drawRoundedCard(logoRc, 16, NSColorFromRGB(13, 82, 156), nil, 0);
-    drawText(@"KMS", logoRc, [NSFont boldSystemFontOfSize:20], [NSColor whiteColor], NSTextAlignmentCenter);
+    NSRect logoRc = NSMakeRect(40, 24, 64, 64);
+    if (m_logoImage) {
+        [m_logoImage drawInRect:logoRc fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:YES hints:nil];
+    } else {
+        drawRoundedCard(logoRc, 16, NSColorFromRGB(13, 82, 156), nil, 0);
+        drawText(@"KMS", logoRc, [NSFont boldSystemFontOfSize:20], [NSColor whiteColor], NSTextAlignmentCenter);
+    }
 
     // University Badge Pill
-    NSRect uniBadgeRc = NSMakeRect(120, 20, 420, 22);
-    drawPill(uniBadgeRc, @"🏛️ KARUNYA INSTITUTE OF TECHNOLOGY & SCIENCES", NSColorFromRGB(238, 242, 255), NSColorFromRGB(37, 99, 235), [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold]);
+    NSRect uniBadgeRc = NSMakeRect(120, 20, 380, 22);
+    drawPill(uniBadgeRc, @"🏛️ KARUNYA INSTITUTE OF TECHNOLOGY _SCIENCES", NSColorFromRGB(238, 242, 255), NSColorFromRGB(37, 99, 235), [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold]);
 
     // Brand Title
     NSRect titleRc = NSMakeRect(120, 46, width - 140, 36);
@@ -873,7 +908,7 @@ enum class ServerState {
 
     // Subtitle
     NSRect subRc = NSMakeRect(120, 84, width - 140, 24);
-    drawText(@"Department of Computer Science & Engineering — Enterprise Laboratory Platform", subRc, [NSFont systemFontOfSize:14], NSColorFromRGB(100, 116, 139), NSTextAlignmentLeft);
+    drawText(@"Department of Computer Science _Engineering — Enterprise Laboratory Platform", subRc, [NSFont systemFontOfSize:14], NSColorFromRGB(100, 116, 139), NSTextAlignmentLeft);
 
     // 2. Centered Floating Card
     CGFloat cardW = 460;
@@ -883,28 +918,7 @@ enum class ServerState {
     NSRect cardRc = NSMakeRect(cardX, cardY, cardW, cardH);
     drawRoundedCard(cardRc, 16, [NSColor whiteColor], NSColorFromRGB(226, 232, 240), 1.0);
 
-    if (m_serverState == ServerState::Starting) {
-        NSRect lockBadgeRc = NSMakeRect(cardX + 35, cardY + 30, 36, 36);
-        drawPill(lockBadgeRc, @"⏳", NSColorFromRGB(238, 242, 255), NSColorFromRGB(37, 99, 235), [NSFont systemFontOfSize:16]);
-        drawText(@"KMS Server starting...", NSMakeRect(cardX + 80, cardY + 28, cardW - 100, 24), [NSFont boldSystemFontOfSize:18], NSColorFromRGB(15, 23, 42));
-        drawText(@"Verifying KMS REST API health endpoint at 127.0.0.1...", NSMakeRect(cardX + 80, cardY + 54, cardW - 100, 20), [NSFont systemFontOfSize:12], NSColorFromRGB(100, 116, 139));
-
-        NSRect pRc = NSMakeRect(cardX + 35, cardY + 120, cardW - 70, 28);
-        drawPill(pRc, @"● Checking server readiness...", NSColorFromRGB(241, 245, 249), NSColorFromRGB(71, 85, 105), [NSFont boldSystemFontOfSize:12]);
-        return;
-    }
-
-    if (m_serverState == ServerState::Unreachable) {
-        NSRect lockBadgeRc = NSMakeRect(cardX + 35, cardY + 30, 36, 36);
-        drawPill(lockBadgeRc, @"⚠️", NSColorFromRGB(254, 242, 242), NSColorFromRGB(220, 38, 38), [NSFont systemFontOfSize:16]);
-        drawText(@"KMS Server could not be started.", NSMakeRect(cardX + 80, cardY + 28, cardW - 100, 24), [NSFont boldSystemFontOfSize:17], NSColorFromRGB(220, 38, 38));
-        
-        NSString *sub = [NSString stringWithFormat:@"KMS backend at http://%@:%u is unreachable.", m_configuredHost, m_configuredPort];
-        drawText(sub, NSMakeRect(cardX + 80, cardY + 54, cardW - 100, 20), [NSFont systemFontOfSize:12], NSColorFromRGB(100, 116, 139));
-        return;
-    }
-
-    // Normal Ready Login Card
+    // Normal Ready Login Card Header
     NSRect lockBadgeRc = NSMakeRect(cardX + 35, cardY + 20, 36, 36);
     drawPill(lockBadgeRc, @"🔒", NSColorFromRGB(238, 242, 255), NSColorFromRGB(37, 99, 235), [NSFont systemFontOfSize:16]);
 
@@ -917,8 +931,10 @@ enum class ServerState {
 
     // Status Pill
     NSRect statusRc = NSMakeRect(cardX + 35, cardY + 252, cardW - 70, 24);
-    NSString *statusStr = [NSString stringWithFormat:@"● Server Online (%@:%u)", m_configuredHost, m_configuredPort];
-    drawPill(statusRc, statusStr, NSColorFromRGB(240, 253, 244), NSColorFromRGB(22, 163, 74), [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold]);
+    NSString *statusStr = ([m_configuredHost isEqualToString:@"127.0.0.1"] || [m_configuredHost isEqualToString:@"localhost"])
+        ? @"● Campus Multi-System Standalone"
+        : [NSString stringWithFormat:@"● Campus Multi-System Server (%@:%u)", m_configuredHost, m_configuredPort];
+    drawPill(statusRc, statusStr, NSColorFromRGB(248, 250, 252), NSColorFromRGB(100, 116, 139), [NSFont systemFontOfSize:12 weight:NSFontWeightMedium]);
 
     // Error Message Card
     if (!m_loginErrorMessage.empty()) {
@@ -930,7 +946,7 @@ enum class ServerState {
 
     // Guidance Bar
     NSRect hintRc = NSMakeRect(20, height - 32, width - 40, 20);
-    drawText(@"Enterprise Laboratory Platform  •  Karunya Institute of Technology and Sciences", hintRc, [NSFont systemFontOfSize:12], NSColorFromRGB(148, 163, 184), NSTextAlignmentCenter);
+    drawText(@"Default Accounts: Admin (admin@karunya.edu)  •  Faculty (faculty@karunya.edu)  •  Student (student@karunya.edu)", hintRc, [NSFont systemFontOfSize:12], NSColorFromRGB(148, 163, 184), NSTextAlignmentCenter);
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -941,15 +957,19 @@ enum class ServerState {
     drawRoundedCard(topRc, 0, [NSColor whiteColor], NSColorFromRGB(226, 232, 240), 1.0);
 
     // Logo Icon
-    NSRect logoRc = NSMakeRect(20, 11, 44, 32);
-    drawRoundedCard(logoRc, 8, NSColorFromRGB(37, 99, 235), nil, 0);
-    drawText(@"KMS", logoRc, [NSFont boldSystemFontOfSize:13], [NSColor whiteColor], NSTextAlignmentCenter);
+    NSRect logoRc = NSMakeRect(20, 9, 36, 36);
+    if (m_logoImage) {
+        [m_logoImage drawInRect:logoRc fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:YES hints:nil];
+    } else {
+        drawRoundedCard(logoRc, 8, NSColorFromRGB(37, 99, 235), nil, 0);
+        drawText(@"KMS", logoRc, [NSFont boldSystemFontOfSize:13], [NSColor whiteColor], NSTextAlignmentCenter);
+    }
 
     // Brand Name
-    drawText(@"Karunya Monitoring System", NSMakeRect(74, 16, 220, 22), [NSFont boldSystemFontOfSize:15], NSColorFromRGB(15, 23, 42), NSTextAlignmentLeft);
+    drawText(@"Karunya Monitoring System", NSMakeRect(66, 17, 220, 22), [NSFont boldSystemFontOfSize:15], NSColorFromRGB(15, 23, 42), NSTextAlignmentLeft);
 
     // Role Badge
-    NSRect roleRc = NSMakeRect(300, 13, 180, 28);
+    NSRect roleRc = NSMakeRect(295, 13, 160, 28);
     if (m_userRole == kms::core::UserRole::Admin) {
         drawPill(roleRc, @"● ADMIN CONSOLE", NSColorFromRGB(254, 243, 199), NSColorFromRGB(146, 64, 14), [NSFont boldSystemFontOfSize:12]);
     } else if (m_userRole == kms::core::UserRole::Faculty) {
@@ -960,11 +980,11 @@ enum class ServerState {
 
     // User Profile
     NSString *userStr = [NSString stringWithFormat:@"👤 %@ (%@)", [NSString stringWithUTF8String:m_authFullName.c_str()], [NSString stringWithUTF8String:m_authEmail.c_str()]];
-    drawText(userStr, NSMakeRect(495, 17, width - 640, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(51, 65, 85), NSTextAlignmentLeft);
+    drawText(userStr, NSMakeRect(470, 18, width - 600, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(51, 65, 85), NSTextAlignmentLeft);
 
     // Sign Out Button
     NSRect btnLogoutRc = NSMakeRect(width - 120, 10, 100, 34);
-    drawButton(btnLogoutRc, @"Sign Out ↪", NSColorFromRGB(239, 68, 68), [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
+    drawButton(btnLogoutRc, @"Sign Out ↪", NSColorFromRGB(239, 68, 68), [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 6);
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -978,7 +998,7 @@ enum class ServerState {
     int currentTabIdx = 0;
 
     if (m_userRole == kms::core::UserRole::Admin) {
-        tabs = {@"👥 Faculty Directory", @"🎓 Student Roster", @"🏫 Classes & Labs", @"💻 Lab Workstations", @"🛡️ Audit Logs", @"👤 Admin Profile"};
+        tabs = {@"👥 Faculty Directory", @"🎓 Student Roster", @"🏫 Classes _Labs", @"🖥️ Lab Workstations", @"🛡️ Audit Logs", @"👤 Admin Profile"};
         currentTabIdx = static_cast<int>(m_activeAdminTab);
     } else if (m_userRole == kms::core::UserRole::Faculty) {
         tabs = {@"🖥️ Live Workstations", @"⏱️ Section & Timing", @"👥 Students", @"🎮 Remote Controls", @"✋ Hand-Raises", @"👤 Faculty Profile"};
@@ -1012,10 +1032,10 @@ enum class ServerState {
 
     drawDot(NSMakePoint(24, height - 16), 4, NSColorFromRGB(16, 185, 129));
 
-    std::string sessInfo = (m_activeCourseCode.empty() || m_activeCourseCode == "No active laboratory session.") ? "None (Standby)" : (m_activeCourseCode + " — " + m_activeSection);
+    NSString *sessInfo = (m_activeCourseCode.empty() || m_activeCourseCode == "No active laboratory session.") ? @"Standby (No Active Class)" : [NSString stringWithFormat:@"%s — %s", m_activeCourseCode.c_str(), m_activeSection.c_str()];
 
-    NSString *statusText = [NSString stringWithFormat:@"KMS Core Online  |  Target: %@:%u  |  Registered Workstations: %zu  |  Active Session: %s  |  macOS Cocoa Native UI",
-                            m_configuredHost, m_configuredPort, m_stations.size(), sessInfo.c_str()];
+    NSString *statusText = [NSString stringWithFormat:@"KMS Core Online  |  Transport: TCP/IP (Native C++20)  |  Registered Workstations: %zu  |  Active Session: %@  |  UI: Modern Inter Web Theme",
+                            m_stations.size(), sessInfo];
     drawText(statusText, NSMakeRect(36, height - 24, width - 60, 18), [NSFont systemFontOfSize:12], NSColorFromRGB(71, 85, 105), NSTextAlignmentLeft);
 }
 
@@ -1047,34 +1067,45 @@ enum class ServerState {
     drawPill(NSMakeRect(width - 200, 118, 180, 28), statStr, NSColorFromRGB(241, 245, 249), NSColorFromRGB(51, 65, 85), [NSFont boldSystemFontOfSize:12]);
 
     CGFloat tableY = 165;
-    CGFloat tableH = 40 + (faculties.empty() ? 1 : faculties.size()) * 38;
+    CGFloat tableH = 40 + (faculties.empty() ? 1 : faculties.size()) * 36;
     drawRoundedCard(NSMakeRect(20, tableY, width - 40, tableH), 10, [NSColor whiteColor], NSColorFromRGB(226, 232, 240), 1.0);
 
     // Table Header
     drawRoundedCard(NSMakeRect(20, tableY, width - 40, 38), 10, NSColorFromRGB(241, 245, 249), NSColorFromRGB(226, 232, 240), 1.0);
-    drawText(@"KARUNYA MAIL", NSMakeRect(35, tableY + 10, 260, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
-    drawText(@"FULL NAME", NSMakeRect(305, tableY + 10, 220, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
-    drawText(@"STATUS", NSMakeRect(535, tableY + 10, 120, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
-    drawText(@"ROLE / COORD", NSMakeRect(665, tableY + 10, 200, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
-    drawText(@"ACTIONS", NSMakeRect(width - 200, tableY + 10, 180, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"KARUNYA MAIL", NSMakeRect(35, tableY + 10, 210, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"COURSE COORDINATOR / NAME", NSMakeRect(250, tableY + 10, 230, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"DEPARTMENT", NSMakeRect(490, tableY + 10, 200, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"ASSIGNED CLASS / SECTION", NSMakeRect(700, tableY + 10, 220, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"STATUS", NSMakeRect(width - 300, tableY + 10, 100, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"ACTIONS", NSMakeRect(width - 180, tableY + 10, 160, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
 
     if (faculties.empty()) {
-        drawText(@"No faculty members registered. Click '+ Add Faculty' or import a CSV.", NSMakeRect(35, tableY + 48, width - 70, 24), [NSFont systemFontOfSize:13], NSColorFromRGB(148, 163, 184));
+        drawText(@"No faculty records registered yet. Click '+ Add Faculty' or '📁 Bulk Import Faculty (CSV)' to enroll faculty.",
+                 NSMakeRect(35, tableY + 48, width - 70, 24), [NSFont systemFontOfSize:13], NSColorFromRGB(148, 163, 184), NSTextAlignmentCenter);
         return;
     }
 
     CGFloat rowY = tableY + 38;
     for (size_t i = 0; i < faculties.size(); ++i) {
         const auto& f = faculties[i];
-        drawText([NSString stringWithUTF8String:f.email.c_str()], NSMakeRect(35, rowY + 9, 260, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(15, 23, 42));
-        drawText([NSString stringWithUTF8String:f.fullName.c_str()], NSMakeRect(305, rowY + 9, 220, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(15, 23, 42));
-        drawPill(NSMakeRect(535, rowY + 7, 70, 22), @"Active", NSColorFromRGB(236, 253, 245), NSColorFromRGB(5, 150, 105), [NSFont boldSystemFontOfSize:11]);
-        drawText(f.courseCoordinator.empty() ? @"Faculty Instructor" : [NSString stringWithUTF8String:f.courseCoordinator.c_str()], NSMakeRect(665, rowY + 9, 200, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(100, 116, 139));
+        if (i % 2 == 1) {
+            [NSColorFromRGB(248, 250, 252) setFill];
+            NSRectFill(NSMakeRect(20, rowY, width - 40, 36));
+        }
 
-        drawButton(NSMakeRect(width - 195, rowY + 6, 80, 26), @"Edit", NSColorFromRGB(238, 242, 255), NSColorFromRGB(37, 99, 235), [NSFont boldSystemFontOfSize:11], 6);
-        drawButton(NSMakeRect(width - 105, rowY + 6, 80, 26), @"Delete", NSColorFromRGB(254, 242, 242), NSColorFromRGB(220, 38, 38), [NSFont boldSystemFontOfSize:11], 6);
+        drawText([NSString stringWithUTF8String:f.email.c_str()], NSMakeRect(35, rowY + 8, 210, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(15, 23, 42));
+        drawText([NSString stringWithUTF8String:f.fullName.c_str()], NSMakeRect(250, rowY + 8, 230, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(15, 23, 42));
+        std::string deptStr = f.department.empty() ? "Computer Science & Engineering" : f.department;
+        drawText([NSString stringWithUTF8String:deptStr.c_str()], NSMakeRect(490, rowY + 8, 200, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(15, 23, 42));
+        NSString *assignedCls = f.assignedClassName.empty() ? @"Unassigned" : [NSString stringWithUTF8String:f.assignedClassName.c_str()];
+        drawText(assignedCls, NSMakeRect(700, rowY + 8, 220, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(15, 23, 42));
 
-        rowY += 38;
+        drawPill(NSMakeRect(width - 310, rowY + 6, 95, 22), @"● Active", NSColorFromRGB(236, 253, 245), NSColorFromRGB(5, 150, 105), [NSFont boldSystemFontOfSize:11]);
+
+        drawButton(NSMakeRect(width - 200, rowY + 5, 85, 26), @"✏️ Edit", NSColorFromRGB(238, 242, 255), NSColorFromRGB(37, 99, 235), [NSFont boldSystemFontOfSize:11], 6);
+        drawButton(NSMakeRect(width - 105, rowY + 5, 80, 26), @"🗑️ Delete", NSColorFromRGB(254, 242, 242), NSColorFromRGB(220, 38, 38), [NSFont boldSystemFontOfSize:11], 6);
+
+        rowY += 36;
     }
 }
 
@@ -1087,130 +1118,162 @@ enum class ServerState {
         if (u.role == "Student") students.push_back(u);
     }
 
-    NSString *statStr = [NSString stringWithFormat:@"Registered: %zu Students", students.size()];
+    NSString *statStr = [NSString stringWithFormat:@"Enrolled: %zu Students", students.size()];
     drawPill(NSMakeRect(width - 200, 118, 180, 28), statStr, NSColorFromRGB(241, 245, 249), NSColorFromRGB(51, 65, 85), [NSFont boldSystemFontOfSize:12]);
 
     CGFloat tableY = 165;
-    CGFloat tableH = 40 + (students.empty() ? 1 : students.size()) * 38;
+    CGFloat tableH = 40 + (students.empty() ? 1 : students.size()) * 36;
     drawRoundedCard(NSMakeRect(20, tableY, width - 40, tableH), 10, [NSColor whiteColor], NSColorFromRGB(226, 232, 240), 1.0);
 
     drawRoundedCard(NSMakeRect(20, tableY, width - 40, 38), 10, NSColorFromRGB(241, 245, 249), NSColorFromRGB(226, 232, 240), 1.0);
-    drawText(@"REGISTER / SEAT", NSMakeRect(35, tableY + 10, 180, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
-    drawText(@"STUDENT NAME", NSMakeRect(225, tableY + 10, 220, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
-    drawText(@"KARUNYA MAIL", NSMakeRect(455, tableY + 10, 250, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
-    drawText(@"STATUS", NSMakeRect(715, tableY + 10, 120, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
-    drawText(@"ACTIONS", NSMakeRect(width - 200, tableY + 10, 180, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"KARUNYA MAIL", NSMakeRect(35, tableY + 10, 190, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"REGISTER NO", NSMakeRect(230, tableY + 10, 140, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"ASSIGNED CLASS / SECTION", NSMakeRect(380, tableY + 10, 190, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"MAC ADDRESS", NSMakeRect(580, tableY + 10, 180, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"IP / HOSTNAME", NSMakeRect(770, tableY + 10, 180, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"STATUS", NSMakeRect(width - 300, tableY + 10, 100, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"ACTIONS", NSMakeRect(width - 180, tableY + 10, 160, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
 
     if (students.empty()) {
-        drawText(@"No students enrolled yet. Click '+ Add Student' or import a roster CSV.", NSMakeRect(35, tableY + 48, width - 70, 24), [NSFont systemFontOfSize:13], NSColorFromRGB(148, 163, 184));
+        drawText(@"No student records enrolled yet. Click '+ Add Student' or '📁 Bulk Import Students (CSV)' to enroll students.",
+                 NSMakeRect(35, tableY + 48, width - 70, 24), [NSFont systemFontOfSize:13], NSColorFromRGB(148, 163, 184), NSTextAlignmentCenter);
         return;
     }
 
     CGFloat rowY = tableY + 38;
     for (size_t i = 0; i < students.size(); ++i) {
         const auto& s = students[i];
-        NSString *reg = s.registrationNumber.empty() ? @"Unassigned" : [NSString stringWithUTF8String:s.registrationNumber.c_str()];
-        drawText(reg, NSMakeRect(35, rowY + 9, 180, 20), [NSFont boldSystemFontOfSize:13], NSColorFromRGB(15, 23, 42));
-        drawText([NSString stringWithUTF8String:s.fullName.c_str()], NSMakeRect(225, rowY + 9, 220, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(15, 23, 42));
-        drawText([NSString stringWithUTF8String:s.email.c_str()], NSMakeRect(455, rowY + 9, 250, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(100, 116, 139));
-        drawPill(NSMakeRect(715, rowY + 7, 70, 22), @"Enrolled", NSColorFromRGB(236, 253, 245), NSColorFromRGB(5, 150, 105), [NSFont boldSystemFontOfSize:11]);
+        if (i % 2 == 1) {
+            [NSColorFromRGB(248, 250, 252) setFill];
+            NSRectFill(NSMakeRect(20, rowY, width - 40, 36));
+        }
 
-        drawButton(NSMakeRect(width - 195, rowY + 6, 80, 26), @"Edit", NSColorFromRGB(238, 242, 255), NSColorFromRGB(37, 99, 235), [NSFont boldSystemFontOfSize:11], 6);
-        drawButton(NSMakeRect(width - 105, rowY + 6, 80, 26), @"Delete", NSColorFromRGB(254, 242, 242), NSColorFromRGB(220, 38, 38), [NSFont boldSystemFontOfSize:11], 6);
+        drawText([NSString stringWithUTF8String:s.email.c_str()], NSMakeRect(35, rowY + 8, 190, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(15, 23, 42));
+        NSString *reg = s.registrationNumber.empty() ? @"-" : [NSString stringWithUTF8String:s.registrationNumber.c_str()];
+        drawText(reg, NSMakeRect(230, rowY + 8, 140, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(15, 23, 42));
+        NSString *cls = s.assignedClassName.empty() ? @"Unassigned" : [NSString stringWithUTF8String:s.assignedClassName.c_str()];
+        drawText(cls, NSMakeRect(380, rowY + 8, 190, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(15, 23, 42));
 
-        rowY += 38;
+        NSString *mac = s.macAddress.empty() ? @"-" : [NSString stringWithUTF8String:s.macAddress.c_str()];
+        NSString *ip = s.ipOrHostname.empty() ? @"-" : [NSString stringWithUTF8String:s.ipOrHostname.c_str()];
+        NSFont *codeFont = [NSFont fontWithName:@"Menlo" size:12];
+        if (!codeFont) codeFont = [NSFont systemFontOfSize:12];
+        drawText(mac, NSMakeRect(580, rowY + 8, 180, 20), codeFont, NSColorFromRGB(71, 85, 105));
+        drawText(ip, NSMakeRect(770, rowY + 8, 180, 20), codeFont, NSColorFromRGB(71, 85, 105));
+
+        drawPill(NSMakeRect(width - 310, rowY + 6, 95, 22), @"● Enrolled", NSColorFromRGB(239, 246, 255), NSColorFromRGB(29, 78, 216), [NSFont boldSystemFontOfSize:11]);
+
+        drawButton(NSMakeRect(width - 200, rowY + 5, 85, 26), @"✏️ Edit", NSColorFromRGB(238, 242, 255), NSColorFromRGB(37, 99, 235), [NSFont boldSystemFontOfSize:11], 6);
+        drawButton(NSMakeRect(width - 105, rowY + 5, 80, 26), @"🗑️ Delete", NSColorFromRGB(254, 242, 242), NSColorFromRGB(220, 38, 38), [NSFont boldSystemFontOfSize:11], 6);
+
+        rowY += 36;
     }
 }
 
 - (void)renderAdminClassesTab:(CGFloat)width {
     drawButton(NSMakeRect(20, 115, 150, 36), @"+ Create Class", NSColorFromRGB(37, 99, 235), [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
+    drawButton(NSMakeRect(180, 115, 160, 36), @"🔗 Assign Faculty", NSColorFromRGB(124, 58, 237), [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
+    drawButton(NSMakeRect(350, 115, 170, 36), @"👥 Assign Students", NSColorFromRGB(217, 119, 6), [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
 
-    NSString *statStr = [NSString stringWithFormat:@"Active Modules: %zu", m_adminClasses.size()];
+    NSString *statStr = [NSString stringWithFormat:@"Active Classes: %zu", m_adminClasses.size()];
     drawPill(NSMakeRect(width - 200, 118, 180, 28), statStr, NSColorFromRGB(241, 245, 249), NSColorFromRGB(51, 65, 85), [NSFont boldSystemFontOfSize:12]);
 
     CGFloat tableY = 165;
-    CGFloat tableH = 40 + (m_adminClasses.empty() ? 1 : m_adminClasses.size()) * 42;
+    CGFloat tableH = 40 + (m_adminClasses.empty() ? 1 : m_adminClasses.size()) * 40;
     drawRoundedCard(NSMakeRect(20, tableY, width - 40, tableH), 10, [NSColor whiteColor], NSColorFromRGB(226, 232, 240), 1.0);
 
     drawRoundedCard(NSMakeRect(20, tableY, width - 40, 38), 10, NSColorFromRGB(241, 245, 249), NSColorFromRGB(226, 232, 240), 1.0);
-    drawText(@"COURSE CODE", NSMakeRect(35, tableY + 10, 140, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
-    drawText(@"MODULE / NAME", NSMakeRect(185, tableY + 10, 260, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
-    drawText(@"SECTION & ROOM", NSMakeRect(455, tableY + 10, 200, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
-    drawText(@"TIMING", NSMakeRect(665, tableY + 10, 160, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
-    drawText(@"ASSIGNED FACULTY", NSMakeRect(835, tableY + 10, 220, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
-    drawText(@"ACTIONS", NSMakeRect(width - 200, tableY + 10, 180, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"COURSE CODE", NSMakeRect(35, tableY + 10, 110, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"COURSE NAME", NSMakeRect(150, tableY + 10, 250, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"SECTION", NSMakeRect(410, tableY + 10, 100, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"ASSIGNED FACULTY", NSMakeRect(520, tableY + 10, 190, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"LAB ROOM & SCHEDULE", NSMakeRect(720, tableY + 10, 240, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"ENROLLED", NSMakeRect(width - 300, tableY + 10, 100, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"ACTIONS", NSMakeRect(width - 180, tableY + 10, 160, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
 
     if (m_adminClasses.empty()) {
-        drawText(@"No classes found. Click '+ Create Class' to schedule laboratory modules.", NSMakeRect(35, tableY + 48, width - 70, 24), [NSFont systemFontOfSize:13], NSColorFromRGB(148, 163, 184));
+        drawText(@"No academic lab classes created yet. Click '+ Create Class' to schedule laboratory modules.",
+                 NSMakeRect(35, tableY + 48, width - 70, 24), [NSFont systemFontOfSize:13], NSColorFromRGB(148, 163, 184), NSTextAlignmentCenter);
         return;
     }
 
     CGFloat rowY = tableY + 38;
     for (size_t i = 0; i < m_adminClasses.size(); ++i) {
         const auto& c = m_adminClasses[i];
-        drawText([NSString stringWithUTF8String:c.courseCode.c_str()], NSMakeRect(35, rowY + 11, 140, 20), [NSFont boldSystemFontOfSize:13], NSColorFromRGB(15, 23, 42));
-        drawText([NSString stringWithUTF8String:c.courseName.c_str()], NSMakeRect(185, rowY + 11, 260, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(15, 23, 42));
-        NSString *secRoom = [NSString stringWithFormat:@"%s • %s", c.section.c_str(), c.labRoom.c_str()];
-        drawText(secRoom, NSMakeRect(455, rowY + 11, 200, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(100, 116, 139));
-        drawText([NSString stringWithUTF8String:c.scheduleTiming.c_str()], NSMakeRect(665, rowY + 11, 160, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(51, 65, 85));
-        drawText(c.assignedFacultyEmail.empty() ? @"Unassigned" : [NSString stringWithUTF8String:c.assignedFacultyEmail.c_str()], NSMakeRect(835, rowY + 11, 220, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(100, 116, 139));
+        if (i % 2 == 1) {
+            [NSColorFromRGB(248, 250, 252) setFill];
+            NSRectFill(NSMakeRect(20, rowY, width - 40, 40));
+        }
 
-        drawButton(NSMakeRect(width - 105, rowY + 8, 80, 26), @"Delete", NSColorFromRGB(254, 242, 242), NSColorFromRGB(220, 38, 38), [NSFont boldSystemFontOfSize:11], 6);
+        drawText([NSString stringWithUTF8String:c.courseCode.c_str()], NSMakeRect(35, rowY + 10, 110, 20), [NSFont boldSystemFontOfSize:13], NSColorFromRGB(15, 23, 42));
+        drawText([NSString stringWithUTF8String:c.courseName.c_str()], NSMakeRect(150, rowY + 10, 250, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(15, 23, 42));
+        drawText([NSString stringWithUTF8String:c.section.c_str()], NSMakeRect(410, rowY + 10, 100, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(15, 23, 42));
+        NSString *fac = c.assignedFacultyEmail.empty() ? @"Unassigned" : [NSString stringWithUTF8String:c.assignedFacultyEmail.c_str()];
+        drawText(fac, NSMakeRect(520, rowY + 10, 190, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(100, 116, 139));
+        NSString *sched = [NSString stringWithFormat:@"%s (%s)", c.labRoom.c_str(), c.scheduleTiming.c_str()];
+        drawText(sched, NSMakeRect(720, rowY + 10, 240, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(51, 65, 85));
 
-        rowY += 42;
+        NSString *enrolledStr = [NSString stringWithFormat:@"%d Students", c.studentCount];
+        drawPill(NSMakeRect(width - 310, rowY + 8, 95, 24), enrolledStr, NSColorFromRGB(241, 245, 249), NSColorFromRGB(51, 65, 85), [NSFont boldSystemFontOfSize:11]);
+
+        drawButton(NSMakeRect(width - 200, rowY + 7, 85, 26), @"✏️ Edit", NSColorFromRGB(238, 242, 255), NSColorFromRGB(37, 99, 235), [NSFont boldSystemFontOfSize:11], 6);
+        drawButton(NSMakeRect(width - 105, rowY + 7, 80, 26), @"🗑️ Delete", NSColorFromRGB(254, 242, 242), NSColorFromRGB(220, 38, 38), [NSFont boldSystemFontOfSize:11], 6);
+
+        rowY += 40;
     }
 }
 
 - (void)renderAdminDevicesTab:(CGFloat)width {
-    size_t onlineCnt = 0;
-    size_t lockedCnt = 0;
-    for (const auto& s : m_stations) {
-        if (s.isOnline) onlineCnt++;
-        if (s.isLocked) lockedCnt++;
-    }
+    drawPill(NSMakeRect(20, 115, 180, 30), [NSString stringWithFormat:@"Total Stations: %zu", m_stations.size()],
+             NSColorFromRGB(241, 245, 249), NSColorFromRGB(51, 65, 85), [NSFont boldSystemFontOfSize:12]);
 
-    drawMetricStatCard(NSMakeRect(20, 115, 260, 80), @"TOTAL WORKSTATIONS", [NSString stringWithFormat:@"%zu Registered", m_stations.size()], @"Campus Network Subnet", NSColorFromRGB(37, 99, 235), [NSFont boldSystemFontOfSize:16], [NSFont boldSystemFontOfSize:11], [NSFont systemFontOfSize:11]);
-    drawMetricStatCard(NSMakeRect(295, 115, 260, 80), @"ONLINE & ACTIVE", [NSString stringWithFormat:@"%zu Connected", onlineCnt], @"Real-Time Agent Ping", NSColorFromRGB(16, 185, 129), [NSFont boldSystemFontOfSize:16], [NSFont boldSystemFontOfSize:11], [NSFont systemFontOfSize:11]);
-    drawMetricStatCard(NSMakeRect(570, 115, 260, 80), @"LOCKED STATIONS", [NSString stringWithFormat:@"%zu Stations", lockedCnt], @"Policy / Manual Lock", NSColorFromRGB(239, 68, 68), [NSFont boldSystemFontOfSize:16], [NSFont boldSystemFontOfSize:11], [NSFont systemFontOfSize:11]);
-
-    CGFloat tableY = 210;
-    CGFloat tableH = 40 + (m_stations.empty() ? 1 : m_stations.size()) * 38;
+    CGFloat tableY = 158;
+    CGFloat tableH = 40 + (m_stations.empty() ? 1 : m_stations.size()) * 36;
     drawRoundedCard(NSMakeRect(20, tableY, width - 40, tableH), 10, [NSColor whiteColor], NSColorFromRGB(226, 232, 240), 1.0);
 
     drawRoundedCard(NSMakeRect(20, tableY, width - 40, 38), 10, NSColorFromRGB(241, 245, 249), NSColorFromRGB(226, 232, 240), 1.0);
-    drawText(@"HOSTNAME / ID", NSMakeRect(35, tableY + 10, 200, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
-    drawText(@"IP ADDRESS", NSMakeRect(245, tableY + 10, 160, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
-    drawText(@"MAC ADDRESS", NSMakeRect(415, tableY + 10, 180, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
-    drawText(@"OS TYPE", NSMakeRect(605, tableY + 10, 120, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
-    drawText(@"ASSIGNED SEAT", NSMakeRect(735, tableY + 10, 140, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
-    drawText(@"STATUS", NSMakeRect(885, tableY + 10, 120, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
-    drawText(@"ACTIONS", NSMakeRect(width - 200, tableY + 10, 180, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"WORKSTATION HOSTNAME", NSMakeRect(35, tableY + 10, 190, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"IP ADDRESS", NSMakeRect(230, tableY + 10, 150, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"MAC ADDRESS", NSMakeRect(390, tableY + 10, 180, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"ASSIGNED STUDENT / SEAT", NSMakeRect(580, tableY + 10, 190, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"OPERATING SYSTEM", NSMakeRect(780, tableY + 10, 180, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"STATUS", NSMakeRect(width - 300, tableY + 10, 100, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"ACTIONS", NSMakeRect(width - 180, tableY + 10, 160, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
 
     if (m_stations.empty()) {
-        drawText(@"No registered workstations.", NSMakeRect(35, tableY + 48, width - 70, 24), [NSFont systemFontOfSize:13], NSColorFromRGB(148, 163, 184));
+        drawText(@"No lab workstations registered yet. Workstations appear when students are imported with IP/MAC or native agents connect.",
+                 NSMakeRect(35, tableY + 48, width - 70, 24), [NSFont systemFontOfSize:13], NSColorFromRGB(148, 163, 184), NSTextAlignmentCenter);
         return;
     }
 
     CGFloat rowY = tableY + 38;
     for (size_t i = 0; i < m_stations.size(); ++i) {
-        const auto& d = m_stations[i];
-        drawText([NSString stringWithUTF8String:d.hostname.c_str()], NSMakeRect(35, rowY + 9, 200, 20), [NSFont boldSystemFontOfSize:13], NSColorFromRGB(15, 23, 42));
-        drawText([NSString stringWithUTF8String:d.ipAddress.c_str()], NSMakeRect(245, rowY + 9, 160, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(51, 65, 85));
-        drawText([NSString stringWithUTF8String:d.macAddress.c_str()], NSMakeRect(415, rowY + 9, 180, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(100, 116, 139));
-        drawText([NSString stringWithUTF8String:d.osInfo.c_str()], NSMakeRect(605, rowY + 9, 120, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(100, 116, 139));
-        drawText([NSString stringWithUTF8String:d.studentReg.c_str()], NSMakeRect(735, rowY + 9, 140, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(15, 23, 42));
-
-        if (d.isLocked) {
-            drawPill(NSMakeRect(885, rowY + 7, 76, 22), @"🔒 Locked", NSColorFromRGB(254, 242, 242), NSColorFromRGB(220, 38, 38), [NSFont boldSystemFontOfSize:11]);
-        } else if (d.isOnline) {
-            drawPill(NSMakeRect(885, rowY + 7, 76, 22), @"● Online", NSColorFromRGB(236, 253, 245), NSColorFromRGB(5, 150, 105), [NSFont boldSystemFontOfSize:11]);
-        } else {
-            drawPill(NSMakeRect(885, rowY + 7, 76, 22), @"○ Standby", NSColorFromRGB(241, 245, 249), NSColorFromRGB(100, 116, 139), [NSFont systemFontOfSize:11]);
+        const auto& st = m_stations[i];
+        if (i % 2 == 1) {
+            [NSColorFromRGB(248, 250, 252) setFill];
+            NSRectFill(NSMakeRect(20, rowY, width - 40, 36));
         }
 
-        drawButton(NSMakeRect(width - 105, rowY + 6, 80, 26), @"Delete", NSColorFromRGB(254, 242, 242), NSColorFromRGB(220, 38, 38), [NSFont boldSystemFontOfSize:11], 6);
+        drawText([NSString stringWithUTF8String:st.hostname.c_str()], NSMakeRect(35, rowY + 8, 190, 20), [NSFont boldSystemFontOfSize:13], NSColorFromRGB(15, 23, 42));
+        NSFont *cFont = [NSFont fontWithName:@"Menlo" size:12];
+        if (!cFont) cFont = [NSFont systemFontOfSize:12];
+        drawText([NSString stringWithUTF8String:st.ipAddress.c_str()], NSMakeRect(230, rowY + 8, 150, 20), cFont, NSColorFromRGB(71, 85, 105));
+        drawText([NSString stringWithUTF8String:st.macAddress.c_str()], NSMakeRect(390, rowY + 8, 180, 20), cFont, NSColorFromRGB(71, 85, 105));
+        NSString *stud = st.studentReg.empty() ? @"-" : [NSString stringWithUTF8String:st.studentReg.c_str()];
+        drawText(stud, NSMakeRect(580, rowY + 8, 190, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(15, 23, 42));
+        NSString *os = st.osInfo.empty() ? @"macOS" : [NSString stringWithUTF8String:st.osInfo.c_str()];
+        drawText(os, NSMakeRect(780, rowY + 8, 180, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(15, 23, 42));
 
-        rowY += 38;
+        if (st.isOnline) {
+            drawPill(NSMakeRect(width - 310, rowY + 6, 95, 22), @"● Online", NSColorFromRGB(236, 253, 245), NSColorFromRGB(5, 150, 105), [NSFont boldSystemFontOfSize:11]);
+        } else {
+            drawPill(NSMakeRect(width - 310, rowY + 6, 95, 22), @"● Offline", NSColorFromRGB(254, 242, 242), NSColorFromRGB(220, 38, 38), [NSFont boldSystemFontOfSize:11]);
+        }
+
+        drawButton(NSMakeRect(width - 200, rowY + 5, 85, 26), @"✏️ Edit", NSColorFromRGB(238, 242, 255), NSColorFromRGB(37, 99, 235), [NSFont boldSystemFontOfSize:11], 6);
+        drawButton(NSMakeRect(width - 105, rowY + 5, 80, 26), @"🗑️ Delete", NSColorFromRGB(254, 242, 242), NSColorFromRGB(220, 38, 38), [NSFont boldSystemFontOfSize:11], 6);
+
+        rowY += 36;
     }
 }
 
@@ -1763,6 +1826,24 @@ enum class ServerState {
                 [self promptBulkImportFacultyModal];
                 return;
             }
+            std::vector<UiUserRecord> faculties;
+            for (const auto& u : m_adminUsers) {
+                if (u.role == "Faculty") faculties.push_back(u);
+            }
+            CGFloat rowY = 165 + 38;
+            for (size_t i = 0; i < faculties.size(); ++i) {
+                if (y >= rowY && y <= rowY + 36) {
+                    if (x >= width - 200 && x <= width - 115) {
+                        [self promptEditFacultyModal:faculties[i]];
+                        return;
+                    }
+                    if (x >= width - 105 && x <= width - 25) {
+                        [self promptDeleteFacultyModal:faculties[i]];
+                        return;
+                    }
+                }
+                rowY += 36;
+            }
         } else if (m_activeAdminTab == AdminTab::StudentData) {
             if (x >= 20 && x <= 180 && y >= 115 && y <= 151) {
                 [self promptAddStudentModal];
@@ -1772,10 +1853,65 @@ enum class ServerState {
                 [self promptBulkImportStudentModal];
                 return;
             }
+            std::vector<UiUserRecord> students;
+            for (const auto& u : m_adminUsers) {
+                if (u.role == "Student") students.push_back(u);
+            }
+            CGFloat rowY = 165 + 38;
+            for (size_t i = 0; i < students.size(); ++i) {
+                if (y >= rowY && y <= rowY + 36) {
+                    if (x >= width - 200 && x <= width - 115) {
+                        [self promptEditStudentModal:students[i]];
+                        return;
+                    }
+                    if (x >= width - 105 && x <= width - 25) {
+                        [self promptDeleteStudentModal:students[i]];
+                        return;
+                    }
+                }
+                rowY += 36;
+            }
         } else if (m_activeAdminTab == AdminTab::Classes) {
             if (x >= 20 && x <= 170 && y >= 115 && y <= 151) {
                 [self promptCreateClassModal];
                 return;
+            }
+            if (x >= 180 && x <= 340 && y >= 115 && y <= 151) {
+                [self promptAssignFacultyModal];
+                return;
+            }
+            if (x >= 350 && x <= 520 && y >= 115 && y <= 151) {
+                [self promptAssignStudentModal];
+                return;
+            }
+            CGFloat rowY = 165 + 38;
+            for (size_t i = 0; i < m_adminClasses.size(); ++i) {
+                if (y >= rowY && y <= rowY + 40) {
+                    if (x >= width - 200 && x <= width - 115) {
+                        [self promptEditClassModal:m_adminClasses[i]];
+                        return;
+                    }
+                    if (x >= width - 105 && x <= width - 25) {
+                        [self promptDeleteClassModal:m_adminClasses[i]];
+                        return;
+                    }
+                }
+                rowY += 40;
+            }
+        } else if (m_activeAdminTab == AdminTab::DeviceRegistry) {
+            CGFloat rowY = 158 + 38;
+            for (size_t i = 0; i < m_stations.size(); ++i) {
+                if (y >= rowY && y <= rowY + 36) {
+                    if (x >= width - 200 && x <= width - 115) {
+                        [self promptEditDeviceModal:m_stations[i]];
+                        return;
+                    }
+                    if (x >= width - 105 && x <= width - 25) {
+                        [self promptDeleteDeviceModal:m_stations[i]];
+                        return;
+                    }
+                }
+                rowY += 36;
             }
         } else if (m_activeAdminTab == AdminTab::Profile) {
             CGFloat cardW = 680;
@@ -1908,6 +2044,412 @@ enum class ServerState {
                 }
             }];
         }
+    }
+}
+
+- (void)promptEditFacultyModal:(const UiUserRecord &)u {
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Edit Faculty Member Details"];
+    [alert setInformativeText:@"Update details for the Karunya faculty member:"];
+    [alert addButtonWithTitle:@"Save Changes"];
+    [alert addButtonWithTitle:@"Cancel"];
+
+    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 380, 160)];
+
+    NSTextField *lblEmail = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 130, 380, 20)];
+    [lblEmail setStringValue:[NSString stringWithFormat:@"Karunya Mail: %s (Read-Only)", u.email.c_str()]];
+    [lblEmail setBezeled:NO];
+    [lblEmail setDrawsBackground:NO];
+    [lblEmail setEditable:NO];
+    [lblEmail setFont:[NSFont boldSystemFontOfSize:12]];
+    [acc addSubview:lblEmail];
+
+    NSTextField *tfName = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 98, 380, 26)];
+    [tfName setStringValue:[NSString stringWithUTF8String:u.fullName.c_str()]];
+    [tfName setPlaceholderString:@"Course Coordinator / Full Name"];
+    [acc addSubview:tfName];
+
+    NSTextField *tfDept = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 66, 380, 26)];
+    std::string dpt = u.department.empty() ? "Computer Science & Engineering" : u.department;
+    [tfDept setStringValue:[NSString stringWithUTF8String:dpt.c_str()]];
+    [tfDept setPlaceholderString:@"Department"];
+    [acc addSubview:tfDept];
+
+    NSTextField *tfClass = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 34, 380, 26)];
+    [tfClass setStringValue:[NSString stringWithUTF8String:u.assignedClassName.c_str()]];
+    [tfClass setPlaceholderString:@"Assigned Class / Section"];
+    [acc addSubview:tfClass];
+
+    NSSecureTextField *tfPass = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, 2, 380, 26)];
+    [tfPass setPlaceholderString:@"New Password (leave blank to keep current)"];
+    [acc addSubview:tfPass];
+
+    [alert setAccessoryView:acc];
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        NSMutableDictionary *dict = [NSMutableDictionary dictionary];
+        if (tfName.stringValue.length > 0) {
+            dict[@"fullName"] = tfName.stringValue;
+            dict[@"courseCoordinator"] = tfName.stringValue;
+        }
+        if (tfDept.stringValue.length > 0) dict[@"department"] = tfDept.stringValue;
+        if (tfClass.stringValue.length > 0) dict[@"assignedClassName"] = tfClass.stringValue;
+        if (tfPass.stringValue.length > 0) dict[@"initialPassword"] = tfPass.stringValue;
+
+        NSString *userId = [NSString stringWithUTF8String:u.userId.c_str()];
+        [[MacKmsApiClient sharedClient] updateUser:userId data:dict completion:^(BOOL success, NSString * _Nullable errorMessage) {
+            if (success) {
+                [self refreshData];
+            } else {
+                NSAlert *err = [[NSAlert alloc] init];
+                [err setMessageText:@"Failed to Update Faculty"];
+                [err setInformativeText:errorMessage ? errorMessage : @"Error updating faculty details."];
+                [err runModal];
+            }
+        }];
+    }
+}
+
+- (void)promptDeleteFacultyModal:(const UiUserRecord &)u {
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Delete Faculty Member"];
+    [alert setInformativeText:[NSString stringWithFormat:@"Are you sure you want to permanently delete faculty member %@ (%@)? This action cannot be undone.",
+                               [NSString stringWithUTF8String:u.fullName.c_str()], [NSString stringWithUTF8String:u.email.c_str()]]];
+    [alert addButtonWithTitle:@"Delete"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert setAlertStyle:NSAlertStyleCritical];
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        NSString *userId = [NSString stringWithUTF8String:u.userId.c_str()];
+        [[MacKmsApiClient sharedClient] deleteUser:userId completion:^(BOOL success, NSString * _Nullable errorMessage) {
+            if (success) {
+                [self refreshData];
+            } else {
+                NSAlert *err = [[NSAlert alloc] init];
+                [err setMessageText:@"Failed to Delete Faculty"];
+                [err setInformativeText:errorMessage ? errorMessage : @"Error deleting faculty member."];
+                [err runModal];
+            }
+        }];
+    }
+}
+
+- (void)promptEditStudentModal:(const UiUserRecord &)u {
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Edit Student Enrollment Details"];
+    [alert setInformativeText:@"Update enrollment, IP, and MAC bindings:"];
+    [alert addButtonWithTitle:@"Save Changes"];
+    [alert addButtonWithTitle:@"Cancel"];
+
+    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 380, 200)];
+
+    NSTextField *lblEmail = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 172, 380, 20)];
+    [lblEmail setStringValue:[NSString stringWithFormat:@"Karunya Mail: %s (Read-Only)", u.email.c_str()]];
+    [lblEmail setBezeled:NO];
+    [lblEmail setDrawsBackground:NO];
+    [lblEmail setEditable:NO];
+    [lblEmail setFont:[NSFont boldSystemFontOfSize:12]];
+    [acc addSubview:lblEmail];
+
+    NSTextField *tfReg = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 140, 380, 26)];
+    [tfReg setStringValue:[NSString stringWithUTF8String:u.registrationNumber.c_str()]];
+    [tfReg setPlaceholderString:@"Register Number / Seat"];
+    [acc addSubview:tfReg];
+
+    NSTextField *tfName = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 108, 380, 26)];
+    [tfName setStringValue:[NSString stringWithUTF8String:u.fullName.c_str()]];
+    [tfName setPlaceholderString:@"Student Full Name"];
+    [acc addSubview:tfName];
+
+    NSTextField *tfClass = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 76, 380, 26)];
+    [tfClass setStringValue:[NSString stringWithUTF8String:u.assignedClassName.c_str()]];
+    [tfClass setPlaceholderString:@"Assigned Class / Section"];
+    [acc addSubview:tfClass];
+
+    NSTextField *tfMac = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 44, 380, 26)];
+    [tfMac setStringValue:[NSString stringWithUTF8String:u.macAddress.c_str()]];
+    [tfMac setPlaceholderString:@"Hardware MAC Address"];
+    [acc addSubview:tfMac];
+
+    NSTextField *tfIp = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 12, 380, 26)];
+    [tfIp setStringValue:[NSString stringWithUTF8String:u.ipOrHostname.c_str()]];
+    [tfIp setPlaceholderString:@"Static IP Address / Hostname"];
+    [acc addSubview:tfIp];
+
+    [alert setAccessoryView:acc];
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        NSMutableDictionary *dict = [NSMutableDictionary dictionary];
+        if (tfReg.stringValue.length > 0) dict[@"registrationNumber"] = tfReg.stringValue;
+        if (tfName.stringValue.length > 0) dict[@"fullName"] = tfName.stringValue;
+        if (tfClass.stringValue.length > 0) dict[@"assignedClassName"] = tfClass.stringValue;
+        if (tfMac.stringValue.length > 0) dict[@"macAddress"] = tfMac.stringValue;
+        if (tfIp.stringValue.length > 0) dict[@"ipOrHostname"] = tfIp.stringValue;
+
+        NSString *userId = [NSString stringWithUTF8String:u.userId.c_str()];
+        [[MacKmsApiClient sharedClient] updateUser:userId data:dict completion:^(BOOL success, NSString * _Nullable errorMessage) {
+            if (success) {
+                [self refreshData];
+            } else {
+                NSAlert *err = [[NSAlert alloc] init];
+                [err setMessageText:@"Failed to Update Student"];
+                [err setInformativeText:errorMessage ? errorMessage : @"Error updating student."];
+                [err runModal];
+            }
+        }];
+    }
+}
+
+- (void)promptDeleteStudentModal:(const UiUserRecord &)u {
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Delete Student Record"];
+    [alert setInformativeText:[NSString stringWithFormat:@"Are you sure you want to permanently delete student %@ (%@)?",
+                               [NSString stringWithUTF8String:u.fullName.c_str()], [NSString stringWithUTF8String:u.email.c_str()]]];
+    [alert addButtonWithTitle:@"Delete"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert setAlertStyle:NSAlertStyleCritical];
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        NSString *userId = [NSString stringWithUTF8String:u.userId.c_str()];
+        [[MacKmsApiClient sharedClient] deleteUser:userId completion:^(BOOL success, NSString * _Nullable errorMessage) {
+            if (success) {
+                [self refreshData];
+            } else {
+                NSAlert *err = [[NSAlert alloc] init];
+                [err setMessageText:@"Failed to Delete Student"];
+                [err setInformativeText:errorMessage ? errorMessage : @"Error deleting student."];
+                [err runModal];
+            }
+        }];
+    }
+}
+
+- (void)promptAssignFacultyModal {
+    if (m_adminClasses.empty()) {
+        NSAlert *al = [[NSAlert alloc] init];
+        [al setMessageText:@"Assign Faculty"];
+        [al setInformativeText:@"No classes available. Create a class first."];
+        [al runModal];
+        return;
+    }
+
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Assign Faculty to Class"];
+    [alert setInformativeText:@"Select class and enter faculty member email:"];
+    [alert addButtonWithTitle:@"Assign"];
+    [alert addButtonWithTitle:@"Cancel"];
+
+    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 360, 80)];
+
+    NSPopUpButton *pop = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 45, 360, 26) pullsDown:NO];
+    for (const auto& c : m_adminClasses) {
+        NSString *title = [NSString stringWithFormat:@"%s - %s (%s)", c.courseCode.c_str(), c.courseName.c_str(), c.section.c_str()];
+        [pop addItemWithTitle:title];
+    }
+    [acc addSubview:pop];
+
+    NSTextField *facMail = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 10, 360, 26)];
+    [facMail setPlaceholderString:@"faculty@karunya.edu"];
+    [acc addSubview:facMail];
+
+    [alert setAccessoryView:acc];
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        NSInteger idx = [pop indexOfSelectedItem];
+        if (idx >= 0 && idx < static_cast<NSInteger>(m_adminClasses.size()) && facMail.stringValue.length > 0) {
+            NSString *classId = [NSString stringWithUTF8String:m_adminClasses[idx].classId.c_str()];
+            NSDictionary *data = @{ @"assignedFacultyEmail": facMail.stringValue };
+            [[MacKmsApiClient sharedClient] updateClass:classId data:data completion:^(BOOL success, NSString * _Nullable errorMessage) {
+                if (success) {
+                    [self refreshData];
+                } else {
+                    NSAlert *err = [[NSAlert alloc] init];
+                    [err setMessageText:@"Failed to Assign Faculty"];
+                    [err setInformativeText:errorMessage ? errorMessage : @"Error assigning faculty."];
+                    [err runModal];
+                }
+            }];
+        }
+    }
+}
+
+- (void)promptAssignStudentModal {
+    if (m_adminClasses.empty()) {
+        NSAlert *al = [[NSAlert alloc] init];
+        [al setMessageText:@"Assign Students"];
+        [al setInformativeText:@"No classes available. Create a class first."];
+        [al runModal];
+        return;
+    }
+
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Assign Students to Class"];
+    [alert setInformativeText:@"Select class and enter student email or registration number:"];
+    [alert addButtonWithTitle:@"Enroll"];
+    [alert addButtonWithTitle:@"Cancel"];
+
+    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 360, 80)];
+
+    NSPopUpButton *pop = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 45, 360, 26) pullsDown:NO];
+    for (const auto& c : m_adminClasses) {
+        NSString *title = [NSString stringWithFormat:@"%s - %s (%s)", c.courseCode.c_str(), c.courseName.c_str(), c.section.c_str()];
+        [pop addItemWithTitle:title];
+    }
+    [acc addSubview:pop];
+
+    NSTextField *studInput = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 10, 360, 26)];
+    [studInput setPlaceholderString:@"student@karunya.edu or Register No"];
+    [acc addSubview:studInput];
+
+    [alert setAccessoryView:acc];
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        NSInteger idx = [pop indexOfSelectedItem];
+        if (idx >= 0 && idx < static_cast<NSInteger>(m_adminClasses.size()) && studInput.stringValue.length > 0) {
+            for (const auto& u : m_adminUsers) {
+                if (u.role == "Student" && ([studInput.stringValue isEqualToString:[NSString stringWithUTF8String:u.email.c_str()]] ||
+                                           [studInput.stringValue isEqualToString:[NSString stringWithUTF8String:u.registrationNumber.c_str()]])) {
+                    NSString *userId = [NSString stringWithUTF8String:u.userId.c_str()];
+                    NSString *clsName = [NSString stringWithFormat:@"%s %s", m_adminClasses[idx].courseCode.c_str(), m_adminClasses[idx].section.c_str()];
+                    [[MacKmsApiClient sharedClient] updateUser:userId data:@{@"assignedClassName": clsName} completion:^(BOOL success, NSString * _Nullable errorMessage) {
+                        (void)errorMessage;
+                        if (success) [self refreshData];
+                    }];
+                    break;
+                }
+            }
+        }
+    }
+}
+
+- (void)promptEditClassModal:(const UiClassRecord &)c {
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Edit Academic Class & Lab Module"];
+    [alert setInformativeText:@"Modify course details, timing, and room:"];
+    [alert addButtonWithTitle:@"Save Changes"];
+    [alert addButtonWithTitle:@"Cancel"];
+
+    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 380, 180)];
+
+    NSTextField *lblCode = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 150, 380, 20)];
+    [lblCode setStringValue:[NSString stringWithFormat:@"Course Code: %s (Read-Only)", c.courseCode.c_str()]];
+    [lblCode setBezeled:NO];
+    [lblCode setDrawsBackground:NO];
+    [lblCode setEditable:NO];
+    [lblCode setFont:[NSFont boldSystemFontOfSize:12]];
+    [acc addSubview:lblCode];
+
+    NSTextField *tfName = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 118, 380, 26)];
+    [tfName setStringValue:[NSString stringWithUTF8String:c.courseName.c_str()]];
+    [tfName setPlaceholderString:@"Course / Module Name"];
+    [acc addSubview:tfName];
+
+    NSTextField *tfSec = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 86, 380, 26)];
+    [tfSec setStringValue:[NSString stringWithUTF8String:c.section.c_str()]];
+    [tfSec setPlaceholderString:@"Section (e.g. A, B, CS-01)"];
+    [acc addSubview:tfSec];
+
+    NSTextField *tfRoom = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 54, 380, 26)];
+    [tfRoom setStringValue:[NSString stringWithUTF8String:c.labRoom.c_str()]];
+    [tfRoom setPlaceholderString:@"Lab Room (e.g. CSE-Lab-1)"];
+    [acc addSubview:tfRoom];
+
+    NSTextField *tfTiming = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 22, 380, 26)];
+    [tfTiming setStringValue:[NSString stringWithUTF8String:c.scheduleTiming.c_str()]];
+    [tfTiming setPlaceholderString:@"Schedule Timing (e.g. Mon 09:00 - 11:00)"];
+    [acc addSubview:tfTiming];
+
+    [alert setAccessoryView:acc];
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        NSMutableDictionary *dict = [NSMutableDictionary dictionary];
+        if (tfName.stringValue.length > 0) dict[@"courseName"] = tfName.stringValue;
+        if (tfSec.stringValue.length > 0) dict[@"section"] = tfSec.stringValue;
+        if (tfRoom.stringValue.length > 0) dict[@"labRoom"] = tfRoom.stringValue;
+        if (tfTiming.stringValue.length > 0) dict[@"scheduleTiming"] = tfTiming.stringValue;
+
+        NSString *classId = [NSString stringWithUTF8String:c.classId.c_str()];
+        [[MacKmsApiClient sharedClient] updateClass:classId data:dict completion:^(BOOL success, NSString * _Nullable errorMessage) {
+            if (success) {
+                [self refreshData];
+            } else {
+                NSAlert *err = [[NSAlert alloc] init];
+                [err setMessageText:@"Failed to Update Class"];
+                [err setInformativeText:errorMessage ? errorMessage : @"Error updating class."];
+                [err runModal];
+            }
+        }];
+    }
+}
+
+- (void)promptDeleteClassModal:(const UiClassRecord &)c {
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Delete Academic Class"];
+    [alert setInformativeText:[NSString stringWithFormat:@"Are you sure you want to permanently delete class %s (%s)?",
+                               c.courseCode.c_str(), c.courseName.c_str()]];
+    [alert addButtonWithTitle:@"Delete"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert setAlertStyle:NSAlertStyleCritical];
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        NSString *classId = [NSString stringWithUTF8String:c.classId.c_str()];
+        [[MacKmsApiClient sharedClient] deleteClass:classId completion:^(BOOL success, NSString * _Nullable errorMessage) {
+            if (success) {
+                [self refreshData];
+            } else {
+                NSAlert *err = [[NSAlert alloc] init];
+                [err setMessageText:@"Failed to Delete Class"];
+                [err setInformativeText:errorMessage ? errorMessage : @"Error deleting class."];
+                [err runModal];
+            }
+        }];
+    }
+}
+
+- (void)promptEditDeviceModal:(const UiStationCard &)st {
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Edit Workstation Details"];
+    [alert setInformativeText:[NSString stringWithFormat:@"Workstation: %s (%s)", st.hostname.c_str(), st.ipAddress.c_str()]];
+    [alert addButtonWithTitle:st.isLocked ? @"Unlock Station" : @"Lock Station"];
+    [alert addButtonWithTitle:@"Cancel"];
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        NSString *devId = [NSString stringWithUTF8String:st.deviceId.c_str()];
+        if (st.isLocked) {
+            [[MacKmsApiClient sharedClient] unlockDevice:devId completion:^(BOOL success, NSString * _Nullable errorMessage) {
+                (void)errorMessage;
+                if (success) [self refreshData];
+            }];
+        } else {
+            [[MacKmsApiClient sharedClient] lockDevice:devId completion:^(BOOL success, NSString * _Nullable errorMessage) {
+                (void)errorMessage;
+                if (success) [self refreshData];
+            }];
+        }
+    }
+}
+
+- (void)promptDeleteDeviceModal:(const UiStationCard &)st {
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Unregister Workstation"];
+    [alert setInformativeText:[NSString stringWithFormat:@"Are you sure you want to remove workstation '%s' (%s) from the campus registry?",
+                               st.hostname.c_str(), st.ipAddress.c_str()]];
+    [alert addButtonWithTitle:@"Unregister"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert setAlertStyle:NSAlertStyleCritical];
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        NSString *devId = [NSString stringWithUTF8String:st.deviceId.c_str()];
+        [[MacKmsApiClient sharedClient] deleteDevice:devId completion:^(BOOL success, NSString * _Nullable errorMessage) {
+            if (success) {
+                [self refreshData];
+            } else {
+                NSAlert *err = [[NSAlert alloc] init];
+                [err setMessageText:@"Failed to Remove Workstation"];
+                [err setInformativeText:errorMessage ? errorMessage : @"Error removing workstation."];
+                [err runModal];
+            }
+        }];
     }
 }
 

@@ -161,7 +161,40 @@ std::string PathManager::getDatabaseFilePath() const {
         return std::string(env);
     }
 #endif
-    return (fs::path(m_dataDir) / "kms_database.json").string();
+    // Unified cross-platform database configuration:
+    // If the shared repository/workspace data/kms_database.json exists, both Windows and Mac use it
+    if (fs::exists("data/kms_database.json")) {
+        return fs::canonical("data/kms_database.json").string();
+    }
+    if (fs::exists("../../data/kms_database.json")) {
+        return fs::canonical("../../data/kms_database.json").string();
+    }
+    if (fs::exists("../../../data/kms_database.json")) {
+        return fs::canonical("../../../data/kms_database.json").string();
+    }
+    if (!m_binDir.empty()) {
+        fs::path p1 = fs::path(m_binDir).parent_path().parent_path() / "data" / "kms_database.json";
+        if (fs::exists(p1)) return fs::canonical(p1).string();
+        fs::path p2 = fs::path(m_binDir).parent_path().parent_path().parent_path() / "data" / "kms_database.json";
+        if (fs::exists(p2)) return fs::canonical(p2).string();
+    }
+
+    fs::path targetDb = fs::path(m_dataDir) / "kms_database.json";
+    if (!fs::exists(targetDb)) {
+        // Copy template database if exists in workspace or bundle resources
+        fs::path templateDb = "data/kms_database.json";
+        if (!fs::exists(templateDb)) {
+            templateDb = "../../data/kms_database.json";
+        }
+        if (fs::exists(templateDb)) {
+            try {
+                fs::create_directories(targetDb.parent_path());
+                fs::copy_file(templateDb, targetDb, fs::copy_options::overwrite_existing);
+            } catch (...) {}
+        }
+    }
+
+    return targetDb.string();
 }
 
 std::string PathManager::getConfigDirectory() const { return m_configDir; }

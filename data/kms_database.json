@@ -22,6 +22,24 @@
       "role": "Admin",
       "userId": "admin-001",
       "username": "admin@karunya.edu"
+    },
+    {
+      "assignedClassId": "",
+      "assignedClassName": "",
+      "courseCoordinator": "Jivithesh",
+      "department": "Computer Science & Engineering",
+      "dobPassword": "",
+      "email": "jivi@karunya.edu",
+      "employeeId": "FAC-1001",
+      "fullName": "Jivithesh",
+      "ipOrHostname": "",
+      "isActive": true,
+      "macAddress": "",
+      "passwordHash": "$argon2id$v=19$m=65536,t=3,p=4$142e1797721880415d33f1732a75b815$4f1282c3732abd260e9ffc7c3f40605dd8791f53c50def7293afc3cd835ea945",
+      "registrationNumber": "",
+      "role": "Faculty",
+      "userId": "fac-001",
+      "username": "jivi@karunya.edu"
     }
   ],
   "classes": [],
