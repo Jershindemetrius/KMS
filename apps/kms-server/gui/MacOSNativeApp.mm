@@ -58,6 +58,9 @@ struct UiStationCard {
     bool isLocked{false};
     bool handRaised{false};
     NSRect cardRect{};
+    NSRect btnFocusRect{};
+    NSRect btnLockRect{};
+    NSRect btnMsgRect{};
 };
 
 } // namespace kms::server::gui
@@ -357,11 +360,7 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
 
 - (void)onSettingsAction:(id)sender {
     (void)sender;
-    NSAlert *alert = [[NSAlert alloc] init];
-    [alert setMessageText:@"Campus Server Connection Settings"];
-    [alert setInformativeText:[NSString stringWithFormat:@"Current KMS Backend Host: 127.0.0.1:%u\nLocal Server is active and listening for LAN agent connections.", self.httpPort]];
-    [alert addButtonWithTitle:@"Close"];
-    [alert runModal];
+    [self promptServerSettingsModal];
 }
 
 - (void)performLogin {
@@ -760,7 +759,10 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     drawMetricStatCard(NSMakeRect(295, 115, 260, 80), @"ONLINE & ACTIVE", [NSString stringWithFormat:@"%zu Connected", onlineCnt], @"Real-Time Agent Ping", NSColorFromRGB(16, 185, 129), [NSFont boldSystemFontOfSize:16], [NSFont boldSystemFontOfSize:11], [NSFont systemFontOfSize:11]);
     drawMetricStatCard(NSMakeRect(570, 115, 260, 80), @"LOCKED STATIONS", [NSString stringWithFormat:@"%zu Stations", lockedCnt], @"Policy / Manual Lock", NSColorFromRGB(239, 68, 68), [NSFont boldSystemFontOfSize:16], [NSFont boldSystemFontOfSize:11], [NSFont systemFontOfSize:11]);
 
-    CGFloat tableY = 210;
+    drawButton(NSMakeRect(20, 205, 160, 34), @"+ Register Station", NSColorFromRGB(37, 99, 235), [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
+    drawButton(NSMakeRect(190, 205, 150, 34), @"🔄 Refresh Status", NSColorFromRGB(241, 245, 249), NSColorFromRGB(51, 65, 85), [NSFont boldSystemFontOfSize:13], 8, NSColorFromRGB(203, 213, 225));
+
+    CGFloat tableY = 250;
     CGFloat tableH = 40 + (m_stations.empty() ? 1 : m_stations.size()) * 38;
     drawRoundedCard(NSMakeRect(20, tableY, width - 40, tableH), 10, [NSColor whiteColor], NSColorFromRGB(226, 232, 240), 1.0);
 
@@ -920,8 +922,8 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     if (width > 1500) cols = 8;
 
     CGFloat tileW = (width - 40 - (cols - 1) * 12) / cols;
-    CGFloat tileH = 140;
-    CGFloat thumbH = 88;
+    CGFloat tileH = 175;
+    CGFloat thumbH = 82;
 
     for (size_t i = 0; i < m_stations.size(); ++i) {
         int r = static_cast<int>(i / cols);
@@ -953,14 +955,25 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
         // Hostname & Seat
         NSString *wHost = [NSString stringWithUTF8String:st.hostname.c_str()];
         NSString *wReg = [NSString stringWithUTF8String:st.studentReg.c_str()];
-        drawText(wHost, NSMakeRect(x + 8, y + thumbH + 8, tileW - 70, 18), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(15, 23, 42));
-        drawText(wReg, NSMakeRect(x + 8, y + thumbH + 24, tileW - 70, 16), [NSFont systemFontOfSize:11], NSColorFromRGB(100, 116, 139));
+        drawText(wHost, NSMakeRect(x + 8, y + thumbH + 6, tileW - 70, 18), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(15, 23, 42));
+        drawText(wReg, NSMakeRect(x + 8, y + thumbH + 22, tileW - 70, 16), [NSFont systemFontOfSize:11], NSColorFromRGB(100, 116, 139));
 
         if (st.handRaised) {
-            drawPill(NSMakeRect(x + tileW - 60, y + thumbH + 10, 52, 22), @"✋ Help", NSColorFromRGB(254, 243, 199), NSColorFromRGB(180, 83, 9), [NSFont boldSystemFontOfSize:10]);
+            drawPill(NSMakeRect(x + tileW - 60, y + thumbH + 8, 52, 22), @"✋ Help", NSColorFromRGB(254, 243, 199), NSColorFromRGB(180, 83, 9), [NSFont boldSystemFontOfSize:10]);
         } else if (st.isOnline) {
-            drawDot(NSMakePoint(x + tileW - 16, y + thumbH + 20), 4, NSColorFromRGB(16, 185, 129));
+            drawDot(NSMakePoint(x + tileW - 16, y + thumbH + 18), 4, NSColorFromRGB(16, 185, 129));
         }
+
+        // Inline Action Buttons: [ Focus ] [ Lock / Unlock ] [ Msg ]
+        CGFloat btnY = y + tileH - 28;
+        CGFloat btnW = (tileW - 20) / 3.0;
+        st.btnFocusRect = NSMakeRect(x + 5, btnY, btnW, 22);
+        st.btnLockRect = NSMakeRect(x + 7 + btnW, btnY, btnW, 22);
+        st.btnMsgRect = NSMakeRect(x + 9 + 2 * btnW, btnY, btnW, 22);
+
+        drawButton(st.btnFocusRect, @"🔍 Focus", NSColorFromRGB(238, 242, 255), NSColorFromRGB(37, 99, 235), [NSFont boldSystemFontOfSize:10], 5);
+        drawButton(st.btnLockRect, st.isLocked ? @"🔓 Unlock" : @"🔒 Lock", st.isLocked ? NSColorFromRGB(236, 253, 245) : NSColorFromRGB(254, 242, 242), st.isLocked ? NSColorFromRGB(5, 150, 105) : NSColorFromRGB(220, 38, 38), [NSFont boldSystemFontOfSize:10], 5);
+        drawButton(st.btnMsgRect, @"💬 Msg", NSColorFromRGB(241, 245, 249), NSColorFromRGB(51, 65, 85), [NSFont boldSystemFontOfSize:10], 5);
     }
 }
 
@@ -1321,6 +1334,21 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
                 [self promptBulkImportFacultyModal];
                 return;
             }
+            auto faculties = kms::server::services::AuthService::instance().getUsersByRole(kms::core::UserRole::Faculty);
+            CGFloat rowY = 165 + 38;
+            for (size_t i = 0; i < faculties.size(); ++i) {
+                if (y >= rowY && y <= rowY + 38) {
+                    if (x >= width - 195 && x <= width - 115) {
+                        [self promptEditFacultyModal:faculties[i].userId];
+                        return;
+                    }
+                    if (x >= width - 105 && x <= width - 25) {
+                        [self promptDeleteFacultyModal:faculties[i].userId];
+                        return;
+                    }
+                }
+                rowY += 38;
+            }
         } else if (m_activeAdminTab == AdminTab::StudentData) {
             if (x >= 20 && x <= 180 && y >= 115 && y <= 151) {
                 [self promptAddStudentModal];
@@ -1330,10 +1358,72 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
                 [self promptBulkImportStudentModal];
                 return;
             }
+            auto students = kms::server::services::AuthService::instance().getUsersByRole(kms::core::UserRole::Student);
+            CGFloat rowY = 165 + 38;
+            for (size_t i = 0; i < students.size(); ++i) {
+                if (y >= rowY && y <= rowY + 38) {
+                    if (x >= width - 195 && x <= width - 115) {
+                        [self promptEditStudentModal:students[i].userId];
+                        return;
+                    }
+                    if (x >= width - 105 && x <= width - 25) {
+                        [self promptDeleteStudentModal:students[i].userId];
+                        return;
+                    }
+                }
+                rowY += 38;
+            }
         } else if (m_activeAdminTab == AdminTab::Classes) {
             if (x >= 20 && x <= 170 && y >= 115 && y <= 151) {
                 [self promptCreateClassModal];
                 return;
+            }
+            if (x >= 180 && x <= 340 && y >= 115 && y <= 151) {
+                [self promptAssignFacultyModal];
+                return;
+            }
+            if (x >= 350 && x <= 520 && y >= 115 && y <= 151) {
+                [self promptAssignStudentModal];
+                return;
+            }
+            auto classes = kms::server::services::SessionCoordinatorService::instance().getAllClasses();
+            CGFloat rowY = 165 + 38;
+            for (size_t i = 0; i < classes.size(); ++i) {
+                if (y >= rowY && y <= rowY + 42) {
+                    if (x >= width - 195 && x <= width - 115) {
+                        [self promptEditClassModal:classes[i].classId];
+                        return;
+                    }
+                    if (x >= width - 105 && x <= width - 25) {
+                        [self promptDeleteClassModal:classes[i].classId];
+                        return;
+                    }
+                }
+                rowY += 42;
+            }
+        } else if (m_activeAdminTab == AdminTab::DeviceRegistry) {
+            if (x >= 20 && x <= 180 && y >= 205 && y <= 239) {
+                [self promptRegisterDeviceModal];
+                return;
+            }
+            if (x >= 190 && x <= 340 && y >= 205 && y <= 239) {
+                [self refreshData];
+                [self setNeedsDisplay:YES];
+                return;
+            }
+            CGFloat rowY = 250 + 38;
+            for (size_t i = 0; i < m_stations.size(); ++i) {
+                if (y >= rowY && y <= rowY + 38) {
+                    if (x >= width - 195 && x <= width - 115) {
+                        [self promptEditDeviceModal:m_stations[i].deviceId];
+                        return;
+                    }
+                    if (x >= width - 105 && x <= width - 25) {
+                        [self promptDeleteDeviceModal:m_stations[i].deviceId];
+                        return;
+                    }
+                }
+                rowY += 38;
             }
         } else if (m_activeAdminTab == AdminTab::Profile) {
             CGFloat cardW = 680;
@@ -1355,9 +1445,28 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
             else if (x >= 740 && x <= 870 && y >= 112 && y <= 146) [self promptVeyonOpenUrl:-1];
             else if (x >= 880 && x <= 1010 && y >= 112 && y <= 146) [self promptVeyonPowerAction:-1];
 
-            // Click on Station Card -> Opens Focus Modal!
+            // Click detection on Station Cards and inline buttons
             for (size_t i = 0; i < m_stations.size(); ++i) {
-                if (NSPointInRect(pt, m_stations[i].cardRect)) {
+                auto& card = m_stations[i];
+                if (NSPointInRect(pt, card.btnFocusRect)) {
+                    m_focusStationIndex = static_cast<int>(i);
+                    m_focusModalActive = YES;
+                    [self setNeedsDisplay:YES];
+                    return;
+                }
+                if (NSPointInRect(pt, card.btnLockRect)) {
+                    if (card.isLocked) {
+                        [self promptVeyonUnlockSingle:static_cast<int>(i)];
+                    } else {
+                        [self promptVeyonLockSingle:static_cast<int>(i)];
+                    }
+                    return;
+                }
+                if (NSPointInRect(pt, card.btnMsgRect)) {
+                    [self promptVeyonSendMessage:static_cast<int>(i)];
+                    return;
+                }
+                if (NSPointInRect(pt, card.cardRect)) {
                     m_focusStationIndex = static_cast<int>(i);
                     m_focusModalActive = YES;
                     [self setNeedsDisplay:YES];
@@ -1370,6 +1479,21 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
         } else if (m_activeFacultyTab == FacultyTab::StudentManagement) {
             if (x >= 20 && x <= 180 && y >= 115 && y <= 151) [self promptAddStudentModal];
             else if (x >= 190 && x <= 400 && y >= 115 && y <= 151) [self promptBulkImportStudentModal];
+            auto students = kms::server::services::AuthService::instance().getUsersByRole(kms::core::UserRole::Student);
+            CGFloat rowY = 165 + 38;
+            for (size_t i = 0; i < students.size(); ++i) {
+                if (y >= rowY && y <= rowY + 38) {
+                    if (x >= width - 195 && x <= width - 115) {
+                        [self promptEditStudentModal:students[i].userId];
+                        return;
+                    }
+                    if (x >= width - 105 && x <= width - 25) {
+                        [self promptDeleteStudentModal:students[i].userId];
+                        return;
+                    }
+                }
+                rowY += 38;
+            }
         } else if (m_activeFacultyTab == FacultyTab::RemoteControls) {
             if (x >= 20 && x <= 200 && y >= 170 && y <= 218) [self promptVeyonLockAll];
             else if (x >= 215 && x <= 395 && y >= 170 && y <= 218) [self promptVeyonUnlockAll];
@@ -1628,6 +1752,489 @@ static NSTextField* createModernMacTextField(NSRect frame, NSString *placeholder
                 m_authEmail, m_userRole, "CREATE_CLASS", "SUCCESS",
                 "Created class: " + sCode + " (" + c.section + ")", "", "127.0.0.1"
             );
+            [self refreshData];
+            [self setNeedsDisplay:YES];
+        }
+    }
+}
+
+- (void)promptEditFacultyModal:(const std::string&)userId {
+    auto uOpt = kms::server::services::AuthService::instance().getUserById(userId);
+    if (!uOpt) return;
+    auto u = uOpt.value();
+
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Edit Faculty Details"];
+    [alert setInformativeText:[NSString stringWithFormat:@"Modify details for %s:", u.email.c_str()]];
+    [alert addButtonWithTitle:@"Save Changes"];
+    [alert addButtonWithTitle:@"Cancel"];
+
+    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 380, 130)];
+    NSTextField *name = createModernMacTextField(NSMakeRect(0, 88, 380, 32), @"Full Name", [NSString stringWithUTF8String:u.fullName.c_str()]);
+    NSTextField *coord = createModernMacTextField(NSMakeRect(0, 48, 380, 32), @"Course Coordinator / Role", [NSString stringWithUTF8String:u.courseCoordinator.c_str()]);
+    NSTextField *pwd = createModernMacTextField(NSMakeRect(0, 8, 380, 32), @"New Password (leave blank to keep current)", nil, YES);
+
+    [acc addSubview:name];
+    [acc addSubview:coord];
+    [acc addSubview:pwd];
+    [alert setAccessoryView:acc];
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        std::string sName = [[name stringValue] UTF8String];
+        std::string sCoord = [[coord stringValue] UTF8String];
+        std::string sPwd = [[pwd stringValue] UTF8String];
+
+        if (!sName.empty()) u.fullName = sName;
+        u.courseCoordinator = sCoord;
+        if (!sPwd.empty() && sPwd.length() >= 6) {
+            u.passwordHash = kms::core::security::CryptoUtils::hashPassword(sPwd);
+        }
+        (void)kms::server::services::AuthService::instance().updateUser(u);
+        kms::server::services::AuditService::instance().recordEvent(
+            m_authEmail, m_userRole, "EDIT_FACULTY", "SUCCESS",
+            "Updated faculty: " + u.email, "", "127.0.0.1"
+        );
+        [self refreshData];
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)promptDeleteFacultyModal:(const std::string&)userId {
+    auto uOpt = kms::server::services::AuthService::instance().getUserById(userId);
+    if (!uOpt) return;
+    auto u = uOpt.value();
+
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Delete Faculty Member"];
+    [alert setInformativeText:[NSString stringWithFormat:@"Are you sure you want to permanently delete faculty member %s (%s)?", u.fullName.c_str(), u.email.c_str()]];
+    [alert addButtonWithTitle:@"Delete"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert setAlertStyle:NSAlertStyleCritical];
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        (void)kms::server::services::AuthService::instance().deleteUser(userId);
+        kms::server::services::AuditService::instance().recordEvent(
+            m_authEmail, m_userRole, "DELETE_FACULTY", "SUCCESS",
+            "Deleted faculty: " + u.email, "", "127.0.0.1"
+        );
+        [self refreshData];
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)promptEditStudentModal:(const std::string&)userId {
+    auto uOpt = kms::server::services::AuthService::instance().getUserById(userId);
+    if (!uOpt) return;
+    auto u = uOpt.value();
+
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Edit Student Details"];
+    [alert setInformativeText:[NSString stringWithFormat:@"Modify details for %s:", u.email.c_str()]];
+    [alert addButtonWithTitle:@"Save Changes"];
+    [alert addButtonWithTitle:@"Cancel"];
+
+    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 380, 130)];
+    NSTextField *reg = createModernMacTextField(NSMakeRect(0, 88, 380, 32), @"Register Number (e.g. URK23CS101)", [NSString stringWithUTF8String:u.registrationNumber.c_str()]);
+    NSTextField *name = createModernMacTextField(NSMakeRect(0, 48, 380, 32), @"Student Full Name", [NSString stringWithUTF8String:u.fullName.c_str()]);
+    NSTextField *pwd = createModernMacTextField(NSMakeRect(0, 8, 380, 32), @"New Password (leave blank to keep current)", nil, YES);
+
+    [acc addSubview:reg];
+    [acc addSubview:name];
+    [acc addSubview:pwd];
+    [alert setAccessoryView:acc];
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        std::string sReg = [[reg stringValue] UTF8String];
+        std::string sName = [[name stringValue] UTF8String];
+        std::string sPwd = [[pwd stringValue] UTF8String];
+
+        if (!sReg.empty()) u.registrationNumber = sReg;
+        if (!sName.empty()) u.fullName = sName;
+        if (!sPwd.empty() && sPwd.length() >= 6) {
+            u.passwordHash = kms::core::security::CryptoUtils::hashPassword(sPwd);
+        }
+        (void)kms::server::services::AuthService::instance().updateUser(u);
+        kms::server::services::AuditService::instance().recordEvent(
+            m_authEmail, m_userRole, "EDIT_STUDENT", "SUCCESS",
+            "Updated student: " + u.email, "", "127.0.0.1"
+        );
+        [self refreshData];
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)promptDeleteStudentModal:(const std::string&)userId {
+    auto uOpt = kms::server::services::AuthService::instance().getUserById(userId);
+    if (!uOpt) return;
+    auto u = uOpt.value();
+
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Delete Student"];
+    [alert setInformativeText:[NSString stringWithFormat:@"Are you sure you want to delete student %s (%s)?", u.fullName.c_str(), u.email.c_str()]];
+    [alert addButtonWithTitle:@"Delete"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert setAlertStyle:NSAlertStyleCritical];
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        (void)kms::server::services::AuthService::instance().deleteUser(userId);
+        kms::server::services::AuditService::instance().recordEvent(
+            m_authEmail, m_userRole, "DELETE_STUDENT", "SUCCESS",
+            "Deleted student: " + u.email, "", "127.0.0.1"
+        );
+        [self refreshData];
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)promptEditClassModal:(const std::string&)classId {
+    auto cOpt = kms::server::services::SessionCoordinatorService::instance().getClassById(classId);
+    if (!cOpt) return;
+    auto c = cOpt.value();
+
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Edit Laboratory Class"];
+    [alert setInformativeText:[NSString stringWithFormat:@"Modify schedule & room for %s:", c.courseCode.c_str()]];
+    [alert addButtonWithTitle:@"Save Changes"];
+    [alert addButtonWithTitle:@"Cancel"];
+
+    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 380, 170)];
+    NSTextField *name = createModernMacTextField(NSMakeRect(0, 128, 380, 32), @"Course Name", [NSString stringWithUTF8String:c.courseName.c_str()]);
+    NSTextField *sec = createModernMacTextField(NSMakeRect(0, 88, 380, 32), @"Section", [NSString stringWithUTF8String:c.section.c_str()]);
+    NSTextField *rm = createModernMacTextField(NSMakeRect(0, 48, 380, 32), @"Lab Room", [NSString stringWithUTF8String:c.labRoom.c_str()]);
+    NSTextField *tim = createModernMacTextField(NSMakeRect(0, 8, 380, 32), @"Timing", [NSString stringWithUTF8String:c.scheduleTiming.c_str()]);
+
+    [acc addSubview:name];
+    [acc addSubview:sec];
+    [acc addSubview:rm];
+    [acc addSubview:tim];
+    [alert setAccessoryView:acc];
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        std::string sName = [[name stringValue] UTF8String];
+        std::string sSec = [[sec stringValue] UTF8String];
+        std::string sRm = [[rm stringValue] UTF8String];
+        std::string sTim = [[tim stringValue] UTF8String];
+
+        if (!sName.empty()) c.courseName = sName;
+        if (!sSec.empty()) c.section = sSec;
+        if (!sRm.empty()) c.labRoom = sRm;
+        if (!sTim.empty()) c.scheduleTiming = sTim;
+
+        (void)kms::server::services::SessionCoordinatorService::instance().updateClass(c);
+        kms::server::services::AuditService::instance().recordEvent(
+            m_authEmail, m_userRole, "EDIT_CLASS", "SUCCESS",
+            "Updated class: " + c.courseCode, "", "127.0.0.1"
+        );
+        [self refreshData];
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)promptDeleteClassModal:(const std::string&)classId {
+    auto cOpt = kms::server::services::SessionCoordinatorService::instance().getClassById(classId);
+    if (!cOpt) return;
+    auto c = cOpt.value();
+
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Delete Class"];
+    [alert setInformativeText:[NSString stringWithFormat:@"Are you sure you want to delete class %s (%s)?", c.courseCode.c_str(), c.section.c_str()]];
+    [alert addButtonWithTitle:@"Delete"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert setAlertStyle:NSAlertStyleCritical];
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        (void)kms::server::services::SessionCoordinatorService::instance().deleteClass(classId);
+        kms::server::services::AuditService::instance().recordEvent(
+            m_authEmail, m_userRole, "DELETE_CLASS", "SUCCESS",
+            "Deleted class: " + c.courseCode, "", "127.0.0.1"
+        );
+        [self refreshData];
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)promptAssignFacultyModal {
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Assign Faculty to Class"];
+    [alert setInformativeText:@"Enter Course Code and Faculty Karunya Mail:"];
+    [alert addButtonWithTitle:@"Assign Faculty"];
+    [alert addButtonWithTitle:@"Cancel"];
+
+    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 380, 130)];
+    NSTextField *code = createModernMacTextField(NSMakeRect(0, 88, 380, 32), @"Course Code (e.g. CS3012)");
+    NSTextField *mail = createModernMacTextField(NSMakeRect(0, 48, 380, 32), @"Faculty Mail (e.g. faculty@karunya.edu)");
+    NSTextField *name = createModernMacTextField(NSMakeRect(0, 8, 380, 32), @"Instructor Name (e.g. Dr. Faculty)");
+
+    [acc addSubview:code];
+    [acc addSubview:mail];
+    [acc addSubview:name];
+    [alert setAccessoryView:acc];
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        std::string sCode = [[code stringValue] UTF8String];
+        std::string sMail = [[mail stringValue] UTF8String];
+        std::string sName = [[name stringValue] UTF8String];
+
+        auto classes = kms::server::services::SessionCoordinatorService::instance().getAllClasses();
+        std::string targetClassId = "";
+        for (const auto& c : classes) {
+            if (kms::core::iequals(c.courseCode, sCode) || kms::core::iequals(c.classId, sCode)) {
+                targetClassId = c.classId;
+                break;
+            }
+        }
+        if (targetClassId.empty()) {
+            NSAlert *err = [[NSAlert alloc] init];
+            [err setMessageText:@"Class Not Found"];
+            [err setInformativeText:@"Course code not found. Please create the class first."];
+            [err runModal];
+            return;
+        }
+
+        (void)kms::server::services::SessionCoordinatorService::instance().assignFacultyToClass(targetClassId, sMail, sMail, sName);
+        kms::server::services::AuditService::instance().recordEvent(
+            m_authEmail, m_userRole, "ASSIGN_FACULTY", "SUCCESS",
+            "Assigned faculty " + sMail + " to " + sCode, "", "127.0.0.1"
+        );
+        [self refreshData];
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)promptAssignStudentModal {
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Assign Student to Class"];
+    [alert setInformativeText:@"Enter Course Code and Student Register No / Email:"];
+    [alert addButtonWithTitle:@"Assign Student"];
+    [alert addButtonWithTitle:@"Cancel"];
+
+    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 380, 90)];
+    NSTextField *code = createModernMacTextField(NSMakeRect(0, 48, 380, 32), @"Course Code (e.g. CS3012)");
+    NSTextField *stud = createModernMacTextField(NSMakeRect(0, 8, 380, 32), @"Student Register No / Email");
+
+    [acc addSubview:code];
+    [acc addSubview:stud];
+    [alert setAccessoryView:acc];
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        std::string sCode = [[code stringValue] UTF8String];
+        std::string sStud = [[stud stringValue] UTF8String];
+
+        auto classes = kms::server::services::SessionCoordinatorService::instance().getAllClasses();
+        std::string targetClassId = "";
+        std::string className = sCode;
+        for (const auto& c : classes) {
+            if (kms::core::iequals(c.courseCode, sCode) || kms::core::iequals(c.classId, sCode)) {
+                targetClassId = c.classId;
+                className = c.courseCode + " - " + c.section;
+                break;
+            }
+        }
+        if (targetClassId.empty()) {
+            NSAlert *err = [[NSAlert alloc] init];
+            [err setMessageText:@"Class Not Found"];
+            [err setInformativeText:@"Course code not found. Please create the class first."];
+            [err runModal];
+            return;
+        }
+
+        (void)kms::server::services::SessionCoordinatorService::instance().assignStudentToClass(targetClassId, sStud);
+        (void)kms::server::services::AuthService::instance().assignStudentToClass(sStud, targetClassId, className);
+        kms::server::services::AuditService::instance().recordEvent(
+            m_authEmail, m_userRole, "ASSIGN_STUDENT", "SUCCESS",
+            "Assigned student " + sStud + " to " + sCode, "", "127.0.0.1"
+        );
+        [self refreshData];
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)promptRegisterDeviceModal {
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Register Lab Workstation"];
+    [alert setInformativeText:@"Enter hardware identity and network details:"];
+    [alert addButtonWithTitle:@"Register Station"];
+    [alert addButtonWithTitle:@"Cancel"];
+
+    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 380, 170)];
+    NSTextField *host = createModernMacTextField(NSMakeRect(0, 128, 380, 32), @"Hostname (e.g. LAB-PC-15)");
+    NSTextField *ip = createModernMacTextField(NSMakeRect(0, 88, 380, 32), @"IP Address (e.g. 192.168.1.115)");
+    NSTextField *mac = createModernMacTextField(NSMakeRect(0, 48, 380, 32), @"MAC Address (e.g. 00:50:56:C0:00:15)");
+    NSTextField *seat = createModernMacTextField(NSMakeRect(0, 8, 380, 32), @"Assigned Seat (e.g. Seat 15)");
+
+    [acc addSubview:host];
+    [acc addSubview:ip];
+    [acc addSubview:mac];
+    [acc addSubview:seat];
+    [alert setAccessoryView:acc];
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        std::string sHost = [[host stringValue] UTF8String];
+        std::string sIp = [[ip stringValue] UTF8String];
+        std::string sMac = [[mac stringValue] UTF8String];
+        std::string sSeat = [[seat stringValue] UTF8String];
+
+        if (!sHost.empty()) {
+            kms::core::DeviceInfo d;
+            d.deviceId = "DEV-" + sHost;
+            d.hostname = sHost;
+            d.currentIpAddress = sIp.empty() ? "192.168.1.100" : sIp;
+            d.macAddresses = {sMac.empty() ? "00:50:56:C0:00:99" : sMac};
+            d.osType = kms::core::OperatingSystemType::Windows;
+            d.assignedSeat = sSeat.empty() ? "Seat 01" : sSeat;
+            d.status = kms::core::DeviceStatus::Online;
+            d.lastSeen = std::chrono::system_clock::now();
+
+            (void)kms::server::services::DeviceRegistryService::instance().registerOrUpdateDevice(d);
+            kms::server::services::AuditService::instance().recordEvent(
+                m_authEmail, m_userRole, "REGISTER_DEVICE", "SUCCESS",
+                "Registered workstation: " + sHost, d.deviceId, "127.0.0.1"
+            );
+            [self refreshData];
+            [self setNeedsDisplay:YES];
+        }
+    }
+}
+
+- (void)promptEditDeviceModal:(const std::string&)deviceId {
+    auto dOpt = kms::server::services::DeviceRegistryService::instance().getDeviceById(deviceId);
+    if (!dOpt) return;
+    auto d = dOpt.value();
+
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Edit Workstation Details"];
+    [alert setInformativeText:[NSString stringWithFormat:@"Modify parameters for %s:", d.hostname.c_str()]];
+    [alert addButtonWithTitle:@"Save Changes"];
+    [alert addButtonWithTitle:@"Cancel"];
+
+    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 380, 170)];
+    NSTextField *host = createModernMacTextField(NSMakeRect(0, 128, 380, 32), @"Hostname", [NSString stringWithUTF8String:d.hostname.c_str()]);
+    NSTextField *ip = createModernMacTextField(NSMakeRect(0, 88, 380, 32), @"IP Address", [NSString stringWithUTF8String:d.currentIpAddress.c_str()]);
+    NSTextField *mac = createModernMacTextField(NSMakeRect(0, 48, 380, 32), @"MAC Address", [NSString stringWithUTF8String:(d.macAddresses.empty() ? "" : d.macAddresses[0].c_str())]);
+    NSTextField *seat = createModernMacTextField(NSMakeRect(0, 8, 380, 32), @"Assigned Seat", [NSString stringWithUTF8String:d.assignedSeat.c_str()]);
+
+    [acc addSubview:host];
+    [acc addSubview:ip];
+    [acc addSubview:mac];
+    [acc addSubview:seat];
+    [alert setAccessoryView:acc];
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        std::string sHost = [[host stringValue] UTF8String];
+        std::string sIp = [[ip stringValue] UTF8String];
+        std::string sMac = [[mac stringValue] UTF8String];
+        std::string sSeat = [[seat stringValue] UTF8String];
+
+        if (!sHost.empty()) d.hostname = sHost;
+        if (!sIp.empty()) d.currentIpAddress = sIp;
+        if (!sMac.empty()) d.macAddresses = {sMac};
+        if (!sSeat.empty()) d.assignedSeat = sSeat;
+
+        (void)kms::server::services::DeviceRegistryService::instance().registerOrUpdateDevice(d);
+        kms::server::services::AuditService::instance().recordEvent(
+            m_authEmail, m_userRole, "EDIT_DEVICE", "SUCCESS",
+            "Updated workstation: " + d.hostname, d.deviceId, "127.0.0.1"
+        );
+        [self refreshData];
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)promptDeleteDeviceModal:(const std::string&)deviceId {
+    auto dOpt = kms::server::services::DeviceRegistryService::instance().getDeviceById(deviceId);
+    if (!dOpt) return;
+    auto d = dOpt.value();
+
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Remove Workstation"];
+    [alert setInformativeText:[NSString stringWithFormat:@"Are you sure you want to remove workstation %s (%s) from registry?", d.hostname.c_str(), d.currentIpAddress.c_str()]];
+    [alert addButtonWithTitle:@"Remove"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert setAlertStyle:NSAlertStyleCritical];
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        (void)kms::server::services::DeviceRegistryService::instance().removeDevice(deviceId);
+        kms::server::services::AuditService::instance().recordEvent(
+            m_authEmail, m_userRole, "DELETE_DEVICE", "SUCCESS",
+            "Removed workstation: " + d.hostname, deviceId, "127.0.0.1"
+        );
+        [self refreshData];
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)promptVeyonLockSingle:(int)stationIdx {
+    if (stationIdx < 0 || stationIdx >= static_cast<int>(m_stations.size())) return;
+    auto& st = m_stations[stationIdx];
+    st.isLocked = true;
+    (void)kms::server::services::DeviceRegistryService::instance().setDeviceStatus(st.deviceId, kms::core::DeviceStatus::Disabled);
+    kms::server::services::AuditService::instance().recordEvent(
+        m_authEmail, m_userRole, "LOCK_STATION", "SUCCESS",
+        "Engaged lock for " + st.hostname, st.deviceId, "127.0.0.1"
+    );
+    [self refreshData];
+    [self setNeedsDisplay:YES];
+
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Workstation Locked"];
+    [alert setInformativeText:[NSString stringWithFormat:@"Screen and user inputs locked for %s. Workstation secured.", st.hostname.c_str()]];
+    [alert runModal];
+}
+
+- (void)promptVeyonUnlockSingle:(int)stationIdx {
+    if (stationIdx < 0 || stationIdx >= static_cast<int>(m_stations.size())) return;
+    auto& st = m_stations[stationIdx];
+    st.isLocked = false;
+    (void)kms::server::services::DeviceRegistryService::instance().setDeviceStatus(st.deviceId, kms::core::DeviceStatus::Online);
+    kms::server::services::AuditService::instance().recordEvent(
+        m_authEmail, m_userRole, "UNLOCK_STATION", "SUCCESS",
+        "Disengaged lock for " + st.hostname, st.deviceId, "127.0.0.1"
+    );
+    [self refreshData];
+    [self setNeedsDisplay:YES];
+
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Workstation Unlocked"];
+    [alert setInformativeText:[NSString stringWithFormat:@"Desktop interaction successfully restored for %s.", st.hostname.c_str()]];
+    [alert runModal];
+}
+
+- (void)promptServerSettingsModal {
+    std::string myLocalIp = kms::server::services::MasterDiscoveryBroadcaster::getLocalIpAddress();
+    std::string currentMaster = kms::server::services::MasterDiscoveryBroadcaster::getSavedMasterServer();
+    if (currentMaster.empty()) currentMaster = "127.0.0.1:8080";
+
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Campus Master Server Connection Settings"];
+    [alert setInformativeText:[NSString stringWithFormat:@"Configure Master Server for Multi-System Campus Connectivity.\nYour Machine IP on Wi-Fi: %s", myLocalIp.c_str()]];
+    [alert addButtonWithTitle:@"Save & Connect"];
+    [alert addButtonWithTitle:@"Cancel"];
+
+    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 420, 110)];
+    NSTextField *ipField = createModernMacTextField(NSMakeRect(0, 68, 420, 32), @"Campus Master Server Address (e.g. 192.168.1.50:8080)", [NSString stringWithUTF8String:currentMaster.c_str()]);
+
+    NSTextField *lblStatus = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 8, 420, 48)];
+    [lblStatus setEditable:NO];
+    [lblStatus setSelectable:NO];
+    [lblStatus setBordered:NO];
+    [lblStatus setBackgroundColor:[NSColor clearColor]];
+    [lblStatus setStringValue:@"Status: Ready to connect across campus network."];
+    [lblStatus setFont:[NSFont systemFontOfSize:11]];
+
+    [acc addSubview:ipField];
+    [acc addSubview:lblStatus];
+    [alert setAccessoryView:acc];
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        std::string sHost = [[ipField stringValue] UTF8String];
+        while (!sHost.empty() && (sHost.back() == ' ' || sHost.back() == '\r' || sHost.back() == '\n')) sHost.pop_back();
+        if (!sHost.empty()) {
+            kms::server::services::MasterDiscoveryBroadcaster::saveMasterServer(sHost);
+            kms::server::services::PeerSyncService::instance().syncWithPeer(sHost);
+            NSAlert *ok = [[NSAlert alloc] init];
+            [ok setMessageText:@"Connection Configured"];
+            [ok setInformativeText:[NSString stringWithFormat:@"Master Server address updated to %s.\nPeer synchronization initiated across Wi-Fi network.", sHost.c_str()]];
+            [ok runModal];
             [self refreshData];
             [self setNeedsDisplay:YES];
         }

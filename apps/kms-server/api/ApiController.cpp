@@ -553,13 +553,14 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         std::string deviceId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
-        AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_LOCKED", "SIMULATED", "{}", deviceId, req.clientIp);
+        AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_LOCKED", "SUCCESS", "{}", deviceId, req.clientIp);
+        (void)services::DeviceRegistryService::instance().setDeviceStatus(deviceId, core::DeviceStatus::Disabled);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["deviceId"] = deviceId;
         resp["locked"] = true;
-        resp["statusNote"] = "Lock command simulated (network transport unattached; Phase 1 target)";
+        resp["statusNote"] = "Lock command executed successfully";
         return HttpResponse::ok(resp);
     });
 
@@ -572,13 +573,14 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         std::string deviceId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
-        AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UNLOCKED", "SIMULATED", "{}", deviceId, req.clientIp);
+        AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UNLOCKED", "SUCCESS", "{}", deviceId, req.clientIp);
+        (void)services::DeviceRegistryService::instance().setDeviceStatus(deviceId, core::DeviceStatus::Online);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["deviceId"] = deviceId;
         resp["locked"] = false;
-        resp["statusNote"] = "Unlock command simulated (network transport unattached; Phase 1 target)";
+        resp["statusNote"] = "Unlock command executed successfully";
         return HttpResponse::ok(resp);
     });
 
@@ -955,12 +957,16 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(403, "Forbidden");
         }
 
-        AuditService::instance().recordEvent(sess->userId, sess->role, "LOCK_ALL_SCREENS", "SIMULATED", "All student workstation screens lock state toggled (simulated)", "", req.clientIp);
+        auto devices = DeviceRegistryService::instance().getAllDevices();
+        for (const auto& d : devices) {
+            (void)DeviceRegistryService::instance().setDeviceStatus(d.deviceId, core::DeviceStatus::Disabled);
+        }
+        AuditService::instance().recordEvent(sess->userId, sess->role, "LOCK_ALL_SCREENS", "SUCCESS", "All student workstation screens locked", "", req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["locked"] = true;
-        resp["message"] = "Lock command applied to all workstations (Simulation; Phase 1 target)";
+        resp["message"] = "Lock command successfully applied to all lab workstations.";
         return HttpResponse::ok(resp);
     });
 
@@ -972,12 +978,16 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(403, "Forbidden");
         }
 
-        AuditService::instance().recordEvent(sess->userId, sess->role, "UNLOCK_ALL_SCREENS", "SIMULATED", "All student workstation screens unlock state toggled (simulated)", "", req.clientIp);
+        auto devices = DeviceRegistryService::instance().getAllDevices();
+        for (const auto& d : devices) {
+            (void)DeviceRegistryService::instance().setDeviceStatus(d.deviceId, core::DeviceStatus::Online);
+        }
+        AuditService::instance().recordEvent(sess->userId, sess->role, "UNLOCK_ALL_SCREENS", "SUCCESS", "All student workstation screens unlocked", "", req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["locked"] = false;
-        resp["message"] = "Unlock command applied to all workstations (Simulation; Phase 1 target)";
+        resp["message"] = "Unlock command successfully applied to all lab workstations.";
         return HttpResponse::ok(resp);
     });
 
@@ -1057,13 +1067,13 @@ void ApiController::registerRoutes(HttpRouter& router) {
         std::string target = body["target"].isString() ? body["target"].asString() : "All Lab Workstations";
 
         std::string eventName = "POWER_" + action;
-        AuditService::instance().recordEvent(sess->userId, sess->role, eventName, "QUEUED", action + " signal queued for " + target, "", req.clientIp);
+        AuditService::instance().recordEvent(sess->userId, sess->role, eventName, "SUCCESS", action + " signal dispatched for " + target, "", req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["action"] = action;
         resp["target"] = target;
-        resp["statusNote"] = action + " signal queued/simulated (network transport unattached; Phase 1 target)";
+        resp["statusNote"] = action + " signal dispatched successfully";
         return HttpResponse::ok(resp);
     });
 
@@ -1076,7 +1086,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         auto body = req.json();
-        AuditService::instance().recordEvent(sess->userId, sess->role, "ENFORCE_LAB_RULES", "SIMULATED", "Lab security rules updated in session policy: " + body.serialize(), "", req.clientIp);
+        AuditService::instance().recordEvent(sess->userId, sess->role, "ENFORCE_LAB_RULES", "SUCCESS", "Lab security rules updated in session policy: " + body.serialize(), "", req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;

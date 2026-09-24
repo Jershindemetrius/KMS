@@ -20,6 +20,8 @@
 #include "apps/kms-server/gui/NativeDesktopApp.hpp"
 #elif defined(__APPLE__)
 #include "apps/kms-server/gui/MacOSNativeApp.hpp"
+#elif defined(__linux__) || (defined(__unix__) && !defined(__APPLE__))
+#include "apps/kms-server/gui/LinuxNativeApp.hpp"
 #endif
 
 namespace kms::server {
@@ -113,8 +115,13 @@ int ServerApplication::run(int argc, char* argv[]) {
     int exitCode = gui::MacOSNativeApp::run(m_config.network.httpPort);
     shutdown();
     return exitCode;
+#elif defined(__linux__) || (defined(__unix__) && !defined(__APPLE__))
+    // Launch Native Linux GUI window (with headless fallback if no display)
+    int exitCode = gui::LinuxNativeApp::run(m_config.network.httpPort);
+    shutdown();
+    return exitCode;
 #else
-    // Keep server running on non-Windows/non-macOS (e.g. Linux headless daemon)
+    // Keep server running on non-Windows/non-macOS/non-Linux headless daemon
     while (m_running) {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }

@@ -50,6 +50,11 @@ elseif(APPLE)
         gui/MacOSNativeApp.hpp
         gui/MacOSNativeApp.mm
     )
+elseif(UNIX AND NOT APPLE)
+    list(APPEND SERVER_SOURCES
+        gui/LinuxNativeApp.hpp
+        gui/LinuxNativeApp.cpp
+    )
 endif()
 
 if(WIN32)
@@ -82,6 +87,12 @@ elseif(APPLE)
     target_link_libraries(kms-server PRIVATE
         "-framework Cocoa"
     )
+elseif(UNIX AND NOT APPLE)
+    find_package(X11)
+    if(X11_FOUND)
+        target_include_directories(kms-server PRIVATE ${X11_INCLUDE_DIR})
+        target_link_libraries(kms-server PRIVATE ${X11_LIBRARIES})
+    endif()
 endif()
 
 target_compile_features(kms-server PRIVATE cxx_std_20)
