@@ -14,6 +14,7 @@
 #include <commctrl.h>
 #include <commdlg.h>
 #include <windowsx.h>
+#include <shellapi.h>
 #include <sstream>
 #include <iomanip>
 #include <algorithm>
@@ -25,6 +26,7 @@
 #pragma comment(lib, "comdlg32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "user32.lib")
+#pragma comment(lib, "shell32.lib")
 #include <winhttp.h>
 #pragma comment(lib, "winhttp.lib")
 
@@ -692,6 +694,12 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
         return;
     }
 
+    // Top Modern Console Button: x in [m_windowWidth - 340, m_windowWidth - 130], y in [10, 44]
+    if (x >= m_windowWidth - 340 && x <= m_windowWidth - 130 && y >= 10 && y <= 44) {
+        ShellExecuteA(nullptr, "open", "http://127.0.0.1:8080/desktop", nullptr, nullptr, SW_SHOWNORMAL);
+        return;
+    }
+
     // Top Right Logout button: x in [m_windowWidth - 120, m_windowWidth - 20], y in [12, 42]
     if (x >= m_windowWidth - 120 && x <= m_windowWidth - 20 && y >= 12 && y <= 42) {
         performLogout();
@@ -1119,6 +1127,10 @@ void NativeDesktopApp::renderTopNav(HDC hdc, int width) {
     SelectObject(hdc, m_fontRegular);
     SetTextColor(hdc, RGB(51, 65, 85));
     TextOutW(hdc, 485, 17, wUser.c_str(), static_cast<int>(wUser.size()));
+
+    // Launch Modern Command Center Button (Web / macOS parity)
+    RECT btnModernConsoleRc = {width - 340, 10, width - 130, 44};
+    drawModernButton(hdc, btnModernConsoleRc, L"🚀 Modern Console", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
 
     // Sign Out Pill Button
     RECT btnLogoutRc = {width - 120, 10, width - 20, 44};
