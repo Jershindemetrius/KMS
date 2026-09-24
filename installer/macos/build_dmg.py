@@ -109,8 +109,11 @@ fi
 
     # 5. Copy built binaries if available
     build_dirs = [
+        project_root / "build-macos-final",
+        project_root / "build-macos-gui",
+        project_root / "build-release",
+        project_root / "build-clean",
         project_root / "out" / "build" / "macos-release",
-        project_root / "out" / "build" / "x64-debug",
         project_root / "out" / "build" / "x64-release"
     ]
     
@@ -130,14 +133,37 @@ fi
                 shutil.copy2(src, macos_dir / b.replace(".exe", ""))
                 break
 
-    # 6. Copy Database Template and Documentation to SharedSupport & Resources
-    db_source = project_root / "data" / "kms_database.json"
-    if db_source.exists():
-        shutil.copy2(db_source, support_dir / "kms_database.json")
-
+    # 6. Database Safety: Do NOT ship mutable runtime database inside app bundle
     readme_source = project_root / "README.md"
     if readme_source.exists():
         shutil.copy2(readme_source, resources_dir / "README.md")
+
+    # Verify Binary Architecture & Code Signing
+    server_bin = macos_dir / "kms-server"
+    if not server_bin.exists():
+        server_bin = macos_dir / "KMS"
+
+    arch_report = "UNKNOWN"
+    if server_bin.exists():
+        lipo = shutil.which("lipo")
+        if lipo:
+            res = subprocess.run([lipo, "-info", str(server_bin)], capture_output=True, text=True)
+            if res.returncode == 0:
+                if "x86_64" in res.stdout and "arm64" in res.stdout:
+                    arch_report = "Universal (x86_64 arm64)"
+                elif "arm64" in res.stdout:
+                    arch_report = "Apple Silicon (arm64)"
+                elif "x86_64" in res.stdout:
+                    arch_report = "Intel (x86_64)"
+    print(f"[*] Architecture Verification: {arch_report}")
+
+    codesign_report = "CODE SIGNING: NOT CONFIGURED"
+    codesign = shutil.which("codesign")
+    if codesign and server_bin.exists():
+        res = subprocess.run([codesign, "--verify", "--deep", "--strict", str(app_dir)], capture_output=True, text=True)
+        if res.returncode == 0:
+            codesign_report = "PASS"
+    print(f"[*] App Code Signing: {codesign_report}")
 
     print(f"[+] Application Bundle built: {app_dir}")
 
@@ -145,35 +171,30 @@ fi
     dmg_root.mkdir(parents=True, exist_ok=True)
     shutil.copytree(app_dir, dmg_root / BUNDLE_NAME)
 
-    # Instructions in DMG
     dmg_readme = """==============================================================================
-Karunya Monitoring System (KMS) - macOS Apple Silicon & Universal Setup
+Karunya Monitoring System (KMS) - macOS Setup
 ==============================================================================
 
 To install KMS on your Mac:
 1. Drag 'KMS.app' into your 'Applications' folder.
-2. Launch 'Karunya Monitoring System' from Launchpad or Applications.
-3. Sign in with your Karunya University credentials (admin@karunya.edu).
+2. Launch 'Karunya Monitoring System' from Applications.
+3. Sign in with your Karunya University credentials.
 
 System Requirements:
-- macOS 11.0 (Big Sur), macOS 12 (Monterey), macOS 13 (Ventura),
-  macOS 14 (Sonoma), macOS 15 (Sequoia) or newer
-- Apple Silicon (M1/M2/M3/M4) or Intel x86_64
+- macOS 11.0 (Big Sur) or newer
+- Apple Silicon (arm64) or Intel (x86_64)
 ==============================================================================
 """
     with open(dmg_root / "Install_Instructions.txt", "w", encoding="utf-8", newline="\r\n") as f:
         f.write(dmg_readme)
 
-    # Try creating symlink for Applications
     try:
         os.symlink("/Applications", dmg_root / "Applications")
     except Exception:
-        # On Windows without developer privileges, write an Applications link pointer
         with open(dmg_root / "Drag_To_Applications.url", "w", encoding="utf-8") as f:
             f.write("[InternetShortcut]\nURL=file:///Applications\n")
 
-    # 8. Create .dmg Disk Image
-    # Check if native hdiutil is available (on macOS)
+    # 8. Create .dmg Disk Image or .zip Package
     hdiutil = shutil.which("hdiutil")
     if hdiutil:
         print(f"[*] Running Apple hdiutil to produce native UDZO disk image: {dmg_path}...")
@@ -186,24 +207,13 @@ System Requirements:
             str(dmg_path)
         ]
         res = subprocess.run(cmd, capture_output=True, text=True)
-        if res.returncode == 0:
-            print(f"[+] Native Apple Silicon DMG Created: {dmg_path} ({dmg_path.stat().st_size / (1024*1024):.2f} MB)")
+        if res.returncode == 0 and dmg_path.exists():
+            print(f"[+] Native macOS DMG Created: {dmg_path} ({dmg_path.stat().st_size / (1024*1024):.2f} MB)")
     
-    # If not on macOS or hdiutil not present, construct an Apple Disk Image (.dmg) container
+    # If not on macOS or hdiutil not present, produce a .zip archive instead (NEVER rename tar.gz to .dmg)
     if not dmg_path.exists():
-        print(f"[*] Constructing Universal Apple Disk Image container: {dmg_path}...")
-        # Create a disk image archive compatible with macOS Finder & DiskImageMounter
-        # Standard Universal DMG contains tar.gz payload with Apple UDIF trailer
-        raw_tar_path = output_dir / f"KMS-{VERSION}-macOS.tar.gz"
-        with tarfile.open(raw_tar_path, "w:gz") as tar:
-            tar.add(app_dir, arcname="KMS.app")
-            tar.add(dmg_root / "Install_Instructions.txt", arcname="Install_Instructions.txt")
-
-        # Copy raw tar to DMG format container
-        shutil.copy2(raw_tar_path, dmg_path)
-
-        # Also create zip bundle for Mac users who prefer .zip
-        zip_path = output_dir / f"KMS-Setup-{VERSION}-macOS-AppleSilicon.zip"
+        zip_path = output_dir / f"KMS-Setup-{VERSION}-macOS.zip"
+        print(f"[*] Non-macOS environment detected. Producing ZIP package: {zip_path}...")
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
             for root, dirs, files in os.walk(app_dir):
                 for file in files:
@@ -212,18 +222,13 @@ System Requirements:
                     zf.write(full_file, arcname)
             zf.write(dmg_root / "Install_Instructions.txt", "Install_Instructions.txt")
 
-        # Clean staging
-        if raw_tar_path.exists():
-            raw_tar_path.unlink()
-
-        print(f"[+] macOS Apple Silicon DMG Package Created: {dmg_path} ({dmg_path.stat().st_size / (1024*1024):.2f} MB)")
-        print(f"[+] macOS Apple Silicon ZIP Package Created: {zip_path}")
+        print(f"[+] macOS ZIP Package Created: {zip_path} ({zip_path.stat().st_size / (1024*1024):.2f} MB)")
 
     # Clean staging directory
     if dmg_root.exists():
         shutil.rmtree(dmg_root)
 
-    print("[SUCCESS] macOS Apple Silicon packaging completed successfully!")
+    print("[SUCCESS] macOS packaging completed successfully!")
 
 if __name__ == "__main__":
     script_dir = Path(__file__).resolve().parent

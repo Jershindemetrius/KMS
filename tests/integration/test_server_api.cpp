@@ -385,6 +385,7 @@ void testHttpRouterAndApi() {
     KMS_TEST_CHECK(authSyncResp.statusCode == 200, "Authorized sync GET must return 200");
     KMS_TEST_CHECK(!authSyncResp.body.empty(), "Authorized sync GET body not empty");
 
+<<<<<<< HEAD
     // Scenario 13: Desktop Management Console HTML endpoint (/desktop and /app)
     HttpRequest desktopReq;
     desktopReq.method = HttpMethod::Get;
@@ -455,6 +456,33 @@ void testHttpRouterAndApi() {
     KMS_TEST_CHECK(cfgTimingResp.statusCode == 200, "Configure timing status must be 200");
 
     std::cout << "[PASS] testHttpRouterAndApi (including 16 Phase 1A Integration Scenarios & Desktop Console)" << std::endl;
+=======
+    // Scenario 13: Portal Hub Entry Point (/) & Invalid Auth Validation
+    HttpRequest portalReq;
+    portalReq.method = HttpMethod::Get;
+    portalReq.path = "/";
+    auto portalResp = router.route(portalReq);
+    KMS_TEST_CHECK(portalResp.statusCode == 200, "/ endpoint must return status 200");
+    KMS_TEST_CHECK(portalResp.body.find("Karunya Monitoring System") != std::string::npos, "/ body contains KMS title");
+
+    HttpRequest unauthMeReq;
+    unauthMeReq.method = HttpMethod::Get;
+    unauthMeReq.path = "/api/v1/auth/me";
+    auto unauthMeResp = router.route(unauthMeReq);
+    KMS_TEST_CHECK(unauthMeResp.statusCode == 401, "Unauthenticated /auth/me must return 401");
+
+    HttpRequest invalidLoginReq;
+    invalidLoginReq.method = HttpMethod::Post;
+    invalidLoginReq.path = "/api/v1/auth/login";
+    core::json::Value badLoginBody(core::json::Object{});
+    badLoginBody["email"] = "admin@karunya.edu";
+    badLoginBody["password"] = "wrongpassword999";
+    invalidLoginReq.body = badLoginBody.serialize();
+    auto invalidLoginResp = router.route(invalidLoginReq);
+    KMS_TEST_CHECK(invalidLoginResp.statusCode == 401, "Invalid password login must return 401");
+
+    std::cout << "[PASS] testHttpRouterAndApi (including 13 Phase 1A Integration Scenarios)" << std::endl;
+>>>>>>> 6abe1c7 (refactor: update macOS platform implementations)
 }
 
 } // namespace kms::tests

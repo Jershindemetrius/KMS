@@ -3,12 +3,14 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key>
-    <string>kms-server</string>
+    <string>KMS</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
-    <string>edu.karunya.kms</string>
+    <string>com.karunya.kms</string>
     <key>CFBundleName</key>
+    <string>Karunya Monitoring System</string>
+    <key>CFBundleDisplayName</key>
     <string>Karunya Monitoring System</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>

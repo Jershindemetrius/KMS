@@ -1674,3 +1674,4 @@ std::string WebPortalController::getLoginPortalHtml() {
 }
 
 } // namespace kms::server::http
+

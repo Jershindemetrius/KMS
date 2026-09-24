@@ -19,6 +19,9 @@
 #include <sys/types.h>
 #include <pwd.h>
 #include <climits>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 #endif
 
 namespace kms::core {
@@ -76,7 +79,19 @@ void PathManager::discoverPlatformPaths() {
     const char* home = std::getenv("HOME");
     std::string homeDir = home ? home : "/Users/Shared";
 
-    m_binDir = "/Applications/KMS.app/Contents/MacOS";
+    char pathBuf[1024] = {0};
+    uint32_t size = sizeof(pathBuf);
+    if (_NSGetExecutablePath(pathBuf, &size) == 0) {
+        char realPathBuf[PATH_MAX] = {0};
+        if (realpath(pathBuf, realPathBuf)) {
+            m_binDir = fs::path(realPathBuf).parent_path().string();
+        } else {
+            m_binDir = fs::path(pathBuf).parent_path().string();
+        }
+    } else {
+        m_binDir = "/Applications/KMS.app/Contents/MacOS";
+    }
+
     m_dataDir = homeDir + "/Library/Application Support/KMS/data";
     m_configDir = homeDir + "/Library/Preferences/KMS";
     m_logsDir = homeDir + "/Library/Logs/KMS";

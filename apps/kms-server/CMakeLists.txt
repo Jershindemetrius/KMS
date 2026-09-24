@@ -81,7 +81,6 @@ if(WIN32)
 elseif(APPLE)
     target_link_libraries(kms-server PRIVATE
         "-framework Cocoa"
-        "-framework WebKit"
     )
 endif()
 
