@@ -270,18 +270,22 @@ bool NativeDesktopApp::initialize(int nCmdShow) {
 
     // Create Login inputs (Email, Password, Sign-In Button)
     m_editEmail = CreateWindowExW(
-        WS_EX_CLIENTEDGE, L"EDIT", L"",
-        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+        0, L"EDIT", L"",
+        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_BORDER,
         0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_EDIT_EMAIL)), m_hInstance, nullptr
     );
     SendMessageW(m_editEmail, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+    SendMessageW(m_editEmail, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(10, 10));
+    Edit_SetCueBannerTextFocused(m_editEmail, L"e.g. admin@karunya.edu", TRUE);
 
     m_editPassword = CreateWindowExW(
-        WS_EX_CLIENTEDGE, L"EDIT", L"",
-        WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL,
+        0, L"EDIT", L"",
+        WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL | WS_BORDER,
         0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_EDIT_PASSWORD)), m_hInstance, nullptr
     );
     SendMessageW(m_editPassword, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+    SendMessageW(m_editPassword, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(10, 10));
+    Edit_SetCueBannerTextFocused(m_editPassword, L"Enter your account password", TRUE);
 
     m_btnLogin = CreateWindowExW(
         0, L"BUTTON", L"Sign In to KMS",
@@ -358,6 +362,18 @@ LRESULT NativeDesktopApp::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
     case WM_COMMAND:
         onCommand(wParam, lParam);
         return 0;
+    case WM_CTLCOLOREDIT: {
+        HDC hdcEdit = (HDC)wParam;
+        SetBkColor(hdcEdit, RGB(255, 255, 255));
+        SetTextColor(hdcEdit, RGB(15, 23, 42));
+        return (LRESULT)GetStockObject(WHITE_BRUSH);
+    }
+    case WM_CTLCOLORSTATIC: {
+        HDC hdcStatic = (HDC)wParam;
+        SetBkColor(hdcStatic, RGB(255, 255, 255));
+        SetTextColor(hdcStatic, RGB(51, 65, 85));
+        return (LRESULT)GetStockObject(WHITE_BRUSH);
+    }
     case WM_DESTROY:
         PostQuitMessage(0);
         return 0;
@@ -378,14 +394,14 @@ void NativeDesktopApp::onSize(int width, int height) {
     m_windowHeight = height;
 
     if (!m_isAuthenticated) {
-        int cardW = 460;
-        int cardH = m_loginErrorMessage.empty() ? 336 : 410;
+        int cardW = 480;
+        int cardH = m_loginErrorMessage.empty() ? 360 : 434;
         int cardX = (m_windowWidth - cardW) / 2;
         int cardY = (m_windowHeight - cardH) / 2 + 10;
 
-        if (m_editEmail) MoveWindow(m_editEmail, cardX + 35, cardY + 95, cardW - 70, 28, TRUE);
-        if (m_editPassword) MoveWindow(m_editPassword, cardX + 35, cardY + 155, cardW - 70, 28, TRUE);
-        if (m_btnLogin) MoveWindow(m_btnLogin, cardX + 35, cardY + 202, cardW - 70, 38, TRUE);
+        if (m_editEmail) MoveWindow(m_editEmail, cardX + 35, cardY + 100, cardW - 70, 36, TRUE);
+        if (m_editPassword) MoveWindow(m_editPassword, cardX + 35, cardY + 168, cardW - 70, 36, TRUE);
+        if (m_btnLogin) MoveWindow(m_btnLogin, cardX + 35, cardY + 220, cardW - 70, 42, TRUE);
     }
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
@@ -681,22 +697,16 @@ void NativeDesktopApp::onMouseMove(int /*x*/, int /*y*/) {}
 
 void NativeDesktopApp::onLButtonDown(int x, int y) {
     if (!m_isAuthenticated) {
-        int cardW = 460;
-        int cardH = m_loginErrorMessage.empty() ? 336 : 410;
+        int cardW = 480;
+        int cardH = m_loginErrorMessage.empty() ? 360 : 434;
         int cardX = (m_windowWidth - cardW) / 2;
         int cardY = (m_windowHeight - cardH) / 2 + 10;
 
-        RECT settingsBtnRc = {cardX + 35, cardY + 284, cardX + cardW - 35, cardY + 314};
+        RECT settingsBtnRc = {cardX + 35, cardY + 308, cardX + cardW - 35, cardY + 342};
         if (x >= settingsBtnRc.left && x <= settingsBtnRc.right && y >= settingsBtnRc.top && y <= settingsBtnRc.bottom) {
             promptServerSettingsModal();
             return;
         }
-        return;
-    }
-
-    // Top Modern Console Button: x in [m_windowWidth - 340, m_windowWidth - 130], y in [10, 44]
-    if (x >= m_windowWidth - 340 && x <= m_windowWidth - 130 && y >= 10 && y <= 44) {
-        ShellExecuteA(nullptr, "open", "http://127.0.0.1:8080/desktop", nullptr, nullptr, SW_SHOWNORMAL);
         return;
     }
 
@@ -1025,8 +1035,8 @@ void NativeDesktopApp::renderLoginScreen(HDC hdc, int width, int height) {
     DrawTextW(hdc, L"Department of Computer Science & Engineering — Enterprise Laboratory Platform", -1, &subRc, DT_LEFT | DT_SINGLELINE);
 
     // 2. Centered Floating SaaS Login Card on Clean White Canvas
-    int cardW = 460;
-    int cardH = m_loginErrorMessage.empty() ? 336 : 410;
+    int cardW = 480;
+    int cardH = m_loginErrorMessage.empty() ? 360 : 434;
     int cardX = (width - cardW) / 2;
     int cardY = (height - cardH) / 2 + 10;
 
@@ -1048,11 +1058,11 @@ void NativeDesktopApp::renderLoginScreen(HDC hdc, int width, int height) {
     // Form Field Labels
     SetTextColor(hdc, RGB(51, 65, 85));
     SelectObject(hdc, m_fontBold);
-    TextOutW(hdc, cardX + 35, cardY + 74, L"Karunya Mail Address:", 21);
-    TextOutW(hdc, cardX + 35, cardY + 134, L"Account Password:", 17);
+    TextOutW(hdc, cardX + 35, cardY + 76, L"Karunya Mail Address:", 21);
+    TextOutW(hdc, cardX + 35, cardY + 144, L"Account Password:", 17);
 
     // Status pill under Sign In button
-    RECT statusRc = {cardX + 35, cardY + 248, cardX + cardW - 35, cardY + 276};
+    RECT statusRc = {cardX + 35, cardY + 270, cardX + cardW - 35, cardY + 298};
     if (m_isDiscoveringServer) {
         drawPillBadge(hdc, statusRc, L"🔍 Auto-connecting to Campus Network...", RGB(238, 242, 255), RGB(37, 99, 235), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
     } else if (!m_discoveredServer.empty() && !services::MasterDiscoveryBroadcaster::isLocalIpAddress(m_discoveredServer)) {
@@ -1063,17 +1073,17 @@ void NativeDesktopApp::renderLoginScreen(HDC hdc, int width, int height) {
     }
 
     // Campus Server Connection Settings Button
-    RECT settingsBtnRc = {cardX + 35, cardY + 284, cardX + cardW - 35, cardY + 314};
+    RECT settingsBtnRc = {cardX + 35, cardY + 308, cardX + cardW - 35, cardY + 342};
     drawModernButton(hdc, settingsBtnRc, L"⚙️ Campus Server Connection Settings", RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6, RGB(203, 213, 225));
 
     // Error message card
     if (!m_loginErrorMessage.empty()) {
-        RECT errRc = {cardX + 35, cardY + 322, cardX + cardW - 35, cardY + 396};
+        RECT errRc = {cardX + 35, cardY + 352, cardX + cardW - 35, cardY + 420};
         drawSoftCard(hdc, errRc, 8, RGB(254, 242, 242), RGB(254, 202, 202));
         SetTextColor(hdc, RGB(220, 38, 38));
         SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
         std::wstring wErr(m_loginErrorMessage.begin(), m_loginErrorMessage.end());
-        RECT errTextRc = {cardX + 45, cardY + 324, cardX + cardW - 45, cardY + 394};
+        RECT errTextRc = {cardX + 45, cardY + 354, cardX + cardW - 45, cardY + 418};
         DrawTextW(hdc, wErr.c_str(), -1, &errTextRc, DT_CENTER | DT_VCENTER | DT_WORDBREAK);
     }
 
@@ -1127,10 +1137,6 @@ void NativeDesktopApp::renderTopNav(HDC hdc, int width) {
     SelectObject(hdc, m_fontRegular);
     SetTextColor(hdc, RGB(51, 65, 85));
     TextOutW(hdc, 485, 17, wUser.c_str(), static_cast<int>(wUser.size()));
-
-    // Launch Modern Command Center Button (Web / macOS parity)
-    RECT btnModernConsoleRc = {width - 340, 10, width - 130, 44};
-    drawModernButton(hdc, btnModernConsoleRc, L"🚀 Modern Console", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
 
     // Sign Out Pill Button
     RECT btnLogoutRc = {width - 120, 10, width - 20, 44};
@@ -2483,6 +2489,12 @@ static LRESULT CALLBACK KmsModalWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         if (state) state->isOpen = false;
         return 0;
     }
+    case WM_CTLCOLOREDIT: {
+        HDC hdcEdit = (HDC)wParam;
+        SetBkColor(hdcEdit, RGB(255, 255, 255));
+        SetTextColor(hdcEdit, RGB(15, 23, 42));
+        return (LRESULT)GetStockObject(WHITE_BRUSH);
+    }
     case WM_CTLCOLORSTATIC: {
         HDC hdcStatic = (HDC)wParam;
         SetBkColor(hdcStatic, RGB(255, 255, 255));
@@ -2572,41 +2584,61 @@ static std::wstring promptOpenCsvFileDialog(HWND parentHwnd, const wchar_t* titl
     return L"";
 }
 
+static HWND createModernEdit(HWND hDlg, int x, int y, int w, int h, int ctrlId, HINSTANCE hInst, HFONT font, const wchar_t* placeholder = nullptr, const wchar_t* initialVal = L"", bool isPassword = false, bool isReadOnly = false) {
+    DWORD style = WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_BORDER;
+    if (isPassword) style |= ES_PASSWORD;
+    if (isReadOnly) style |= ES_READONLY;
+    HWND hEdit = CreateWindowExW(0, L"EDIT", initialVal ? initialVal : L"", style, x, y, w, h, hDlg, toHMenu(ctrlId), hInst, nullptr);
+    if (font) SendMessageW(hEdit, WM_SETFONT, (WPARAM)font, TRUE);
+    SendMessageW(hEdit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(10, 10));
+    if (placeholder && placeholder[0]) {
+        Edit_SetCueBannerTextFocused(hEdit, placeholder, TRUE);
+    }
+    return hEdit;
+}
+
+static HWND createModernLabel(HWND hDlg, int x, int y, int w, int h, const wchar_t* text, HINSTANCE hInst, HFONT font) {
+    HWND hLbl = CreateWindowW(L"STATIC", text, WS_CHILD | WS_VISIBLE, x, y, w, h, hDlg, nullptr, hInst, nullptr);
+    if (font) SendMessageW(hLbl, WM_SETFONT, (WPARAM)font, TRUE);
+    return hLbl;
+}
+
+static HWND createModernButtonControl(HWND hDlg, int x, int y, int w, int h, int ctrlId, const wchar_t* text, HINSTANCE hInst, HFONT font, bool isDefault = false) {
+    DWORD style = WS_CHILD | WS_VISIBLE | (isDefault ? BS_DEFPUSHBUTTON : BS_PUSHBUTTON);
+    HWND hBtn = CreateWindowW(L"BUTTON", text, style, x, y, w, h, hDlg, toHMenu(ctrlId), hInst, nullptr);
+    if (font) SendMessageW(hBtn, WM_SETFONT, (WPARAM)font, TRUE);
+    return hBtn;
+}
+
 // 1. Add Faculty (Manual Input) Modal
 void NativeDesktopApp::promptAddFacultyModal() {
     HWND hEmail = nullptr, hPass = nullptr, hCoord = nullptr, hDept = nullptr;
 
     KmsModalConfig cfg;
     cfg.title = L"Add Faculty Member (Manual Input)";
-    cfg.width = 480;
-    cfg.height = 340;
+    cfg.width = 520;
+    cfg.height = 390;
     cfg.parentHwnd = m_hwnd;
     cfg.hInstance = m_hInstance;
     cfg.fontRegular = m_fontRegular;
     cfg.fontBold = m_fontBold;
 
     cfg.onInit = [&](HWND hDlg) {
-        CreateWindowW(L"STATIC", L"Karunya Mail:", WS_CHILD | WS_VISIBLE, 30, 20, 180, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hEmail = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 40, 400, 26, hDlg, toHMenu(IDD_EDIT_1), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 18, 460, 18, L"Karunya Mail Address:", m_hInstance, m_fontBold);
+        hEmail = createModernEdit(hDlg, 30, 38, 460, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"e.g. faculty.name@karunya.edu");
 
-        CreateWindowW(L"STATIC", L"Password (DOB):", WS_CHILD | WS_VISIBLE, 30, 75, 180, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hPass = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL, 30, 95, 400, 26, hDlg, toHMenu(IDD_EDIT_2), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 84, 460, 18, L"Password (DOB):", m_hInstance, m_fontBold);
+        hPass = createModernEdit(hDlg, 30, 104, 460, 34, IDD_EDIT_2, m_hInstance, m_fontRegular, L"e.g. 15-08-1985 (DOB password)", L"", true);
 
-        CreateWindowW(L"STATIC", L"Course Coordinator / Full Name:", WS_CHILD | WS_VISIBLE, 30, 130, 250, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hCoord = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 150, 400, 26, hDlg, toHMenu(IDD_EDIT_3), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 150, 460, 18, L"Course Coordinator / Full Name:", m_hInstance, m_fontBold);
+        hCoord = createModernEdit(hDlg, 30, 170, 460, 34, IDD_EDIT_3, m_hInstance, m_fontRegular, L"e.g. Dr. Faculty Instructor, Ph.D.");
 
-        CreateWindowW(L"STATIC", L"Department:", WS_CHILD | WS_VISIBLE, 30, 185, 180, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hDept = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"Computer Science & Engineering", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 205, 400, 26, hDlg, toHMenu(IDD_EDIT_4), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 216, 460, 18, L"Academic Department:", m_hInstance, m_fontBold);
+        hDept = createModernEdit(hDlg, 30, 236, 460, 34, IDD_EDIT_4, m_hInstance, m_fontRegular, L"Department", L"Computer Science & Engineering");
 
-        HWND hBtnSave = CreateWindowW(L"BUTTON", L"Add Faculty", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 210, 250, 110, 32, hDlg, toHMenu(IDD_BTN_OK), m_hInstance, nullptr);
-        HWND hBtnCancel = CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE, 330, 250, 100, 32, hDlg, toHMenu(IDD_BTN_CANCEL), m_hInstance, nullptr);
+        createModernButtonControl(hDlg, 230, 294, 120, 36, IDD_BTN_OK, L"Add Faculty", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 360, 294, 130, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
 
-        SendMessageW(hEmail, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hPass, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hCoord, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hDept, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hBtnSave, WM_SETFONT, (WPARAM)m_fontBold, TRUE);
-        SendMessageW(hBtnCancel, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
         SetFocus(hEmail);
     };
 
@@ -2664,33 +2696,29 @@ void NativeDesktopApp::promptBulkImportFacultyModal() {
 
     KmsModalConfig cfg;
     cfg.title = L"Bulk Import Faculty (Upload CSV File)";
-    cfg.width = 620;
-    cfg.height = 420;
+    cfg.width = 640;
+    cfg.height = 440;
     cfg.parentHwnd = m_hwnd;
     cfg.hInstance = m_hInstance;
     cfg.fontRegular = m_fontRegular;
     cfg.fontBold = m_fontBold;
 
     cfg.onInit = [&](HWND hDlg) {
-        CreateWindowW(L"STATIC", L"1. Select Faculty CSV File to Upload:", WS_CHILD | WS_VISIBLE, 30, 20, 560, 20, hDlg, nullptr, m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 18, 580, 18, L"1. Select Faculty CSV File to Upload:", m_hInstance, m_fontBold);
 
-        HWND hBtnBrowse = CreateWindowW(L"BUTTON", L"📂 Choose CSV File...", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 30, 45, 180, 32, hDlg, toHMenu(IDD_BTN_BROWSE), m_hInstance, nullptr);
-        hStatus = CreateWindowW(L"STATIC", L"No file selected yet. Expected format: Karunya Mail, Password(DOB), Course Coordinator", WS_CHILD | WS_VISIBLE, 220, 52, 370, 20, hDlg, nullptr, m_hInstance, nullptr);
+        createModernButtonControl(hDlg, 30, 44, 180, 34, IDD_BTN_BROWSE, L"📂 Choose CSV File...", m_hInstance, m_fontBold);
+        hStatus = createModernLabel(hDlg, 225, 52, 385, 20, L"No file selected yet. Expected format: Karunya Mail, Password(DOB), Course Coordinator", m_hInstance, m_fontRegular);
 
-        CreateWindowW(L"STATIC", L"Selected File Path:", WS_CHILD | WS_VISIBLE, 30, 90, 560, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hPathEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_READONLY, 30, 110, 560, 26, hDlg, toHMenu(IDD_EDIT_1), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 92, 580, 18, L"Selected File Path:", m_hInstance, m_fontBold);
+        hPathEdit = createModernEdit(hDlg, 30, 112, 580, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"Selected file path...", L"", false, true);
 
-        CreateWindowW(L"STATIC", L"File Contents & Import Preview:", WS_CHILD | WS_VISIBLE, 30, 145, 560, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hPreview = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"Click 'Choose CSV File...' above to upload your faculty .csv document.\nKMS will automatically parse and display the records here.", WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY, 30, 165, 560, 160, hDlg, toHMenu(IDD_EDIT_2), m_hInstance, nullptr);
-
-        HWND hBtnImport = CreateWindowW(L"BUTTON", L"🚀 Upload & Import Faculty", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 310, 335, 190, 34, hDlg, toHMenu(IDD_BTN_OK), m_hInstance, nullptr);
-        HWND hBtnCancel = CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE, 510, 335, 80, 34, hDlg, toHMenu(IDD_BTN_CANCEL), m_hInstance, nullptr);
-
-        SendMessageW(hBtnBrowse, WM_SETFONT, (WPARAM)m_fontBold, TRUE);
-        SendMessageW(hPathEdit, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+        createModernLabel(hDlg, 30, 158, 580, 18, L"File Contents & Import Preview:", m_hInstance, m_fontBold);
+        hPreview = CreateWindowExW(0, L"EDIT", L"Click 'Choose CSV File...' above to upload your faculty .csv document.\nKMS will automatically parse and display the records here.", WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_BORDER, 30, 178, 580, 160, hDlg, toHMenu(IDD_EDIT_2), m_hInstance, nullptr);
+        SendMessageW(hPreview, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(8, 8));
         SendMessageW(hPreview, WM_SETFONT, (WPARAM)m_fontCode, TRUE);
-        SendMessageW(hBtnImport, WM_SETFONT, (WPARAM)m_fontBold, TRUE);
-        SendMessageW(hBtnCancel, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+
+        createModernButtonControl(hDlg, 320, 355, 180, 36, IDD_BTN_OK, L"🚀 Upload & Import Faculty", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 510, 355, 100, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
     };
 
     cfg.onCommand = [&](HWND hDlg, int controlId) {
@@ -2764,39 +2792,32 @@ void NativeDesktopApp::promptAddStudentModal() {
 
     KmsModalConfig cfg;
     cfg.title = L"Add Student (Manual Input)";
-    cfg.width = 500;
-    cfg.height = 420;
+    cfg.width = 520;
+    cfg.height = 460;
     cfg.parentHwnd = m_hwnd;
     cfg.hInstance = m_hInstance;
     cfg.fontRegular = m_fontRegular;
     cfg.fontBold = m_fontBold;
 
     cfg.onInit = [&](HWND hDlg) {
-        CreateWindowW(L"STATIC", L"Karunya Mail:", WS_CHILD | WS_VISIBLE, 30, 20, 180, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hEmail = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 40, 420, 26, hDlg, toHMenu(IDD_EDIT_1), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 18, 460, 18, L"Karunya Mail Address:", m_hInstance, m_fontBold);
+        hEmail = createModernEdit(hDlg, 30, 38, 460, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"e.g. urk23cs101@karunya.edu");
 
-        CreateWindowW(L"STATIC", L"Register No:", WS_CHILD | WS_VISIBLE, 30, 75, 180, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hReg = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 95, 420, 26, hDlg, toHMenu(IDD_EDIT_2), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 82, 460, 18, L"Student Register Number:", m_hInstance, m_fontBold);
+        hReg = createModernEdit(hDlg, 30, 102, 460, 34, IDD_EDIT_2, m_hInstance, m_fontRegular, L"e.g. URK23CS101");
 
-        CreateWindowW(L"STATIC", L"Password (DOB):", WS_CHILD | WS_VISIBLE, 30, 130, 180, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hPass = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL, 30, 150, 420, 26, hDlg, toHMenu(IDD_EDIT_3), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 146, 460, 18, L"Initial Password (DOB):", m_hInstance, m_fontBold);
+        hPass = createModernEdit(hDlg, 30, 166, 460, 34, IDD_EDIT_3, m_hInstance, m_fontRegular, L"e.g. 25-12-2003 (DOB password)", L"", true);
 
-        CreateWindowW(L"STATIC", L"Mac Address:", WS_CHILD | WS_VISIBLE, 30, 185, 180, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hMac = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"00:1A:2B:3C:4D:01", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 205, 420, 26, hDlg, toHMenu(IDD_EDIT_4), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 210, 460, 18, L"Workstation MAC Address:", m_hInstance, m_fontBold);
+        hMac = createModernEdit(hDlg, 30, 230, 460, 34, IDD_EDIT_4, m_hInstance, m_fontRegular, L"00:1A:2B:3C:4D:01", L"00:1A:2B:3C:4D:01");
 
-        CreateWindowW(L"STATIC", L"IP Address / Host Name:", WS_CHILD | WS_VISIBLE, 30, 240, 200, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hIpHdr = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"192.168.10.101 / LAB3-PC01", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 260, 420, 26, hDlg, toHMenu(IDD_EDIT_5), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 274, 460, 18, L"Workstation IP Address / Hostname:", m_hInstance, m_fontBold);
+        hIpHdr = createModernEdit(hDlg, 30, 294, 460, 34, IDD_EDIT_5, m_hInstance, m_fontRegular, L"192.168.10.101 / LAB3-PC01", L"192.168.10.101 / LAB3-PC01");
 
-        HWND hBtnSave = CreateWindowW(L"BUTTON", L"Add Student", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 230, 320, 110, 32, hDlg, toHMenu(IDD_BTN_OK), m_hInstance, nullptr);
-        HWND hBtnCancel = CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE, 350, 320, 100, 32, hDlg, toHMenu(IDD_BTN_CANCEL), m_hInstance, nullptr);
+        createModernButtonControl(hDlg, 220, 355, 130, 36, IDD_BTN_OK, L"Add Student", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 360, 355, 130, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
 
-        SendMessageW(hEmail, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hReg, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hPass, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hMac, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hIpHdr, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hBtnSave, WM_SETFONT, (WPARAM)m_fontBold, TRUE);
-        SendMessageW(hBtnCancel, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
         SetFocus(hEmail);
     };
 
@@ -2870,32 +2891,28 @@ void NativeDesktopApp::promptBulkImportStudentModal() {
     KmsModalConfig cfg;
     cfg.title = L"Bulk Import Students (Upload CSV File)";
     cfg.width = 640;
-    cfg.height = 430;
+    cfg.height = 450;
     cfg.parentHwnd = m_hwnd;
     cfg.hInstance = m_hInstance;
     cfg.fontRegular = m_fontRegular;
     cfg.fontBold = m_fontBold;
 
     cfg.onInit = [&](HWND hDlg) {
-        CreateWindowW(L"STATIC", L"1. Select Student CSV File to Upload:", WS_CHILD | WS_VISIBLE, 30, 20, 580, 20, hDlg, nullptr, m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 18, 580, 18, L"1. Select Student CSV File to Upload:", m_hInstance, m_fontBold);
 
-        HWND hBtnBrowse = CreateWindowW(L"BUTTON", L"📂 Choose CSV File...", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 30, 45, 180, 32, hDlg, toHMenu(IDD_BTN_BROWSE), m_hInstance, nullptr);
-        hStatus = CreateWindowW(L"STATIC", L"No file selected yet. Format: Karunya Mail, Register No, Password(DOB), Mac, IP/Host", WS_CHILD | WS_VISIBLE, 220, 52, 390, 20, hDlg, nullptr, m_hInstance, nullptr);
+        createModernButtonControl(hDlg, 30, 44, 180, 34, IDD_BTN_BROWSE, L"📂 Choose CSV File...", m_hInstance, m_fontBold);
+        hStatus = createModernLabel(hDlg, 225, 52, 385, 20, L"No file selected yet. Format: Karunya Mail, Register No, Password(DOB), Mac, IP/Host", m_hInstance, m_fontRegular);
 
-        CreateWindowW(L"STATIC", L"Selected File Path:", WS_CHILD | WS_VISIBLE, 30, 90, 580, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hPathEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_READONLY, 30, 110, 580, 26, hDlg, toHMenu(IDD_EDIT_1), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 92, 580, 18, L"Selected File Path:", m_hInstance, m_fontBold);
+        hPathEdit = createModernEdit(hDlg, 30, 112, 580, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"Selected file path...", L"", false, true);
 
-        CreateWindowW(L"STATIC", L"File Contents & Import Preview:", WS_CHILD | WS_VISIBLE, 30, 145, 580, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hPreview = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"Click 'Choose CSV File...' above to upload your student list .csv document.\nKMS will automatically parse student accounts and register lab workstations.", WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY, 30, 165, 580, 170, hDlg, toHMenu(IDD_EDIT_2), m_hInstance, nullptr);
-
-        HWND hBtnImport = CreateWindowW(L"BUTTON", L"🚀 Upload & Import Students", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 330, 348, 190, 34, hDlg, toHMenu(IDD_BTN_OK), m_hInstance, nullptr);
-        HWND hBtnCancel = CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE, 530, 348, 80, 34, hDlg, toHMenu(IDD_BTN_CANCEL), m_hInstance, nullptr);
-
-        SendMessageW(hBtnBrowse, WM_SETFONT, (WPARAM)m_fontBold, TRUE);
-        SendMessageW(hPathEdit, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+        createModernLabel(hDlg, 30, 158, 580, 18, L"File Contents & Import Preview:", m_hInstance, m_fontBold);
+        hPreview = CreateWindowExW(0, L"EDIT", L"Click 'Choose CSV File...' above to upload your student list .csv document.\nKMS will automatically parse student accounts and register lab workstations.", WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_BORDER, 30, 178, 580, 160, hDlg, toHMenu(IDD_EDIT_2), m_hInstance, nullptr);
+        SendMessageW(hPreview, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(8, 8));
         SendMessageW(hPreview, WM_SETFONT, (WPARAM)m_fontCode, TRUE);
-        SendMessageW(hBtnImport, WM_SETFONT, (WPARAM)m_fontBold, TRUE);
-        SendMessageW(hBtnCancel, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+
+        createModernButtonControl(hDlg, 320, 355, 190, 36, IDD_BTN_OK, L"🚀 Upload & Import Students", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 520, 355, 90, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
     };
 
     cfg.onCommand = [&](HWND hDlg, int controlId) {
@@ -2969,43 +2986,35 @@ void NativeDesktopApp::promptCreateClassModal() {
 
     KmsModalConfig cfg;
     cfg.title = L"Create Academic Lab Class";
-    cfg.width = 520;
-    cfg.height = 450;
+    cfg.width = 560;
+    cfg.height = 510;
     cfg.parentHwnd = m_hwnd;
     cfg.hInstance = m_hInstance;
     cfg.fontRegular = m_fontRegular;
     cfg.fontBold = m_fontBold;
 
     cfg.onInit = [&](HWND hDlg) {
-        CreateWindowW(L"STATIC", L"Course Code (e.g. CS3012):", WS_CHILD | WS_VISIBLE, 30, 20, 220, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hCode = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 40, 440, 26, hDlg, toHMenu(IDD_EDIT_1), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 18, 500, 18, L"Course Code (e.g. CS3012):", m_hInstance, m_fontBold);
+        hCode = createModernEdit(hDlg, 30, 38, 500, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"e.g. CS3012");
 
-        CreateWindowW(L"STATIC", L"Course Name:", WS_CHILD | WS_VISIBLE, 30, 75, 220, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hName = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 95, 440, 26, hDlg, toHMenu(IDD_EDIT_2), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 82, 500, 18, L"Course Name:", m_hInstance, m_fontBold);
+        hName = createModernEdit(hDlg, 30, 102, 500, 34, IDD_EDIT_2, m_hInstance, m_fontRegular, L"e.g. Operating Systems & Networking Laboratory");
 
-        CreateWindowW(L"STATIC", L"Class Section (e.g. Section A):", WS_CHILD | WS_VISIBLE, 30, 130, 220, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hSec = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"Section A", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 150, 440, 26, hDlg, toHMenu(IDD_EDIT_3), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 146, 500, 18, L"Class Section (e.g. Section A):", m_hInstance, m_fontBold);
+        hSec = createModernEdit(hDlg, 30, 166, 500, 34, IDD_EDIT_3, m_hInstance, m_fontRegular, L"e.g. Section A", L"Section A");
 
-        CreateWindowW(L"STATIC", L"Assigned Faculty (Email):", WS_CHILD | WS_VISIBLE, 30, 185, 220, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hFac = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 205, 440, 26, hDlg, toHMenu(IDD_EDIT_4), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 210, 500, 18, L"Assigned Faculty (Email):", m_hInstance, m_fontBold);
+        hFac = createModernEdit(hDlg, 30, 230, 500, 34, IDD_EDIT_4, m_hInstance, m_fontRegular, L"e.g. faculty@karunya.edu");
 
-        CreateWindowW(L"STATIC", L"Lab Room Location:", WS_CHILD | WS_VISIBLE, 30, 240, 220, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hRoom = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"Computer Lab (Room 304)", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 260, 440, 26, hDlg, toHMenu(IDD_EDIT_5), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 274, 500, 18, L"Lab Room Location:", m_hInstance, m_fontBold);
+        hRoom = createModernEdit(hDlg, 30, 294, 500, 34, IDD_EDIT_5, m_hInstance, m_fontRegular, L"e.g. Euler Lab (Room 304)", L"Computer Lab (Room 304)");
 
-        CreateWindowW(L"STATIC", L"Schedule Timing (e.g. 08:30 AM - 11:00 AM):", WS_CHILD | WS_VISIBLE, 30, 295, 300, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hTime = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"08:30 AM - 11:00 AM", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 315, 440, 26, hDlg, toHMenu(IDD_EDIT_6), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 338, 500, 18, L"Schedule Timing (e.g. 08:30 AM - 11:00 AM):", m_hInstance, m_fontBold);
+        hTime = createModernEdit(hDlg, 30, 358, 500, 34, IDD_EDIT_6, m_hInstance, m_fontRegular, L"e.g. 08:30 AM - 11:00 AM", L"08:30 AM - 11:00 AM");
 
-        HWND hBtnSave = CreateWindowW(L"BUTTON", L"Create Class", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 250, 355, 110, 32, hDlg, toHMenu(IDD_BTN_OK), m_hInstance, nullptr);
-        HWND hBtnCancel = CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE, 370, 355, 100, 32, hDlg, toHMenu(IDD_BTN_CANCEL), m_hInstance, nullptr);
+        createModernButtonControl(hDlg, 230, 415, 150, 36, IDD_BTN_OK, L"Create Class", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 390, 415, 140, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
 
-        SendMessageW(hCode, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hName, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hSec, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hFac, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hRoom, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hTime, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hBtnSave, WM_SETFONT, (WPARAM)m_fontBold, TRUE);
-        SendMessageW(hBtnCancel, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
         SetFocus(hCode);
     };
 
@@ -3057,31 +3066,25 @@ void NativeDesktopApp::promptAssignFacultyModal() {
 
     KmsModalConfig cfg;
     cfg.title = L"Assign Faculty to Class";
-    cfg.width = 480;
-    cfg.height = 280;
+    cfg.width = 520;
+    cfg.height = 340;
     cfg.parentHwnd = m_hwnd;
     cfg.hInstance = m_hInstance;
     cfg.fontRegular = m_fontRegular;
     cfg.fontBold = m_fontBold;
 
     cfg.onInit = [&](HWND hDlg) {
-        CreateWindowW(L"STATIC", L"Course Code / Class Section:", WS_CHILD | WS_VISIBLE, 30, 20, 250, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hClass = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 40, 400, 26, hDlg, toHMenu(IDD_EDIT_1), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 18, 460, 18, L"Course Code / Class Section:", m_hInstance, m_fontBold);
+        hClass = createModernEdit(hDlg, 30, 38, 460, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"e.g. CS3012 or CS3012 - Section A");
 
-        CreateWindowW(L"STATIC", L"Faculty Karunya Mail:", WS_CHILD | WS_VISIBLE, 30, 80, 250, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hFac = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 100, 400, 26, hDlg, toHMenu(IDD_EDIT_2), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 82, 460, 18, L"Faculty Karunya Mail:", m_hInstance, m_fontBold);
+        hFac = createModernEdit(hDlg, 30, 102, 460, 34, IDD_EDIT_2, m_hInstance, m_fontRegular, L"e.g. faculty@karunya.edu");
 
-        CreateWindowW(L"STATIC", L"Faculty Instructor Full Name:", WS_CHILD | WS_VISIBLE, 30, 140, 250, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hName = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 160, 400, 26, hDlg, toHMenu(IDD_EDIT_3), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 146, 460, 18, L"Faculty Instructor Full Name:", m_hInstance, m_fontBold);
+        hName = createModernEdit(hDlg, 30, 166, 460, 34, IDD_EDIT_3, m_hInstance, m_fontRegular, L"e.g. Dr. Faculty Instructor");
 
-        HWND hBtnSave = CreateWindowW(L"BUTTON", L"Assign Faculty", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 210, 200, 110, 32, hDlg, toHMenu(IDD_BTN_OK), m_hInstance, nullptr);
-        HWND hBtnCancel = CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE, 330, 200, 100, 32, hDlg, toHMenu(IDD_BTN_CANCEL), m_hInstance, nullptr);
-
-        SendMessageW(hClass, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hFac, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hName, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hBtnSave, WM_SETFONT, (WPARAM)m_fontBold, TRUE);
-        SendMessageW(hBtnCancel, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+        createModernButtonControl(hDlg, 210, 235, 140, 36, IDD_BTN_OK, L"Assign Faculty", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 360, 235, 130, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
     };
 
     cfg.onSave = [&](HWND hDlg) -> bool {
@@ -3125,27 +3128,22 @@ void NativeDesktopApp::promptAssignStudentModal() {
 
     KmsModalConfig cfg;
     cfg.title = L"Assign Student to Class";
-    cfg.width = 480;
-    cfg.height = 240;
+    cfg.width = 520;
+    cfg.height = 290;
     cfg.parentHwnd = m_hwnd;
     cfg.hInstance = m_hInstance;
     cfg.fontRegular = m_fontRegular;
     cfg.fontBold = m_fontBold;
 
     cfg.onInit = [&](HWND hDlg) {
-        CreateWindowW(L"STATIC", L"Course Code / Class:", WS_CHILD | WS_VISIBLE, 30, 20, 250, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hClass = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 40, 400, 26, hDlg, toHMenu(IDD_EDIT_1), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 18, 460, 18, L"Course Code / Class:", m_hInstance, m_fontBold);
+        hClass = createModernEdit(hDlg, 30, 38, 460, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"e.g. CS3012");
 
-        CreateWindowW(L"STATIC", L"Student Register No or Karunya Mail:", WS_CHILD | WS_VISIBLE, 30, 80, 300, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hStud = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 100, 400, 26, hDlg, toHMenu(IDD_EDIT_2), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 82, 460, 18, L"Student Register No or Karunya Mail:", m_hInstance, m_fontBold);
+        hStud = createModernEdit(hDlg, 30, 102, 460, 34, IDD_EDIT_2, m_hInstance, m_fontRegular, L"e.g. URK23CS101 or student@karunya.edu");
 
-        HWND hBtnSave = CreateWindowW(L"BUTTON", L"Assign Student", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 210, 150, 110, 32, hDlg, toHMenu(IDD_BTN_OK), m_hInstance, nullptr);
-        HWND hBtnCancel = CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE, 330, 150, 100, 32, hDlg, toHMenu(IDD_BTN_CANCEL), m_hInstance, nullptr);
-
-        SendMessageW(hClass, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hStud, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hBtnSave, WM_SETFONT, (WPARAM)m_fontBold, TRUE);
-        SendMessageW(hBtnCancel, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+        createModernButtonControl(hDlg, 210, 180, 140, 36, IDD_BTN_OK, L"Assign Student", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 360, 180, 130, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
     };
 
     cfg.onSave = [&](HWND hDlg) -> bool {
@@ -3200,43 +3198,36 @@ void NativeDesktopApp::promptEditFacultyModal(const std::string& userId) {
 
     KmsModalConfig cfg;
     cfg.title = L"Edit Faculty Member Details";
-    cfg.width = 500;
-    cfg.height = 400;
+    cfg.width = 540;
+    cfg.height = 450;
     cfg.parentHwnd = m_hwnd;
     cfg.hInstance = m_hInstance;
     cfg.fontRegular = m_fontRegular;
     cfg.fontBold = m_fontBold;
 
     cfg.onInit = [&](HWND hDlg) {
-        CreateWindowW(L"STATIC", L"Karunya Mail (Read-Only):", WS_CHILD | WS_VISIBLE, 30, 20, 250, 20, hDlg, nullptr, m_hInstance, nullptr);
         std::wstring wEmail(u.email.begin(), u.email.end());
-        hEmail = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wEmail.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_READONLY, 30, 40, 420, 26, hDlg, toHMenu(IDD_EDIT_1), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 18, 480, 18, L"Karunya Mail (Read-Only):", m_hInstance, m_fontBold);
+        hEmail = createModernEdit(hDlg, 30, 38, 480, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"", wEmail.c_str(), false, true);
 
-        CreateWindowW(L"STATIC", L"Course Coordinator / Full Name:", WS_CHILD | WS_VISIBLE, 30, 75, 250, 20, hDlg, nullptr, m_hInstance, nullptr);
         std::wstring wCoord(u.fullName.begin(), u.fullName.end());
-        hCoord = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wCoord.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 95, 420, 26, hDlg, toHMenu(IDD_EDIT_2), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 82, 480, 18, L"Course Coordinator / Full Name:", m_hInstance, m_fontBold);
+        hCoord = createModernEdit(hDlg, 30, 102, 480, 34, IDD_EDIT_2, m_hInstance, m_fontRegular, L"Full Name", wCoord.c_str());
 
-        CreateWindowW(L"STATIC", L"Department:", WS_CHILD | WS_VISIBLE, 30, 130, 250, 20, hDlg, nullptr, m_hInstance, nullptr);
         std::wstring wDept(u.department.begin(), u.department.end());
-        hDept = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wDept.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 150, 420, 26, hDlg, toHMenu(IDD_EDIT_3), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 146, 480, 18, L"Department:", m_hInstance, m_fontBold);
+        hDept = createModernEdit(hDlg, 30, 166, 480, 34, IDD_EDIT_3, m_hInstance, m_fontRegular, L"Department", wDept.c_str());
 
-        CreateWindowW(L"STATIC", L"Assigned Class / Section:", WS_CHILD | WS_VISIBLE, 30, 185, 250, 20, hDlg, nullptr, m_hInstance, nullptr);
         std::wstring wClass(u.assignedClassName.begin(), u.assignedClassName.end());
-        hClass = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wClass.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 205, 420, 26, hDlg, toHMenu(IDD_EDIT_4), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 210, 480, 18, L"Assigned Class / Section:", m_hInstance, m_fontBold);
+        hClass = createModernEdit(hDlg, 30, 230, 480, 34, IDD_EDIT_4, m_hInstance, m_fontRegular, L"e.g. CS3012 - Section A", wClass.c_str());
 
-        CreateWindowW(L"STATIC", L"New Password / DOB (leave blank to keep current):", WS_CHILD | WS_VISIBLE, 30, 240, 380, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hPass = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL, 30, 260, 420, 26, hDlg, toHMenu(IDD_EDIT_5), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 274, 480, 18, L"New Password / DOB (leave blank to keep current):", m_hInstance, m_fontBold);
+        hPass = createModernEdit(hDlg, 30, 294, 480, 34, IDD_EDIT_5, m_hInstance, m_fontRegular, L"Leave blank to keep current password", L"", true);
 
-        HWND hBtnSave = CreateWindowW(L"BUTTON", L"Save Changes", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 230, 310, 120, 32, hDlg, toHMenu(IDD_BTN_OK), m_hInstance, nullptr);
-        HWND hBtnCancel = CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE, 360, 310, 90, 32, hDlg, toHMenu(IDD_BTN_CANCEL), m_hInstance, nullptr);
+        createModernButtonControl(hDlg, 230, 350, 140, 36, IDD_BTN_OK, L"Save Changes", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 380, 350, 130, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
 
-        SendMessageW(hEmail, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hCoord, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hDept, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hClass, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hPass, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hBtnSave, WM_SETFONT, (WPARAM)m_fontBold, TRUE);
-        SendMessageW(hBtnCancel, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
         SetFocus(hCoord);
     };
 
@@ -3315,48 +3306,40 @@ void NativeDesktopApp::promptEditStudentModal(const std::string& userId) {
 
     KmsModalConfig cfg;
     cfg.title = L"Edit Student Record";
-    cfg.width = 500;
-    cfg.height = 430;
+    cfg.width = 540;
+    cfg.height = 510;
     cfg.parentHwnd = m_hwnd;
     cfg.hInstance = m_hInstance;
     cfg.fontRegular = m_fontRegular;
     cfg.fontBold = m_fontBold;
 
     cfg.onInit = [&](HWND hDlg) {
-        CreateWindowW(L"STATIC", L"Karunya Mail:", WS_CHILD | WS_VISIBLE, 30, 20, 250, 20, hDlg, nullptr, m_hInstance, nullptr);
         std::wstring wEmail(u.email.begin(), u.email.end());
-        hEmail = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wEmail.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 40, 420, 26, hDlg, toHMenu(IDD_EDIT_1), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 18, 480, 18, L"Karunya Mail:", m_hInstance, m_fontBold);
+        hEmail = createModernEdit(hDlg, 30, 38, 480, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"Mail", wEmail.c_str());
 
-        CreateWindowW(L"STATIC", L"Register Number:", WS_CHILD | WS_VISIBLE, 30, 75, 250, 20, hDlg, nullptr, m_hInstance, nullptr);
         std::wstring wReg(u.registrationNumber.begin(), u.registrationNumber.end());
-        hReg = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wReg.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 95, 420, 26, hDlg, toHMenu(IDD_EDIT_2), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 82, 480, 18, L"Register Number:", m_hInstance, m_fontBold);
+        hReg = createModernEdit(hDlg, 30, 102, 480, 34, IDD_EDIT_2, m_hInstance, m_fontRegular, L"Register Number", wReg.c_str());
 
-        CreateWindowW(L"STATIC", L"Assigned Class / Section:", WS_CHILD | WS_VISIBLE, 30, 130, 250, 20, hDlg, nullptr, m_hInstance, nullptr);
         std::wstring wClass(u.assignedClassName.begin(), u.assignedClassName.end());
-        hClass = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wClass.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 150, 420, 26, hDlg, toHMenu(IDD_EDIT_3), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 146, 480, 18, L"Assigned Class / Section:", m_hInstance, m_fontBold);
+        hClass = createModernEdit(hDlg, 30, 166, 480, 34, IDD_EDIT_3, m_hInstance, m_fontRegular, L"Class Section", wClass.c_str());
 
-        CreateWindowW(L"STATIC", L"Workstation MAC Address:", WS_CHILD | WS_VISIBLE, 30, 185, 250, 20, hDlg, nullptr, m_hInstance, nullptr);
         std::wstring wMac(u.macAddress.begin(), u.macAddress.end());
-        hMac = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wMac.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 205, 420, 26, hDlg, toHMenu(IDD_EDIT_4), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 210, 480, 18, L"Workstation MAC Address:", m_hInstance, m_fontBold);
+        hMac = createModernEdit(hDlg, 30, 230, 480, 34, IDD_EDIT_4, m_hInstance, m_fontRegular, L"MAC Address", wMac.c_str());
 
-        CreateWindowW(L"STATIC", L"Workstation IP Address / Hostname:", WS_CHILD | WS_VISIBLE, 30, 240, 250, 20, hDlg, nullptr, m_hInstance, nullptr);
         std::wstring wIp(u.ipOrHostname.begin(), u.ipOrHostname.end());
-        hIp = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wIp.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 260, 420, 26, hDlg, toHMenu(IDD_EDIT_5), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 274, 480, 18, L"Workstation IP Address / Hostname:", m_hInstance, m_fontBold);
+        hIp = createModernEdit(hDlg, 30, 294, 480, 34, IDD_EDIT_5, m_hInstance, m_fontRegular, L"IP / Hostname", wIp.c_str());
 
-        CreateWindowW(L"STATIC", L"Password / DOB (leave blank to keep current):", WS_CHILD | WS_VISIBLE, 30, 295, 380, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hPass = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL, 30, 315, 420, 26, hDlg, toHMenu(IDD_EDIT_6), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 338, 480, 18, L"Password / DOB (leave blank to keep current):", m_hInstance, m_fontBold);
+        hPass = createModernEdit(hDlg, 30, 358, 480, 34, IDD_EDIT_6, m_hInstance, m_fontRegular, L"Leave blank to keep current password", L"", true);
 
-        HWND hBtnSave = CreateWindowW(L"BUTTON", L"Save Changes", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 230, 355, 120, 32, hDlg, toHMenu(IDD_BTN_OK), m_hInstance, nullptr);
-        HWND hBtnCancel = CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE, 360, 355, 90, 32, hDlg, toHMenu(IDD_BTN_CANCEL), m_hInstance, nullptr);
+        createModernButtonControl(hDlg, 230, 415, 140, 36, IDD_BTN_OK, L"Save Changes", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 380, 415, 130, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
 
-        SendMessageW(hEmail, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hReg, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hClass, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hMac, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hIp, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hPass, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hBtnSave, WM_SETFONT, (WPARAM)m_fontBold, TRUE);
-        SendMessageW(hBtnCancel, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
         SetFocus(hReg);
     };
 
@@ -3444,49 +3427,40 @@ void NativeDesktopApp::promptEditClassModal(const std::string& classId) {
 
     KmsModalConfig cfg;
     cfg.title = L"Edit Academic Lab Class";
-    cfg.width = 520;
-    cfg.height = 450;
+    cfg.width = 540;
+    cfg.height = 490;
     cfg.parentHwnd = m_hwnd;
     cfg.hInstance = m_hInstance;
     cfg.fontRegular = m_fontRegular;
     cfg.fontBold = m_fontBold;
 
     cfg.onInit = [&](HWND hDlg) {
-        CreateWindowW(L"STATIC", L"Course Code:", WS_CHILD | WS_VISIBLE, 30, 20, 220, 20, hDlg, nullptr, m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 20, 480, 18, L"Course Code (e.g. CS3012):", m_hInstance, m_fontBold);
         std::wstring wCode(c.courseCode.begin(), c.courseCode.end());
-        hCode = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wCode.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 40, 440, 26, hDlg, toHMenu(IDD_EDIT_1), m_hInstance, nullptr);
+        hCode = createModernEdit(hDlg, 30, 40, 480, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"Course Code", wCode.c_str());
 
-        CreateWindowW(L"STATIC", L"Course Name:", WS_CHILD | WS_VISIBLE, 30, 75, 220, 20, hDlg, nullptr, m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 80, 480, 18, L"Course Name (e.g. Advanced Operating Systems):", m_hInstance, m_fontBold);
         std::wstring wName(c.courseName.begin(), c.courseName.end());
-        hName = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wName.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 95, 440, 26, hDlg, toHMenu(IDD_EDIT_2), m_hInstance, nullptr);
+        hName = createModernEdit(hDlg, 30, 100, 480, 34, IDD_EDIT_2, m_hInstance, m_fontRegular, L"Course Name", wName.c_str());
 
-        CreateWindowW(L"STATIC", L"Class Section:", WS_CHILD | WS_VISIBLE, 30, 130, 220, 20, hDlg, nullptr, m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 140, 480, 18, L"Class Section (e.g. Section A):", m_hInstance, m_fontBold);
         std::wstring wSec(c.section.begin(), c.section.end());
-        hSec = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wSec.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 150, 440, 26, hDlg, toHMenu(IDD_EDIT_3), m_hInstance, nullptr);
+        hSec = createModernEdit(hDlg, 30, 160, 480, 34, IDD_EDIT_3, m_hInstance, m_fontRegular, L"Section", wSec.c_str());
 
-        CreateWindowW(L"STATIC", L"Assigned Faculty (Email):", WS_CHILD | WS_VISIBLE, 30, 185, 220, 20, hDlg, nullptr, m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 200, 480, 18, L"Assigned Faculty (Email):", m_hInstance, m_fontBold);
         std::wstring wFac(c.assignedFacultyEmail.begin(), c.assignedFacultyEmail.end());
-        hFac = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wFac.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 205, 440, 26, hDlg, toHMenu(IDD_EDIT_4), m_hInstance, nullptr);
+        hFac = createModernEdit(hDlg, 30, 220, 480, 34, IDD_EDIT_4, m_hInstance, m_fontRegular, L"Faculty Email", wFac.c_str());
 
-        CreateWindowW(L"STATIC", L"Lab Room Location:", WS_CHILD | WS_VISIBLE, 30, 240, 220, 20, hDlg, nullptr, m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 260, 480, 18, L"Lab Room Location:", m_hInstance, m_fontBold);
         std::wstring wRoom(c.labRoom.begin(), c.labRoom.end());
-        hRoom = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wRoom.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 260, 440, 26, hDlg, toHMenu(IDD_EDIT_5), m_hInstance, nullptr);
+        hRoom = createModernEdit(hDlg, 30, 280, 480, 34, IDD_EDIT_5, m_hInstance, m_fontRegular, L"Lab Room Location", wRoom.c_str());
 
-        CreateWindowW(L"STATIC", L"Schedule Timing:", WS_CHILD | WS_VISIBLE, 30, 295, 300, 20, hDlg, nullptr, m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 320, 480, 18, L"Schedule Timing:", m_hInstance, m_fontBold);
         std::wstring wTime(c.scheduleTiming.begin(), c.scheduleTiming.end());
-        hTime = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wTime.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 315, 440, 26, hDlg, toHMenu(IDD_EDIT_6), m_hInstance, nullptr);
+        hTime = createModernEdit(hDlg, 30, 340, 480, 34, IDD_EDIT_6, m_hInstance, m_fontRegular, L"Schedule Timing", wTime.c_str());
 
-        HWND hBtnSave = CreateWindowW(L"BUTTON", L"Save Changes", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 250, 355, 110, 32, hDlg, toHMenu(IDD_BTN_OK), m_hInstance, nullptr);
-        HWND hBtnCancel = CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE, 370, 355, 100, 32, hDlg, toHMenu(IDD_BTN_CANCEL), m_hInstance, nullptr);
-
-        SendMessageW(hCode, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hName, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hSec, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hFac, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hRoom, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hTime, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hBtnSave, WM_SETFONT, (WPARAM)m_fontBold, TRUE);
-        SendMessageW(hBtnCancel, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+        createModernButtonControl(hDlg, 230, 395, 130, 36, IDD_BTN_OK, L"Save Changes", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 370, 395, 120, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
         SetFocus(hName);
     };
 
@@ -3572,39 +3546,32 @@ void NativeDesktopApp::promptEditDeviceModal(const std::string& deviceId) {
 
     KmsModalConfig cfg;
     cfg.title = L"Edit Workstation System Details";
-    cfg.width = 500;
-    cfg.height = 360;
+    cfg.width = 520;
+    cfg.height = 380;
     cfg.parentHwnd = m_hwnd;
     cfg.hInstance = m_hInstance;
     cfg.fontRegular = m_fontRegular;
     cfg.fontBold = m_fontBold;
 
     cfg.onInit = [&](HWND hDlg) {
-        CreateWindowW(L"STATIC", L"Workstation Hostname:", WS_CHILD | WS_VISIBLE, 30, 20, 250, 20, hDlg, nullptr, m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 20, 460, 18, L"Workstation Hostname:", m_hInstance, m_fontBold);
         std::wstring wHost(dev.hostname.begin(), dev.hostname.end());
-        hHost = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wHost.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 40, 420, 26, hDlg, toHMenu(IDD_EDIT_1), m_hInstance, nullptr);
+        hHost = createModernEdit(hDlg, 30, 40, 460, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"Workstation Hostname", wHost.c_str());
 
-        CreateWindowW(L"STATIC", L"IP Address:", WS_CHILD | WS_VISIBLE, 30, 75, 250, 20, hDlg, nullptr, m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 80, 460, 18, L"IP Address:", m_hInstance, m_fontBold);
         std::wstring wIp(dev.currentIpAddress.begin(), dev.currentIpAddress.end());
-        hIp = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wIp.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 95, 420, 26, hDlg, toHMenu(IDD_EDIT_2), m_hInstance, nullptr);
+        hIp = createModernEdit(hDlg, 30, 100, 460, 34, IDD_EDIT_2, m_hInstance, m_fontRegular, L"IP Address", wIp.c_str());
 
-        CreateWindowW(L"STATIC", L"Assigned Student / Lab Seat (e.g. URK20CS101):", WS_CHILD | WS_VISIBLE, 30, 130, 350, 20, hDlg, nullptr, m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 140, 460, 18, L"Assigned Student / Lab Seat (e.g. URK20CS101):", m_hInstance, m_fontBold);
         std::wstring wSeat(dev.assignedSeat.begin(), dev.assignedSeat.end());
-        hSeat = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wSeat.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 150, 420, 26, hDlg, toHMenu(IDD_EDIT_3), m_hInstance, nullptr);
+        hSeat = createModernEdit(hDlg, 30, 160, 460, 34, IDD_EDIT_3, m_hInstance, m_fontRegular, L"Assigned Seat / Registration No.", wSeat.c_str());
 
-        CreateWindowW(L"STATIC", L"Operating System Version:", WS_CHILD | WS_VISIBLE, 30, 185, 250, 20, hDlg, nullptr, m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 200, 460, 18, L"Operating System Version:", m_hInstance, m_fontBold);
         std::wstring wOs(dev.osVersion.begin(), dev.osVersion.end());
-        hOs = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wOs.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 205, 420, 26, hDlg, toHMenu(IDD_EDIT_4), m_hInstance, nullptr);
+        hOs = createModernEdit(hDlg, 30, 220, 460, 34, IDD_EDIT_4, m_hInstance, m_fontRegular, L"Operating System", wOs.c_str());
 
-        HWND hBtnSave = CreateWindowW(L"BUTTON", L"Save Changes", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 230, 265, 120, 32, hDlg, toHMenu(IDD_BTN_OK), m_hInstance, nullptr);
-        HWND hBtnCancel = CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE, 360, 265, 90, 32, hDlg, toHMenu(IDD_BTN_CANCEL), m_hInstance, nullptr);
-
-        SendMessageW(hHost, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hIp, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hSeat, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hOs, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hBtnSave, WM_SETFONT, (WPARAM)m_fontBold, TRUE);
-        SendMessageW(hBtnCancel, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+        createModernButtonControl(hDlg, 220, 275, 130, 36, IDD_BTN_OK, L"Save Changes", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 360, 275, 110, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
         SetFocus(hHost);
     };
 
@@ -3666,35 +3633,29 @@ void NativeDesktopApp::promptConfigureSectionTimingModal() {
 
     KmsModalConfig cfg;
     cfg.title = L"Configure Monitoring Section & Timing";
-    cfg.width = 500;
-    cfg.height = 360;
+    cfg.width = 520;
+    cfg.height = 380;
     cfg.parentHwnd = m_hwnd;
     cfg.hInstance = m_hInstance;
     cfg.fontRegular = m_fontRegular;
     cfg.fontBold = m_fontBold;
 
     cfg.onInit = [&](HWND hDlg) {
-        CreateWindowW(L"STATIC", L"Course Code (e.g. CS3012):", WS_CHILD | WS_VISIBLE, 30, 20, 250, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hCode = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"CS3012", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 40, 420, 26, hDlg, toHMenu(IDD_EDIT_1), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 20, 460, 18, L"Course Code (e.g. CS3012):", m_hInstance, m_fontBold);
+        hCode = createModernEdit(hDlg, 30, 40, 460, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"Course Code", L"CS3012");
 
-        CreateWindowW(L"STATIC", L"Class Section (e.g. Section A):", WS_CHILD | WS_VISIBLE, 30, 75, 250, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hSec = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"Section A", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 95, 420, 26, hDlg, toHMenu(IDD_EDIT_2), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 80, 460, 18, L"Class Section (e.g. Section A):", m_hInstance, m_fontBold);
+        hSec = createModernEdit(hDlg, 30, 100, 460, 34, IDD_EDIT_2, m_hInstance, m_fontRegular, L"Class Section", L"Section A");
 
-        CreateWindowW(L"STATIC", L"Scheduled Timing (e.g. 08:30 AM - 11:00 AM):", WS_CHILD | WS_VISIBLE, 30, 130, 300, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hTime = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"08:30 AM - 11:00 AM", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 150, 420, 26, hDlg, toHMenu(IDD_EDIT_3), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 140, 460, 18, L"Scheduled Timing (e.g. 08:30 AM - 11:00 AM):", m_hInstance, m_fontBold);
+        hTime = createModernEdit(hDlg, 30, 160, 460, 34, IDD_EDIT_3, m_hInstance, m_fontRegular, L"Scheduled Timing", L"08:30 AM - 11:00 AM");
 
-        CreateWindowW(L"STATIC", L"Laboratory Room Location:", WS_CHILD | WS_VISIBLE, 30, 185, 250, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hRoom = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"Computer Lab (Room 304)", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 205, 420, 26, hDlg, toHMenu(IDD_EDIT_4), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 200, 460, 18, L"Laboratory Room Location:", m_hInstance, m_fontBold);
+        hRoom = createModernEdit(hDlg, 30, 220, 460, 34, IDD_EDIT_4, m_hInstance, m_fontRegular, L"Laboratory Room", L"Computer Lab (Room 304)");
 
-        HWND hBtnSave = CreateWindowW(L"BUTTON", L"Save Timing", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 230, 260, 110, 32, hDlg, toHMenu(IDD_BTN_OK), m_hInstance, nullptr);
-        HWND hBtnCancel = CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE, 350, 260, 100, 32, hDlg, toHMenu(IDD_BTN_CANCEL), m_hInstance, nullptr);
-
-        SendMessageW(hCode, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hSec, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hTime, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hRoom, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hBtnSave, WM_SETFONT, (WPARAM)m_fontBold, TRUE);
-        SendMessageW(hBtnCancel, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+        createModernButtonControl(hDlg, 220, 275, 130, 36, IDD_BTN_OK, L"Save Timing", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 360, 275, 110, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
+        SetFocus(hCode);
     };
 
     cfg.onSave = [&](HWND /*hDlg*/) -> bool {
@@ -3745,31 +3706,26 @@ void NativeDesktopApp::promptChangePasswordModal() {
 
     KmsModalConfig cfg;
     cfg.title = L"Change Account Password";
-    cfg.width = 440;
-    cfg.height = 320;
+    cfg.width = 460;
+    cfg.height = 340;
     cfg.parentHwnd = m_hwnd;
     cfg.hInstance = m_hInstance;
     cfg.fontRegular = m_fontRegular;
     cfg.fontBold = m_fontBold;
 
     cfg.onInit = [&](HWND hDlg) {
-        CreateWindowW(L"STATIC", L"Current Password:", WS_CHILD | WS_VISIBLE, 30, 20, 200, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hOld = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL, 30, 40, 360, 26, hDlg, toHMenu(IDD_EDIT_1), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 20, 400, 18, L"Current Password:", m_hInstance, m_fontBold);
+        hOld = createModernEdit(hDlg, 30, 40, 400, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"Enter current password", L"", true);
 
-        CreateWindowW(L"STATIC", L"New Password:", WS_CHILD | WS_VISIBLE, 30, 80, 200, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hNew = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL, 30, 100, 360, 26, hDlg, toHMenu(IDD_EDIT_2), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 84, 400, 18, L"New Password:", m_hInstance, m_fontBold);
+        hNew = createModernEdit(hDlg, 30, 104, 400, 34, IDD_EDIT_2, m_hInstance, m_fontRegular, L"Enter new password", L"", true);
 
-        CreateWindowW(L"STATIC", L"Confirm New Password:", WS_CHILD | WS_VISIBLE, 30, 140, 200, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hConf = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL, 30, 160, 360, 26, hDlg, toHMenu(IDD_EDIT_3), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 148, 400, 18, L"Confirm New Password:", m_hInstance, m_fontBold);
+        hConf = createModernEdit(hDlg, 30, 168, 400, 34, IDD_EDIT_3, m_hInstance, m_fontRegular, L"Confirm new password", L"", true);
 
-        HWND hBtnSave = CreateWindowW(L"BUTTON", L"Update Password", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 170, 215, 120, 32, hDlg, toHMenu(IDD_BTN_OK), m_hInstance, nullptr);
-        HWND hBtnCancel = CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE, 300, 215, 90, 32, hDlg, toHMenu(IDD_BTN_CANCEL), m_hInstance, nullptr);
-
-        SendMessageW(hOld, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hNew, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hConf, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hBtnSave, WM_SETFONT, (WPARAM)m_fontBold, TRUE);
-        SendMessageW(hBtnCancel, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+        createModernButtonControl(hDlg, 170, 225, 130, 36, IDD_BTN_OK, L"Update Password", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 310, 225, 100, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
+        SetFocus(hOld);
     };
 
     cfg.onSave = [&](HWND hDlg) -> bool {
@@ -3858,28 +3814,24 @@ void NativeDesktopApp::promptVeyonSendMessage(int stationIdx) {
     HWND hMsg = nullptr;
     KmsModalConfig cfg;
     cfg.title = L"Send Instant Announcement / Message (Veyon Control)";
-    cfg.width = 460;
-    cfg.height = 240;
+    cfg.width = 500;
+    cfg.height = 270;
     cfg.parentHwnd = m_hwnd;
     cfg.hInstance = m_hInstance;
     cfg.fontRegular = m_fontRegular;
     cfg.fontBold = m_fontBold;
 
     cfg.onInit = [&](HWND hDlg) {
-        CreateWindowW(L"STATIC", L"Target Audience:", WS_CHILD | WS_VISIBLE, 30, 20, 200, 20, hDlg, nullptr, m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 20, 440, 18, L"Target Audience:", m_hInstance, m_fontBold);
         std::wstring wTarget(targetDesc.begin(), targetDesc.end());
-        HWND hTarget = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wTarget.c_str(), WS_CHILD | WS_VISIBLE | ES_READONLY | ES_AUTOHSCROLL, 30, 40, 380, 26, hDlg, nullptr, m_hInstance, nullptr);
+        createModernEdit(hDlg, 30, 40, 440, 34, 0, m_hInstance, m_fontRegular, L"Target Audience", wTarget.c_str());
 
-        CreateWindowW(L"STATIC", L"Message Content:", WS_CHILD | WS_VISIBLE, 30, 75, 200, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hMsg = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"Please pay attention to the main projector for demonstration.", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 95, 380, 26, hDlg, toHMenu(IDD_EDIT_1), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 84, 440, 18, L"Message Content:", m_hInstance, m_fontBold);
+        hMsg = createModernEdit(hDlg, 30, 104, 440, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"Enter announcement message...", L"Please pay attention to the main projector for demonstration.");
 
-        HWND hBtnSend = CreateWindowW(L"BUTTON", L"Send Announcement", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 180, 140, 140, 32, hDlg, toHMenu(IDD_BTN_OK), m_hInstance, nullptr);
-        HWND hBtnCancel = CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE, 330, 140, 80, 32, hDlg, toHMenu(IDD_BTN_CANCEL), m_hInstance, nullptr);
-
-        SendMessageW(hTarget, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hMsg, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hBtnSend, WM_SETFONT, (WPARAM)m_fontBold, TRUE);
-        SendMessageW(hBtnCancel, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+        createModernButtonControl(hDlg, 180, 160, 170, 36, IDD_BTN_OK, L"Send Announcement", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 360, 160, 110, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
+        SetFocus(hMsg);
     };
 
     cfg.onSave = [&](HWND hDlg) -> bool {
@@ -3906,28 +3858,24 @@ void NativeDesktopApp::promptVeyonOpenUrl(int stationIdx) {
     HWND hUrl = nullptr;
     KmsModalConfig cfg;
     cfg.title = L"Remote Open Website / LMS Assignment (Veyon Launcher)";
-    cfg.width = 460;
-    cfg.height = 240;
+    cfg.width = 500;
+    cfg.height = 270;
     cfg.parentHwnd = m_hwnd;
     cfg.hInstance = m_hInstance;
     cfg.fontRegular = m_fontRegular;
     cfg.fontBold = m_fontBold;
 
     cfg.onInit = [&](HWND hDlg) {
-        CreateWindowW(L"STATIC", L"Target Systems:", WS_CHILD | WS_VISIBLE, 30, 20, 200, 20, hDlg, nullptr, m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 20, 440, 18, L"Target Systems:", m_hInstance, m_fontBold);
         std::wstring wTarget(targetDesc.begin(), targetDesc.end());
-        HWND hTarget = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wTarget.c_str(), WS_CHILD | WS_VISIBLE | ES_READONLY | ES_AUTOHSCROLL, 30, 40, 380, 26, hDlg, nullptr, m_hInstance, nullptr);
+        createModernEdit(hDlg, 30, 40, 440, 34, 0, m_hInstance, m_fontRegular, L"Target Systems", wTarget.c_str());
 
-        CreateWindowW(L"STATIC", L"URL / Web Address to Launch:", WS_CHILD | WS_VISIBLE, 30, 75, 250, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hUrl = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"https://classroom.google.com", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 95, 380, 26, hDlg, toHMenu(IDD_EDIT_1), m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 84, 440, 18, L"URL / Web Address to Launch:", m_hInstance, m_fontBold);
+        hUrl = createModernEdit(hDlg, 30, 104, 440, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"e.g. https://classroom.google.com", L"https://classroom.google.com");
 
-        HWND hBtnOpen = CreateWindowW(L"BUTTON", L"Launch URL", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 200, 140, 120, 32, hDlg, toHMenu(IDD_BTN_OK), m_hInstance, nullptr);
-        HWND hBtnCancel = CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE, 330, 140, 80, 32, hDlg, toHMenu(IDD_BTN_CANCEL), m_hInstance, nullptr);
-
-        SendMessageW(hTarget, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hUrl, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hBtnOpen, WM_SETFONT, (WPARAM)m_fontBold, TRUE);
-        SendMessageW(hBtnCancel, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+        createModernButtonControl(hDlg, 200, 160, 140, 36, IDD_BTN_OK, L"Launch URL", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 350, 160, 110, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
+        SetFocus(hUrl);
     };
 
     cfg.onSave = [&](HWND hDlg) -> bool {
@@ -4009,38 +3957,31 @@ void NativeDesktopApp::promptServerSettingsModal() {
 
     KmsModalConfig cfg;
     cfg.title = L"Campus Master Server Connection Settings";
-    cfg.width = 540;
-    cfg.height = 370;
+    cfg.width = 560;
+    cfg.height = 380;
     cfg.parentHwnd = m_hwnd;
     cfg.hInstance = m_hInstance;
     cfg.fontRegular = m_fontRegular;
     cfg.fontBold = m_fontBold;
 
     cfg.onInit = [&](HWND hDlg) {
-        CreateWindowW(L"STATIC", L"Configure Master Server for Multi-System Campus Connectivity:", WS_CHILD | WS_VISIBLE, 30, 18, 480, 22, hDlg, nullptr, m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 18, 500, 22, L"Configure Master Server for Multi-System Campus Connectivity:", m_hInstance, m_fontBold);
 
         std::wstring wMyIp = L"Your Machine IP on Wi-Fi: " + std::wstring(myLocalIp.begin(), myLocalIp.end());
-        CreateWindowW(L"STATIC", wMyIp.c_str(), WS_CHILD | WS_VISIBLE, 30, 44, 480, 20, hDlg, nullptr, m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 44, 500, 20, wMyIp.c_str(), m_hInstance, m_fontRegular);
 
-        CreateWindowW(L"STATIC", L"Campus Master Server Address (Laptop 1 IP:Port):", WS_CHILD | WS_VISIBLE, 30, 76, 480, 20, hDlg, nullptr, m_hInstance, nullptr);
+        createModernLabel(hDlg, 30, 76, 500, 20, L"Campus Master Server Address (Laptop 1 IP:Port):", m_hInstance, m_fontBold);
 
         std::wstring wMaster(currentMaster.begin(), currentMaster.end());
-        hIpEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wMaster.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 98, 460, 28, hDlg, toHMenu(IDD_EDIT_1), m_hInstance, nullptr);
+        hIpEdit = createModernEdit(hDlg, 30, 98, 500, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"e.g. 192.168.1.50:8080", wMaster.c_str());
 
-        HWND hBtnScan = CreateWindowW(L"BUTTON", L"🔍 Auto-Scan Subnet", WS_CHILD | WS_VISIBLE, 30, 136, 160, 30, hDlg, toHMenu(IDD_BTN_SCAN), m_hInstance, nullptr);
-        HWND hBtnTest = CreateWindowW(L"BUTTON", L"⚡ Test Connection", WS_CHILD | WS_VISIBLE, 200, 136, 150, 30, hDlg, toHMenu(IDD_BTN_TEST), m_hInstance, nullptr);
+        createModernButtonControl(hDlg, 30, 142, 160, 34, IDD_BTN_SCAN, L"🔍 Auto-Scan Subnet", m_hInstance, m_fontRegular);
+        createModernButtonControl(hDlg, 200, 142, 150, 34, IDD_BTN_TEST, L"⚡ Test Connection", m_hInstance, m_fontRegular);
 
-        hStatusStatic = CreateWindowW(L"STATIC", L"Status: Ready to connect across campus network.", WS_CHILD | WS_VISIBLE, 30, 180, 460, 44, hDlg, nullptr, m_hInstance, nullptr);
+        hStatusStatic = createModernLabel(hDlg, 30, 188, 500, 44, L"Status: Ready to connect across campus network.", m_hInstance, m_fontRegular);
 
-        HWND hBtnSave = CreateWindowW(L"BUTTON", L"Save & Connect", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 230, 270, 130, 34, hDlg, toHMenu(IDD_BTN_OK), m_hInstance, nullptr);
-        HWND hBtnCancel = CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE, 370, 270, 120, 34, hDlg, toHMenu(IDD_BTN_CANCEL), m_hInstance, nullptr);
-
-        SendMessageW(hIpEdit, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hBtnScan, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hBtnTest, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hStatusStatic, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
-        SendMessageW(hBtnSave, WM_SETFONT, (WPARAM)m_fontBold, TRUE);
-        SendMessageW(hBtnCancel, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+        createModernButtonControl(hDlg, 230, 260, 140, 36, IDD_BTN_OK, L"Save & Connect", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 380, 260, 120, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
         SetFocus(hIpEdit);
     };
 

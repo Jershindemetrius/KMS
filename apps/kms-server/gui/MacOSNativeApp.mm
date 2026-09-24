@@ -229,23 +229,23 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
 
 - (void)initLoginControls {
     self.emailField = [[NSTextField alloc] initWithFrame:NSZeroRect];
-    [self.emailField setPlaceholderString:@"admin@karunya.edu"];
+    [self.emailField setPlaceholderString:@"e.g. admin@karunya.edu"];
     [self.emailField setFont:[NSFont systemFontOfSize:14]];
     [self.emailField setTarget:self];
     [self.emailField setAction:@selector(onLoginAction:)];
     [self.emailField setDelegate:self];
     [self.emailField setFocusRingType:NSFocusRingTypeNone];
-    [self.emailField setBezelStyle:NSTextFieldSquareBezel];
+    [self.emailField setBezelStyle:NSTextFieldRoundedBezel];
     [self addSubview:self.emailField];
 
     self.passwordField = [[NSSecureTextField alloc] initWithFrame:NSZeroRect];
-    [self.passwordField setPlaceholderString:@"••••••••••••"];
+    [self.passwordField setPlaceholderString:@"Enter your password"];
     [self.passwordField setFont:[NSFont systemFontOfSize:14]];
     [self.passwordField setTarget:self];
     [self.passwordField setAction:@selector(onLoginAction:)];
     [self.passwordField setDelegate:self];
     [self.passwordField setFocusRingType:NSFocusRingTypeNone];
-    [self.passwordField setBezelStyle:NSTextFieldSquareBezel];
+    [self.passwordField setBezelStyle:NSTextFieldRoundedBezel];
     [self addSubview:self.passwordField];
 
     self.signInButton = [[NSButton alloc] initWithFrame:NSZeroRect];
@@ -333,10 +333,10 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     CGFloat cardX = (w - cardW) / 2.0;
     CGFloat cardY = (h - cardH) / 2.0 + 10;
 
-    [self.emailField setFrame:NSMakeRect(cardX + 35, cardY + 95, cardW - 70, 30)];
-    [self.passwordField setFrame:NSMakeRect(cardX + 35, cardY + 155, cardW - 70, 30)];
-    [self.signInButton setFrame:NSMakeRect(cardX + 35, cardY + 205, cardW - 70, 38)];
-    [self.settingsButton setFrame:NSMakeRect(cardX + 35, cardY + 285, cardW - 70, 30)];
+    [self.emailField setFrame:NSMakeRect(cardX + 35, cardY + 95, cardW - 70, 34)];
+    [self.passwordField setFrame:NSMakeRect(cardX + 35, cardY + 155, cardW - 70, 34)];
+    [self.signInButton setFrame:NSMakeRect(cardX + 35, cardY + 210, cardW - 70, 38)];
+    [self.settingsButton setFrame:NSMakeRect(cardX + 35, cardY + 285, cardW - 70, 32)];
 }
 
 - (void)updateControlsVisibility {
@@ -1416,6 +1416,16 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
 // -------------------------------------------------------------------------------------------------
 // Modal Dialogs & Backend Integration
 // -------------------------------------------------------------------------------------------------
+static NSTextField* createModernMacTextField(NSRect frame, NSString *placeholder, NSString *initialValue = nil, BOOL isPassword = NO) {
+    NSTextField *field = isPassword ? [[NSSecureTextField alloc] initWithFrame:frame] : [[NSTextField alloc] initWithFrame:frame];
+    [field setBezelStyle:NSTextFieldRoundedBezel];
+    [field setFont:[NSFont systemFontOfSize:13]];
+    [field setFocusRingType:NSFocusRingTypeNone];
+    if (placeholder) [field setPlaceholderString:placeholder];
+    if (initialValue) [field setStringValue:initialValue];
+    return field;
+}
+
 - (void)promptAddFacultyModal {
     NSAlert *alert = [[NSAlert alloc] init];
     [alert setMessageText:@"Add Faculty Instructor"];
@@ -1423,13 +1433,10 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     [alert addButtonWithTitle:@"Add Faculty"];
     [alert addButtonWithTitle:@"Cancel"];
 
-    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 320, 110)];
-    NSTextField *mail = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 75, 320, 24)];
-    [mail setPlaceholderString:@"faculty.name@karunya.edu"];
-    NSTextField *name = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 40, 320, 24)];
-    [name setPlaceholderString:@"Dr. Faculty Name"];
-    NSSecureTextField *pwd = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, 5, 320, 24)];
-    [pwd setPlaceholderString:@"Initial Password (DOB)"];
+    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 360, 130)];
+    NSTextField *mail = createModernMacTextField(NSMakeRect(0, 88, 360, 32), @"faculty.name@karunya.edu");
+    NSTextField *name = createModernMacTextField(NSMakeRect(0, 48, 360, 32), @"Dr. Faculty Name");
+    NSTextField *pwd = createModernMacTextField(NSMakeRect(0, 8, 360, 32), @"Initial Password (DOB)", nil, YES);
 
     [acc addSubview:mail];
     [acc addSubview:name];
@@ -1468,15 +1475,11 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     [alert addButtonWithTitle:@"Add Student"];
     [alert addButtonWithTitle:@"Cancel"];
 
-    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 320, 140)];
-    NSTextField *reg = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 105, 320, 24)];
-    [reg setPlaceholderString:@"Register No (e.g. URK23CS101)"];
-    NSTextField *name = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 72, 320, 24)];
-    [name setPlaceholderString:@"Student Full Name"];
-    NSTextField *mail = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 38, 320, 24)];
-    [mail setPlaceholderString:@"student@karunya.edu"];
-    NSSecureTextField *pwd = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, 5, 320, 24)];
-    [pwd setPlaceholderString:@"Initial Password (DOB)"];
+    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 360, 170)];
+    NSTextField *reg = createModernMacTextField(NSMakeRect(0, 128, 360, 32), @"Register No (e.g. URK23CS101)");
+    NSTextField *name = createModernMacTextField(NSMakeRect(0, 88, 360, 32), @"Student Full Name");
+    NSTextField *mail = createModernMacTextField(NSMakeRect(0, 48, 360, 32), @"student@karunya.edu");
+    NSTextField *pwd = createModernMacTextField(NSMakeRect(0, 8, 360, 32), @"Initial Password (DOB)", nil, YES);
 
     [acc addSubview:reg];
     [acc addSubview:name];
@@ -1590,17 +1593,12 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     [alert addButtonWithTitle:@"Create Class"];
     [alert addButtonWithTitle:@"Cancel"];
 
-    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 320, 160)];
-    NSTextField *code = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 125, 320, 24)];
-    [code setPlaceholderString:@"Course Code (e.g. CS3012)"];
-    NSTextField *name = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 95, 320, 24)];
-    [name setPlaceholderString:@"Course / Module Name"];
-    NSTextField *sec = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 65, 320, 24)];
-    [sec setPlaceholderString:@"Section (e.g. Section A)"];
-    NSTextField *tim = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 35, 320, 24)];
-    [tim setPlaceholderString:@"Timing (e.g. 08:30 AM - 11:00 AM)"];
-    NSTextField *rm = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 5, 320, 24)];
-    [rm setPlaceholderString:@"Lab Room (e.g. Euler Lab 304)"];
+    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 360, 210)];
+    NSTextField *code = createModernMacTextField(NSMakeRect(0, 168, 360, 32), @"Course Code (e.g. CS3012)");
+    NSTextField *name = createModernMacTextField(NSMakeRect(0, 128, 360, 32), @"Course / Module Name");
+    NSTextField *sec = createModernMacTextField(NSMakeRect(0, 88, 360, 32), @"Section (e.g. Section A)");
+    NSTextField *tim = createModernMacTextField(NSMakeRect(0, 48, 360, 32), @"Timing (e.g. 08:30 AM - 11:00 AM)");
+    NSTextField *rm = createModernMacTextField(NSMakeRect(0, 8, 360, 32), @"Lab Room (e.g. Euler Lab 304)");
 
     [acc addSubview:code];
     [acc addSubview:name];
@@ -1643,11 +1641,9 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     [alert addButtonWithTitle:@"Update Password"];
     [alert addButtonWithTitle:@"Cancel"];
 
-    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 320, 80)];
-    NSSecureTextField *oldPwd = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, 45, 320, 24)];
-    [oldPwd setPlaceholderString:@"Current Password"];
-    NSSecureTextField *newPwd = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, 10, 320, 24)];
-    [newPwd setPlaceholderString:@"New Password (min 6 characters)"];
+    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 360, 95)];
+    NSTextField *oldPwd = createModernMacTextField(NSMakeRect(0, 50, 360, 32), @"Current Password", nil, YES);
+    NSTextField *newPwd = createModernMacTextField(NSMakeRect(0, 8, 360, 32), @"New Password (min 6 characters)", nil, YES);
 
     [acc addSubview:oldPwd];
     [acc addSubview:newPwd];
@@ -1739,8 +1735,7 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     [alert addButtonWithTitle:@"Send Announcement"];
     [alert addButtonWithTitle:@"Cancel"];
 
-    NSTextField *msgField = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 320, 24)];
-    [msgField setPlaceholderString:@"e.g. Please open Chapter 4 lab exercise on terminal."];
+    NSTextField *msgField = createModernMacTextField(NSMakeRect(0, 0, 360, 32), @"e.g. Please open Chapter 4 lab exercise on terminal.");
     [alert setAccessoryView:msgField];
 
     if ([alert runModal] == NSAlertFirstButtonReturn) {
@@ -1766,8 +1761,7 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     [alert addButtonWithTitle:@"Open URL"];
     [alert addButtonWithTitle:@"Cancel"];
 
-    NSTextField *urlField = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 320, 24)];
-    [urlField setPlaceholderString:@"https://karunya.edu/labs"];
+    NSTextField *urlField = createModernMacTextField(NSMakeRect(0, 0, 360, 32), @"https://karunya.edu/labs");
     [alert setAccessoryView:urlField];
 
     if ([alert runModal] == NSAlertFirstButtonReturn) {
@@ -1813,13 +1807,10 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     [alert addButtonWithTitle:@"Save Timing"];
     [alert addButtonWithTitle:@"Cancel"];
 
-    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 320, 95)];
-    NSTextField *sec = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 65, 320, 24)];
-    [sec setStringValue:[NSString stringWithUTF8String:m_activeSection.c_str()]];
-    NSTextField *tim = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 35, 320, 24)];
-    [tim setStringValue:[NSString stringWithUTF8String:m_activeTiming.c_str()]];
-    NSTextField *rm = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 5, 320, 24)];
-    [rm setStringValue:[NSString stringWithUTF8String:m_activeRoom.c_str()]];
+    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 360, 130)];
+    NSTextField *sec = createModernMacTextField(NSMakeRect(0, 88, 360, 32), @"Section (e.g. Section A)", [NSString stringWithUTF8String:m_activeSection.c_str()]);
+    NSTextField *tim = createModernMacTextField(NSMakeRect(0, 48, 360, 32), @"Timing (e.g. 08:30 AM - 11:00 AM)", [NSString stringWithUTF8String:m_activeTiming.c_str()]);
+    NSTextField *rm = createModernMacTextField(NSMakeRect(0, 8, 360, 32), @"Lab Room", [NSString stringWithUTF8String:m_activeRoom.c_str()]);
 
     [acc addSubview:sec];
     [acc addSubview:tim];
