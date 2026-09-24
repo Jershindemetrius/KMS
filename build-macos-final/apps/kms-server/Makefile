@@ -253,6 +253,14 @@ config/ServerConfig.cpp.s:
 	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/config/ServerConfig.cpp.s
 .PHONY : config/ServerConfig.cpp.s
 
+gui/MacKmsApiClient.o: gui/MacKmsApiClient.mm.o
+.PHONY : gui/MacKmsApiClient.o
+
+# target to build an object file
+gui/MacKmsApiClient.mm.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/gui/MacKmsApiClient.mm.o
+.PHONY : gui/MacKmsApiClient.mm.o
+
 gui/NativeDesktopApp_mac.o: gui/NativeDesktopApp_mac.mm.o
 .PHONY : gui/NativeDesktopApp_mac.o
 
@@ -595,6 +603,7 @@ help:
 	@echo "... config/ServerConfig.o"
 	@echo "... config/ServerConfig.i"
 	@echo "... config/ServerConfig.s"
+	@echo "... gui/MacKmsApiClient.o"
 	@echo "... gui/NativeDesktopApp_mac.o"
 	@echo "... http/HttpRouter.o"
 	@echo "... http/HttpRouter.i"

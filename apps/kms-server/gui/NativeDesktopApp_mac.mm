@@ -1,24 +1,23 @@
 #ifdef __APPLE__
 #import <Cocoa/Cocoa.h>
+#import "MacKmsApiClient.hpp"
 #include "NativeDesktopApp.hpp"
+#include "core/common/Types.hpp"
+#import <objc/runtime.h>
 #include <string>
 #include <vector>
 #include <memory>
 #include <chrono>
 
-#include "apps/kms-server/services/DeviceRegistryService.hpp"
-#include "apps/kms-server/services/SessionCoordinatorService.hpp"
-#include "apps/kms-server/services/AuthService.hpp"
-#include "apps/kms-server/services/AuditService.hpp"
-#include "apps/kms-server/services/BulkImportService.hpp"
-#include "apps/kms-server/services/MasterDiscoveryBroadcaster.hpp"
-#include "apps/kms-server/services/PeerSyncService.hpp"
-#include "core/security/CryptoUtils.hpp"
-#include "core/common/Uuid.hpp"
-#include "core/common/DateTime.hpp"
-#include "core/logging/Logger.hpp"
-
 using namespace kms::server::gui;
+
+static inline std::string nsToStdString(id val, const char *defaultVal = "") {
+    if (!val || val == [NSNull null]) return defaultVal;
+    if ([val isKindOfClass:[NSString class]]) {
+        return [(NSString *)val UTF8String];
+    }
+    return defaultVal;
+}
 
 // -------------------------------------------------------------------------------------------------
 // Modern Color & Drawing Utilities
@@ -96,10 +95,58 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
 }
 
 // -------------------------------------------------------------------------------------------------
-// KMSDesktopView: Native Cocoa View implementing Full KMS Desktop UI
+// Data Models for Native macOS GUI (Populated Exclusively via KMS REST API)
+// -------------------------------------------------------------------------------------------------
+struct UiUserRecord {
+    std::string userId;
+    std::string email;
+    std::string fullName;
+    std::string role;
+    std::string department;
+    std::string registrationNumber;
+    std::string employeeId;
+    std::string courseCoordinator;
+    bool isActive{true};
+};
+
+struct UiClassRecord {
+    std::string classId;
+    std::string courseCode;
+    std::string courseName;
+    std::string section;
+    std::string labRoom;
+    std::string scheduleTiming;
+    std::string assignedFacultyEmail;
+    std::string assignedFacultyName;
+    int studentCount{0};
+};
+
+struct UiAuditEvent {
+    std::string eventId;
+    std::string timestamp;
+    std::string actorId;
+    std::string actorRole;
+    std::string action;
+    std::string outcome;
+    std::string detailsJson;
+    std::string ipAddress;
+};
+
+enum class ServerState {
+    Starting,
+    Ready,
+    Unreachable
+};
+
+// -------------------------------------------------------------------------------------------------
+// KMSDesktopView: Real API-Driven KMS macOS Native Client View
 // -------------------------------------------------------------------------------------------------
 @interface KMSDesktopView : NSView <NSTextFieldDelegate> {
 @public
+    ServerState m_serverState;
+    NSString *m_configuredHost;
+    uint16_t m_configuredPort;
+
     BOOL m_isAuthenticated;
     kms::core::UserRole m_userRole;
     std::string m_authEmail;
@@ -112,9 +159,14 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     StudentTab m_activeStudentTab;
 
     std::vector<UiStationCard> m_stations;
+    std::vector<UiUserRecord> m_adminUsers;
+    std::vector<UiClassRecord> m_adminClasses;
+    std::vector<UiAuditEvent> m_auditEvents;
+
     BOOL m_focusModalActive;
     int m_focusStationIndex;
     BOOL m_studentHandRaised;
+    BOOL m_studentHasActiveSession;
 
     std::string m_activeCourseCode;
     std::string m_activeCourseName;
@@ -131,8 +183,10 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
 @property (strong) NSSecureTextField *passwordField;
 @property (strong) NSButton *signInButton;
 @property (strong) NSButton *settingsButton;
-@property (assign) uint16_t httpPort;
+@property (strong) NSButton *retryButton;
+@property (strong) NSButton *quitButton;
 
+- (void)checkServerReadiness;
 - (void)performLogin;
 - (void)performLogout;
 - (void)refreshData;
@@ -142,13 +196,17 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
 @implementation KMSDesktopView
 
 - (BOOL)isFlipped {
-    return YES; // Coordinates originate at top-left: 0,0 is top-left, matching GDI / Web
+    return YES; // Coordinates originate at top-left: 0,0 is top-left
 }
 
 - (instancetype)initWithFrame:(NSRect)frameRect port:(uint16_t)port {
     self = [super initWithFrame:frameRect];
     if (self) {
-        _httpPort = port;
+        m_configuredHost = @"127.0.0.1";
+        m_configuredPort = port > 0 ? port : 8080;
+        [[MacKmsApiClient sharedClient] updateServerHost:m_configuredHost port:m_configuredPort];
+
+        m_serverState = ServerState::Starting;
         m_isAuthenticated = NO;
         m_userRole = kms::core::UserRole::Unknown;
         m_activeAdminTab = AdminTab::FacultyData;
@@ -157,19 +215,21 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
         m_focusModalActive = NO;
         m_focusStationIndex = -1;
         m_studentHandRaised = NO;
+        m_studentHasActiveSession = NO;
 
-        m_activeCourseCode = "CS3012";
-        m_activeCourseName = "Operating Systems & Networking Laboratory";
-        m_activeSection = "Section A";
-        m_activeTiming = "08:30 AM - 11:00 AM";
-        m_activeRoom = "Euler Lab (Room 304)";
-        m_activeFacultyName = "Dr. Faculty Instructor";
-        m_activeFacultyEmail = "faculty@karunya.edu";
+        m_activeCourseCode.clear();
+        m_activeCourseName.clear();
+        m_activeSection.clear();
+        m_activeTiming.clear();
+        m_activeRoom.clear();
+        m_activeFacultyName.clear();
+        m_activeFacultyEmail.clear();
 
         [self initLoginControls];
-        [self refreshData];
+        [self checkServerReadiness];
 
-        m_refreshTimer = [NSTimer scheduledTimerWithTimeInterval:2.0
+        // Periodic API polling timer (every 2.5 seconds)
+        m_refreshTimer = [NSTimer scheduledTimerWithTimeInterval:2.5
                                                           target:self
                                                         selector:@selector(onTimerRefresh:)
                                                         userInfo:nil
@@ -183,9 +243,30 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     [super dealloc];
 }
 
+- (void)checkServerReadiness {
+    [[MacKmsApiClient sharedClient] checkHealth:^(BOOL online, NSDictionary * _Nullable healthData, NSString *statusString) {
+        (void)healthData;
+        if (online && [statusString isEqualToString:@"CONNECTED"]) {
+            self->m_serverState = ServerState::Ready;
+            self->m_loginErrorMessage.clear();
+            if (self->m_isAuthenticated) {
+                [self refreshData];
+            }
+        } else {
+            self->m_serverState = ServerState::Unreachable;
+            if (self->m_isAuthenticated) {
+                // If server became unreachable while authenticated, display server unavailable
+                self->m_loginErrorMessage = "KMS server unavailable.";
+            }
+        }
+        [self updateControlsVisibility];
+        [self setNeedsDisplay:YES];
+    }];
+}
+
 - (void)initLoginControls {
     self.emailField = [[NSTextField alloc] initWithFrame:NSZeroRect];
-    [self.emailField setPlaceholderString:@"admin@karunya.edu"];
+    [self.emailField setPlaceholderString:@"username@karunya.edu"];
     [self.emailField setFont:[NSFont systemFontOfSize:14]];
     [self.emailField setTarget:self];
     [self.emailField setAction:@selector(onLoginAction:)];
@@ -216,7 +297,7 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     [self addSubview:self.signInButton];
 
     self.settingsButton = [[NSButton alloc] initWithFrame:NSZeroRect];
-    [self.settingsButton setTitle:@"⚙️ Campus Server Connection Settings"];
+    [self.settingsButton setTitle:@"⚙️ Connection Settings"];
     [self.settingsButton setBezelStyle:NSBezelStyleRegularSquare];
     [self.settingsButton setTarget:self];
     [self.settingsButton setAction:@selector(onSettingsAction:)];
@@ -226,54 +307,240 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     self.settingsButton.layer.cornerRadius = 6.0;
     [self addSubview:self.settingsButton];
 
+    self.retryButton = [[NSButton alloc] initWithFrame:NSZeroRect];
+    [self.retryButton setTitle:@"🔄 Retry Connection"];
+    [self.retryButton setBezelStyle:NSBezelStyleRegularSquare];
+    [self.retryButton setTarget:self];
+    [self.retryButton setAction:@selector(onRetryAction:)];
+    [self.retryButton setFont:[NSFont boldSystemFontOfSize:13]];
+    [self.retryButton setWantsLayer:YES];
+    self.retryButton.layer.backgroundColor = [NSColorFromRGB(37, 99, 235) CGColor];
+    self.retryButton.layer.cornerRadius = 8.0;
+    [self addSubview:self.retryButton];
+
+    self.quitButton = [[NSButton alloc] initWithFrame:NSZeroRect];
+    [self.quitButton setTitle:@"Quit Application"];
+    [self.quitButton setBezelStyle:NSBezelStyleRegularSquare];
+    [self.quitButton setTarget:self];
+    [self.quitButton setAction:@selector(onQuitAction:)];
+    [self.quitButton setFont:[NSFont systemFontOfSize:12]];
+    [self.quitButton setWantsLayer:YES];
+    self.quitButton.layer.backgroundColor = [NSColorFromRGB(241, 245, 249) CGColor];
+    self.quitButton.layer.cornerRadius = 6.0;
+    [self addSubview:self.quitButton];
+
     [self updateControlsVisibility];
 }
 
 - (void)onTimerRefresh:(NSTimer *)timer {
     (void)timer;
-    [self refreshData];
-    [self setNeedsDisplay:YES];
+    if (m_isAuthenticated) {
+        [self refreshData];
+    } else {
+        [self checkServerReadiness];
+    }
 }
 
+// -------------------------------------------------------------------------------------------------
+// Authoritative API Data Synchronization
+// -------------------------------------------------------------------------------------------------
 - (void)refreshData {
-    auto devices = kms::server::services::DeviceRegistryService::instance().getAllDevices();
-    m_stations.clear();
+    if (!m_isAuthenticated) return;
 
-    if (devices.empty()) {
-        static bool seeded = false;
-        if (!seeded) {
-            seeded = true;
-            for (int i = 1; i <= 12; ++i) {
-                kms::core::DeviceInfo d;
-                std::string num = (i < 10 ? "0" : "") + std::to_string(i);
-                d.deviceId = "DEV-WORKSTATION-" + num;
-                d.hostname = "LAB-PC-" + num;
-                d.currentIpAddress = "192.168.1." + std::to_string(100 + i);
-                d.macAddresses = {"00:50:56:C0:00:" + num};
-                d.osType = (i % 3 == 0) ? kms::core::OperatingSystemType::Linux : kms::core::OperatingSystemType::Windows;
-                d.assignedSeat = "Seat " + num;
-                d.status = (i == 4 || i == 9) ? kms::core::DeviceStatus::Disabled : kms::core::DeviceStatus::Online;
-                d.lastSeen = std::chrono::system_clock::now();
-                (void)kms::server::services::DeviceRegistryService::instance().registerOrUpdateDevice(d);
+    MacKmsApiClient *client = [MacKmsApiClient sharedClient];
+
+    // 1. Fetch Devices (authoritative device list, no fake workstations)
+    [client fetchDevices:^(BOOL success, NSArray<NSDictionary *> * _Nullable devices, NSString * _Nullable errorMessage) {
+        if (!success) {
+            if ([errorMessage isEqualToString:@"Session expired. Please sign in again."]) {
+                [self handleSessionExpired];
             }
-            devices = kms::server::services::DeviceRegistryService::instance().getAllDevices();
+            return;
         }
-    }
 
-    for (const auto& d : devices) {
-        UiStationCard card;
-        card.deviceId = d.deviceId;
-        card.hostname = d.hostname;
-        card.ipAddress = d.currentIpAddress;
-        card.macAddress = d.macAddresses.empty() ? "" : d.macAddresses[0];
-        card.osInfo = std::string(kms::core::osTypeToString(d.osType));
-        card.studentName = "Student Workstation";
-        card.studentReg = d.assignedSeat.empty() ? "Seat 01" : d.assignedSeat;
-        card.isOnline = (d.status == kms::core::DeviceStatus::Online || d.status == kms::core::DeviceStatus::InSession);
-        card.isLocked = (d.status == kms::core::DeviceStatus::Disabled);
-        card.handRaised = (card.hostname == "LAB-PC-03" && m_studentHandRaised);
-        m_stations.push_back(card);
+        self->m_stations.clear();
+        if (devices) {
+            for (NSDictionary *d in devices) {
+                UiStationCard card;
+                card.deviceId = nsToStdString(d[@"deviceId"]);
+                card.hostname = nsToStdString(d[@"hostname"]);
+                card.ipAddress = nsToStdString(d[@"currentIp"]);
+                card.macAddress = nsToStdString(d[@"macAddress"]);
+                card.osInfo = nsToStdString(d[@"os"], "Unknown");
+                
+                NSString *seat = d[@"assignedSeat"];
+                if (seat && seat.length > 0) {
+                    card.studentReg = [seat UTF8String];
+                    card.studentName = [seat UTF8String];
+                } else {
+                    card.studentReg = "Unassigned";
+                    card.studentName = "Unassigned";
+                }
+
+                NSString *status = d[@"status"];
+                card.isOnline = [status isEqualToString:@"Online"] || [status isEqualToString:@"InSession"];
+                card.isLocked = [status isEqualToString:@"Disabled"];
+                card.handRaised = NO;
+
+                self->m_stations.push_back(card);
+            }
+        }
+        [self setNeedsDisplay:YES];
+    }];
+
+    // 2. Role-specific API Queries
+    if (m_userRole == kms::core::UserRole::Admin) {
+        // Fetch Users
+        [client fetchUsers:^(BOOL success, NSArray<NSDictionary *> * _Nullable users, NSString * _Nullable errorMessage) {
+            (void)errorMessage;
+            if (!success) return;
+            self->m_adminUsers.clear();
+            if (users) {
+                for (NSDictionary *u in users) {
+                    UiUserRecord rec;
+                    rec.userId = nsToStdString(u[@"userId"]);
+                    rec.email = nsToStdString(u[@"email"]);
+                    rec.fullName = nsToStdString(u[@"fullName"]);
+                    rec.role = nsToStdString(u[@"role"]);
+                    rec.department = nsToStdString(u[@"department"]);
+                    rec.registrationNumber = nsToStdString(u[@"registrationNumber"]);
+                    rec.employeeId = nsToStdString(u[@"employeeId"]);
+                    rec.courseCoordinator = nsToStdString(u[@"courseCoordinator"]);
+                    rec.isActive = [u[@"isActive"] boolValue];
+                    self->m_adminUsers.push_back(rec);
+                }
+            }
+            [self setNeedsDisplay:YES];
+        }];
+
+        // Fetch Classes
+        [client fetchClasses:^(BOOL success, NSArray<NSDictionary *> * _Nullable classes, NSString * _Nullable errorMessage) {
+            (void)errorMessage;
+            if (!success) return;
+            self->m_adminClasses.clear();
+            if (classes) {
+                for (NSDictionary *c in classes) {
+                    UiClassRecord rec;
+                    rec.classId = nsToStdString(c[@"classId"]);
+                    rec.courseCode = nsToStdString(c[@"courseCode"]);
+                    rec.courseName = nsToStdString(c[@"courseName"]);
+                    rec.section = nsToStdString(c[@"section"], "Section A");
+                    rec.labRoom = nsToStdString(c[@"labRoom"]);
+                    rec.scheduleTiming = c[@"timing"] ? nsToStdString(c[@"timing"]) : nsToStdString(c[@"scheduleTiming"]);
+                    rec.assignedFacultyEmail = nsToStdString(c[@"assignedFacultyEmail"]);
+                    rec.assignedFacultyName = nsToStdString(c[@"assignedFacultyName"]);
+                    rec.studentCount = [c[@"studentCount"] intValue];
+                    self->m_adminClasses.push_back(rec);
+                }
+            }
+            [self setNeedsDisplay:YES];
+        }];
+
+        // Fetch Audit Logs
+        [client fetchAuditLogs:^(BOOL success, NSArray<NSDictionary *> * _Nullable logs, NSString * _Nullable errorMessage) {
+            (void)errorMessage;
+            if (!success) return;
+            self->m_auditEvents.clear();
+            if (logs) {
+                for (NSDictionary *l in logs) {
+                    UiAuditEvent ev;
+                    ev.eventId = nsToStdString(l[@"eventId"]);
+                    ev.timestamp = nsToStdString(l[@"timestamp"]);
+                    ev.actorId = nsToStdString(l[@"actorId"]);
+                    ev.actorRole = nsToStdString(l[@"actorRole"]);
+                    ev.action = nsToStdString(l[@"action"]);
+                    ev.outcome = nsToStdString(l[@"outcome"]);
+                    ev.detailsJson = nsToStdString(l[@"detailsJson"], "{}");
+                    ev.ipAddress = nsToStdString(l[@"ipAddress"]);
+                    self->m_auditEvents.push_back(ev);
+                }
+            }
+            [self setNeedsDisplay:YES];
+        }];
+    } else if (m_userRole == kms::core::UserRole::Faculty) {
+        // Fetch Faculty Classes & Active Session
+        [client fetchClasses:^(BOOL success, NSArray<NSDictionary *> * _Nullable classes, NSString * _Nullable errorMessage) {
+            (void)errorMessage;
+            if (!success || !classes || classes.count == 0) {
+                self->m_activeCourseCode = "No active laboratory session.";
+                self->m_activeCourseName.clear();
+                self->m_activeSection.clear();
+                self->m_activeTiming.clear();
+                self->m_activeRoom.clear();
+                self->m_activeFacultyName.clear();
+                self->m_activeFacultyEmail.clear();
+            } else {
+                NSDictionary *c = classes[0];
+                self->m_activeCourseCode = nsToStdString(c[@"courseCode"]);
+                self->m_activeCourseName = nsToStdString(c[@"courseName"]);
+                self->m_activeSection = nsToStdString(c[@"section"], "Section A");
+                self->m_activeTiming = c[@"timing"] ? nsToStdString(c[@"timing"]) : nsToStdString(c[@"scheduleTiming"]);
+                self->m_activeRoom = nsToStdString(c[@"labRoom"]);
+                self->m_activeFacultyName = c[@"assignedFacultyName"] ? nsToStdString(c[@"assignedFacultyName"]) : self->m_authFullName;
+                self->m_activeFacultyEmail = c[@"assignedFacultyEmail"] ? nsToStdString(c[@"assignedFacultyEmail"]) : self->m_authEmail;
+            }
+            [self setNeedsDisplay:YES];
+        }];
+
+        // Also fetch students for Faculty student roster tab
+        [client fetchUsers:^(BOOL success, NSArray<NSDictionary *> * _Nullable users, NSString * _Nullable errorMessage) {
+            (void)errorMessage;
+            if (!success) return;
+            self->m_adminUsers.clear();
+            if (users) {
+                for (NSDictionary *u in users) {
+                    UiUserRecord rec;
+                    rec.userId = nsToStdString(u[@"userId"]);
+                    rec.email = nsToStdString(u[@"email"]);
+                    rec.fullName = nsToStdString(u[@"fullName"]);
+                    rec.role = nsToStdString(u[@"role"]);
+                    rec.department = nsToStdString(u[@"department"]);
+                    rec.registrationNumber = nsToStdString(u[@"registrationNumber"]);
+                    rec.employeeId = nsToStdString(u[@"employeeId"]);
+                    rec.courseCoordinator = nsToStdString(u[@"courseCoordinator"]);
+                    rec.isActive = [u[@"isActive"] boolValue];
+                    self->m_adminUsers.push_back(rec);
+                }
+            }
+            [self setNeedsDisplay:YES];
+        }];
+    } else if (m_userRole == kms::core::UserRole::Student) {
+        // Fetch Student Active Session from Server
+        [client fetchStudentActiveSession:^(BOOL success, NSDictionary * _Nullable sessionInfo, NSString * _Nullable errorMessage) {
+            (void)errorMessage;
+            if (success && sessionInfo && [sessionInfo[@"active"] boolValue]) {
+                self->m_studentHasActiveSession = YES;
+                self->m_activeCourseCode = nsToStdString(sessionInfo[@"courseCode"]);
+                self->m_activeCourseName = nsToStdString(sessionInfo[@"courseName"]);
+                self->m_activeSection = nsToStdString(sessionInfo[@"section"], "Section A");
+                self->m_activeTiming = nsToStdString(sessionInfo[@"timing"], "Active Session");
+                self->m_activeRoom = nsToStdString(sessionInfo[@"labRoom"]);
+                self->m_activeFacultyName = nsToStdString(sessionInfo[@"facultyName"], "Faculty Instructor");
+            } else {
+                self->m_studentHasActiveSession = NO;
+                self->m_activeCourseCode = "No active laboratory session.";
+                self->m_activeCourseName.clear();
+                self->m_activeSection.clear();
+                self->m_activeTiming.clear();
+                self->m_activeRoom.clear();
+                self->m_activeFacultyName.clear();
+            }
+            [self setNeedsDisplay:YES];
+        }];
     }
+}
+
+- (void)handleSessionExpired {
+    m_isAuthenticated = NO;
+    m_userRole = kms::core::UserRole::Unknown;
+    m_authEmail.clear();
+    m_authFullName.clear();
+    m_authRoleString.clear();
+    m_loginErrorMessage = "Session expired. Please sign in again.";
+    m_focusModalActive = NO;
+    [self.passwordField setStringValue:@""];
+    [self updateControlsVisibility];
+    [self setNeedsDisplay:YES];
 }
 
 - (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
@@ -289,19 +556,49 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     CGFloat cardX = (w - cardW) / 2.0;
     CGFloat cardY = (h - cardH) / 2.0 + 10;
 
-    [self.emailField setFrame:NSMakeRect(cardX + 35, cardY + 95, cardW - 70, 30)];
-    [self.passwordField setFrame:NSMakeRect(cardX + 35, cardY + 155, cardW - 70, 30)];
-    [self.signInButton setFrame:NSMakeRect(cardX + 35, cardY + 205, cardW - 70, 38)];
-    [self.settingsButton setFrame:NSMakeRect(cardX + 35, cardY + 285, cardW - 70, 30)];
+    if (m_serverState == ServerState::Unreachable) {
+        [self.retryButton setFrame:NSMakeRect(cardX + 35, cardY + 120, cardW - 70, 38)];
+        [self.settingsButton setFrame:NSMakeRect(cardX + 35, cardY + 170, cardW - 70, 32)];
+        [self.quitButton setFrame:NSMakeRect(cardX + 35, cardY + 215, cardW - 70, 32)];
+    } else {
+        [self.emailField setFrame:NSMakeRect(cardX + 35, cardY + 95, cardW - 70, 30)];
+        [self.passwordField setFrame:NSMakeRect(cardX + 35, cardY + 155, cardW - 70, 30)];
+        [self.signInButton setFrame:NSMakeRect(cardX + 35, cardY + 205, cardW - 70, 38)];
+        [self.settingsButton setFrame:NSMakeRect(cardX + 35, cardY + 285, cardW - 70, 30)];
+    }
 }
 
 - (void)updateControlsVisibility {
-    BOOL show = !m_isAuthenticated;
-    [self.emailField setHidden:!show];
-    [self.passwordField setHidden:!show];
-    [self.signInButton setHidden:!show];
-    [self.settingsButton setHidden:!show];
-    if (show) {
+    if (m_isAuthenticated) {
+        [self.emailField setHidden:YES];
+        [self.passwordField setHidden:YES];
+        [self.signInButton setHidden:YES];
+        [self.settingsButton setHidden:YES];
+        [self.retryButton setHidden:YES];
+        [self.quitButton setHidden:YES];
+    } else {
+        if (m_serverState == ServerState::Ready) {
+            [self.emailField setHidden:NO];
+            [self.passwordField setHidden:NO];
+            [self.signInButton setHidden:NO];
+            [self.settingsButton setHidden:NO];
+            [self.retryButton setHidden:YES];
+            [self.quitButton setHidden:YES];
+        } else if (m_serverState == ServerState::Unreachable) {
+            [self.emailField setHidden:YES];
+            [self.passwordField setHidden:YES];
+            [self.signInButton setHidden:YES];
+            [self.settingsButton setHidden:NO];
+            [self.retryButton setHidden:NO];
+            [self.quitButton setHidden:NO];
+        } else { // Starting
+            [self.emailField setHidden:YES];
+            [self.passwordField setHidden:YES];
+            [self.signInButton setHidden:YES];
+            [self.settingsButton setHidden:NO];
+            [self.retryButton setHidden:YES];
+            [self.quitButton setHidden:YES];
+        }
         [self layoutLoginControls];
     }
 }
@@ -311,64 +608,199 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     [self performLogin];
 }
 
+- (void)onRetryAction:(id)sender {
+    (void)sender;
+    m_serverState = ServerState::Starting;
+    [self updateControlsVisibility];
+    [self setNeedsDisplay:YES];
+    [self checkServerReadiness];
+}
+
+- (void)onQuitAction:(id)sender {
+    (void)sender;
+    [NSApp terminate:nil];
+}
+
 - (void)onSettingsAction:(id)sender {
     (void)sender;
     NSAlert *alert = [[NSAlert alloc] init];
-    [alert setMessageText:@"Campus Server Connection Settings"];
-    [alert setInformativeText:[NSString stringWithFormat:@"Current KMS Backend Host: 127.0.0.1:%u\nLocal Server is active and listening for LAN agent connections.", self.httpPort]];
-    [alert addButtonWithTitle:@"Close"];
-    [alert runModal];
+    [alert setMessageText:@"KMS Server Connection Settings"];
+    [alert setInformativeText:@"Configure target KMS Server Host and Port:"];
+    [alert addButtonWithTitle:@"Save & Connect"];
+    [alert addButtonWithTitle:@"Cancel"];
+
+    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 360, 140)];
+
+    NSTextField *lblHost = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 110, 100, 20)];
+    [lblHost setStringValue:@"Server Host:"];
+    [lblHost setBezeled:NO];
+    [lblHost setDrawsBackground:NO];
+    [lblHost setEditable:NO];
+    [lblHost setSelectable:NO];
+    [lblHost setFont:[NSFont boldSystemFontOfSize:12]];
+    [acc addSubview:lblHost];
+
+    NSTextField *hostField = [[NSTextField alloc] initWithFrame:NSMakeRect(105, 108, 255, 24)];
+    [hostField setStringValue:m_configuredHost ? m_configuredHost : @"127.0.0.1"];
+    [acc addSubview:hostField];
+
+    NSTextField *lblPort = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 75, 100, 20)];
+    [lblPort setStringValue:@"Server Port:"];
+    [lblPort setBezeled:NO];
+    [lblPort setDrawsBackground:NO];
+    [lblPort setEditable:NO];
+    [lblPort setSelectable:NO];
+    [lblPort setFont:[NSFont boldSystemFontOfSize:12]];
+    [acc addSubview:lblPort];
+
+    NSTextField *portField = [[NSTextField alloc] initWithFrame:NSMakeRect(105, 73, 255, 24)];
+    [portField setStringValue:[NSString stringWithFormat:@"%u", m_configuredPort]];
+    [acc addSubview:portField];
+
+    NSTextField *statusLabel = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 40, 360, 24)];
+    [statusLabel setStringValue:@"Status: Idle. Click 'Test Connection' to verify."];
+    [statusLabel setBezeled:NO];
+    [statusLabel setDrawsBackground:NO];
+    [statusLabel setEditable:NO];
+    [statusLabel setSelectable:NO];
+    [statusLabel setFont:[NSFont systemFontOfSize:12]];
+    [statusLabel setTextColor:NSColorFromRGB(100, 116, 139)];
+    [acc addSubview:statusLabel];
+
+    NSButton *testBtn = [[NSButton alloc] initWithFrame:NSMakeRect(0, 5, 160, 28)];
+    [testBtn setTitle:@"Test Connection"];
+    [testBtn setBezelStyle:NSBezelStyleRounded];
+    [acc addSubview:testBtn];
+
+    [testBtn setTarget:self];
+    // Attach block action to test button
+    [testBtn setAction:@selector(onTestConnClicked:)];
+
+    objc_setAssociatedObject(self, "testHostField", hostField, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(self, "testPortField", portField, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(self, "testStatusLabel", statusLabel, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    [alert setAccessoryView:acc];
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        NSString *newHost = [[hostField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        int newPort = [portField intValue];
+        if (newHost.length > 0 && newPort > 0 && newPort <= 65535) {
+            m_configuredHost = [newHost copy];
+            m_configuredPort = static_cast<uint16_t>(newPort);
+            [[MacKmsApiClient sharedClient] updateServerHost:m_configuredHost port:m_configuredPort];
+            m_serverState = ServerState::Starting;
+            [self updateControlsVisibility];
+            [self setNeedsDisplay:YES];
+            [self checkServerReadiness];
+        }
+    }
 }
 
-- (void)performLogin {
-    std::string email = [[self.emailField stringValue] UTF8String];
-    std::string pass = [[self.passwordField stringValue] UTF8String];
+- (void)onTestConnClicked:(id)sender {
+    (void)sender;
+    NSTextField *hostField = (NSTextField *)objc_getAssociatedObject(self, "testHostField");
+    NSTextField *portField = (NSTextField *)objc_getAssociatedObject(self, "testPortField");
+    NSTextField *statusLabel = (NSTextField *)objc_getAssociatedObject(self, "testStatusLabel");
 
-    if (email.empty() || pass.empty()) {
+    NSString *host = [[hostField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    int port = [portField intValue];
+
+    [statusLabel setStringValue:@"Testing health connection..."];
+    [statusLabel setTextColor:NSColorFromRGB(37, 99, 235)];
+
+    [[MacKmsApiClient sharedClient] checkHealthWithHost:host port:(port > 0 ? port : 8080) completion:^(BOOL online, NSDictionary * _Nullable healthData, NSString *statusString) {
+        (void)healthData;
+        if (online && [statusString isEqualToString:@"CONNECTED"]) {
+            [statusLabel setStringValue:@"● CONNECTED (KMS Health Endpoint Active)"];
+            [statusLabel setTextColor:NSColorFromRGB(16, 185, 129)];
+        } else if ([statusString isEqualToString:@"TIMEOUT"]) {
+            [statusLabel setStringValue:@"● TIMEOUT (Server did not respond in time)"];
+            [statusLabel setTextColor:NSColorFromRGB(220, 38, 38)];
+        } else if ([statusString isEqualToString:@"UNREACHABLE"]) {
+            [statusLabel setStringValue:@"● UNREACHABLE (Connection Refused)"];
+            [statusLabel setTextColor:NSColorFromRGB(220, 38, 38)];
+        } else {
+            [statusLabel setStringValue:[NSString stringWithFormat:@"● %@", statusString]];
+            [statusLabel setTextColor:NSColorFromRGB(220, 38, 38)];
+        }
+    }];
+}
+
+// -------------------------------------------------------------------------------------------------
+// Real Server-Authoritative Login Execution
+// -------------------------------------------------------------------------------------------------
+- (void)performLogin {
+    NSString *email = [[self.emailField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *pass = [self.passwordField stringValue];
+
+    if (email.length == 0 || pass.length == 0) {
         m_loginErrorMessage = "Please enter both Karunya Mail Address and Password.";
         [self layoutLoginControls];
         [self setNeedsDisplay:YES];
         return;
     }
 
-    auto localRes = kms::server::services::AuthService::instance().login(email, pass);
-    if (localRes.isOk()) {
-        auto sess = localRes.value();
-        m_isAuthenticated = YES;
-        m_userRole = sess.role;
-        m_authEmail = sess.email.empty() ? sess.username : sess.email;
-        m_authFullName = sess.fullName.empty() ? m_authEmail : sess.fullName;
-        m_authRoleString = kms::core::roleToString(sess.role);
-        m_loginErrorMessage.clear();
+    [self.signInButton setEnabled:NO];
+    [self.signInButton setTitle:@"Authenticating..."];
 
-        if (m_userRole == kms::core::UserRole::Admin) m_activeAdminTab = AdminTab::FacultyData;
-        else if (m_userRole == kms::core::UserRole::Faculty) m_activeFacultyTab = FacultyTab::LiveGrid;
-        else m_activeStudentTab = StudentTab::ActiveSession;
+    [[MacKmsApiClient sharedClient] loginWithEmail:email password:pass completion:^(BOOL success, NSDictionary * _Nullable userRecord, NSString * _Nullable errorMessage, NSInteger statusCode) {
+        [self.signInButton setEnabled:YES];
+        [self.signInButton setTitle:@"Sign In to KMS"];
 
-        [self updateControlsVisibility];
+        if (success && userRecord) {
+            self->m_isAuthenticated = YES;
+            NSString *em = userRecord[@"email"];
+            self->m_authEmail = (em && [em isKindOfClass:[NSString class]]) ? [em UTF8String] : [email UTF8String];
+            NSString *fn = userRecord[@"fullName"];
+            self->m_authFullName = (fn && [fn isKindOfClass:[NSString class]]) ? [fn UTF8String] : self->m_authEmail;
+            
+            NSString *rl = userRecord[@"role"];
+            std::string roleStr = (rl && [rl isKindOfClass:[NSString class]]) ? [rl UTF8String] : "Unknown";
+            self->m_authRoleString = roleStr;
 
-        kms::server::services::AuditService::instance().recordEvent(
-            sess.userId, sess.role, "LOGIN_SUCCESS", "SUCCESS",
-            "Native macOS Cocoa sign-in: " + m_authEmail, "", "127.0.0.1"
-        );
+            if (roleStr == "Admin") {
+                self->m_userRole = kms::core::UserRole::Admin;
+                self->m_activeAdminTab = AdminTab::FacultyData;
+            } else if (roleStr == "Faculty") {
+                self->m_userRole = kms::core::UserRole::Faculty;
+                self->m_activeFacultyTab = FacultyTab::LiveGrid;
+            } else if (roleStr == "Student") {
+                self->m_userRole = kms::core::UserRole::Student;
+                self->m_activeStudentTab = StudentTab::ActiveSession;
+            } else {
+                self->m_userRole = kms::core::UserRole::Unknown;
+                self->m_loginErrorMessage = "Your account has no supported KMS role.";
+                [[MacKmsApiClient sharedClient] clearAuth];
+                self->m_isAuthenticated = NO;
+                [self updateControlsVisibility];
+                [self setNeedsDisplay:YES];
+                return;
+            }
 
-        [self refreshData];
-        [self setNeedsDisplay:YES];
-        return;
-    }
-
-    m_loginErrorMessage = "Invalid Karunya Mail or Password. Default: admin@karunya.edu / admin123";
-    [self layoutLoginControls];
-    [self setNeedsDisplay:YES];
+            self->m_loginErrorMessage.clear();
+            [self updateControlsVisibility];
+            [self refreshData];
+            [self setNeedsDisplay:YES];
+        } else {
+            if (statusCode == 401) {
+                self->m_loginErrorMessage = "Invalid Karunya Mail Address or Password.";
+            } else if (errorMessage && errorMessage.length > 0) {
+                self->m_loginErrorMessage = [errorMessage UTF8String];
+            } else {
+                self->m_loginErrorMessage = "Invalid Karunya Mail Address or Password.";
+            }
+            [self layoutLoginControls];
+            [self setNeedsDisplay:YES];
+        }
+    }];
 }
 
 - (void)performLogout {
-    if (m_isAuthenticated) {
-        kms::server::services::AuditService::instance().recordEvent(
-            m_authEmail, m_userRole, "LOGOUT", "SUCCESS",
-            "Native macOS Cocoa logout: " + m_authEmail, "", "127.0.0.1"
-        );
-    }
+    [[MacKmsApiClient sharedClient] logout:^(BOOL success) {
+        (void)success;
+    }];
+
     m_isAuthenticated = NO;
     m_userRole = kms::core::UserRole::Unknown;
     m_authEmail.clear();
@@ -443,7 +875,7 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     NSRect subRc = NSMakeRect(120, 84, width - 140, 24);
     drawText(@"Department of Computer Science & Engineering — Enterprise Laboratory Platform", subRc, [NSFont systemFontOfSize:14], NSColorFromRGB(100, 116, 139), NSTextAlignmentLeft);
 
-    // 2. Centered Floating Login Card
+    // 2. Centered Floating Card
     CGFloat cardW = 460;
     CGFloat cardH = m_loginErrorMessage.empty() ? 336 : 410;
     CGFloat cardX = (width - cardW) / 2.0;
@@ -451,7 +883,28 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     NSRect cardRc = NSMakeRect(cardX, cardY, cardW, cardH);
     drawRoundedCard(cardRc, 16, [NSColor whiteColor], NSColorFromRGB(226, 232, 240), 1.0);
 
-    // Lock Badge & Header
+    if (m_serverState == ServerState::Starting) {
+        NSRect lockBadgeRc = NSMakeRect(cardX + 35, cardY + 30, 36, 36);
+        drawPill(lockBadgeRc, @"⏳", NSColorFromRGB(238, 242, 255), NSColorFromRGB(37, 99, 235), [NSFont systemFontOfSize:16]);
+        drawText(@"KMS Server starting...", NSMakeRect(cardX + 80, cardY + 28, cardW - 100, 24), [NSFont boldSystemFontOfSize:18], NSColorFromRGB(15, 23, 42));
+        drawText(@"Verifying KMS REST API health endpoint at 127.0.0.1...", NSMakeRect(cardX + 80, cardY + 54, cardW - 100, 20), [NSFont systemFontOfSize:12], NSColorFromRGB(100, 116, 139));
+
+        NSRect pRc = NSMakeRect(cardX + 35, cardY + 120, cardW - 70, 28);
+        drawPill(pRc, @"● Checking server readiness...", NSColorFromRGB(241, 245, 249), NSColorFromRGB(71, 85, 105), [NSFont boldSystemFontOfSize:12]);
+        return;
+    }
+
+    if (m_serverState == ServerState::Unreachable) {
+        NSRect lockBadgeRc = NSMakeRect(cardX + 35, cardY + 30, 36, 36);
+        drawPill(lockBadgeRc, @"⚠️", NSColorFromRGB(254, 242, 242), NSColorFromRGB(220, 38, 38), [NSFont systemFontOfSize:16]);
+        drawText(@"KMS Server could not be started.", NSMakeRect(cardX + 80, cardY + 28, cardW - 100, 24), [NSFont boldSystemFontOfSize:17], NSColorFromRGB(220, 38, 38));
+        
+        NSString *sub = [NSString stringWithFormat:@"KMS backend at http://%@:%u is unreachable.", m_configuredHost, m_configuredPort];
+        drawText(sub, NSMakeRect(cardX + 80, cardY + 54, cardW - 100, 20), [NSFont systemFontOfSize:12], NSColorFromRGB(100, 116, 139));
+        return;
+    }
+
+    // Normal Ready Login Card
     NSRect lockBadgeRc = NSMakeRect(cardX + 35, cardY + 20, 36, 36);
     drawPill(lockBadgeRc, @"🔒", NSColorFromRGB(238, 242, 255), NSColorFromRGB(37, 99, 235), [NSFont systemFontOfSize:16]);
 
@@ -464,7 +917,7 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
 
     // Status Pill
     NSRect statusRc = NSMakeRect(cardX + 35, cardY + 252, cardW - 70, 24);
-    NSString *statusStr = [NSString stringWithFormat:@"● Master Engine Online (127.0.0.1:%u)", self.httpPort];
+    NSString *statusStr = [NSString stringWithFormat:@"● Server Online (%@:%u)", m_configuredHost, m_configuredPort];
     drawPill(statusRc, statusStr, NSColorFromRGB(240, 253, 244), NSColorFromRGB(22, 163, 74), [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold]);
 
     // Error Message Card
@@ -475,9 +928,9 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
         drawText(errStr, NSMakeRect(cardX + 45, cardY + 326, cardW - 90, 60), [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold], NSColorFromRGB(220, 38, 38), NSTextAlignmentCenter);
     }
 
-    // Quick Guidance Bar
+    // Guidance Bar
     NSRect hintRc = NSMakeRect(20, height - 32, width - 40, 20);
-    drawText(@"Default Accounts: Admin (admin@karunya.edu)  •  Faculty (faculty@karunya.edu)  •  Student (student@karunya.edu)", hintRc, [NSFont systemFontOfSize:12], NSColorFromRGB(148, 163, 184), NSTextAlignmentCenter);
+    drawText(@"Enterprise Laboratory Platform  •  Karunya Institute of Technology and Sciences", hintRc, [NSFont systemFontOfSize:12], NSColorFromRGB(148, 163, 184), NSTextAlignmentCenter);
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -559,11 +1012,10 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
 
     drawDot(NSMakePoint(24, height - 16), 4, NSColorFromRGB(16, 185, 129));
 
-    auto classes = kms::server::services::SessionCoordinatorService::instance().getAllClasses();
-    std::string sessionInfo = classes.empty() ? "Standby (No Active Class)" : (classes[0].courseCode + " — " + classes[0].section);
+    std::string sessInfo = (m_activeCourseCode.empty() || m_activeCourseCode == "No active laboratory session.") ? "None (Standby)" : (m_activeCourseCode + " — " + m_activeSection);
 
-    NSString *statusText = [NSString stringWithFormat:@"KMS Core Online  |  Transport: TCP/IP (Native C++20)  |  Registered Workstations: %zu  |  Active Session: %s  |  macOS Cocoa Native UI",
-                            m_stations.size(), sessionInfo.c_str()];
+    NSString *statusText = [NSString stringWithFormat:@"KMS Core Online  |  Target: %@:%u  |  Registered Workstations: %zu  |  Active Session: %s  |  macOS Cocoa Native UI",
+                            m_configuredHost, m_configuredPort, m_stations.size(), sessInfo.c_str()];
     drawText(statusText, NSMakeRect(36, height - 24, width - 60, 18), [NSFont systemFontOfSize:12], NSColorFromRGB(71, 85, 105), NSTextAlignmentLeft);
 }
 
@@ -571,6 +1023,7 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
 // Admin Dashboard
 // -------------------------------------------------------------------------------------------------
 - (void)renderAdminDashboard:(CGFloat)width height:(CGFloat)height {
+    (void)height;
     switch (m_activeAdminTab) {
     case AdminTab::FacultyData: [self renderAdminFacultyTab:width]; break;
     case AdminTab::StudentData: [self renderAdminStudentTab:width]; break;
@@ -585,7 +1038,11 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     drawButton(NSMakeRect(20, 115, 160, 36), @"+ Add Faculty", NSColorFromRGB(37, 99, 235), [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
     drawButton(NSMakeRect(190, 115, 210, 36), @"📁 Bulk Import Faculty (CSV)", NSColorFromRGB(5, 150, 105), [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
 
-    auto faculties = kms::server::services::AuthService::instance().getUsersByRole(kms::core::UserRole::Faculty);
+    std::vector<UiUserRecord> faculties;
+    for (const auto& u : m_adminUsers) {
+        if (u.role == "Faculty") faculties.push_back(u);
+    }
+
     NSString *statStr = [NSString stringWithFormat:@"Registered: %zu Faculty", faculties.size()];
     drawPill(NSMakeRect(width - 200, 118, 180, 28), statStr, NSColorFromRGB(241, 245, 249), NSColorFromRGB(51, 65, 85), [NSFont boldSystemFontOfSize:12]);
 
@@ -625,7 +1082,11 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     drawButton(NSMakeRect(20, 115, 160, 36), @"+ Add Student", NSColorFromRGB(37, 99, 235), [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
     drawButton(NSMakeRect(190, 115, 210, 36), @"📁 Bulk Import Students (CSV)", NSColorFromRGB(5, 150, 105), [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
 
-    auto students = kms::server::services::AuthService::instance().getUsersByRole(kms::core::UserRole::Student);
+    std::vector<UiUserRecord> students;
+    for (const auto& u : m_adminUsers) {
+        if (u.role == "Student") students.push_back(u);
+    }
+
     NSString *statStr = [NSString stringWithFormat:@"Registered: %zu Students", students.size()];
     drawPill(NSMakeRect(width - 200, 118, 180, 28), statStr, NSColorFromRGB(241, 245, 249), NSColorFromRGB(51, 65, 85), [NSFont boldSystemFontOfSize:12]);
 
@@ -648,7 +1109,7 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     CGFloat rowY = tableY + 38;
     for (size_t i = 0; i < students.size(); ++i) {
         const auto& s = students[i];
-        NSString *reg = s.registrationNumber.empty() ? @"Seat 01" : [NSString stringWithUTF8String:s.registrationNumber.c_str()];
+        NSString *reg = s.registrationNumber.empty() ? @"Unassigned" : [NSString stringWithUTF8String:s.registrationNumber.c_str()];
         drawText(reg, NSMakeRect(35, rowY + 9, 180, 20), [NSFont boldSystemFontOfSize:13], NSColorFromRGB(15, 23, 42));
         drawText([NSString stringWithUTF8String:s.fullName.c_str()], NSMakeRect(225, rowY + 9, 220, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(15, 23, 42));
         drawText([NSString stringWithUTF8String:s.email.c_str()], NSMakeRect(455, rowY + 9, 250, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(100, 116, 139));
@@ -663,15 +1124,12 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
 
 - (void)renderAdminClassesTab:(CGFloat)width {
     drawButton(NSMakeRect(20, 115, 150, 36), @"+ Create Class", NSColorFromRGB(37, 99, 235), [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
-    drawButton(NSMakeRect(180, 115, 160, 36), @"👤 Assign Faculty", NSColorFromRGB(79, 70, 229), [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
-    drawButton(NSMakeRect(350, 115, 170, 36), @"🎓 Enroll Students", NSColorFromRGB(5, 150, 105), [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
 
-    auto classes = kms::server::services::SessionCoordinatorService::instance().getAllClasses();
-    NSString *statStr = [NSString stringWithFormat:@"Active Modules: %zu", classes.size()];
+    NSString *statStr = [NSString stringWithFormat:@"Active Modules: %zu", m_adminClasses.size()];
     drawPill(NSMakeRect(width - 200, 118, 180, 28), statStr, NSColorFromRGB(241, 245, 249), NSColorFromRGB(51, 65, 85), [NSFont boldSystemFontOfSize:12]);
 
     CGFloat tableY = 165;
-    CGFloat tableH = 40 + (classes.empty() ? 1 : classes.size()) * 42;
+    CGFloat tableH = 40 + (m_adminClasses.empty() ? 1 : m_adminClasses.size()) * 42;
     drawRoundedCard(NSMakeRect(20, tableY, width - 40, tableH), 10, [NSColor whiteColor], NSColorFromRGB(226, 232, 240), 1.0);
 
     drawRoundedCard(NSMakeRect(20, tableY, width - 40, 38), 10, NSColorFromRGB(241, 245, 249), NSColorFromRGB(226, 232, 240), 1.0);
@@ -682,14 +1140,14 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     drawText(@"ASSIGNED FACULTY", NSMakeRect(835, tableY + 10, 220, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
     drawText(@"ACTIONS", NSMakeRect(width - 200, tableY + 10, 180, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
 
-    if (classes.empty()) {
-        drawText(@"No lab classes created yet. Click '+ Create Class' to schedule laboratory modules.", NSMakeRect(35, tableY + 48, width - 70, 24), [NSFont systemFontOfSize:13], NSColorFromRGB(148, 163, 184));
+    if (m_adminClasses.empty()) {
+        drawText(@"No classes found. Click '+ Create Class' to schedule laboratory modules.", NSMakeRect(35, tableY + 48, width - 70, 24), [NSFont systemFontOfSize:13], NSColorFromRGB(148, 163, 184));
         return;
     }
 
     CGFloat rowY = tableY + 38;
-    for (size_t i = 0; i < classes.size(); ++i) {
-        const auto& c = classes[i];
+    for (size_t i = 0; i < m_adminClasses.size(); ++i) {
+        const auto& c = m_adminClasses[i];
         drawText([NSString stringWithUTF8String:c.courseCode.c_str()], NSMakeRect(35, rowY + 11, 140, 20), [NSFont boldSystemFontOfSize:13], NSColorFromRGB(15, 23, 42));
         drawText([NSString stringWithUTF8String:c.courseName.c_str()], NSMakeRect(185, rowY + 11, 260, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(15, 23, 42));
         NSString *secRoom = [NSString stringWithFormat:@"%s • %s", c.section.c_str(), c.labRoom.c_str()];
@@ -697,7 +1155,6 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
         drawText([NSString stringWithUTF8String:c.scheduleTiming.c_str()], NSMakeRect(665, rowY + 11, 160, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(51, 65, 85));
         drawText(c.assignedFacultyEmail.empty() ? @"Unassigned" : [NSString stringWithUTF8String:c.assignedFacultyEmail.c_str()], NSMakeRect(835, rowY + 11, 220, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(100, 116, 139));
 
-        drawButton(NSMakeRect(width - 195, rowY + 8, 80, 26), @"Edit", NSColorFromRGB(238, 242, 255), NSColorFromRGB(37, 99, 235), [NSFont boldSystemFontOfSize:11], 6);
         drawButton(NSMakeRect(width - 105, rowY + 8, 80, 26), @"Delete", NSColorFromRGB(254, 242, 242), NSColorFromRGB(220, 38, 38), [NSFont boldSystemFontOfSize:11], 6);
 
         rowY += 42;
@@ -729,6 +1186,11 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     drawText(@"STATUS", NSMakeRect(885, tableY + 10, 120, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
     drawText(@"ACTIONS", NSMakeRect(width - 200, tableY + 10, 180, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
 
+    if (m_stations.empty()) {
+        drawText(@"No registered workstations.", NSMakeRect(35, tableY + 48, width - 70, 24), [NSFont systemFontOfSize:13], NSColorFromRGB(148, 163, 184));
+        return;
+    }
+
     CGFloat rowY = tableY + 38;
     for (size_t i = 0; i < m_stations.size(); ++i) {
         const auto& d = m_stations[i];
@@ -746,7 +1208,6 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
             drawPill(NSMakeRect(885, rowY + 7, 76, 22), @"○ Standby", NSColorFromRGB(241, 245, 249), NSColorFromRGB(100, 116, 139), [NSFont systemFontOfSize:11]);
         }
 
-        drawButton(NSMakeRect(width - 195, rowY + 6, 80, 26), @"Edit", NSColorFromRGB(238, 242, 255), NSColorFromRGB(37, 99, 235), [NSFont boldSystemFontOfSize:11], 6);
         drawButton(NSMakeRect(width - 105, rowY + 6, 80, 26), @"Delete", NSColorFromRGB(254, 242, 242), NSColorFromRGB(220, 38, 38), [NSFont boldSystemFontOfSize:11], 6);
 
         rowY += 38;
@@ -754,13 +1215,11 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
 }
 
 - (void)renderAdminAuditTab:(CGFloat)width {
-    auto events = kms::server::services::AuditService::instance().getRecentEvents(15);
-
-    NSString *statStr = [NSString stringWithFormat:@"Recent Audit Events: %zu", events.size()];
+    NSString *statStr = [NSString stringWithFormat:@"Recent Audit Events: %zu", m_auditEvents.size()];
     drawPill(NSMakeRect(width - 240, 118, 220, 28), statStr, NSColorFromRGB(241, 245, 249), NSColorFromRGB(51, 65, 85), [NSFont boldSystemFontOfSize:12]);
 
     CGFloat tableY = 160;
-    CGFloat tableH = 40 + (events.empty() ? 1 : events.size()) * 36;
+    CGFloat tableH = 40 + (m_auditEvents.empty() ? 1 : m_auditEvents.size()) * 36;
     drawRoundedCard(NSMakeRect(20, tableY, width - 40, tableH), 10, [NSColor whiteColor], NSColorFromRGB(226, 232, 240), 1.0);
 
     drawRoundedCard(NSMakeRect(20, tableY, width - 40, 38), 10, NSColorFromRGB(241, 245, 249), NSColorFromRGB(226, 232, 240), 1.0);
@@ -771,15 +1230,15 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     drawText(@"DETAILS", NSMakeRect(735, tableY + 10, width - 880, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
     drawText(@"CLIENT IP", NSMakeRect(width - 130, tableY + 10, 110, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
 
-    if (events.empty()) {
+    if (m_auditEvents.empty()) {
         drawText(@"No audit events recorded in database yet.", NSMakeRect(35, tableY + 48, width - 70, 24), [NSFont systemFontOfSize:13], NSColorFromRGB(148, 163, 184));
         return;
     }
 
     CGFloat rowY = tableY + 38;
-    for (size_t i = 0; i < events.size(); ++i) {
-        const auto& ev = events[i];
-        std::string timeStr = kms::core::DateTime::toIso8601(ev.timestamp);
+    for (size_t i = 0; i < m_auditEvents.size(); ++i) {
+        const auto& ev = m_auditEvents[i];
+        std::string timeStr = ev.timestamp;
         if (timeStr.length() > 19) timeStr = timeStr.substr(0, 19);
 
         drawText([NSString stringWithUTF8String:timeStr.c_str()], NSMakeRect(35, rowY + 8, 160, 20), [NSFont systemFontOfSize:12], NSColorFromRGB(100, 116, 139));
@@ -824,8 +1283,8 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     drawText(@"SECURITY PRIVILEGE LEVEL:", NSMakeRect(cardX + 24, fieldY, 240, 18), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(100, 116, 139));
     drawPill(NSMakeRect(cardX + 24, fieldY + 20, 170, 26), @"● Super Administrator", NSColorFromRGB(254, 243, 199), NSColorFromRGB(146, 64, 14), [NSFont boldSystemFontOfSize:12]);
 
-    drawText(@"MASTER ENGINE PORT:", NSMakeRect(cardX + 340, fieldY, 240, 18), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(100, 116, 139));
-    NSString *portStr = [NSString stringWithFormat:@"%u (TCP HTTP REST API)", self.httpPort];
+    drawText(@"TARGET KMS SERVER:", NSMakeRect(cardX + 340, fieldY, 240, 18), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(100, 116, 139));
+    NSString *portStr = [NSString stringWithFormat:@"%@:%u (REST API)", m_configuredHost, m_configuredPort];
     drawText(portStr, NSMakeRect(cardX + 340, fieldY + 20, 300, 22), [NSFont boldSystemFontOfSize:14], NSColorFromRGB(15, 23, 42));
 
     fieldY += 75;
@@ -865,7 +1324,7 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     if (m_stations.empty()) {
         NSRect emptyRc = NSMakeRect(20, 165, width - 40, 200);
         drawRoundedCard(emptyRc, 12, [NSColor whiteColor], NSColorFromRGB(226, 232, 240), 1.0);
-        drawText(@"No student workstations registered yet. Use '👥 Students' tab to add or import workstations.",
+        drawText(@"No registered workstations.",
                  emptyRc, [NSFont systemFontOfSize:14], NSColorFromRGB(100, 116, 139), NSTextAlignmentCenter);
         return;
     }
@@ -901,7 +1360,7 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
             drawRoundedCard(thumbRc, 6, NSColorFromRGB(254, 242, 242), nil, 0);
             drawText(@"🔒 WORKSTATION LOCKED", thumbRc, [NSFont boldSystemFontOfSize:12], NSColorFromRGB(220, 38, 38), NSTextAlignmentCenter);
         } else if (st.isOnline) {
-            drawText(@"💻 Live Screen Streaming", thumbRc, [NSFont systemFontOfSize:11], NSColorFromRGB(100, 116, 139), NSTextAlignmentCenter);
+            drawText(@"Screen preview unavailable — Phase 1B transport not connected.", thumbRc, [NSFont systemFontOfSize:10], NSColorFromRGB(100, 116, 139), NSTextAlignmentCenter);
         } else {
             drawText(@"○ Standby / Offline", thumbRc, [NSFont systemFontOfSize:11], NSColorFromRGB(148, 163, 184), NSTextAlignmentCenter);
         }
@@ -921,10 +1380,17 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
 }
 
 - (void)renderFacultySectionTimingTab:(CGFloat)width {
+    if (m_activeCourseCode.empty() || m_activeCourseCode == "No active laboratory session.") {
+        NSRect emptyRc = NSMakeRect(20, 120, width - 40, 180);
+        drawRoundedCard(emptyRc, 12, [NSColor whiteColor], NSColorFromRGB(226, 232, 240), 1.0);
+        drawText(@"No active laboratory session.", emptyRc, [NSFont boldSystemFontOfSize:16], NSColorFromRGB(100, 116, 139), NSTextAlignmentCenter);
+        return;
+    }
+
     drawMetricStatCard(NSMakeRect(20, 115, 240, 80), @"ACTIVE SECTION", [NSString stringWithUTF8String:m_activeSection.c_str()], @"Current Assigned Cohort", NSColorFromRGB(37, 99, 235), [NSFont boldSystemFontOfSize:16], [NSFont boldSystemFontOfSize:11], [NSFont systemFontOfSize:11]);
     drawMetricStatCard(NSMakeRect(275, 115, 240, 80), @"SCHEDULED TIMING", [NSString stringWithUTF8String:m_activeTiming.c_str()], @"Live Laboratory Window", NSColorFromRGB(16, 185, 129), [NSFont boldSystemFontOfSize:16], [NSFont boldSystemFontOfSize:11], [NSFont systemFontOfSize:11]);
     drawMetricStatCard(NSMakeRect(530, 115, 240, 80), @"ASSIGNED ROOM", [NSString stringWithUTF8String:m_activeRoom.c_str()], @"Department Facility", NSColorFromRGB(124, 58, 237), [NSFont boldSystemFontOfSize:16], [NSFont boldSystemFontOfSize:11], [NSFont systemFontOfSize:11]);
-    drawMetricStatCard(NSMakeRect(785, 115, 240, 80), @"TOTAL STUDENTS", [NSString stringWithFormat:@"%zu Enrolled", m_stations.size()], @"Assigned to Section", NSColorFromRGB(217, 119, 6), [NSFont boldSystemFontOfSize:16], [NSFont boldSystemFontOfSize:11], [NSFont systemFontOfSize:11]);
+    drawMetricStatCard(NSMakeRect(785, 115, 240, 80), @"TOTAL STUDENTS", [NSString stringWithFormat:@"%zu Registered", m_stations.size()], @"Assigned to Section", NSColorFromRGB(217, 119, 6), [NSFont boldSystemFontOfSize:16], [NSFont boldSystemFontOfSize:11], [NSFont systemFontOfSize:11]);
 
     CGFloat cardW = width - 40;
     CGFloat cardH = 320;
@@ -979,8 +1445,7 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     drawRoundedCard(itemRc, 10, [NSColor whiteColor], NSColorFromRGB(245, 158, 11), 1.5);
     drawPill(NSMakeRect(36, 176, 40, 40), @"✋", NSColorFromRGB(254, 243, 199), NSColorFromRGB(180, 83, 9), [NSFont systemFontOfSize:18]);
 
-    drawText(@"LAB-PC-03 • Seat 03 (URK23CS103)", NSMakeRect(90, 174, 300, 22), [NSFont boldSystemFontOfSize:15], NSColorFromRGB(15, 23, 42));
-    drawText(@"Student flagged instructor for doubt resolution / assistance.", NSMakeRect(90, 196, 400, 18), [NSFont systemFontOfSize:12], NSColorFromRGB(100, 116, 139));
+    drawText(@"Student flagged instructor for doubt resolution / assistance.", NSMakeRect(90, 186, width - 300, 20), [NSFont boldSystemFontOfSize:14], NSColorFromRGB(15, 23, 42));
 
     drawButton(NSMakeRect(width - 180, 178, 140, 36), @"✓ Resolve Hand", NSColorFromRGB(16, 185, 129), [NSColor whiteColor], [NSFont boldSystemFontOfSize:12], 8);
 }
@@ -1007,10 +1472,12 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
 
     fieldY += 65;
     drawText(@"ASSIGNED COURSE MODULE:", NSMakeRect(cardX + 24, fieldY, 240, 18), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(100, 116, 139));
-    drawText([NSString stringWithUTF8String:m_activeCourseName.c_str()], NSMakeRect(cardX + 24, fieldY + 20, 300, 22), [NSFont boldSystemFontOfSize:14], NSColorFromRGB(15, 23, 42));
+    NSString *cName = m_activeCourseName.empty() ? @"Unassigned" : [NSString stringWithUTF8String:m_activeCourseName.c_str()];
+    drawText(cName, NSMakeRect(cardX + 24, fieldY + 20, 300, 22), [NSFont boldSystemFontOfSize:14], NSColorFromRGB(15, 23, 42));
 
     drawText(@"ACTIVE LAB SECTION:", NSMakeRect(cardX + 340, fieldY, 240, 18), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(100, 116, 139));
-    drawText([NSString stringWithUTF8String:m_activeSection.c_str()], NSMakeRect(cardX + 340, fieldY + 20, 300, 22), [NSFont boldSystemFontOfSize:14], NSColorFromRGB(15, 23, 42));
+    NSString *sec = m_activeSection.empty() ? @"Unassigned" : [NSString stringWithUTF8String:m_activeSection.c_str()];
+    drawText(sec, NSMakeRect(cardX + 340, fieldY + 20, 300, 22), [NSFont boldSystemFontOfSize:14], NSColorFromRGB(15, 23, 42));
 
     NSRect btnPassRc = NSMakeRect(cardX + 24, cardY + cardH - 58, 200, 38);
     drawButton(btnPassRc, @"Change Password", NSColorFromRGB(37, 99, 235), [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
@@ -1025,7 +1492,7 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     case StudentTab::ActiveSession: [self renderStudentSessionTab:width]; break;
     case StudentTab::EnforcedRules: [self renderStudentRulesTab:width]; break;
     case StudentTab::Telemetry: [self renderStudentTelemetryTab:width]; break;
-    case StudentTab::Profile: [self renderFacultyProfileTab:width]; break; // Shared profile view
+    case StudentTab::Profile: [self renderFacultyProfileTab:width]; break;
     }
 }
 
@@ -1039,6 +1506,13 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     drawRoundedCard(cardRc, 16, [NSColor whiteColor], NSColorFromRGB(226, 232, 240), 1.0);
 
     drawText(@"Enrolled Laboratory Session Details", NSMakeRect(cardX + 30, cardY + 24, 400, 24), [NSFont boldSystemFontOfSize:18], NSColorFromRGB(15, 23, 42));
+
+    if (!m_studentHasActiveSession) {
+        drawPill(NSMakeRect(cardX + cardW - 220, cardY + 22, 190, 26), @"○ STANDBY (NO SESSION)", NSColorFromRGB(241, 245, 249), NSColorFromRGB(100, 116, 139), [NSFont boldSystemFontOfSize:11]);
+        drawText(@"No active laboratory session.", NSMakeRect(cardX + 30, cardY + 120, cardW - 60, 30), [NSFont boldSystemFontOfSize:16], NSColorFromRGB(100, 116, 139), NSTextAlignmentCenter);
+        return;
+    }
+
     drawPill(NSMakeRect(cardX + cardW - 260, cardY + 22, 230, 26), @"● LIVE SESSION MONITORED", NSColorFromRGB(236, 253, 245), NSColorFromRGB(5, 150, 105), [NSFont boldSystemFontOfSize:11]);
 
     CGFloat midW = (cardW - 80) / 2.0;
@@ -1106,12 +1580,13 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
 }
 
 - (void)renderStudentTelemetryTab:(CGFloat)width {
-    drawText(@"Workstation Client Telemetry & Health Monitoring", NSMakeRect(40, 120, width - 80, 28), [NSFont boldSystemFontOfSize:18], NSColorFromRGB(15, 23, 42));
+    drawText(@"Workstation Client Telemetry & Health Monitoring", NSMakeRect(40, 120, 450, 28), [NSFont boldSystemFontOfSize:18], NSColorFromRGB(15, 23, 42));
+    drawPill(NSMakeRect(width - 380, 120, 340, 26), @"SIMULATED — PHASE 1B TRANSPORT NOT CONNECTED", NSColorFromRGB(254, 243, 199), NSColorFromRGB(180, 83, 9), [NSFont boldSystemFontOfSize:10]);
 
-    drawMetricStatCard(NSMakeRect(40, 165, 260, 80), @"CPU UTILIZATION", @"12.4%", @"Nominal Operating Range", NSColorFromRGB(16, 185, 129), [NSFont boldSystemFontOfSize:18], [NSFont boldSystemFontOfSize:11], [NSFont systemFontOfSize:11]);
-    drawMetricStatCard(NSMakeRect(320, 165, 260, 80), @"MEMORY USAGE", @"3.8 GB / 16.0 GB", @"Nominal Allocation", NSColorFromRGB(37, 99, 235), [NSFont boldSystemFontOfSize:18], [NSFont boldSystemFontOfSize:11], [NSFont systemFontOfSize:11]);
+    drawMetricStatCard(NSMakeRect(40, 165, 260, 80), @"CPU UTILIZATION", @"12.4%", @"Simulated Telemetry — Phase 1B Pending", NSColorFromRGB(16, 185, 129), [NSFont boldSystemFontOfSize:18], [NSFont boldSystemFontOfSize:11], [NSFont systemFontOfSize:11]);
+    drawMetricStatCard(NSMakeRect(320, 165, 260, 80), @"MEMORY USAGE", @"3.8 GB / 16.0 GB", @"Simulated Telemetry — Phase 1B Pending", NSColorFromRGB(37, 99, 235), [NSFont boldSystemFontOfSize:18], [NSFont boldSystemFontOfSize:11], [NSFont systemFontOfSize:11]);
     drawMetricStatCard(NSMakeRect(600, 165, 260, 80), @"NETWORK LATENCY", @"1.4 ms", @"Direct Campus Subnet", NSColorFromRGB(124, 58, 237), [NSFont boldSystemFontOfSize:18], [NSFont boldSystemFontOfSize:11], [NSFont systemFontOfSize:11]);
-    drawMetricStatCard(NSMakeRect(880, 165, 260, 80), @"AGENT INTEGRITY", @"Verified", @"KMS Daemon Active", NSColorFromRGB(5, 150, 105), [NSFont boldSystemFontOfSize:18], [NSFont boldSystemFontOfSize:11], [NSFont systemFontOfSize:11]);
+    drawMetricStatCard(NSMakeRect(880, 165, 260, 80), @"AGENT INTEGRITY", @"Standby", @"KMS Daemon Verification", NSColorFromRGB(5, 150, 105), [NSFont boldSystemFontOfSize:18], [NSFont boldSystemFontOfSize:11], [NSFont systemFontOfSize:11]);
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -1134,7 +1609,7 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     const auto& st = m_stations[m_focusStationIndex];
 
     // Modal Header
-    NSString *headerTitle = [NSString stringWithFormat:@"🖥️ Workstation Live Monitor — %s (%s)", st.hostname.c_str(), st.studentReg.c_str()];
+    NSString *headerTitle = [NSString stringWithFormat:@"🖥️ Workstation Monitor — %s (%s)", st.hostname.c_str(), st.studentReg.c_str()];
     drawText(headerTitle, NSMakeRect(modalX + 24, modalY + 18, modalW - 80, 26), [NSFont boldSystemFontOfSize:17], NSColorFromRGB(15, 23, 42));
 
     // Close button
@@ -1147,7 +1622,7 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     if (st.isLocked) {
         drawText(@"🔒 WORKSTATION INPUT LOCKED BY FACULTY", screenRc, [NSFont boldSystemFontOfSize:16], NSColorFromRGB(239, 68, 68), NSTextAlignmentCenter);
     } else {
-        drawText(@"🖥️ High-Resolution Screen Mirror (60 FPS Native Stream)", screenRc, [NSFont boldSystemFontOfSize:16], [NSColor whiteColor], NSTextAlignmentCenter);
+        drawText(@"Screen preview unavailable — Phase 1B transport not connected.", screenRc, [NSFont boldSystemFontOfSize:15], [NSColor whiteColor], NSTextAlignmentCenter);
     }
 
     // Modal Action Toolbar
@@ -1156,7 +1631,7 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     NSColor *lockBg = st.isLocked ? NSColorFromRGB(16, 185, 129) : NSColorFromRGB(239, 68, 68);
 
     drawButton(NSMakeRect(modalX + 24, btnY, 170, 38), lockTitle, lockBg, [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
-    drawButton(NSMakeRect(modalX + 204, btnY, 160, 38), @"🎮 Remote Takeover", NSColorFromRGB(37, 99, 235), [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
+    drawButton(NSMakeRect(modalX + 204, btnY, 160, 38), @"🎮 Takeover (Phase 1B)", NSColorFromRGB(148, 163, 184), [NSColor whiteColor], [NSFont boldSystemFontOfSize:12], 8);
     drawButton(NSMakeRect(modalX + 374, btnY, 150, 38), @"💬 Send Message", NSColorFromRGB(13, 148, 136), [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
     drawButton(NSMakeRect(modalX + 534, btnY, 150, 38), @"🌐 Launch URL", NSColorFromRGB(79, 70, 229), [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
     drawButton(NSMakeRect(modalX + 694, btnY, 150, 38), @"⚡ Reboot Station", NSColorFromRGB(217, 119, 6), [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
@@ -1199,19 +1674,27 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
         if (x >= modalX + 24 && x <= modalX + 194 && y >= btnY && y <= btnY + 38) {
             if (m_focusStationIndex >= 0 && m_focusStationIndex < static_cast<int>(m_stations.size())) {
                 auto& st = m_stations[m_focusStationIndex];
-                kms::core::DeviceStatus newSt = st.isLocked ? kms::core::DeviceStatus::Online : kms::core::DeviceStatus::Disabled;
-                (void)kms::server::services::DeviceRegistryService::instance().setDeviceStatus(st.deviceId, newSt);
-                [self refreshData];
-                [self setNeedsDisplay:YES];
+                NSString *devId = [NSString stringWithUTF8String:st.deviceId.c_str()];
+                if (st.isLocked) {
+                    [[MacKmsApiClient sharedClient] unlockDevice:devId completion:^(BOOL success, NSString * _Nullable errorMessage) {
+                        (void)errorMessage;
+                        if (success) [self refreshData];
+                    }];
+                } else {
+                    [[MacKmsApiClient sharedClient] lockDevice:devId completion:^(BOOL success, NSString * _Nullable errorMessage) {
+                        (void)errorMessage;
+                        if (success) [self refreshData];
+                    }];
+                }
             }
             return;
         }
 
-        // Remote Takeover
+        // Remote Takeover (Clearly labeled Not available — Phase 1B)
         if (x >= modalX + 204 && x <= modalX + 364 && y >= btnY && y <= btnY + 38) {
             NSAlert *al = [[NSAlert alloc] init];
-            [al setMessageText:@"Remote Takeover Session"];
-            [al setInformativeText:@"Interactive input and keyboard stream connected to workstation."];
+            [al setMessageText:@"Remote Takeover"];
+            [al setInformativeText:@"Not available — Phase 1B."];
             [al runModal];
             return;
         }
@@ -1244,6 +1727,7 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
             int tabIdx = (x - 20) / tabW;
             if (tabIdx >= 0 && tabIdx <= 5) {
                 m_activeAdminTab = static_cast<AdminTab>(tabIdx);
+                [self refreshData];
                 [self setNeedsDisplay:YES];
                 return;
             }
@@ -1252,6 +1736,7 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
             int tabIdx = (x - 20) / tabW;
             if (tabIdx >= 0 && tabIdx <= 5) {
                 m_activeFacultyTab = static_cast<FacultyTab>(tabIdx);
+                [self refreshData];
                 [self setNeedsDisplay:YES];
                 return;
             }
@@ -1260,6 +1745,7 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
             int tabIdx = (x - 20) / tabW;
             if (tabIdx >= 0 && tabIdx <= 3) {
                 m_activeStudentTab = static_cast<StudentTab>(tabIdx);
+                [self refreshData];
                 [self setNeedsDisplay:YES];
                 return;
             }
@@ -1311,7 +1797,7 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
             else if (x >= 740 && x <= 870 && y >= 112 && y <= 146) [self promptVeyonOpenUrl:-1];
             else if (x >= 880 && x <= 1010 && y >= 112 && y <= 146) [self promptVeyonPowerAction:-1];
 
-            // Click on Station Card -> Opens Focus Modal!
+            // Click on Station Card -> Opens Focus Modal
             for (size_t i = 0; i < m_stations.size(); ++i) {
                 if (NSPointInRect(pt, m_stations[i].cardRect)) {
                     m_focusStationIndex = static_cast<int>(i);
@@ -1352,9 +1838,14 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     } else if (m_userRole == kms::core::UserRole::Student) {
         if (m_activeStudentTab == StudentTab::ActiveSession) {
             if (x >= 70 && x <= 370 && y >= 395 && y <= 440) {
-                m_studentHandRaised = !m_studentHandRaised;
-                [self refreshData];
-                [self setNeedsDisplay:YES];
+                BOOL newRaised = !m_studentHandRaised;
+                [[MacKmsApiClient sharedClient] setStudentHandRaised:newRaised completion:^(BOOL success, NSString * _Nullable errorMessage) {
+                    (void)errorMessage;
+                    if (success) {
+                        self->m_studentHandRaised = newRaised;
+                        [self setNeedsDisplay:YES];
+                    }
+                }];
             }
         } else if (m_activeStudentTab == StudentTab::Profile) {
             CGFloat cardW = 680;
@@ -1370,7 +1861,7 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
 }
 
 // -------------------------------------------------------------------------------------------------
-// Modal Dialogs & Backend Integration
+// Modal Dialogs & Authoritative API Integration
 // -------------------------------------------------------------------------------------------------
 - (void)promptAddFacultyModal {
     NSAlert *alert = [[NSAlert alloc] init];
@@ -1383,9 +1874,9 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     NSTextField *mail = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 75, 320, 24)];
     [mail setPlaceholderString:@"faculty.name@karunya.edu"];
     NSTextField *name = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 40, 320, 24)];
-    [name setPlaceholderString:@"Dr. Faculty Name"];
+    [name setPlaceholderString:@"Faculty Instructor Full Name"];
     NSSecureTextField *pwd = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, 5, 320, 24)];
-    [pwd setPlaceholderString:@"Initial Password (DOB)"];
+    [pwd setPlaceholderString:@"Initial Password"];
 
     [acc addSubview:mail];
     [acc addSubview:name];
@@ -1393,34 +1884,37 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     [alert setAccessoryView:acc];
 
     if ([alert runModal] == NSAlertFirstButtonReturn) {
-        std::string sMail = [[mail stringValue] UTF8String];
-        std::string sName = [[name stringValue] UTF8String];
-        std::string sPwd = [[pwd stringValue] UTF8String];
-        if (!sMail.empty() && !sPwd.empty()) {
-            kms::core::UserRecord u;
-            u.userId = kms::core::Uuid::generateV4();
-            u.email = sMail;
-            u.username = sMail;
-            u.fullName = sName.empty() ? sMail : sName;
-            u.role = kms::core::UserRole::Faculty;
-            u.passwordHash = kms::core::security::CryptoUtils::hashPassword(sPwd);
-            u.isActive = true;
-            (void)kms::server::services::AuthService::instance().createUser(u);
+        NSString *sMail = [mail stringValue];
+        NSString *sName = [name stringValue];
+        NSString *sPwd = [pwd stringValue];
 
-            kms::server::services::AuditService::instance().recordEvent(
-                m_authEmail, m_userRole, "CREATE_USER", "SUCCESS",
-                "Added faculty instructor: " + sMail, "", "127.0.0.1"
-            );
-            [self refreshData];
-            [self setNeedsDisplay:YES];
+        if (sMail.length > 0 && sPwd.length > 0) {
+            NSDictionary *userDict = @{
+                @"email": sMail,
+                @"fullName": (sName.length > 0 ? sName : sMail),
+                @"role": @"Faculty",
+                @"initialPassword": sPwd
+            };
+
+            [[MacKmsApiClient sharedClient] createUser:userDict completion:^(BOOL success, NSDictionary * _Nullable createdUser, NSString * _Nullable errorMessage) {
+                (void)createdUser;
+                if (success) {
+                    [self refreshData];
+                } else {
+                    NSAlert *err = [[NSAlert alloc] init];
+                    [err setMessageText:@"Failed to Add Faculty"];
+                    [err setInformativeText:errorMessage ? errorMessage : @"API error creating faculty member."];
+                    [err runModal];
+                }
+            }];
         }
     }
 }
 
 - (void)promptAddStudentModal {
     NSAlert *alert = [[NSAlert alloc] init];
-    [alert setMessageText:@"Add Student Workstation"];
-    [alert setInformativeText:@"Enter details for student enrollment and workstation assignment:"];
+    [alert setMessageText:@"Add Student Workstation User"];
+    [alert setInformativeText:@"Enter details for student enrollment:"];
     [alert addButtonWithTitle:@"Add Student"];
     [alert addButtonWithTitle:@"Cancel"];
 
@@ -1432,7 +1926,7 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     NSTextField *mail = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 38, 320, 24)];
     [mail setPlaceholderString:@"student@karunya.edu"];
     NSSecureTextField *pwd = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, 5, 320, 24)];
-    [pwd setPlaceholderString:@"Initial Password (DOB)"];
+    [pwd setPlaceholderString:@"Initial Password"];
 
     [acc addSubview:reg];
     [acc addSubview:name];
@@ -1441,40 +1935,31 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     [alert setAccessoryView:acc];
 
     if ([alert runModal] == NSAlertFirstButtonReturn) {
-        std::string sReg = [[reg stringValue] UTF8String];
-        std::string sName = [[name stringValue] UTF8String];
-        std::string sMail = [[mail stringValue] UTF8String];
-        std::string sPwd = [[pwd stringValue] UTF8String];
-        if (!sMail.empty() && !sPwd.empty()) {
-            kms::core::UserRecord u;
-            u.userId = kms::core::Uuid::generateV4();
-            u.email = sMail;
-            u.username = sMail;
-            u.registrationNumber = sReg;
-            u.fullName = sName.empty() ? sMail : sName;
-            u.role = kms::core::UserRole::Student;
-            u.passwordHash = kms::core::security::CryptoUtils::hashPassword(sPwd);
-            u.isActive = true;
-            (void)kms::server::services::AuthService::instance().createUser(u);
+        NSString *sReg = [reg stringValue];
+        NSString *sName = [name stringValue];
+        NSString *sMail = [mail stringValue];
+        NSString *sPwd = [pwd stringValue];
 
-            // Register corresponding device
-            kms::core::DeviceInfo d;
-            d.deviceId = "DEV-STATION-" + (sReg.empty() ? u.userId.substr(0, 6) : sReg);
-            d.hostname = "PC-" + (sReg.empty() ? "01" : sReg);
-            d.currentIpAddress = "192.168.1." + std::to_string(100 + m_stations.size() + 1);
-            d.macAddresses = {"00:50:56:C0:00:" + std::to_string(10 + m_stations.size())};
-            d.osType = kms::core::OperatingSystemType::Windows;
-            d.assignedSeat = sReg.empty() ? "Seat 01" : sReg;
-            d.status = kms::core::DeviceStatus::Online;
-            d.lastSeen = std::chrono::system_clock::now();
-            (void)kms::server::services::DeviceRegistryService::instance().registerOrUpdateDevice(d);
+        if (sMail.length > 0 && sPwd.length > 0) {
+            NSDictionary *userDict = @{
+                @"email": sMail,
+                @"fullName": (sName.length > 0 ? sName : sMail),
+                @"registrationNumber": (sReg.length > 0 ? sReg : @""),
+                @"role": @"Student",
+                @"initialPassword": sPwd
+            };
 
-            kms::server::services::AuditService::instance().recordEvent(
-                m_authEmail, m_userRole, "CREATE_STUDENT", "SUCCESS",
-                "Added student: " + sMail + " (" + sReg + ")", "", "127.0.0.1"
-            );
-            [self refreshData];
-            [self setNeedsDisplay:YES];
+            [[MacKmsApiClient sharedClient] createUser:userDict completion:^(BOOL success, NSDictionary * _Nullable createdUser, NSString * _Nullable errorMessage) {
+                (void)createdUser;
+                if (success) {
+                    [self refreshData];
+                } else {
+                    NSAlert *err = [[NSAlert alloc] init];
+                    [err setMessageText:@"Failed to Add Student"];
+                    [err setInformativeText:errorMessage ? errorMessage : @"API error creating student user."];
+                    [err runModal];
+                }
+            }];
         }
     }
 }
@@ -1490,53 +1975,30 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
 #pragma clang diagnostic pop
     if ([panel runModal] == NSModalResponseOK) {
         NSURL *url = [[panel URLs] firstObject];
-        std::string filePath = [[url path] UTF8String];
-        auto res = kms::server::services::BulkImportService::instance().importFacultyCsvFile(filePath);
-        if (res.isOk()) {
-            auto summary = res.value();
-            NSAlert *alert = [[NSAlert alloc] init];
-            [alert setMessageText:@"Bulk Import Complete"];
-            [alert setInformativeText:[NSString stringWithFormat:@"Processed %zu faculty rows.\nImported: %zu\nFailed: %zu", summary.totalRows, summary.importedCount, summary.failedCount]];
-            [alert runModal];
-            [self refreshData];
-            [self setNeedsDisplay:YES];
-        } else {
-            NSAlert *alert = [[NSAlert alloc] init];
-            [alert setMessageText:@"Import Failed"];
-            [alert setInformativeText:[NSString stringWithUTF8String:res.error().c_str()]];
-            [alert runModal];
+        NSError *readErr = nil;
+        NSString *csvData = [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:&readErr];
+        if (csvData) {
+            [[MacKmsApiClient sharedClient] importUsersCsv:csvData completion:^(BOOL success, NSDictionary * _Nullable summary, NSString * _Nullable errorMessage) {
+                if (success && summary) {
+                    NSAlert *alert = [[NSAlert alloc] init];
+                    [alert setMessageText:@"Bulk Import Complete"];
+                    [alert setInformativeText:[NSString stringWithFormat:@"Processed %d rows.\nImported: %d\nFailed: %d",
+                                               [summary[@"totalRows"] intValue], [summary[@"importedCount"] intValue], [summary[@"failedCount"] intValue]]];
+                    [alert runModal];
+                    [self refreshData];
+                } else {
+                    NSAlert *alert = [[NSAlert alloc] init];
+                    [alert setMessageText:@"Import Failed"];
+                    [alert setInformativeText:errorMessage ? errorMessage : @"API error processing CSV import."];
+                    [alert runModal];
+                }
+            }];
         }
     }
 }
 
 - (void)promptBulkImportStudentModal {
-    NSOpenPanel *panel = [NSOpenPanel openPanel];
-    [panel setCanChooseFiles:YES];
-    [panel setCanChooseDirectories:NO];
-    [panel setAllowsMultipleSelection:NO];
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    [panel setAllowedFileTypes:@[@"csv", @"txt"]];
-#pragma clang diagnostic pop
-    if ([panel runModal] == NSModalResponseOK) {
-        NSURL *url = [[panel URLs] firstObject];
-        std::string filePath = [[url path] UTF8String];
-        auto res = kms::server::services::BulkImportService::instance().importStudentCsvFile(filePath);
-        if (res.isOk()) {
-            auto summary = res.value();
-            NSAlert *alert = [[NSAlert alloc] init];
-            [alert setMessageText:@"Bulk Import Complete"];
-            [alert setInformativeText:[NSString stringWithFormat:@"Processed %zu student rows.\nImported: %zu\nFailed: %zu", summary.totalRows, summary.importedCount, summary.failedCount]];
-            [alert runModal];
-            [self refreshData];
-            [self setNeedsDisplay:YES];
-        } else {
-            NSAlert *alert = [[NSAlert alloc] init];
-            [alert setMessageText:@"Import Failed"];
-            [alert setInformativeText:[NSString stringWithUTF8String:res.error().c_str()]];
-            [alert runModal];
-        }
-    }
+    [self promptBulkImportFacultyModal]; // Shared CSV import endpoint
 }
 
 - (void)promptCreateClassModal {
@@ -1548,15 +2010,15 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
 
     NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 320, 160)];
     NSTextField *code = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 125, 320, 24)];
-    [code setPlaceholderString:@"Course Code (e.g. CS3012)"];
+    [code setPlaceholderString:@"Course Code"];
     NSTextField *name = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 95, 320, 24)];
     [name setPlaceholderString:@"Course / Module Name"];
     NSTextField *sec = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 65, 320, 24)];
     [sec setPlaceholderString:@"Section (e.g. Section A)"];
     NSTextField *tim = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 35, 320, 24)];
-    [tim setPlaceholderString:@"Timing (e.g. 08:30 AM - 11:00 AM)"];
+    [tim setPlaceholderString:@"Timing"];
     NSTextField *rm = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 5, 320, 24)];
-    [rm setPlaceholderString:@"Lab Room (e.g. Euler Lab 304)"];
+    [rm setPlaceholderString:@"Lab Room"];
 
     [acc addSubview:code];
     [acc addSubview:name];
@@ -1566,28 +2028,32 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     [alert setAccessoryView:acc];
 
     if ([alert runModal] == NSAlertFirstButtonReturn) {
-        std::string sCode = [[code stringValue] UTF8String];
-        std::string sName = [[name stringValue] UTF8String];
-        std::string sSec = [[sec stringValue] UTF8String];
-        std::string sTim = [[tim stringValue] UTF8String];
-        std::string sRm = [[rm stringValue] UTF8String];
-        if (!sCode.empty() && !sName.empty()) {
-            kms::core::ClassRecord c;
-            c.classId = "CLS-" + sCode + "-" + (sSec.empty() ? "A" : sSec);
-            c.courseCode = sCode;
-            c.courseName = sName;
-            c.section = sSec.empty() ? "Section A" : sSec;
-            c.scheduleTiming = sTim.empty() ? "08:30 AM - 11:00 AM" : sTim;
-            c.labRoom = sRm.empty() ? "Euler Lab (Room 304)" : sRm;
-            c.assignedFacultyEmail = m_authEmail;
-            (void)kms::server::services::SessionCoordinatorService::instance().createClass(c);
+        NSString *sCode = [code stringValue];
+        NSString *sName = [name stringValue];
+        NSString *sSec = [sec stringValue];
+        NSString *sTim = [tim stringValue];
+        NSString *sRm = [rm stringValue];
 
-            kms::server::services::AuditService::instance().recordEvent(
-                m_authEmail, m_userRole, "CREATE_CLASS", "SUCCESS",
-                "Created class: " + sCode + " (" + c.section + ")", "", "127.0.0.1"
-            );
-            [self refreshData];
-            [self setNeedsDisplay:YES];
+        if (sCode.length > 0 && sName.length > 0) {
+            NSDictionary *classDict = @{
+                @"courseCode": sCode,
+                @"courseName": sName,
+                @"section": (sSec.length > 0 ? sSec : @"Section A"),
+                @"timing": (sTim.length > 0 ? sTim : @""),
+                @"labRoom": (sRm.length > 0 ? sRm : @"")
+            };
+
+            [[MacKmsApiClient sharedClient] createClass:classDict completion:^(BOOL success, NSDictionary * _Nullable createdClass, NSString * _Nullable errorMessage) {
+                (void)createdClass;
+                if (success) {
+                    [self refreshData];
+                } else {
+                    NSAlert *err = [[NSAlert alloc] init];
+                    [err setMessageText:@"Failed to Create Class"];
+                    [err setInformativeText:errorMessage ? errorMessage : @"API error creating class."];
+                    [err runModal];
+                }
+            }];
         }
     }
 }
@@ -1610,82 +2076,91 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     [alert setAccessoryView:acc];
 
     if ([alert runModal] == NSAlertFirstButtonReturn) {
-        std::string sOld = [[oldPwd stringValue] UTF8String];
-        std::string sNew = [[newPwd stringValue] UTF8String];
-        if (sNew.length() < 6) {
+        NSString *sOld = [oldPwd stringValue];
+        NSString *sNew = [newPwd stringValue];
+        if (sNew.length < 6) {
             NSAlert *err = [[NSAlert alloc] init];
             [err setMessageText:@"Password Too Short"];
             [err setInformativeText:@"Password must be at least 6 characters long."];
             [err runModal];
             return;
         }
-        auto res = kms::server::services::AuthService::instance().changePasswordByEmail(m_authEmail, sOld, sNew);
-        if (res.isOk()) {
-            NSAlert *ok = [[NSAlert alloc] init];
-            [ok setMessageText:@"Password Changed"];
-            [ok setInformativeText:@"Your account password has been successfully updated."];
-            [ok runModal];
-        } else {
-            NSAlert *err = [[NSAlert alloc] init];
-            [err setMessageText:@"Failed to Change Password"];
-            [err setInformativeText:[NSString stringWithUTF8String:res.error().c_str()]];
-            [err runModal];
-        }
+
+        [[MacKmsApiClient sharedClient] changePasswordOld:sOld new:sNew completion:^(BOOL success, NSString * _Nullable errorMessage) {
+            if (success) {
+                NSAlert *ok = [[NSAlert alloc] init];
+                [ok setMessageText:@"Password Changed"];
+                [ok setInformativeText:@"Your account password has been successfully updated."];
+                [ok runModal];
+            } else {
+                NSAlert *err = [[NSAlert alloc] init];
+                [err setMessageText:@"Failed to Change Password"];
+                [err setInformativeText:errorMessage ? errorMessage : @"Current password incorrect."];
+                [err runModal];
+            }
+        }];
     }
 }
 
 - (void)promptVeyonLockAll {
-    auto devices = kms::server::services::DeviceRegistryService::instance().getAllDevices();
-    for (const auto& d : devices) {
-        (void)kms::server::services::DeviceRegistryService::instance().setDeviceStatus(d.deviceId, kms::core::DeviceStatus::Disabled);
-    }
-    kms::server::services::AuditService::instance().recordEvent(
-        m_authEmail, m_userRole, "LOCK_ALL_STATIONS", "SUCCESS",
-        "Faculty locked all active lab workstations", "", "127.0.0.1"
-    );
-    [self refreshData];
-    [self setNeedsDisplay:YES];
-
-    NSAlert *al = [[NSAlert alloc] init];
-    [al setMessageText:@"All Workstations Locked"];
-    [al setInformativeText:@"Student input, screen, and mouse interaction locked across all workstations."];
-    [al runModal];
+    [[MacKmsApiClient sharedClient] remoteLockAll:^(BOOL success, NSString * _Nullable errorMessage) {
+        if (success) {
+            [self refreshData];
+            NSAlert *al = [[NSAlert alloc] init];
+            [al setMessageText:@"All Workstations Locked"];
+            [al setInformativeText:@"Lock command applied to all workstations."];
+            [al runModal];
+        } else {
+            NSAlert *al = [[NSAlert alloc] init];
+            [al setMessageText:@"Command Failed"];
+            [al setInformativeText:errorMessage ? errorMessage : @"Could not lock workstations."];
+            [al runModal];
+        }
+    }];
 }
 
 - (void)promptVeyonUnlockAll {
-    auto devices = kms::server::services::DeviceRegistryService::instance().getAllDevices();
-    for (const auto& d : devices) {
-        (void)kms::server::services::DeviceRegistryService::instance().setDeviceStatus(d.deviceId, kms::core::DeviceStatus::Online);
-    }
-    kms::server::services::AuditService::instance().recordEvent(
-        m_authEmail, m_userRole, "UNLOCK_ALL_STATIONS", "SUCCESS",
-        "Faculty unlocked all active lab workstations", "", "127.0.0.1"
-    );
-    [self refreshData];
-    [self setNeedsDisplay:YES];
-
-    NSAlert *al = [[NSAlert alloc] init];
-    [al setMessageText:@"All Workstations Unlocked"];
-    [al setInformativeText:@"Student interaction and input restored across all workstations."];
-    [al runModal];
+    [[MacKmsApiClient sharedClient] remoteUnlockAll:^(BOOL success, NSString * _Nullable errorMessage) {
+        if (success) {
+            [self refreshData];
+            NSAlert *al = [[NSAlert alloc] init];
+            [al setMessageText:@"All Workstations Unlocked"];
+            [al setInformativeText:@"Unlock command applied to all workstations."];
+            [al runModal];
+        } else {
+            NSAlert *al = [[NSAlert alloc] init];
+            [al setMessageText:@"Command Failed"];
+            [al setInformativeText:errorMessage ? errorMessage : @"Could not unlock workstations."];
+            [al runModal];
+        }
+    }];
 }
 
 - (void)promptBroadcastModal {
     NSAlert *al = [[NSAlert alloc] init];
     [al setMessageText:@"Broadcast Instructor Screen"];
-    [al setInformativeText:@"Instructor screen stream broadcasted live to all student workstations."];
+    [al setInformativeText:@"Not available — Phase 1B transport not connected."];
     [al runModal];
 }
 
 - (void)promptVeyonEnforceRules {
-    kms::server::services::AuditService::instance().recordEvent(
-        m_authEmail, m_userRole, "ENFORCE_RULES", "SUCCESS",
-        "Faculty enforced examination and security policies across all nodes", "", "127.0.0.1"
-    );
-    NSAlert *al = [[NSAlert alloc] init];
-    [al setMessageText:@"Security Policies Enforced"];
-    [al setInformativeText:@"Application-switch lockdown, clipboard isolation, and USB block active."];
-    [al runModal];
+    NSDictionary *rules = @{
+        @"blockAppSwitching": @YES,
+        @"blockClipboard": @YES
+    };
+    [[MacKmsApiClient sharedClient] remoteEnforceRules:rules completion:^(BOOL success, NSString * _Nullable errorMessage) {
+        if (success) {
+            NSAlert *al = [[NSAlert alloc] init];
+            [al setMessageText:@"Security Policies Enforced"];
+            [al setInformativeText:@"Application-switch lockdown, clipboard isolation, and USB block active."];
+            [al runModal];
+        } else {
+            NSAlert *al = [[NSAlert alloc] init];
+            [al setMessageText:@"Rule Enforcement Failed"];
+            [al setInformativeText:errorMessage ? errorMessage : @"API error enforcing rules."];
+            [al runModal];
+        }
+    }];
 }
 
 - (void)promptVeyonSendMessage:(int)stationIdx {
@@ -1700,16 +2175,22 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     [alert setAccessoryView:msgField];
 
     if ([alert runModal] == NSAlertFirstButtonReturn) {
-        std::string sMsg = [[msgField stringValue] UTF8String];
-        if (!sMsg.empty()) {
-            kms::server::services::AuditService::instance().recordEvent(
-                m_authEmail, m_userRole, "SEND_ANNOUNCEMENT", "SUCCESS",
-                "Announcement: " + sMsg, "", "127.0.0.1"
-            );
-            NSAlert *sent = [[NSAlert alloc] init];
-            [sent setMessageText:@"Announcement Dispatched"];
-            [sent setInformativeText:@"Message displayed on student screens."];
-            [sent runModal];
+        NSString *sMsg = [msgField stringValue];
+        if (sMsg.length > 0) {
+            NSString *target = (stationIdx < 0) ? @"All Connected Workstations" : [NSString stringWithUTF8String:m_stations[stationIdx].hostname.c_str()];
+            [[MacKmsApiClient sharedClient] remoteSendMessage:sMsg target:target completion:^(BOOL success, NSString * _Nullable errorMessage) {
+                if (success) {
+                    NSAlert *sent = [[NSAlert alloc] init];
+                    [sent setMessageText:@"Announcement Dispatched"];
+                    [sent setInformativeText:@"Message queued for delivery."];
+                    [sent runModal];
+                } else {
+                    NSAlert *sent = [[NSAlert alloc] init];
+                    [sent setMessageText:@"Dispatch Failed"];
+                    [sent setInformativeText:errorMessage ? errorMessage : @"Failed to send message."];
+                    [sent runModal];
+                }
+            }];
         }
     }
 }
@@ -1727,16 +2208,21 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     [alert setAccessoryView:urlField];
 
     if ([alert runModal] == NSAlertFirstButtonReturn) {
-        std::string sUrl = [[urlField stringValue] UTF8String];
-        if (!sUrl.empty()) {
-            kms::server::services::AuditService::instance().recordEvent(
-                m_authEmail, m_userRole, "LAUNCH_URL", "SUCCESS",
-                "Remote URL: " + sUrl, "", "127.0.0.1"
-            );
-            NSAlert *sent = [[NSAlert alloc] init];
-            [sent setMessageText:@"Remote URL Dispatched"];
-            [sent setInformativeText:@"URL opened on student workstations."];
-            [sent runModal];
+        NSString *sUrl = [urlField stringValue];
+        if (sUrl.length > 0) {
+            [[MacKmsApiClient sharedClient] remoteOpenUrl:sUrl target:@"All Lab Workstations" completion:^(BOOL success, NSString * _Nullable errorMessage) {
+                if (success) {
+                    NSAlert *sent = [[NSAlert alloc] init];
+                    [sent setMessageText:@"Remote URL Dispatched"];
+                    [sent setInformativeText:@"URL dispatch signal queued for student workstations."];
+                    [sent runModal];
+                } else {
+                    NSAlert *sent = [[NSAlert alloc] init];
+                    [sent setMessageText:@"Dispatch Failed"];
+                    [sent setInformativeText:errorMessage ? errorMessage : @"Failed to open URL."];
+                    [sent runModal];
+                }
+            }];
         }
     }
 }
@@ -1751,14 +2237,19 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
     [alert setAlertStyle:NSAlertStyleWarning];
 
     if ([alert runModal] == NSAlertFirstButtonReturn) {
-        kms::server::services::AuditService::instance().recordEvent(
-            m_authEmail, m_userRole, "POWER_REBOOT", "SUCCESS",
-            "Faculty rebooted workstations", "", "127.0.0.1"
-        );
-        NSAlert *sent = [[NSAlert alloc] init];
-        [sent setMessageText:@"Power Action Dispatched"];
-        [sent setInformativeText:@"Reboot signal sent to student agents."];
-        [sent runModal];
+        [[MacKmsApiClient sharedClient] remotePowerAction:@"reboot" target:@"All Lab Workstations" completion:^(BOOL success, NSString * _Nullable errorMessage) {
+            if (success) {
+                NSAlert *sent = [[NSAlert alloc] init];
+                [sent setMessageText:@"Power Action Dispatched"];
+                [sent setInformativeText:@"Reboot signal queued for student agents."];
+                [sent runModal];
+            } else {
+                NSAlert *sent = [[NSAlert alloc] init];
+                [sent setMessageText:@"Action Failed"];
+                [sent setInformativeText:errorMessage ? errorMessage : @"Failed to dispatch reboot."];
+                [sent runModal];
+            }
+        }];
     }
 }
 
@@ -1786,6 +2277,18 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
         m_activeSection = [[sec stringValue] UTF8String];
         m_activeTiming = [[tim stringValue] UTF8String];
         m_activeRoom = [[rm stringValue] UTF8String];
+
+        NSDictionary *dict = @{
+            @"classId": [NSString stringWithUTF8String:m_activeCourseCode.c_str()],
+            @"section": [sec stringValue],
+            @"scheduleTiming": [tim stringValue],
+            @"labRoom": [rm stringValue]
+        };
+
+        [[MacKmsApiClient sharedClient] configureActiveTiming:dict completion:^(BOOL success, NSString * _Nullable errorMessage) {
+            (void)success; (void)errorMessage;
+            [self refreshData];
+        }];
         [self setNeedsDisplay:YES];
     }
 }
@@ -1793,10 +2296,29 @@ static void drawMetricStatCard(NSRect rc, NSString *label, NSString *value, NSSt
 - (void)promptStartSession {
     NSAlert *alert = [[NSAlert alloc] init];
     [alert setMessageText:@"Launch Live Lab Session"];
-    NSString *info = [NSString stringWithFormat:@"Active monitoring session launched for %s (%s).\nReal-time telemetry and desktop streaming activated.",
+    if (m_activeCourseCode.empty() || m_activeCourseCode == "No active laboratory session.") {
+        [alert setInformativeText:@"No laboratory class selected. Please create a class first."];
+        [alert runModal];
+        return;
+    }
+
+    NSString *info = [NSString stringWithFormat:@"Active monitoring session launched for %s (%s).",
                       m_activeCourseCode.c_str(), m_activeSection.c_str()];
     [alert setInformativeText:info];
     [alert runModal];
+
+    NSDictionary *policy = @{
+        @"screenMonitoring": @YES,
+        @"blockAppSwitching": @YES,
+        @"blockClipboard": @YES
+    };
+    [[MacKmsApiClient sharedClient] startSessionWithClassId:[NSString stringWithUTF8String:m_activeCourseCode.c_str()]
+                                                      title:[NSString stringWithFormat:@"%s Lab", m_activeCourseCode.c_str()]
+                                                     policy:policy
+                                                 completion:^(BOOL success, NSDictionary * _Nullable sessionInfo, NSString * _Nullable errorMessage) {
+        (void)success; (void)sessionInfo; (void)errorMessage;
+        [self refreshData];
+    }];
 }
 
 @end
@@ -1871,7 +2393,7 @@ static void setupApplicationMenu() {
     [appMenu addItemWithTitle:@"Quit KMS" action:@selector(terminate:) keyEquivalent:@"q"];
     [appMenuItem setSubmenu:appMenu];
 
-    // Edit Menu (For Copy, Paste, Cut, Select All in text fields)
+    // Edit Menu
     NSMenuItem *editMenuItem = [[NSMenuItem alloc] init];
     [mainMenu addItem:editMenuItem];
     NSMenu *editMenu = [[NSMenu alloc] initWithTitle:@"Edit"];

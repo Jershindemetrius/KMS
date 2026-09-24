@@ -49,6 +49,8 @@ elseif(APPLE)
     list(APPEND SERVER_SOURCES
         gui/NativeDesktopApp.hpp
         gui/NativeDesktopApp_mac.mm
+        gui/MacKmsApiClient.hpp
+        gui/MacKmsApiClient.mm
     )
 endif()
 

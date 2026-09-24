@@ -5,11 +5,6 @@
 #include <memory>
 #include <cstdint>
 #include "core/common/Types.hpp"
-#include "apps/kms-server/services/DeviceRegistryService.hpp"
-#include "apps/kms-server/services/SessionCoordinatorService.hpp"
-#include "apps/kms-server/services/AuthService.hpp"
-#include "apps/kms-server/services/AuditService.hpp"
-#include "apps/kms-server/services/BulkImportService.hpp"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -192,13 +187,13 @@ private:
     bool m_ruleClipboardLocked{true};
 
     // Active Lab Section & Timing State
-    std::string m_activeCourseCode{"CS3012"};
-    std::string m_activeCourseName{"Operating Systems & Networking Laboratory"};
-    std::string m_activeSection{"Section A"};
-    std::string m_activeTiming{"08:30 AM - 11:00 AM"};
-    std::string m_activeRoom{"Euler Lab (Room 304)"};
-    std::string m_activeFacultyName{"Dr. Faculty Instructor"};
-    std::string m_activeFacultyEmail{"faculty@karunya.edu"};
+    std::string m_activeCourseCode{"No active laboratory session."};
+    std::string m_activeCourseName{""};
+    std::string m_activeSection{""};
+    std::string m_activeTiming{""};
+    std::string m_activeRoom{""};
+    std::string m_activeFacultyName{""};
+    std::string m_activeFacultyEmail{""};
 
     // Login Win32 Child Controls (Email, Password, Sign-In Button)
     HWND m_editEmail{nullptr};

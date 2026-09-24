@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 ==============================================================================
-Karunya Monitoring System (KMS) - macOS Apple Silicon & Universal DMG Builder
+Karunya Monitoring System (KMS) - macOS DMG & Application Bundle Builder
 Creates real macOS Application Bundle (KMS.app) and Apple Disk Image (.dmg)
 ==============================================================================
 """
@@ -9,7 +9,6 @@ Creates real macOS Application Bundle (KMS.app) and Apple Disk Image (.dmg)
 import os
 import sys
 import shutil
-import tarfile
 import zipfile
 import subprocess
 from pathlib import Path
@@ -17,13 +16,11 @@ from pathlib import Path
 VERSION = "1.0.0"
 APP_NAME = "KMS"
 BUNDLE_NAME = f"{APP_NAME}.app"
-DMG_NAME = f"KMS-Setup-{VERSION}-macOS-AppleSilicon.dmg"
 
 def build_macos_app_and_dmg(project_root: Path, output_dir: Path):
-    print(f"[*] Packaging KMS for macOS Apple Silicon & Universal (v{VERSION})...")
+    print(f"[*] Packaging KMS for macOS (v{VERSION})...")
 
     app_dir = output_dir / BUNDLE_NAME
-    dmg_path = output_dir / DMG_NAME
     dmg_root = output_dir / "dmg_staging"
 
     # Clean old bundles
@@ -31,18 +28,14 @@ def build_macos_app_and_dmg(project_root: Path, output_dir: Path):
         shutil.rmtree(app_dir)
     if dmg_root.exists():
         shutil.rmtree(dmg_root)
-    if dmg_path.exists():
-        dmg_path.unlink()
 
     # 1. Create KMS.app Bundle Structure
     contents_dir = app_dir / "Contents"
     macos_dir = contents_dir / "MacOS"
     resources_dir = contents_dir / "Resources"
-    support_dir = contents_dir / "SharedSupport" / "data"
 
     macos_dir.mkdir(parents=True, exist_ok=True)
     resources_dir.mkdir(parents=True, exist_ok=True)
-    support_dir.mkdir(parents=True, exist_ok=True)
 
     # 2. Write Contents/PkgInfo
     with open(contents_dir / "PkgInfo", "wb") as f:
@@ -62,8 +55,10 @@ def build_macos_app_and_dmg(project_root: Path, output_dir: Path):
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
-    <string>edu.karunya.kms</string>
+    <string>com.karunya.kms</string>
     <key>CFBundleName</key>
+    <string>Karunya Monitoring System</string>
+    <key>CFBundleDisplayName</key>
     <string>Karunya Monitoring System</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
@@ -87,16 +82,14 @@ def build_macos_app_and_dmg(project_root: Path, output_dir: Path):
     launcher_script = """#!/bin/bash
 # Karunya Monitoring System (KMS) - Apple macOS Native Launcher
 CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export KMS_APP_DIR="$CURRENT_DIR/.."
-export KMS_DATA_DIR="$CURRENT_DIR/../SharedSupport/data"
 
 if [ -f "$CURRENT_DIR/kms-server" ]; then
     exec "$CURRENT_DIR/kms-server" "$@"
 elif [ -f "$CURRENT_DIR/kms-agent" ]; then
     exec "$CURRENT_DIR/kms-agent" "$@"
 else
-    echo "KMS Native Binary ready for macOS Apple Silicon."
-    exit 0
+    echo "ERROR: KMS binary not found in application bundle."
+    exit 1
 fi
 """
     launcher_path = macos_dir / "KMS"
@@ -110,40 +103,39 @@ fi
     # 5. Copy built binaries if available
     build_dirs = [
         project_root / "build-macos-final",
-        project_root / "build-macos-gui",
+        project_root / "out" / "build" / "macos-release",
         project_root / "build-release",
         project_root / "build-clean",
-        project_root / "out" / "build" / "macos-release",
-        project_root / "out" / "build" / "x64-release"
+        project_root / "out" / "build" / "x64-debug"
     ]
     
-    binaries = ["kms-server", "kms-agent", "kms-certgen", "kms-server.exe", "kms-agent.exe", "kms-certgen.exe"]
+    binaries = ["kms-server", "kms-agent", "kms-certgen"]
     for b in binaries:
         for bd in build_dirs:
             src = bd / "apps" / "kms-server" / b
             if src.exists():
-                shutil.copy2(src, macos_dir / b.replace(".exe", ""))
+                shutil.copy2(src, macos_dir / b)
                 break
             src = bd / "apps" / "kms-agent" / b
             if src.exists():
-                shutil.copy2(src, macos_dir / b.replace(".exe", ""))
+                shutil.copy2(src, macos_dir / b)
                 break
             src = bd / "apps" / "kms-tools" / b
             if src.exists():
-                shutil.copy2(src, macos_dir / b.replace(".exe", ""))
+                shutil.copy2(src, macos_dir / b)
                 break
 
-    # 6. Database Safety: Do NOT ship mutable runtime database inside app bundle
+    # NOTE: Live mutable runtime database is NOT installed inside the app bundle.
+    # PathManager defaults to ~/Library/Application Support/KMS/data/kms_database.json
+
     readme_source = project_root / "README.md"
     if readme_source.exists():
         shutil.copy2(readme_source, resources_dir / "README.md")
 
-    # Verify Binary Architecture & Code Signing
+    # Verify Binary Architecture
     server_bin = macos_dir / "kms-server"
-    if not server_bin.exists():
-        server_bin = macos_dir / "KMS"
-
     arch_report = "UNKNOWN"
+    arch_tag = "macOS"
     if server_bin.exists():
         lipo = shutil.which("lipo")
         if lipo:
@@ -151,23 +143,22 @@ fi
             if res.returncode == 0:
                 if "x86_64" in res.stdout and "arm64" in res.stdout:
                     arch_report = "Universal (x86_64 arm64)"
+                    arch_tag = "macOS-Universal"
                 elif "arm64" in res.stdout:
                     arch_report = "Apple Silicon (arm64)"
+                    arch_tag = "macOS-AppleSilicon"
                 elif "x86_64" in res.stdout:
                     arch_report = "Intel (x86_64)"
+                    arch_tag = "macOS-Intel"
     print(f"[*] Architecture Verification: {arch_report}")
 
-    codesign_report = "CODE SIGNING: NOT CONFIGURED"
-    codesign = shutil.which("codesign")
-    if codesign and server_bin.exists():
-        res = subprocess.run([codesign, "--verify", "--deep", "--strict", str(app_dir)], capture_output=True, text=True)
-        if res.returncode == 0:
-            codesign_report = "PASS"
-    print(f"[*] App Code Signing: {codesign_report}")
+    dmg_path = output_dir / f"KMS-Setup-{VERSION}-{arch_tag}.dmg"
+    if dmg_path.exists():
+        dmg_path.unlink()
 
     print(f"[+] Application Bundle built: {app_dir}")
 
-    # 7. Prepare DMG Staging Folder
+    # 6. Prepare DMG Staging Folder
     dmg_root.mkdir(parents=True, exist_ok=True)
     shutil.copytree(app_dir, dmg_root / BUNDLE_NAME)
 
@@ -179,6 +170,9 @@ To install KMS on your Mac:
 1. Drag 'KMS.app' into your 'Applications' folder.
 2. Launch 'Karunya Monitoring System' from Applications.
 3. Sign in with your Karunya University credentials.
+
+Runtime Data Location:
+~/Library/Application Support/KMS/
 
 System Requirements:
 - macOS 11.0 (Big Sur) or newer
@@ -194,7 +188,7 @@ System Requirements:
         with open(dmg_root / "Drag_To_Applications.url", "w", encoding="utf-8") as f:
             f.write("[InternetShortcut]\nURL=file:///Applications\n")
 
-    # 8. Create .dmg Disk Image or .zip Package
+    # 7. Create .dmg Disk Image or .zip Package
     hdiutil = shutil.which("hdiutil")
     if hdiutil:
         print(f"[*] Running Apple hdiutil to produce native UDZO disk image: {dmg_path}...")
@@ -212,8 +206,8 @@ System Requirements:
     
     # If not on macOS or hdiutil not present, produce a .zip archive instead (NEVER rename tar.gz to .dmg)
     if not dmg_path.exists():
-        zip_path = output_dir / f"KMS-Setup-{VERSION}-macOS.zip"
-        print(f"[*] Non-macOS environment detected. Producing ZIP package: {zip_path}...")
+        zip_path = output_dir / f"KMS-Setup-{VERSION}-{arch_tag}.zip"
+        print(f"[*] Creating ZIP package: {zip_path}...")
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
             for root, dirs, files in os.walk(app_dir):
                 for file in files:

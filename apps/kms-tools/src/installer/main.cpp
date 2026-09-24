@@ -455,7 +455,7 @@ static void onPaint(HWND hwnd) {
         SelectObject(memDC, g_fontRegular);
         SetTextColor(memDC, RGB(71, 85, 105));
         TextOutW(memDC, 44, 165, L"KMS Server, Native Desktop App, and Workstation Agent are ready for use.", 72);
-        TextOutW(memDC, 44, 195, L"Default Administrator: admin@karunya.edu (Password: admin123)", 61);
+        TextOutW(memDC, 44, 195, L"Administrator Account: admin@karunya.edu", 39);
     }
 
     // Bottom Divider

@@ -137,6 +137,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
             obj["deviceId"] = d.deviceId;
             obj["hostname"] = d.hostname;
             obj["currentIp"] = d.currentIpAddress;
+            obj["macAddress"] = d.macAddresses.empty() ? "" : d.macAddresses[0];
+            obj["assignedSeat"] = d.assignedSeat;
             obj["os"] = std::string(core::osTypeToString(d.osType));
             obj["osVersion"] = d.osVersion;
             obj["cpuArch"] = d.cpuArchitecture;
@@ -206,16 +208,65 @@ void ApiController::registerRoutes(HttpRouter& router) {
             obj["classId"] = c.classId;
             obj["courseCode"] = c.courseCode;
             obj["courseName"] = c.courseName;
+            obj["section"] = c.section;
             obj["academicYear"] = c.academicYear;
             obj["semester"] = c.semester;
             obj["labRoom"] = c.labRoom;
             obj["timing"] = c.scheduleTiming;
+            obj["scheduleTiming"] = c.scheduleTiming;
+            obj["assignedFacultyEmail"] = c.assignedFacultyEmail;
+            obj["assignedFacultyName"] = c.assignedFacultyName;
+            obj["assignedFacultyId"] = c.assignedFacultyId;
             obj["studentCount"] = static_cast<int>(c.enrolledStudentIds.size());
             arr.push_back(obj);
         }
 
         core::json::Value resp(core::json::Object{});
         resp["classes"] = arr;
+        return HttpResponse::ok(resp);
+    });
+
+    // 7b. Academic Classes: Create Class
+    router.post("/api/v1/classes", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
+            return HttpResponse::error(403, "Forbidden: Admin or Faculty privileges required");
+        }
+
+        auto body = req.json();
+        std::string courseCode = body["courseCode"].asString();
+        std::string courseName = body["courseName"].asString();
+        if (courseCode.empty() || courseName.empty()) {
+            return HttpResponse::error(400, "courseCode and courseName are required");
+        }
+
+        std::string section = body["section"].isString() ? body["section"].asString() : "Section A";
+        std::string classId = body["classId"].isString() ? body["classId"].asString() : ("CLS-" + courseCode + "-" + (section.empty() ? "A" : section));
+
+        core::ClassRecord c;
+        c.classId = classId;
+        c.courseCode = courseCode;
+        c.courseName = courseName;
+        c.section = section;
+        c.labRoom = body["labRoom"].isString() ? body["labRoom"].asString() : "";
+        c.scheduleTiming = body["scheduleTiming"].isString() ? body["scheduleTiming"].asString() : (body["timing"].isString() ? body["timing"].asString() : "");
+        c.academicYear = body["academicYear"].isString() ? body["academicYear"].asString() : "2026-2027";
+        c.semester = body["semester"].asInt(6);
+        c.assignedFacultyEmail = body["assignedFacultyEmail"].isString() ? body["assignedFacultyEmail"].asString() : (sess->role == core::UserRole::Faculty ? sess->email : "");
+        c.assignedFacultyName = body["assignedFacultyName"].isString() ? body["assignedFacultyName"].asString() : (sess->role == core::UserRole::Faculty ? sess->fullName : "");
+        c.assignedFacultyId = body["assignedFacultyId"].isString() ? body["assignedFacultyId"].asString() : (sess->role == core::UserRole::Faculty ? sess->userId : "");
+
+        auto res = SessionCoordinatorService::instance().createClass(c);
+        if (!res.isOk()) {
+            return HttpResponse::error(400, res.error());
+        }
+
+        AuditService::instance().recordEvent(sess->userId, sess->role, "CLASS_CREATED", "SUCCESS", body.serialize(), classId, req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["classId"] = classId;
         return HttpResponse::ok(resp);
     });
 
@@ -353,6 +404,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             obj["employeeId"] = dto.employeeId;
             obj["assignedClassId"] = dto.assignedClassId;
             obj["assignedClassName"] = dto.assignedClassName;
+            obj["courseCoordinator"] = u.courseCoordinator;
             obj["isActive"] = dto.isActive;
             arr.push_back(obj);
         }

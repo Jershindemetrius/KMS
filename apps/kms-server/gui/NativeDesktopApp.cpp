@@ -672,8 +672,8 @@ void NativeDesktopApp::refreshDataFromServices() {
         card.ipAddress = d.currentIpAddress;
         card.macAddress = d.macAddresses.empty() ? "" : d.macAddresses[0];
         card.osInfo = std::string(core::osTypeToString(d.osType));
-        card.studentName = "Student Workstation";
-        card.studentReg = d.assignedSeat.empty() ? "Seat 01" : d.assignedSeat;
+        card.studentName = d.currentUserId.empty() ? "Unassigned" : d.currentUserId;
+        card.studentReg = d.assignedSeat.empty() ? "Unassigned" : d.assignedSeat;
         card.isOnline = (d.status == core::DeviceStatus::Online || d.status == core::DeviceStatus::InSession);
         card.isLocked = (d.status == core::DeviceStatus::Disabled);
         card.handRaised = false;
@@ -2012,7 +2012,7 @@ void NativeDesktopApp::renderFacultyProfileTab(HDC hdc, int width, int /*height*
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontHeader);
-    std::wstring wName = m_authFullName.empty() ? L"Dr. Faculty Instructor" : std::wstring(m_authFullName.begin(), m_authFullName.end());
+    std::wstring wName = m_authFullName.empty() ? L"Faculty Member" : std::wstring(m_authFullName.begin(), m_authFullName.end());
     TextOutW(hdc, cardX + 110, cardY + 42, wName.c_str(), static_cast<int>(wName.size()));
 
     RECT roleTagRc = {cardX + 110, cardY + 68, cardX + 310, cardY + 92};
@@ -2045,8 +2045,10 @@ void NativeDesktopApp::renderFacultyProfileTab(HDC hdc, int width, int /*height*
     SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
     TextOutW(hdc, sub3.left + 14, sub3.top + 10, L"ASSIGNED LABORATORY SECTION", 27);
     SetTextColor(hdc, RGB(15, 23, 42));
-    SelectObject(hdc, m_fontBold);
-    TextOutW(hdc, sub3.left + 14, sub3.top + 32, L"CS3012 — Section A", 18);
+    std::wstring wSection = m_activeCourseCode.empty() || m_activeCourseCode == "No active laboratory session." 
+        ? L"No active session" 
+        : std::wstring(m_activeCourseCode.begin(), m_activeCourseCode.end()) + L" — " + std::wstring(m_activeSection.begin(), m_activeSection.end());
+    TextOutW(hdc, sub3.left + 14, sub3.top + 32, wSection.c_str(), static_cast<int>(wSection.size()));
 
     RECT sub4 = {cardX + (cardW / 2) + 10, gridY + 76, cardX + cardW - 24, gridY + 140};
     drawSoftCard(hdc, sub4, 10, RGB(248, 250, 252), RGB(241, 245, 249));
@@ -3679,10 +3681,10 @@ void NativeDesktopApp::promptConfigureSectionTimingModal() {
 
     cfg.onInit = [&](HWND hDlg) {
         CreateWindowW(L"STATIC", L"Course Code (e.g. CS3012):", WS_CHILD | WS_VISIBLE, 30, 20, 250, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hCode = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"CS3012", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 40, 420, 26, hDlg, toHMenu(IDD_EDIT_1), m_hInstance, nullptr);
+        hCode = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 40, 420, 26, hDlg, toHMenu(IDD_EDIT_1), m_hInstance, nullptr);
 
         CreateWindowW(L"STATIC", L"Class Section (e.g. Section A):", WS_CHILD | WS_VISIBLE, 30, 75, 250, 20, hDlg, nullptr, m_hInstance, nullptr);
-        hSec = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"Section A", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 95, 420, 26, hDlg, toHMenu(IDD_EDIT_2), m_hInstance, nullptr);
+        hSec = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 95, 420, 26, hDlg, toHMenu(IDD_EDIT_2), m_hInstance, nullptr);
 
         CreateWindowW(L"STATIC", L"Scheduled Timing (e.g. 08:30 AM - 11:00 AM):", WS_CHILD | WS_VISIBLE, 30, 130, 300, 20, hDlg, nullptr, m_hInstance, nullptr);
         hTime = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"08:30 AM - 11:00 AM", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 30, 150, 420, 26, hDlg, toHMenu(IDD_EDIT_3), m_hInstance, nullptr);

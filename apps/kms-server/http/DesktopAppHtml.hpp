@@ -1823,7 +1823,7 @@ inline std::string getDesktopAppHtmlContent() {
             <div class="header-center-info">
                 <div class="live-session-chip" onclick="openTimingModal()" title="Click to configure schedule timing">
                     <span class="status-beacon-live"></span>
-                    <span id="header-session-text">CS3012 • Section A • Euler Lab 304</span>
+                    <span id="header-session-text">No active laboratory session.</span>
                 </div>
             </div>
 
@@ -1872,8 +1872,8 @@ inline std::string getDesktopAppHtmlContent() {
         <div class="cinema-topbar">
             <div class="cinema-title-row">
                 <span class="status-beacon-live"></span>
-                <span style="font-family:'JetBrains Mono',monospace;font-weight:700;color:#fff;font-size:0.95rem;" id="focus-station-title">DEMO-PC01 • Arun Kumar</span>
-                <span class="st-os-chip" id="focus-station-os" style="background:#1e293b;color:#94a3b8;border-color:#334155;">Windows 11</span>
+                <span style="font-family:'JetBrains Mono',monospace;font-weight:700;color:#fff;font-size:0.95rem;" id="focus-station-title">Workstation View</span>
+                <span class="st-os-chip" id="focus-station-os" style="background:#1e293b;color:#94a3b8;border-color:#334155;">Workstation</span>
             </div>
             <div style="display:flex;align-items:center;gap:0.65rem;">
                 <button class="btn-modern" id="btn-toggle-remote" onclick="toggleRemoteControl()" style="background:#0f172a;color:#fff;border-color:#334155;">
@@ -1895,7 +1895,7 @@ inline std::string getDesktopAppHtmlContent() {
         </div>
 
         <div class="cinema-bottombar">
-            <span id="focus-footer-status">⚡ Real-time HD Screen Streaming • 60 FPS • 4.2 Mbps (Simulated Transport)</span>
+            <span id="focus-footer-status">Screen preview unavailable — Phase 1B transport not connected.</span>
             <span style="font-family:'JetBrains Mono',monospace;" id="focus-mouse-coords">X: 0 | Y: 0</span>
         </div>
     </div>
@@ -1958,12 +1958,12 @@ inline std::string getDesktopAppHtmlContent() {
 
         <div class="field-group">
             <label>Institutional Email</label>
-            <input type="email" class="field-input" id="login-email" value="faculty@karunya.edu" placeholder="username@karunya.edu">
+            <input type="email" class="field-input" id="login-email" value="" placeholder="username@karunya.edu">
         </div>
 
         <div class="field-group">
             <label>Password</label>
-            <input type="password" class="field-input" id="login-pass" value="faculty123" placeholder="••••••••">
+            <input type="password" class="field-input" id="login-pass" value="" placeholder="••••••••">
         </div>
 
         <div id="login-error-msg" style="display:none;padding:0.6rem;background:rgba(244,63,94,0.15);color:var(--accent-danger);border-radius:8px;font-size:0.8rem;font-weight:600;"></div>
@@ -1971,15 +1971,6 @@ inline std::string getDesktopAppHtmlContent() {
         <button class="btn-modern btn-modern-primary" style="justify-content:center;padding:0.85rem;font-size:0.92rem;" onclick="performLogin()">
             Authenticate Session &rarr;
         </button>
-
-        <div style="border-top:1px solid var(--border-subtle);padding-top:1rem;">
-            <p style="font-size:0.72rem;color:var(--text-muted);margin-bottom:0.45rem;text-align:center;">1-Click Quick Demo Sign-Ins:</p>
-            <div class="quick-role-buttons">
-                <button class="role-btn-pill" onclick="fillAndLogin('faculty@karunya.edu', 'faculty123')">🎓 Faculty</button>
-                <button class="role-btn-pill" onclick="fillAndLogin('admin@karunya.edu', 'admin123')">🛡️ Admin</button>
-                <button class="role-btn-pill" onclick="fillAndLogin('student@karunya.edu', 'student123')">💻 Student</button>
-            </div>
-        </div>
     </div>
 </div>
 
@@ -1992,9 +1983,10 @@ inline std::string getDesktopAppHtmlContent() {
 <script>
 const state = {
     isAuthenticated: false,
-    role: 'Faculty', // 'Admin', 'Faculty', 'Student'
-    userEmail: 'faculty@karunya.edu',
-    userFullName: 'Dr. Faculty Instructor',
+    role: 'Unknown',
+    userEmail: '',
+    userFullName: '',
+    currentUser: null,
     token: '',
     serverHost: window.location.host || '127.0.0.1:8080',
     activeTab: 'LiveGrid',
@@ -2003,11 +1995,12 @@ const state = {
     theme: 'dark',
 
     // Active Lab Section
-    courseCode: 'CS3012',
-    courseName: 'Operating Systems & Networking Laboratory',
-    section: 'Section A',
-    timing: '08:30 AM - 11:00 AM',
-    room: 'Euler Lab (Room 304)',
+    courseCode: 'No active laboratory session.',
+    courseName: '',
+    section: '',
+    timing: '',
+    room: '',
+    assignedFacultyName: '',
 
     // Student specific state
     studentHandRaised: false,
@@ -2018,47 +2011,13 @@ const state = {
     isRemoteControlActive: false,
 
     // Workstation nodes
-    stations: [
-        { id: 'dev-001', hostname: 'DEMO-PC01', ip: '10.0.1.101', mac: '00:1A:2B:3C:4D:01', studentName: 'Arun Kumar', regNo: 'URK21CS101', os: 'Windows 11', isOnline: true, isLocked: false, handRaised: false, cpu: 28, ram: '4.2 GB', ping: 3, activity: 'VS Code - main.cpp' },
-        { id: 'dev-002', hostname: 'DEMO-PC02', ip: '10.0.1.102', mac: '00:1A:2B:3C:4D:02', studentName: 'Priya Sharma', regNo: 'URK21CS102', os: 'Windows 11', isOnline: true, isLocked: false, handRaised: false, cpu: 45, ram: '5.8 GB', ping: 2, activity: 'Terminal - g++ compile' },
-        { id: 'dev-003', hostname: 'DEMO-PC03', ip: '10.0.1.103', mac: '00:1A:2B:3C:4D:03', studentName: 'Rahul Verma', regNo: 'URK21CS103', os: 'macOS Sonoma', isOnline: true, isLocked: false, handRaised: false, cpu: 18, ram: '6.1 GB', ping: 4, activity: 'Wireshark packet capture' },
-        { id: 'dev-004', hostname: 'DEMO-PC04', ip: '10.0.1.104', mac: '00:1A:2B:3C:4D:04', studentName: 'Sneha Patel', regNo: 'URK21CS104', os: 'Windows 11', isOnline: true, isLocked: false, handRaised: false, cpu: 32, ram: '4.7 GB', ping: 3, activity: 'VS Code - socket_client.cpp' },
-        { id: 'dev-005', hostname: 'DEMO-PC05', ip: '10.0.1.105', mac: '00:1A:2B:3C:4D:05', studentName: 'Daniel Joseph', regNo: 'URK21CS105', os: 'Ubuntu 22.04', isOnline: true, isLocked: false, handRaised: false, cpu: 55, ram: '7.2 GB', ping: 2, activity: 'Python Jupyter Lab' },
-        { id: 'dev-006', hostname: 'DEMO-PC06', ip: '10.0.1.106', mac: '00:1A:2B:3C:4D:06', studentName: 'Ananya Roy', regNo: 'URK21CS106', os: 'Windows 11', isOnline: true, isLocked: false, handRaised: false, cpu: 22, ram: '3.9 GB', ping: 4, activity: 'Chrome - Karunya LMS' },
-        { id: 'dev-007', hostname: 'DEMO-PC07', ip: '10.0.1.107', mac: '00:1A:2B:3C:4D:07', studentName: 'Vikas Menon', regNo: 'URK21CS107', os: 'Windows 11', isOnline: true, isLocked: false, handRaised: false, cpu: 38, ram: '5.1 GB', ping: 3, activity: 'VS Code - tests.py' },
-        { id: 'dev-008', hostname: 'DEMO-PC08', ip: '10.0.1.108', mac: '00:1A:2B:3C:4D:08', studentName: 'Kavitha S.', regNo: 'URK21CS108', os: 'Windows 11', isOnline: true, isLocked: false, handRaised: false, cpu: 14, ram: '3.2 GB', ping: 5, activity: 'Desktop Idle' }
-    ],
+    stations: [],
 
     // Directories
-    faculties: [
-        { userId: 'fac-01', fullName: 'Dr. Faculty Instructor', email: 'faculty@karunya.edu', department: 'Computer Science & Engineering', role: 'Faculty' },
-        { userId: 'fac-02', fullName: 'Prof. Sarah Jenkins', email: 'sjenkins@karunya.edu', department: 'Computer Science & Engineering', role: 'Faculty' },
-        { userId: 'fac-03', fullName: 'Dr. Michael Chen', email: 'mchen@karunya.edu', department: 'Electronics & Communication', role: 'Faculty' }
-    ],
-
-    students: [
-        { userId: 'stu-01', regNo: 'URK21CS101', fullName: 'Arun Kumar', email: 'arunkumar@karunya.edu', className: 'CS3012 - Sec A', station: 'DEMO-PC01', attendance: 'Present' },
-        { userId: 'stu-02', regNo: 'URK21CS102', fullName: 'Priya Sharma', email: 'priyasharma@karunya.edu', className: 'CS3012 - Sec A', station: 'DEMO-PC02', attendance: 'Present' },
-        { userId: 'stu-03', regNo: 'URK21CS103', fullName: 'Rahul Verma', email: 'rahulverma@karunya.edu', className: 'CS3012 - Sec A', station: 'DEMO-PC03', attendance: 'Present' },
-        { userId: 'stu-04', regNo: 'URK21CS104', fullName: 'Sneha Patel', email: 'snehapatel@karunya.edu', className: 'CS3012 - Sec A', station: 'DEMO-PC04', attendance: 'Present' },
-        { userId: 'stu-05', regNo: 'URK21CS105', fullName: 'Daniel Joseph', email: 'danielj@karunya.edu', className: 'CS3012 - Sec A', station: 'DEMO-PC05', attendance: 'Present' },
-        { userId: 'stu-06', regNo: 'URK21CS106', fullName: 'Ananya Roy', email: 'ananyaroy@karunya.edu', className: 'CS3012 - Sec A', station: 'DEMO-PC06', attendance: 'Present' },
-        { userId: 'stu-07', regNo: 'URK21CS107', fullName: 'Vikas Menon', email: 'vikasmenon@karunya.edu', className: 'CS3012 - Sec A', station: 'DEMO-PC07', attendance: 'Present' },
-        { userId: 'stu-08', regNo: 'URK21CS108', fullName: 'Kavitha S.', email: 'kavithas@karunya.edu', className: 'CS3012 - Sec A', station: 'DEMO-PC08', attendance: 'Present' }
-    ],
-
-    classes: [
-        { classId: 'cls-01', courseCode: 'CS3012', courseName: 'Operating Systems & Networking Laboratory', section: 'Section A', timing: '08:30 AM - 11:00 AM', room: 'Euler Lab (Room 304)', faculty: 'Dr. Faculty Instructor', studentCount: 8 },
-        { classId: 'cls-02', courseCode: 'CS3014', courseName: 'Advanced Web Technologies Laboratory', section: 'Section B', timing: '11:15 AM - 01:45 PM', room: 'Turing Lab (Room 306)', faculty: 'Prof. Sarah Jenkins', studentCount: 12 },
-        { classId: 'cls-03', courseCode: 'CS3016', courseName: 'Artificial Intelligence & Machine Learning Lab', section: 'Section A', timing: '02:00 PM - 04:30 PM', room: 'Tesla Lab (Room 308)', faculty: 'Dr. Michael Chen', studentCount: 16 }
-    ],
-
-    auditEvents: [
-        { timestamp: '2026-09-24 16:25:12', action: 'LOGIN_SUCCESS', outcome: 'SUCCESS', user: 'faculty@karunya.edu', ip: '127.0.0.1', details: 'Faculty authenticated into Campus Command Console' },
-        { timestamp: '2026-09-24 16:22:04', action: 'SESSION_STARTED', outcome: 'SUCCESS', user: 'faculty@karunya.edu', ip: '127.0.0.1', details: 'Active session initialized for CS3012 - Section A' },
-        { timestamp: '2026-09-24 16:18:19', action: 'DEVICE_HEARTBEAT', outcome: 'SUCCESS', user: 'system', ip: '10.0.1.101', details: 'DEMO-PC01 telemetry pulse verified' },
-        { timestamp: '2026-09-24 16:15:00', action: 'SECURITY_SCAN', outcome: 'SUCCESS', user: 'system', ip: '127.0.0.1', details: 'Tamper-evident hash integrity 100% verified' }
-    ],
+    faculties: [],
+    students: [],
+    classes: [],
+    auditEvents: [],
 
     soundEnabled: true
 };
@@ -2163,17 +2122,17 @@ function showToast(message, icon = 'ℹ️') {
 // ========================================================================
 // AUTHENTICATION
 // ========================================================================
-function fillAndLogin(email, pass) {
-    document.getElementById('login-email').value = email;
-    document.getElementById('login-pass').value = pass;
-    performLogin();
-}
-
 async function performLogin() {
     const email = document.getElementById('login-email').value.trim();
     const pass = document.getElementById('login-pass').value.trim();
     const errBox = document.getElementById('login-error-msg');
     errBox.style.display = 'none';
+
+    if (!email || !pass) {
+        errBox.innerText = 'Please enter both Karunya Mail Address and Password.';
+        errBox.style.display = 'block';
+        return;
+    }
 
     try {
         const res = await fetch('/api/v1/auth/login', {
@@ -2183,37 +2142,43 @@ async function performLogin() {
         });
         const data = await res.json();
 
-        if (res.ok && data.token) {
-            state.token = data.token;
-            state.role = data.role === 'Admin' ? 'Admin' : (data.role === 'Student' ? 'Student' : 'Faculty');
-            state.userEmail = email;
-            state.userFullName = data.fullName || (state.role === 'Admin' ? 'System Administrator' : (state.role === 'Student' ? 'Arun Kumar' : 'Dr. Faculty Instructor'));
-            completeLoginSuccess();
+        if (!res.ok || !data.token) {
+            errBox.innerText = data.error || 'Invalid Karunya Mail Address or Password.';
+            errBox.style.display = 'block';
             return;
         }
-    } catch (e) {
-        // Fallback for standalone / mock mode
-    }
 
-    if (email.includes('admin') || pass === 'admin123') {
-        state.role = 'Admin';
-        state.userFullName = 'System Administrator';
-        state.userEmail = email;
-        completeLoginSuccess();
-    } else if (email.includes('student') || pass === 'student123') {
-        state.role = 'Student';
-        state.userFullName = 'Arun Kumar';
-        state.userEmail = email;
-        completeLoginSuccess();
-    } else {
-        state.role = 'Faculty';
-        state.userFullName = 'Dr. Faculty Instructor';
-        state.userEmail = email;
-        completeLoginSuccess();
+        // Server-authoritative role and identity retrieval
+        const meRes = await fetch('/api/v1/auth/me', {
+            headers: { 'Authorization': `Bearer ${data.token}` }
+        });
+        if (!meRes.ok) {
+            errBox.innerText = 'Failed to retrieve authenticated user identity.';
+            errBox.style.display = 'block';
+            return;
+        }
+        const meData = await meRes.json();
+
+        state.currentUser = meData;
+        state.token = data.token;
+        state.role = meData.role === 'Admin' ? 'Admin' : (meData.role === 'Student' ? 'Student' : (meData.role === 'Faculty' ? 'Faculty' : 'Unknown'));
+        state.userEmail = meData.email || email;
+        state.userFullName = meData.fullName || state.userEmail;
+
+        if (state.role === 'Unknown') {
+            errBox.innerText = 'Your account has no supported KMS role.';
+            errBox.style.display = 'block';
+            return;
+        }
+
+        await completeLoginSuccess();
+    } catch (e) {
+        errBox.innerText = 'KMS server unavailable.';
+        errBox.style.display = 'block';
     }
 }
 
-function completeLoginSuccess() {
+async function completeLoginSuccess() {
     state.isAuthenticated = true;
     document.getElementById('login-overlay').style.display = 'none';
 
@@ -2226,12 +2191,121 @@ function completeLoginSuccess() {
     else state.activeTab = 'LiveGrid';
 
     renderSidebarNav();
-    renderWorkspace();
+    await loadApiData();
     showToast(`Welcome, ${state.userFullName}! (${state.role} Console Loaded)`, '👋');
+}
+
+async function loadApiData() {
+    const headers = state.token ? { 'Authorization': `Bearer ${state.token}` } : {};
+    try {
+        const devRes = await fetch('/api/v1/devices', { headers });
+        if (devRes.ok) {
+            const devData = await devRes.json();
+            const devList = Array.isArray(devData) ? devData : (devData.devices || []);
+            state.stations = devList.map((d, idx) => ({
+                id: d.deviceId || `dev-${idx}`,
+                hostname: d.hostname || `Device-${idx+1}`,
+                ip: d.currentIpAddress || d.ipAddress || '127.0.0.1',
+                mac: (d.macAddresses && d.macAddresses.length > 0) ? d.macAddresses[0] : (d.macAddress || ''),
+                studentName: d.currentUserId || 'Unassigned',
+                regNo: d.assignedSeat || 'Unassigned',
+                os: d.osType || 'Unknown',
+                isOnline: (d.status === 'Online' || d.status === 'InSession'),
+                isLocked: (d.status === 'Disabled'),
+                handRaised: false,
+                cpu: 0,
+                ram: '0 GB',
+                ping: 1,
+                activity: 'Ready'
+            }));
+        }
+
+        const usersRes = await fetch('/api/v1/users', { headers });
+        if (usersRes.ok) {
+            const usersData = await usersRes.json();
+            const uList = Array.isArray(usersData) ? usersData : (usersData.users || []);
+            state.faculties = uList.filter(u => u.role === 'Faculty').map(u => ({
+                userId: u.userId,
+                fullName: u.fullName || u.email,
+                email: u.email,
+                department: u.department || 'Academic',
+                role: 'Faculty'
+            }));
+            state.students = uList.filter(u => u.role === 'Student').map(u => ({
+                userId: u.userId,
+                regNo: u.registrationNumber || 'Unassigned',
+                fullName: u.fullName || u.email,
+                email: u.email,
+                className: u.assignedClassName || 'Unassigned',
+                station: u.assignedSeat || 'Unassigned',
+                attendance: 'Registered'
+            }));
+        }
+
+        const clsRes = await fetch('/api/v1/classes', { headers });
+        if (clsRes.ok) {
+            const clsData = await clsRes.json();
+            const cList = Array.isArray(clsData) ? clsData : (clsData.classes || []);
+            state.classes = cList.map(c => ({
+                classId: c.classId,
+                courseCode: c.courseCode,
+                courseName: c.courseName,
+                section: c.section || 'Section A',
+                timing: c.timing || c.scheduleTiming || '',
+                room: c.labRoom || c.room || '',
+                faculty: c.assignedFacultyName || c.faculty || '',
+                studentCount: c.studentCount || 0
+            }));
+            if (state.classes.length > 0) {
+                const ac = state.classes[0];
+                state.courseCode = ac.courseCode;
+                state.courseName = ac.courseName;
+                state.section = ac.section;
+                state.timing = ac.timing;
+                state.room = ac.room;
+                state.assignedFacultyName = ac.faculty;
+                const hst = document.getElementById('header-session-text');
+                if (hst) hst.innerText = `${ac.courseCode} • ${ac.section} • ${ac.room}`;
+            } else {
+                state.courseCode = 'No active laboratory session.';
+                state.courseName = '';
+                state.section = '';
+                state.timing = '';
+                state.room = '';
+                state.assignedFacultyName = '';
+                const hst = document.getElementById('header-session-text');
+                if (hst) hst.innerText = 'No active laboratory session.';
+            }
+        }
+
+        const audRes = await fetch('/api/v1/audit', { headers });
+        if (audRes.ok) {
+            const audData = await audRes.json();
+            const aList = Array.isArray(audData) ? audData : (audData.events || []);
+            state.auditEvents = aList.map(a => ({
+                timestamp: a.timestamp,
+                action: a.action,
+                outcome: a.outcome,
+                user: a.actorId || a.user || 'system',
+                ip: a.ipAddress || '127.0.0.1',
+                details: a.detailsJson || ''
+            }));
+        }
+    } catch (e) {
+        console.error('Failed to load API data:', e);
+    }
+    renderWorkspace();
 }
 
 function performLogout() {
     state.isAuthenticated = false;
+    state.token = '';
+    state.currentUser = null;
+    state.stations = [];
+    state.faculties = [];
+    state.students = [];
+    state.classes = [];
+    state.auditEvents = [];
     document.getElementById('login-overlay').style.display = 'flex';
     showToast('Signed out of KMS Console.', '🚪');
 }
@@ -2900,30 +2974,18 @@ function renderFacultyAiProctor(totalPcs, onlinePcs, lockedPcs, handRaisedPcs) {
                         </tr>
                     </thead>
                     <tbody>
-                        <tr>
-                            <td style="font-family:'JetBrains Mono';font-size:0.75rem;">16:26:01</td>
-                            <td style="font-family:'JetBrains Mono';font-weight:700;color:var(--accent-primary);">DEMO-PC02</td>
-                            <td>Priya Sharma</td>
-                            <td>Alt-Tab Switching Shield</td>
-                            <td>Suppressed by KMS Agent</td>
-                            <td><span class="metric-badge-tag tag-success">Passed</span></td>
-                        </tr>
-                        <tr>
-                            <td style="font-family:'JetBrains Mono';font-size:0.75rem;">16:24:15</td>
-                            <td style="font-family:'JetBrains Mono';font-weight:700;color:var(--accent-primary);">DEMO-PC04</td>
-                            <td>Sneha Patel</td>
-                            <td>System Clipboard Guard</td>
-                            <td>External Paste Blocked</td>
-                            <td><span class="metric-badge-tag tag-success">Passed</span></td>
-                        </tr>
-                        <tr>
-                            <td style="font-family:'JetBrains Mono';font-size:0.75rem;">16:21:40</td>
-                            <td style="font-family:'JetBrains Mono';font-weight:700;color:var(--accent-primary);">ALL NODES</td>
-                            <td>Section A (8 Students)</td>
-                            <td>Exam Policy Push</td>
-                            <td>Argon2 Signatures Verified</td>
-                            <td><span class="metric-badge-tag tag-success">Synchronized</span></td>
-                        </tr>
+                        ${state.auditEvents.length === 0 ? `
+                            <tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:1.5rem;">No security policy events recorded.</td></tr>
+                        ` : state.auditEvents.map(a => `
+                            <tr>
+                                <td style="font-family:'JetBrains Mono';font-size:0.75rem;">${a.timestamp || ''}</td>
+                                <td style="font-family:'JetBrains Mono';font-weight:700;color:var(--accent-primary);">${a.ip || '127.0.0.1'}</td>
+                                <td>${a.user || 'system'}</td>
+                                <td>${a.action || 'SECURITY_POLICY'}</td>
+                                <td>${a.details || ''}</td>
+                                <td><span class="metric-badge-tag ${a.outcome === 'SUCCESS' ? 'tag-success' : 'tag-danger'}">${a.outcome || 'Logged'}</span></td>
+                            </tr>
+                        `).join('')}
                     </tbody>
                 </table>
             </div>
@@ -3181,7 +3243,7 @@ function renderFacultyProfile(stage) {
                 <div style="border-top:1px solid var(--border-subtle);padding-top:1.25rem;display:grid;grid-template-columns:1fr 1fr;gap:1.25rem;">
                     <div>
                         <span style="font-size:0.72rem;color:var(--text-muted);text-transform:uppercase;font-weight:700;">Academic Department</span>
-                        <div style="font-weight:600;margin-top:0.2rem;">Computer Science & Engineering</div>
+                        <div style="font-weight:600;margin-top:0.2rem;">${(state.currentUser && state.currentUser.department) || 'Department of Computer Science'}</div>
                     </div>
                     <div>
                         <span style="font-size:0.72rem;color:var(--text-muted);text-transform:uppercase;font-weight:700;">Campus Institution</span>
@@ -3189,7 +3251,7 @@ function renderFacultyProfile(stage) {
                     </div>
                     <div>
                         <span style="font-size:0.72rem;color:var(--text-muted);text-transform:uppercase;font-weight:700;">Assigned Lab</span>
-                        <div style="font-weight:600;margin-top:0.2rem;">Euler Lab (Room 304)</div>
+                        <div style="font-weight:600;margin-top:0.2rem;">${state.room || 'Unassigned'}</div>
                     </div>
                     <div>
                         <span style="font-size:0.72rem;color:var(--text-muted);text-transform:uppercase;font-weight:700;">Console Platform</span>
@@ -3456,18 +3518,18 @@ function renderStudentActiveSession(stage) {
                 ${state.courseCode} — ${state.courseName}
             </h2>
             <div style="display:flex;align-items:center;gap:1rem;color:var(--text-muted);font-size:0.85rem;margin-bottom:1.25rem;">
-                <span>📍 ${state.room}</span>
+                <span>📍 ${state.room || 'Unassigned'}</span>
                 <span>•</span>
-                <span>⏰ ${state.timing}</span>
+                <span>⏰ ${state.timing || 'Unassigned'}</span>
                 <span>•</span>
-                <span>👨‍🏫 Dr. Faculty Instructor</span>
+                <span>👨‍🏫 ${state.assignedFacultyName || 'Course Faculty'}</span>
             </div>
 
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem;margin-bottom:1.25rem;">
                 <div style="padding:1rem;background:var(--bg-canvas);border:1px solid var(--border-subtle);border-radius:10px;">
                     <div style="font-size:0.75rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;">Assigned Workstation</div>
-                    <div style="font-size:1.15rem;font-weight:700;font-family:'JetBrains Mono';color:var(--accent-primary);margin-top:0.2rem;">DEMO-PC01</div>
-                    <div style="font-size:0.75rem;color:var(--text-muted);margin-top:0.15rem;">IPv4: 10.0.1.101 • Windows 11</div>
+                    <div style="font-size:1.15rem;font-weight:700;font-family:'JetBrains Mono';color:var(--accent-primary);margin-top:0.2rem;">${(state.currentUser && state.currentUser.assignedDevice) || 'Unassigned'}</div>
+                    <div style="font-size:0.75rem;color:var(--text-muted);margin-top:0.15rem;">IPv4: ${(state.currentUser && state.currentUser.ipOrHostname) || 'Unassigned'}</div>
                 </div>
                 <div style="padding:1rem;background:var(--bg-canvas);border:1px solid var(--border-subtle);border-radius:10px;">
                     <div style="font-size:0.75rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;">Curtain Status</div>
@@ -3568,10 +3630,10 @@ function renderStudentProfile(stage) {
             </div>
             <div style="padding:1.75rem;display:flex;flex-direction:column;gap:1.5rem;">
                 <div style="display:flex;align-items:center;gap:1.25rem;">
-                    <div class="avatar-box" style="width:68px;height:68px;font-size:2rem;border-radius:14px;background:var(--accent-success);">A</div>
+                    <div class="avatar-box" style="width:68px;height:68px;font-size:2rem;border-radius:14px;background:var(--accent-success);">${state.userFullName ? state.userFullName.charAt(0) : 'S'}</div>
                     <div>
-                        <h2 style="font-size:1.4rem;font-weight:800;color:var(--text-heading);">Arun Kumar</h2>
-                        <p style="color:var(--text-muted);font-size:0.85rem;">URK21CS101 • student@karunya.edu</p>
+                        <h2 style="font-size:1.4rem;font-weight:800;color:var(--text-heading);">${state.userFullName || 'Student'}</h2>
+                        <p style="color:var(--text-muted);font-size:0.85rem;">${(state.currentUser && state.currentUser.registrationNumber) || 'Unassigned'} • ${state.userEmail}</p>
                         <span class="metric-badge-tag tag-success" style="margin-top:0.4rem;display:inline-block;">STUDENT</span>
                     </div>
                 </div>
@@ -3579,19 +3641,19 @@ function renderStudentProfile(stage) {
                 <div style="border-top:1px solid var(--border-subtle);padding-top:1.25rem;display:grid;grid-template-columns:1fr 1fr;gap:1.25rem;">
                     <div>
                         <span style="font-size:0.72rem;color:var(--text-muted);text-transform:uppercase;font-weight:700;">Registration ID</span>
-                        <div style="font-weight:600;margin-top:0.2rem;font-family:'JetBrains Mono';">URK21CS101</div>
+                        <div style="font-weight:600;margin-top:0.2rem;font-family:'JetBrains Mono';">${(state.currentUser && state.currentUser.registrationNumber) || 'Unassigned'}</div>
                     </div>
                     <div>
                         <span style="font-size:0.72rem;color:var(--text-muted);text-transform:uppercase;font-weight:700;">Degree Program</span>
-                        <div style="font-weight:600;margin-top:0.2rem;">B.Tech Computer Science & Engineering</div>
+                        <div style="font-weight:600;margin-top:0.2rem;">${(state.currentUser && state.currentUser.department) || 'Undergraduate Engineering'}</div>
                     </div>
                     <div>
                         <span style="font-size:0.72rem;color:var(--text-muted);text-transform:uppercase;font-weight:700;">Assigned PC</span>
-                        <div style="font-weight:600;margin-top:0.2rem;font-family:'JetBrains Mono';">DEMO-PC01 (10.0.1.101)</div>
+                        <div style="font-weight:600;margin-top:0.2rem;font-family:'JetBrains Mono';">${(state.currentUser && state.currentUser.assignedDevice) || 'Unassigned'}</div>
                     </div>
                     <div>
-                        <span style="font-size:0.72rem;color:var(--text-muted);text-transform:uppercase;font-weight:700;">Semester</span>
-                        <div style="font-weight:600;margin-top:0.2rem;">Semester V (Fall 2026)</div>
+                        <span style="font-size:0.72rem;color:var(--text-muted);text-transform:uppercase;font-weight:700;">Academic Status</span>
+                        <div style="font-weight:600;margin-top:0.2rem;">Active Enrolled</div>
                     </div>
                 </div>
             </div>
@@ -3778,26 +3840,20 @@ function closeFocusView() {
 }
 
 function toggleRemoteControl() {
-    state.isRemoteControlActive = !state.isRemoteControlActive;
+    state.isRemoteControlActive = false;
+    showToast('Not available — Phase 1B.', '⚠️');
     updateRemoteControlStatus();
 }
 
 function updateRemoteControlStatus() {
     const statusSpan = document.getElementById('remote-control-status');
     const footerSpan = document.getElementById('focus-footer-status');
-    const canvas = document.getElementById('focus-canvas');
-
-    if (state.isRemoteControlActive) {
-        statusSpan.innerText = 'ON';
-        statusSpan.style.color = 'var(--accent-success)';
-        footerSpan.innerText = '⚡ Interactive Remote Takeover ACTIVE: Mouse & Keyboard input injected';
-        canvas.classList.add('interactive-cursor');
-        showToast('Remote Takeover Active: Click or type to control workstation', '🎮');
-    } else {
+    if (statusSpan) {
         statusSpan.innerText = 'OFF';
         statusSpan.style.color = 'var(--accent-danger)';
-        footerSpan.innerText = '⚡ HD Screen Streaming Active • 60 FPS • 4.2 Mbps (Simulated Transport)';
-        canvas.classList.remove('interactive-cursor');
+    }
+    if (footerSpan) {
+        footerSpan.innerText = 'Screen preview unavailable — Phase 1B transport not connected.';
     }
 }
 
@@ -4268,7 +4324,7 @@ function promptAddStudentModal() {
         <div class="field-group"><label>Registration Number</label><input type="text" class="field-input" id="m-stu-reg" placeholder="URK21CS109"></div>
         <div class="field-group"><label>Full Name</label><input type="text" class="field-input" id="m-stu-name" placeholder="John Doe"></div>
         <div class="field-group"><label>Email Address</label><input type="email" class="field-input" id="m-stu-email" placeholder="johndoe@karunya.edu"></div>
-        <div class="field-group"><label>Assigned Workstation</label><input type="text" class="field-input" id="m-stu-st" value="DEMO-PC09"></div>
+        <div class="field-group"><label>Assigned Workstation</label><input type="text" class="field-input" id="m-stu-st" placeholder="e.g. PC-01"></div>
     `, '+ Enroll Student', () => {
         const reg = document.getElementById('m-stu-reg').value;
         const name = document.getElementById('m-stu-name').value;
