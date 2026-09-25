@@ -2975,7 +2975,10 @@ enum class ServerState {
     [self.desktopView setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
     [[self.window contentView] addSubview:self.desktopView];
 
+    [self.window setReleasedWhenClosed:NO];
+    [self.window setIsVisible:YES];
     [self.window makeKeyAndOrderFront:nil];
+    [self.window orderFrontRegardless];
     [NSApp activateIgnoringOtherApps:YES];
 }
 
