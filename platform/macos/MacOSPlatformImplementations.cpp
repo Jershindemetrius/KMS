@@ -7,6 +7,9 @@
 
 #ifdef __APPLE__
 #include <CoreGraphics/CoreGraphics.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+#include <CoreMedia/CoreMedia.h>
+#include <CoreVideo/CoreVideo.h>
 #include <ApplicationServices/ApplicationServices.h>
 #import <AppKit/AppKit.h>
 #include <sys/sysctl.h>
@@ -21,6 +24,37 @@
 #include <signal.h>
 #endif
 
+#ifdef __APPLE__
+@interface KMSScreenStreamOutput : NSObject <SCStreamOutput>
+@property(nonatomic, assign) kms::platform::macos::MacOSScreenCapture* owner;
+@end
+
+@implementation KMSScreenStreamOutput
+- (void)stream:(SCStream*)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type {
+    (void)stream;
+    if (type != SCStreamOutputTypeScreen || !self.owner || !CMSampleBufferIsValid(sampleBuffer)) return;
+
+    CVPixelBufferRef pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer);
+    if (!pixelBuffer || CVPixelBufferGetPixelFormatType(pixelBuffer) != kCVPixelFormatType_32BGRA) return;
+
+    CVPixelBufferLockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
+    const auto* base = static_cast<const uint8_t*>(CVPixelBufferGetBaseAddress(pixelBuffer));
+    size_t size = CVPixelBufferGetDataSize(pixelBuffer);
+    int width = static_cast<int>(CVPixelBufferGetWidth(pixelBuffer));
+    int height = static_cast<int>(CVPixelBufferGetHeight(pixelBuffer));
+    int stride = static_cast<int>(CVPixelBufferGetBytesPerRow(pixelBuffer));
+    CMTime presentationTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
+    uint64_t timestampMs = presentationTime.timescale > 0
+        ? static_cast<uint64_t>((presentationTime.value * 1000) / presentationTime.timescale)
+        : 0;
+    if (base && size > 0) {
+        self.owner->deliverFrame(base, size, width, height, stride, timestampMs);
+    }
+    CVPixelBufferUnlockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
+}
+@end
+#endif
+
 namespace kms::platform::macos {
 
 // -------------------------------------------------------------------------------------------------
@@ -30,23 +64,94 @@ MacOSScreenCapture::MacOSScreenCapture() = default;
 MacOSScreenCapture::~MacOSScreenCapture() { stopCapture(); }
 
 core::Result<void> MacOSScreenCapture::initialize() {
-    return core::Result<void>::err("macOS screen capture requires the ScreenCaptureKit implementation");
+#ifdef __APPLE__
+    if (!CGPreflightScreenCaptureAccess()) {
+        return core::Result<void>::err("Screen Recording permission is required for ScreenCaptureKit");
+    }
+    return core::Result<void>::ok();
+#else
+    return core::Result<void>::err("ScreenCaptureKit is only available on macOS");
+#endif
 }
 
 core::Result<void> MacOSScreenCapture::startCapture(int targetFps, int targetWidth, int targetHeight) {
-    (void)targetFps;
-    (void)targetWidth;
-    (void)targetHeight;
-    return core::Result<void>::err("macOS screen capture is unsupported until ScreenCaptureKit is configured");
+#ifdef __APPLE__
+    auto initialized = initialize();
+    if (!initialized.isOk()) return initialized;
+    if (m_isCapturing) stopCapture();
+
+    m_targetFps = (targetFps > 0) ? targetFps : 2;
+    m_targetWidth = (targetWidth > 0) ? targetWidth : 1280;
+    m_targetHeight = (targetHeight > 0) ? targetHeight : 720;
+    m_stopRequested = false;
+
+    __block MacOSScreenCapture* owner = this;
+    [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES completionHandler:^(SCShareableContent* content, NSError* error) {
+        if (owner->m_stopRequested) return;
+        if (error || content.displays.count == 0) {
+            core::Logger::instance().error("ScreenCaptureKit could not enumerate displays: " + (error ? std::string(error.localizedDescription.UTF8String) : "no display available"));
+            return;
+        }
+
+        SCDisplay* display = content.displays.firstObject;
+        SCContentFilter* filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
+        SCStreamConfiguration* configuration = [[SCStreamConfiguration alloc] init];
+        configuration.width = owner->m_targetWidth;
+        configuration.height = owner->m_targetHeight;
+        configuration.minimumFrameInterval = CMTimeMake(1, owner->m_targetFps);
+        configuration.pixelFormat = kCVPixelFormatType_32BGRA;
+        configuration.queueDepth = 3;
+
+        KMSScreenStreamOutput* output = [[KMSScreenStreamOutput alloc] init];
+        output.owner = owner;
+        dispatch_queue_t queue = dispatch_queue_create("org.kms.screencapture", DISPATCH_QUEUE_SERIAL);
+        SCStream* stream = [[SCStream alloc] initWithFilter:filter configuration:configuration delegate:nil];
+        NSError* outputError = nil;
+        if (![stream addStreamOutput:output type:SCStreamOutputTypeScreen sampleHandlerQueue:queue error:&outputError]) {
+            core::Logger::instance().error("ScreenCaptureKit output setup failed: " + (outputError ? std::string(outputError.localizedDescription.UTF8String) : "unknown error"));
+            return;
+        }
+
+        owner->m_stream = (__bridge_retained void*)stream;
+        owner->m_streamOutput = (__bridge_retained void*)output;
+        owner->m_sampleQueue = (__bridge_retained void*)queue;
+        owner->m_isCapturing = true;
+        [stream startCaptureWithCompletionHandler:^(NSError* startError) {
+            if (startError) {
+                owner->m_isCapturing = false;
+                core::Logger::instance().error("ScreenCaptureKit start failed: " + std::string(startError.localizedDescription.UTF8String));
+            }
+        }];
+    }];
+    return core::Result<void>::ok();
+#else
+    (void)targetFps; (void)targetWidth; (void)targetHeight;
+    return core::Result<void>::err("ScreenCaptureKit is only available on macOS");
+#endif
 }
 
 void MacOSScreenCapture::stopCapture() {
-    if (!m_isCapturing) return;
+#ifdef __APPLE__
+    m_stopRequested = true;
+    if (m_stream) {
+        SCStream* stream = (__bridge SCStream*)m_stream;
+        [stream stopCaptureWithCompletionHandler:^(__unused NSError* error) {}];
+        CFRelease(m_stream);
+        m_stream = nullptr;
+    }
+    if (m_streamOutput) {
+        CFRelease(m_streamOutput);
+        m_streamOutput = nullptr;
+    }
+    if (m_sampleQueue) {
+        CFRelease(m_sampleQueue);
+        m_sampleQueue = nullptr;
+    }
+    m_isCapturing = false;
+#else
     m_stopRequested = true;
     m_isCapturing = false;
-    if (m_workerThread.joinable()) {
-        m_workerThread.join();
-    }
+#endif
 }
 
 bool MacOSScreenCapture::isCapturing() const noexcept { return m_isCapturing; }
@@ -65,6 +170,18 @@ std::vector<ScreenResolution> MacOSScreenCapture::getAvailableDisplays() const {
 void MacOSScreenCapture::onFrameAvailable(FrameCallback callback) {
     std::lock_guard<std::mutex> lock(m_callbackMutex);
     m_callback = std::move(callback);
+}
+
+void MacOSScreenCapture::deliverFrame(const uint8_t* data, size_t size, int width, int height, int stride, uint64_t timestampMs) {
+    CapturedFrame frame;
+    frame.buffer.assign(data, data + size);
+    frame.width = width;
+    frame.height = height;
+    frame.stride = stride;
+    frame.timestampMs = timestampMs;
+    frame.isKeyFrame = true;
+    std::lock_guard<std::mutex> lock(m_callbackMutex);
+    if (m_callback) m_callback(frame);
 }
 
 void MacOSScreenCapture::captureWorker() {

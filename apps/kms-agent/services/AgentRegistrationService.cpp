@@ -50,7 +50,7 @@ core::DeviceInfo AgentRegistrationService::collectDeviceInfo() {
         m_deviceInfo.hostname = sysInfo->getHostname();
         m_deviceInfo.macAddresses = sysInfo->getMacAddresses();
         auto ips = sysInfo->getIpAddresses();
-        m_deviceInfo.currentIpAddress = ips.empty() ? "127.0.0.1" : ips.front();
+        m_deviceInfo.currentIpAddress = ips.empty() ? "" : ips.front();
         m_deviceInfo.osType = sysInfo->getOsType();
         m_deviceInfo.osVersion = sysInfo->getOsVersion();
         m_deviceInfo.cpuArchitecture = sysInfo->getCpuArchitecture();

@@ -69,15 +69,22 @@ elseif(APPLE)
     find_library(APPLICATION_SERVICES_FRAMEWORK ApplicationServices REQUIRED)
     find_library(APPKIT_FRAMEWORK AppKit REQUIRED)
     find_library(IOKIT_FRAMEWORK IOKit REQUIRED)
+    find_library(SCREEN_CAPTURE_KIT_FRAMEWORK ScreenCaptureKit REQUIRED)
+    find_library(CORE_MEDIA_FRAMEWORK CoreMedia REQUIRED)
+    find_library(CORE_VIDEO_FRAMEWORK CoreVideo REQUIRED)
     target_link_libraries(kms_platform PUBLIC
         ${CORE_GRAPHICS_FRAMEWORK}
         ${APPLICATION_SERVICES_FRAMEWORK}
         ${APPKIT_FRAMEWORK}
         ${IOKIT_FRAMEWORK}
+        ${SCREEN_CAPTURE_KIT_FRAMEWORK}
+        ${CORE_MEDIA_FRAMEWORK}
+        ${CORE_VIDEO_FRAMEWORK}
     )
 elseif(UNIX)
     find_package(X11)
     if(X11_FOUND)
+        target_compile_definitions(kms_platform PUBLIC HAVE_X11=1)
         target_link_libraries(kms_platform PUBLIC ${X11_LIBRARIES})
         if(X11_XTest_FOUND)
             target_link_libraries(kms_platform PUBLIC ${X11_XTest_LIB})

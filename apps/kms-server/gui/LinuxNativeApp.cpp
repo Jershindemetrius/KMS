@@ -302,19 +302,6 @@ private:
             m_stations.push_back(card);
         }
 
-        if (m_stations.empty()) {
-            UiStationCard card;
-            card.deviceId = "DEV-LOCAL-01";
-            card.hostname = "KMS-LAB-STATION";
-            card.ipAddress = "127.0.0.1";
-            card.macAddress = "00:50:56:C0:00:01";
-            card.osInfo = "Linux 6.x";
-            card.studentName = "Laboratory Station";
-            card.studentReg = "Seat 01";
-            card.isOnline = true;
-            card.isLocked = false;
-            m_stations.push_back(card);
-        }
     }
 
     void performLogin() {
@@ -333,7 +320,7 @@ private:
 
             services::AuditService::instance().recordEvent(
                 sess.userId, sess.role, "LOGIN_SUCCESS", "SUCCESS",
-                "Native Linux X11 sign-in: " + m_authEmail, "", "127.0.0.1"
+                "Native Linux X11 sign-in: " + m_authEmail, "", ""
             );
             refreshData();
         }
@@ -343,7 +330,7 @@ private:
         if (m_isAuthenticated) {
             services::AuditService::instance().recordEvent(
                 m_authEmail, m_userRole, "LOGOUT", "SUCCESS",
-                "Native Linux X11 logout: " + m_authEmail, "", "127.0.0.1"
+                "Native Linux X11 logout: " + m_authEmail, "", ""
             );
         }
         m_isAuthenticated = false;

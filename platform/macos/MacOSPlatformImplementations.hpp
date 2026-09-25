@@ -25,6 +25,7 @@ public:
     [[nodiscard]] bool isCapturing() const noexcept override;
     [[nodiscard]] std::vector<ScreenResolution> getAvailableDisplays() const override;
     void onFrameAvailable(FrameCallback callback) override;
+    void deliverFrame(const uint8_t* data, size_t size, int width, int height, int stride, uint64_t timestampMs);
 
 private:
     void captureWorker();
@@ -37,6 +38,9 @@ private:
     std::thread m_workerThread;
     std::mutex m_callbackMutex;
     FrameCallback m_callback;
+    void* m_stream{nullptr};
+    void* m_streamOutput{nullptr};
+    void* m_sampleQueue{nullptr};
 };
 
 class MacOSRemoteInput : public IRemoteInput {

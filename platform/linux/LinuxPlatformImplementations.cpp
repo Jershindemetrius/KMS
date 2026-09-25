@@ -32,9 +32,23 @@ namespace kms::platform::linux_pal {
 LinuxScreenCapture::LinuxScreenCapture() = default;
 LinuxScreenCapture::~LinuxScreenCapture() { stopCapture(); }
 
-core::Result<void> LinuxScreenCapture::initialize() { return core::Result<void>::ok(); }
+core::Result<void> LinuxScreenCapture::initialize() {
+#if defined(__linux__) && defined(HAVE_X11)
+    Display* display = XOpenDisplay(nullptr);
+    if (!display) {
+        return core::Result<void>::err("Linux X11 display is unavailable; Wayland capture requires PipeWire portal support");
+    }
+    XCloseDisplay(display);
+    return core::Result<void>::ok();
+#else
+    return core::Result<void>::err("Linux screen capture is unsupported without X11; Wayland capture requires PipeWire portal support");
+#endif
+}
 
 core::Result<void> LinuxScreenCapture::startCapture(int targetFps, int targetWidth, int targetHeight) {
+    auto initialized = initialize();
+    if (!initialized.isOk()) return initialized;
+
     if (m_isCapturing) stopCapture();
 
     m_targetFps = (targetFps > 0) ? targetFps : 2;
@@ -76,15 +90,14 @@ void LinuxScreenCapture::captureWorker() {
     while (!m_stopRequested) {
         auto startTime = steady_clock::now();
 
+#if defined(__linux__) && defined(HAVE_X11)
         CapturedFrame frame;
         frame.width = m_targetWidth;
         frame.height = m_targetHeight;
         frame.stride = m_targetWidth * 4;
-        frame.buffer.resize(frame.stride * frame.height, 0);
+        frame.buffer.resize(frame.stride * frame.height);
         frame.timestampMs = static_cast<uint64_t>(duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count());
         frame.isKeyFrame = true;
-
-#if defined(__linux__) && defined(HAVE_X11)
         Display* dpy = XOpenDisplay(nullptr);
         if (dpy) {
             Window root = DefaultRootWindow(dpy);
@@ -114,12 +127,12 @@ void LinuxScreenCapture::captureWorker() {
         }
 #endif
 
-        {
-            std::lock_guard<std::mutex> lock(m_callbackMutex);
-            if (m_callback) {
-                m_callback(frame);
-            }
+#if defined(__linux__) && defined(HAVE_X11)
+        std::lock_guard<std::mutex> lock(m_callbackMutex);
+        if (m_callback) {
+            m_callback(frame);
         }
+#endif
 
         auto elapsed = duration_cast<milliseconds>(steady_clock::now() - startTime);
         if (elapsed < frameInterval) {
@@ -141,7 +154,7 @@ core::Result<void> LinuxRemoteInput::injectMouseMove(int x, int y) {
     return core::Result<void>::ok();
 #else
     (void)x; (void)y;
-    return core::Result<void>::ok();
+    return core::Result<void>::err("Linux mouse input is unsupported without X11");
 #endif
 }
 
@@ -161,7 +174,7 @@ core::Result<void> LinuxRemoteInput::injectMouseButton(MouseButton button, KeySt
     return core::Result<void>::ok();
 #else
     (void)button; (void)state; (void)x; (void)y;
-    return core::Result<void>::ok();
+    return core::Result<void>::err("Linux mouse input is unsupported without X11");
 #endif
 }
 
@@ -175,7 +188,7 @@ core::Result<void> LinuxRemoteInput::injectKey(uint32_t virtualKey, KeyState sta
     return core::Result<void>::ok();
 #else
     (void)virtualKey; (void)state;
-    return core::Result<void>::ok();
+    return core::Result<void>::err("Linux keyboard input is unsupported without X11");
 #endif
 }
 
@@ -196,7 +209,7 @@ core::Result<void> LinuxRemoteInput::injectText(std::string_view text) {
     return core::Result<void>::ok();
 #else
     (void)text;
-    return core::Result<void>::ok();
+    return core::Result<void>::err("Linux text input is unsupported without X11");
 #endif
 }
 
