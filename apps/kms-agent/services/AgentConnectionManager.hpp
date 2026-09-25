@@ -60,6 +60,9 @@ private:
     std::unique_ptr<AgentHeartbeatService> m_heartbeatService;
     std::unique_ptr<std::thread> m_loopThread;
 
+    std::mutex m_authMutex;
+    std::string m_deviceAuthToken;
+
     int m_backoffMs{1000};
     core::DiscoveredServer m_activeServer;
 };

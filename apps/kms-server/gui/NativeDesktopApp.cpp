@@ -1908,7 +1908,16 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
         auto frameBuf = services::DeviceRegistryService::instance().getLatestScreenFrame(st.deviceId);
         bool frameRendered = false;
 
-        if (!frameBuf.data.empty() && frameBuf.data.size() >= static_cast<size_t>(frameBuf.width * frameBuf.height * 4)) {
+        const uint8_t* pPixels = nullptr;
+        if (!frameBuf.data.empty()) {
+            if (frameBuf.data.size() >= 54 && frameBuf.data[0] == 'B' && frameBuf.data[1] == 'M') {
+                pPixels = frameBuf.data.data() + 54;
+            } else if (frameBuf.data.size() >= static_cast<size_t>(frameBuf.width * frameBuf.height * 4)) {
+                pPixels = frameBuf.data.data();
+            }
+        }
+
+        if (pPixels) {
             BITMAPINFO bmi{};
             bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
             bmi.bmiHeader.biWidth = frameBuf.width;
@@ -1921,7 +1930,7 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
             SetBrushOrgEx(hdc, 0, 0, nullptr);
             StretchDIBits(hdc, thumbRc.left, thumbRc.top, thumbRc.right - thumbRc.left, thumbRc.bottom - thumbRc.top,
                           0, 0, frameBuf.width, frameBuf.height,
-                          frameBuf.data.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
+                          pPixels, &bmi, DIB_RGB_COLORS, SRCCOPY);
             frameRendered = true;
         }
 
@@ -2280,7 +2289,16 @@ void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
     auto frameBuf = services::DeviceRegistryService::instance().getLatestScreenFrame(focusDevId);
 
     bool rendered = false;
-    if (!frameBuf.data.empty() && frameBuf.data.size() >= static_cast<size_t>(frameBuf.width * frameBuf.height * 4)) {
+    const uint8_t* pModalPixels = nullptr;
+    if (!frameBuf.data.empty()) {
+        if (frameBuf.data.size() >= 54 && frameBuf.data[0] == 'B' && frameBuf.data[1] == 'M') {
+            pModalPixels = frameBuf.data.data() + 54;
+        } else if (frameBuf.data.size() >= static_cast<size_t>(frameBuf.width * frameBuf.height * 4)) {
+            pModalPixels = frameBuf.data.data();
+        }
+    }
+
+    if (pModalPixels) {
         BITMAPINFO bmi{};
         bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
         bmi.bmiHeader.biWidth = frameBuf.width;
@@ -2293,7 +2311,7 @@ void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
         SetBrushOrgEx(hdc, 0, 0, nullptr);
         StretchDIBits(hdc, streamX, streamY, streamW, streamH,
                       0, 0, frameBuf.width, frameBuf.height,
-                      frameBuf.data.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
+                      pModalPixels, &bmi, DIB_RGB_COLORS, SRCCOPY);
         rendered = true;
     }
 

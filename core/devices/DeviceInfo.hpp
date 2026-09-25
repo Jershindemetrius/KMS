@@ -22,6 +22,8 @@ struct DeviceInfo {
     Timestamp lastSeen{std::chrono::system_clock::now()};
     std::string assignedLab;
     std::string assignedSeat;
+    std::string currentUserId;
+    std::string authToken;                  // Cryptographic bearer token issued upon registration for secure agent APIs
 };
 
 } // namespace kms::core

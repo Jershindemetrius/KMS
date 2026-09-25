@@ -1055,6 +1055,8 @@ std::string WebPortalController::getFacultyPortalHtml() {
                 .catch(() => { renderGrid(); });
         }
 
+        let modalStreamTimer = null;
+
         function renderGrid() {
             const grid = document.getElementById('stations-grid');
             grid.innerHTML = '';
@@ -1062,9 +1064,15 @@ std::string WebPortalController::getFacultyPortalHtml() {
                 const tile = document.createElement('div');
                 tile.className = 'station-tile';
                 tile.onclick = () => openModal(idx);
+                const devKey = encodeURIComponent(st.deviceId || st.hostname);
+                const screenSrc = `/api/v1/devices/${devKey}/screen?t=${Date.now()}`;
                 tile.innerHTML = `
-                    <div class="station-screen">
-                        <div style="font-family: 'JetBrains Mono', monospace; font-size: 0.75rem; color: #64748b;">[ Screen Active ]</div>
+                    <div class="station-screen" style="position: relative; overflow: hidden; background: #0f172a; display: flex; align-items: center; justify-content: center;">
+                        <img src="${screenSrc}"
+                             alt="Screen Feed"
+                             style="width: 100%; height: 100%; object-fit: cover;"
+                             onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" />
+                        <div style="display: none; align-items: center; justify-content: center; width: 100%; height: 100%; font-family: 'JetBrains Mono', monospace; font-size: 0.75rem; color: #64748b;">🖥️ [ Standby ]</div>
                         ${st.isLocked ? '<div class="lock-overlay">🔒 LOCKED</div>' : ''}
                     </div>
                     <div class="station-meta">
@@ -1082,26 +1090,49 @@ std::string WebPortalController::getFacultyPortalHtml() {
         function openModal(idx) {
             activeIdx = idx;
             const st = stations[idx];
-            document.getElementById('modal-title').innerText = 'Student Screen Preview — ' + st.hostname + ' (' + (st.studentName || st.studentReg || 'Student') + ')';
+            document.getElementById('modal-title').innerText = 'Student Screen Monitor — ' + st.hostname + ' (' + (st.studentName || st.studentReg || 'Student') + ')';
             document.getElementById('btn-modal-lock').innerText = st.isLocked ? '🔓 Unlock Station' : '🔒 Lock Workstation';
             document.getElementById('focus-modal').style.display = 'flex';
 
             const cvs = document.getElementById('stream-canvas');
             const ctx = cvs.getContext('2d');
-            ctx.fillStyle = '#f8fafc';
-            ctx.fillRect(0, 0, cvs.width, cvs.height);
-            ctx.fillStyle = '#0f172a';
-            ctx.font = '700 32px Inter, sans-serif';
-            ctx.fillText('Student Screen Preview — ' + st.hostname, 80, 140);
-            ctx.fillStyle = '#10b981';
-            ctx.font = '600 22px Inter, sans-serif';
-            ctx.fillText('STATUS: WORKSTATION CONNECTED', 80, 200);
-            ctx.fillStyle = '#64748b';
-            ctx.font = '18px Inter, sans-serif';
-            ctx.fillText('Interactive desktop monitoring and session active.', 80, 250);
+            const devKey = encodeURIComponent(st.deviceId || st.hostname);
+
+            function updateModalFrame() {
+                if (activeIdx !== idx || document.getElementById('focus-modal').style.display === 'none') {
+                    if (modalStreamTimer) { clearInterval(modalStreamTimer); modalStreamTimer = null; }
+                    return;
+                }
+                const img = new Image();
+                img.onload = () => {
+                    ctx.drawImage(img, 0, 0, cvs.width, cvs.height);
+                };
+                img.onerror = () => {
+                    ctx.fillStyle = '#0f172a';
+                    ctx.fillRect(0, 0, cvs.width, cvs.height);
+                    ctx.fillStyle = '#f8fafc';
+                    ctx.font = '700 24px Inter, sans-serif';
+                    ctx.fillText('Live Workstation Monitor — ' + st.hostname, 80, 140);
+                    ctx.fillStyle = '#10b981';
+                    ctx.font = '600 18px Inter, sans-serif';
+                    ctx.fillText('STATUS: WORKSTATION CONNECTED (WAITING FOR FRAME)', 80, 200);
+                    ctx.fillStyle = '#64748b';
+                    ctx.font = '16px Inter, sans-serif';
+                    ctx.fillText('Live screen frames stream directly when agent begins transmission.', 80, 245);
+                };
+                img.src = `/api/v1/devices/${devKey}/screen?t=${Date.now()}`;
+            }
+
+            if (modalStreamTimer) clearInterval(modalStreamTimer);
+            updateModalFrame();
+            modalStreamTimer = setInterval(updateModalFrame, 1000);
         }
 
         function closeModal() {
+            if (modalStreamTimer) {
+                clearInterval(modalStreamTimer);
+                modalStreamTimer = null;
+            }
             document.getElementById('focus-modal').style.display = 'none';
         }
 

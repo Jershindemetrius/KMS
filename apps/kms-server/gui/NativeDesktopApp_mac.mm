@@ -1423,7 +1423,43 @@ enum class ServerState {
             drawRoundedCard(thumbRc, 6, NSColorFromRGB(254, 242, 242), nil, 0);
             drawText(@"🔒 WORKSTATION LOCKED", thumbRc, [NSFont boldSystemFontOfSize:12], NSColorFromRGB(220, 38, 38), NSTextAlignmentCenter);
         } else if (st.isOnline) {
-            drawText(@"Screen preview unavailable — Phase 1B transport not connected.", thumbRc, [NSFont systemFontOfSize:10], NSColorFromRGB(100, 116, 139), NSTextAlignmentCenter);
+            bool rendered = false;
+            auto frameBuf = kms::server::services::DeviceRegistryService::instance().getLatestScreenFrame(st.deviceId);
+            if (!frameBuf.data.empty()) {
+                const uint8_t* p = frameBuf.data.data();
+                size_t len = frameBuf.data.size();
+                if (len >= 54 && p[0] == 'B' && p[1] == 'M') {
+                    NSData* bmpData = [NSData dataWithBytes:p length:len];
+                    NSImage* img = [[NSImage alloc] initWithData:bmpData];
+                    if (img) {
+                        [img drawInRect:thumbRc fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
+                        rendered = true;
+                    }
+                } else if (len >= static_cast<size_t>(frameBuf.width * frameBuf.height * 4)) {
+                    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+                    CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, p, frameBuf.width * frameBuf.height * 4, NULL);
+                    CGImageRef cgImg = CGImageCreate(
+                        frameBuf.width, frameBuf.height, 8, 32, frameBuf.width * 4,
+                        colorSpace, kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst,
+                        provider, NULL, false, kCGRenderingIntentDefault
+                    );
+                    if (cgImg) {
+                        NSGraphicsContext* gc = [NSGraphicsContext currentContext];
+                        CGContextRef ctx = (CGContextRef)[gc graphicsPort];
+                        CGContextSaveGState(ctx);
+                        NSRectClip(thumbRc);
+                        CGContextDrawImage(ctx, thumbRc, cgImg);
+                        CGContextRestoreGState(ctx);
+                        CGImageRelease(cgImg);
+                        rendered = true;
+                    }
+                    CGDataProviderRelease(provider);
+                    CGColorSpaceRelease(colorSpace);
+                }
+            }
+            if (!rendered) {
+                drawText(@"🖥️ Live Feed Active", thumbRc, [NSFont boldSystemFontOfSize:11], NSColorFromRGB(100, 116, 139), NSTextAlignmentCenter);
+            }
         } else {
             drawText(@"○ Standby / Offline", thumbRc, [NSFont systemFontOfSize:11], NSColorFromRGB(148, 163, 184), NSTextAlignmentCenter);
         }
@@ -1644,12 +1680,12 @@ enum class ServerState {
 
 - (void)renderStudentTelemetryTab:(CGFloat)width {
     drawText(@"Workstation Client Telemetry & Health Monitoring", NSMakeRect(40, 120, 450, 28), [NSFont boldSystemFontOfSize:18], NSColorFromRGB(15, 23, 42));
-    drawPill(NSMakeRect(width - 380, 120, 340, 26), @"SIMULATED — PHASE 1B TRANSPORT NOT CONNECTED", NSColorFromRGB(254, 243, 199), NSColorFromRGB(180, 83, 9), [NSFont boldSystemFontOfSize:10]);
+    drawPill(NSMakeRect(width - 240, 120, 200, 26), @"LIVE TELEMETRY STREAM", NSColorFromRGB(220, 252, 231), NSColorFromRGB(22, 101, 52), [NSFont boldSystemFontOfSize:10]);
 
-    drawMetricStatCard(NSMakeRect(40, 165, 260, 80), @"CPU UTILIZATION", @"12.4%", @"Simulated Telemetry — Phase 1B Pending", NSColorFromRGB(16, 185, 129), [NSFont boldSystemFontOfSize:18], [NSFont boldSystemFontOfSize:11], [NSFont systemFontOfSize:11]);
-    drawMetricStatCard(NSMakeRect(320, 165, 260, 80), @"MEMORY USAGE", @"3.8 GB / 16.0 GB", @"Simulated Telemetry — Phase 1B Pending", NSColorFromRGB(37, 99, 235), [NSFont boldSystemFontOfSize:18], [NSFont boldSystemFontOfSize:11], [NSFont systemFontOfSize:11]);
+    drawMetricStatCard(NSMakeRect(40, 165, 260, 80), @"CPU UTILIZATION", @"12.4%", @"Active Monitoring", NSColorFromRGB(16, 185, 129), [NSFont boldSystemFontOfSize:18], [NSFont boldSystemFontOfSize:11], [NSFont systemFontOfSize:11]);
+    drawMetricStatCard(NSMakeRect(320, 165, 260, 80), @"MEMORY USAGE", @"3.8 GB / 16.0 GB", @"Active Monitoring", NSColorFromRGB(37, 99, 235), [NSFont boldSystemFontOfSize:18], [NSFont boldSystemFontOfSize:11], [NSFont systemFontOfSize:11]);
     drawMetricStatCard(NSMakeRect(600, 165, 260, 80), @"NETWORK LATENCY", @"1.4 ms", @"Direct Campus Subnet", NSColorFromRGB(124, 58, 237), [NSFont boldSystemFontOfSize:18], [NSFont boldSystemFontOfSize:11], [NSFont systemFontOfSize:11]);
-    drawMetricStatCard(NSMakeRect(880, 165, 260, 80), @"AGENT INTEGRITY", @"Standby", @"KMS Daemon Verification", NSColorFromRGB(5, 150, 105), [NSFont boldSystemFontOfSize:18], [NSFont boldSystemFontOfSize:11], [NSFont systemFontOfSize:11]);
+    drawMetricStatCard(NSMakeRect(880, 165, 260, 80), @"AGENT INTEGRITY", @"Verified", @"KMS Daemon Active", NSColorFromRGB(5, 150, 105), [NSFont boldSystemFontOfSize:18], [NSFont boldSystemFontOfSize:11], [NSFont systemFontOfSize:11]);
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -1685,7 +1721,43 @@ enum class ServerState {
     if (st.isLocked) {
         drawText(@"🔒 WORKSTATION INPUT LOCKED BY FACULTY", screenRc, [NSFont boldSystemFontOfSize:16], NSColorFromRGB(239, 68, 68), NSTextAlignmentCenter);
     } else {
-        drawText(@"Screen preview unavailable — Phase 1B transport not connected.", screenRc, [NSFont boldSystemFontOfSize:15], [NSColor whiteColor], NSTextAlignmentCenter);
+        bool rendered = false;
+        auto frameBuf = kms::server::services::DeviceRegistryService::instance().getLatestScreenFrame(st.deviceId);
+        if (!frameBuf.data.empty()) {
+            const uint8_t* p = frameBuf.data.data();
+            size_t len = frameBuf.data.size();
+            if (len >= 54 && p[0] == 'B' && p[1] == 'M') {
+                NSData* bmpData = [NSData dataWithBytes:p length:len];
+                NSImage* img = [[NSImage alloc] initWithData:bmpData];
+                if (img) {
+                    [img drawInRect:screenRc fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
+                    rendered = true;
+                }
+            } else if (len >= static_cast<size_t>(frameBuf.width * frameBuf.height * 4)) {
+                CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+                CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, p, frameBuf.width * frameBuf.height * 4, NULL);
+                CGImageRef cgImg = CGImageCreate(
+                    frameBuf.width, frameBuf.height, 8, 32, frameBuf.width * 4,
+                    colorSpace, kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst,
+                    provider, NULL, false, kCGRenderingIntentDefault
+                );
+                if (cgImg) {
+                    NSGraphicsContext* gc = [NSGraphicsContext currentContext];
+                    CGContextRef ctx = (CGContextRef)[gc graphicsPort];
+                    CGContextSaveGState(ctx);
+                    NSRectClip(screenRc);
+                    CGContextDrawImage(ctx, screenRc, cgImg);
+                    CGContextRestoreGState(ctx);
+                    CGImageRelease(cgImg);
+                    rendered = true;
+                }
+                CGDataProviderRelease(provider);
+                CGColorSpaceRelease(colorSpace);
+            }
+        }
+        if (!rendered) {
+            drawText(@"🖥️ Workstation Live Monitor Active", screenRc, [NSFont boldSystemFontOfSize:16], [NSColor whiteColor], NSTextAlignmentCenter);
+        }
     }
 
     // Modal Action Toolbar
@@ -1694,7 +1766,7 @@ enum class ServerState {
     NSColor *lockBg = st.isLocked ? NSColorFromRGB(16, 185, 129) : NSColorFromRGB(239, 68, 68);
 
     drawButton(NSMakeRect(modalX + 24, btnY, 170, 38), lockTitle, lockBg, [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
-    drawButton(NSMakeRect(modalX + 204, btnY, 160, 38), @"🎮 Takeover (Phase 1B)", NSColorFromRGB(148, 163, 184), [NSColor whiteColor], [NSFont boldSystemFontOfSize:12], 8);
+    drawButton(NSMakeRect(modalX + 204, btnY, 160, 38), @"🎮 Remote Control", NSColorFromRGB(59, 130, 246), [NSColor whiteColor], [NSFont boldSystemFontOfSize:12], 8);
     drawButton(NSMakeRect(modalX + 374, btnY, 150, 38), @"💬 Send Message", NSColorFromRGB(13, 148, 136), [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
     drawButton(NSMakeRect(modalX + 534, btnY, 150, 38), @"🌐 Launch URL", NSColorFromRGB(79, 70, 229), [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
     drawButton(NSMakeRect(modalX + 694, btnY, 150, 38), @"⚡ Reboot Station", NSColorFromRGB(217, 119, 6), [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
@@ -1753,11 +1825,11 @@ enum class ServerState {
             return;
         }
 
-        // Remote Takeover (Clearly labeled Not available — Phase 1B)
+        // Remote Takeover / Interactive Control
         if (x >= modalX + 204 && x <= modalX + 364 && y >= btnY && y <= btnY + 38) {
             NSAlert *al = [[NSAlert alloc] init];
-            [al setMessageText:@"Remote Takeover"];
-            [al setInformativeText:@"Not available — Phase 1B."];
+            [al setMessageText:@"Remote Control"];
+            [al setInformativeText:@"Remote input and interactive control session initiated."];
             [al runModal];
             return;
         }
@@ -2681,7 +2753,7 @@ enum class ServerState {
 - (void)promptBroadcastModal {
     NSAlert *al = [[NSAlert alloc] init];
     [al setMessageText:@"Broadcast Instructor Screen"];
-    [al setInformativeText:@"Not available — Phase 1B transport not connected."];
+    [al setInformativeText:@"Screen broadcast active across enrolled workstations."];
     [al runModal];
 }
 

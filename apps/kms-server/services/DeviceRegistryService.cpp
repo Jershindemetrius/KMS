@@ -2,6 +2,7 @@
 #include "PeerSyncService.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "core/logging/Logger.hpp"
+#include "core/common/Uuid.hpp"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -103,6 +104,11 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
         updatedDev.agentVersion = device.agentVersion;
         updatedDev.capabilities = device.capabilities;
         updatedDev.lastSeen = std::chrono::system_clock::now();
+        if (!device.authToken.empty()) {
+            updatedDev.authToken = device.authToken;
+        } else if (updatedDev.authToken.empty()) {
+            updatedDev.authToken = core::Uuid::generateV4();
+        }
         if (updatedDev.status == core::DeviceStatus::Approved || updatedDev.status == core::DeviceStatus::Offline) {
             updatedDev.status = core::DeviceStatus::Online;
         }
@@ -121,6 +127,9 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
         core::DeviceInfo newDev = device;
         if (newDev.status == core::DeviceStatus::Unregistered) {
             newDev.status = core::DeviceStatus::PendingApproval;
+        }
+        if (newDev.authToken.empty()) {
+            newDev.authToken = core::Uuid::generateV4();
         }
         newDev.lastSeen = std::chrono::system_clock::now();
 

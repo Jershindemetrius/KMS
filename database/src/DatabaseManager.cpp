@@ -344,6 +344,7 @@ core::Result<void> DatabaseManager::loadFromDisk_locked() {
             d.agentVersion = dVal["agentVersion"].asString();
             d.status = stringToDeviceStatus(dVal["status"].asString());
             d.assignedSeat = dVal["assignedSeat"].asString();
+            d.authToken = dVal["authToken"].asStringOr("");
 
             if (dVal.hasKey("capabilities") && dVal["capabilities"].isObject()) {
                 const auto& c = dVal["capabilities"];
@@ -527,6 +528,7 @@ core::Result<void> DatabaseManager::commitCandidateState_locked(
         dObj["agentVersion"] = d.agentVersion;
         dObj["status"] = std::string(core::deviceStatusToString(d.status));
         dObj["assignedSeat"] = d.assignedSeat;
+        dObj["authToken"] = d.authToken;
 
         core::json::Value caps(core::json::Object{});
         caps["canCaptureScreen"] = d.capabilities.canCaptureScreen;

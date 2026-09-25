@@ -62,6 +62,26 @@ if(WIN32)
         user32
         advapi32
     )
+elseif(APPLE)
+    find_library(CORE_GRAPHICS_FRAMEWORK CoreGraphics REQUIRED)
+    find_library(APPLICATION_SERVICES_FRAMEWORK ApplicationServices REQUIRED)
+    find_library(APPKIT_FRAMEWORK AppKit REQUIRED)
+    find_library(IOKIT_FRAMEWORK IOKit REQUIRED)
+    target_link_libraries(kms_platform PUBLIC
+        ${CORE_GRAPHICS_FRAMEWORK}
+        ${APPLICATION_SERVICES_FRAMEWORK}
+        ${APPKIT_FRAMEWORK}
+        ${IOKIT_FRAMEWORK}
+    )
+elseif(UNIX)
+    find_package(X11)
+    if(X11_FOUND)
+        target_link_libraries(kms_platform PUBLIC ${X11_LIBRARIES})
+        if(X11_XTest_FOUND)
+            target_link_libraries(kms_platform PUBLIC ${X11_XTest_LIB})
+        endif()
+        target_include_directories(kms_platform PUBLIC ${X11_INCLUDE_DIR})
+    endif()
 endif()
 
 target_compile_features(kms_platform PUBLIC cxx_std_20)

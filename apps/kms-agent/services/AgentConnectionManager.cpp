@@ -10,11 +10,17 @@
 
 namespace kms::agent::services {
 
-static bool sendHttpRequest(const std::string& host, uint16_t port, const std::string& path, const void* data, size_t dataLen, const std::string& contentType) {
+struct HttpAgentResponse {
+    int statusCode{0};
+    std::string body;
+};
+
+static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port, const std::string& path, const void* data, size_t dataLen, const std::string& contentType, const std::string& token = "") {
+    HttpAgentResponse resp{};
     core::networking::WinsockGuard::ensureInitialized();
     std::string ip = host.empty() || host == "localhost" ? "127.0.0.1" : host;
     socket_t s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s == INVALID_SOCK) return false;
+    if (s == INVALID_SOCK) return resp;
 
 #ifdef _WIN32
     DWORD timeout = 1500;
@@ -33,15 +39,19 @@ static bool sendHttpRequest(const std::string& host, uint16_t port, const std::s
 
     if (connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
         CLOSE_SOCK(s);
-        return false;
+        return resp;
     }
 
     std::ostringstream oss;
     oss << "POST " << path << " HTTP/1.1\r\n"
         << "Host: " << ip << ":" << port << "\r\n"
         << "Content-Type: " << contentType << "\r\n"
-        << "Content-Length: " << dataLen << "\r\n"
-        << "Connection: close\r\n\r\n";
+        << "Content-Length: " << dataLen << "\r\n";
+    if (!token.empty()) {
+        oss << "X-Device-Token: " << token << "\r\n"
+            << "Authorization: Bearer " << token << "\r\n";
+    }
+    oss << "Connection: close\r\n\r\n";
     std::string headers = oss.str();
 
     send(s, headers.data(), static_cast<int>(headers.size()), 0);
@@ -49,21 +59,29 @@ static bool sendHttpRequest(const std::string& host, uint16_t port, const std::s
         send(s, static_cast<const char*>(data), static_cast<int>(dataLen), 0);
     }
 
-    char buf[512] = {0};
-    int r = recv(s, buf, sizeof(buf) - 1, 0);
+    std::string rawResp;
+    char buf[1024];
+    while (true) {
+        int r = recv(s, buf, sizeof(buf), 0);
+        if (r <= 0) break;
+        rawResp.append(buf, r);
+        if (rawResp.size() > 65536) break;
+    }
     CLOSE_SOCK(s);
-    if (r <= 0) return false;
 
-    // Validate HTTP response status code (BUG-18)
-    std::string respLine(buf, r);
-    size_t space1 = respLine.find(' ');
-    if (space1 != std::string::npos && space1 + 3 < respLine.size()) {
+    size_t space1 = rawResp.find(' ');
+    if (space1 != std::string::npos && space1 + 3 < rawResp.size()) {
         try {
-            int statusCode = std::stoi(respLine.substr(space1 + 1, 3));
-            return (statusCode >= 200 && statusCode < 300);
+            resp.statusCode = std::stoi(rawResp.substr(space1 + 1, 3));
         } catch (...) {}
     }
-    return false;
+
+    size_t headerEnd = rawResp.find("\r\n\r\n");
+    if (headerEnd != std::string::npos) {
+        resp.body = rawResp.substr(headerEnd + 4);
+    }
+
+    return resp;
 }
 
 AgentConnectionManager::AgentConnectionManager() {
@@ -74,8 +92,19 @@ AgentConnectionManager::AgentConnectionManager() {
         if (m_state != AgentConnectionState::Online && m_state != AgentConnectionState::Registered) {
             return false;
         }
+        std::string token;
+        {
+            std::lock_guard<std::mutex> lock(m_authMutex);
+            token = m_deviceAuthToken;
+        }
         std::string jsonStr = pingData.serialize();
-        bool ok = sendHttpRequest(m_activeServer.ipAddress, m_activeServer.port, "/api/v1/devices/heartbeat", jsonStr.data(), jsonStr.size(), "application/json");
+        auto resp = sendHttpRequest(m_activeServer.ipAddress, m_activeServer.port, "/api/v1/devices/heartbeat", jsonStr.data(), jsonStr.size(), "application/json", token);
+        if (resp.statusCode == 401) {
+            KMS_LOG_WARN("Server rejected heartbeat with 401 Unauthorized - renewing registration");
+            triggerReconnect();
+            return false;
+        }
+        bool ok = (resp.statusCode >= 200 && resp.statusCode < 300);
         if (ok) {
             KMS_LOG_DEBUG("Heartbeat ping sent over HTTP to KMS Master at " + m_activeServer.ipAddress + ":" + std::to_string(m_activeServer.port));
         }
@@ -87,17 +116,23 @@ AgentConnectionManager::AgentConnectionManager() {
         if (m_activeServer.ipAddress.empty()) {
             return;
         }
+        std::string token;
+        {
+            std::lock_guard<std::mutex> lock(m_authMutex);
+            token = m_deviceAuthToken;
+        }
         std::string devId = m_registrationService.getDeviceInfo().deviceId;
         size_t pctPos = devId.find('%');
         if (pctPos != std::string::npos) devId = devId.substr(0, pctPos);
 
         std::string path = "/api/v1/devices/" + devId + "/screen";
-        sendHttpRequest(m_activeServer.ipAddress, m_activeServer.port, path, frame.buffer.data(), frame.buffer.size(), "application/octet-stream");
+        sendHttpRequest(m_activeServer.ipAddress, m_activeServer.port, path, frame.buffer.data(), frame.buffer.size(), "application/octet-stream", token);
     });
 }
 
 AgentConnectionManager::~AgentConnectionManager() {
     stop();
+    AgentPolicyWatchdog::instance().setFrameHandler(nullptr);
 }
 
 void AgentConnectionManager::start() {
@@ -163,11 +198,24 @@ void AgentConnectionManager::stateMachineLoop() {
             case AgentConnectionState::Authenticating: {
                 auto regPayload = m_registrationService.createRegistrationPayload();
                 std::string body = regPayload.serialize();
-                bool ok = sendHttpRequest(m_activeServer.ipAddress, m_activeServer.port, "/api/v1/devices/register", body.data(), body.size(), "application/json");
+                std::string existingToken;
+                {
+                    std::lock_guard<std::mutex> lock(m_authMutex);
+                    existingToken = m_deviceAuthToken;
+                }
+                auto resp = sendHttpRequest(m_activeServer.ipAddress, m_activeServer.port, "/api/v1/devices/register", body.data(), body.size(), "application/json", existingToken);
 
                 if (!m_running) break;
 
-                if (ok) {
+                if (resp.statusCode >= 200 && resp.statusCode < 300) {
+                    try {
+                        auto respVal = core::json::Value::parse(resp.body);
+                        if (respVal.hasKey("authToken") && respVal["authToken"].isString()) {
+                            std::lock_guard<std::mutex> lock(m_authMutex);
+                            m_deviceAuthToken = respVal["authToken"].asString();
+                        }
+                    } catch (...) {}
+
                     KMS_LOG_INFO("Device registered successfully with KMS Server: " + regPayload["hostname"].asString());
                     setState(AgentConnectionState::Online);
                     m_backoffMs = 1000;

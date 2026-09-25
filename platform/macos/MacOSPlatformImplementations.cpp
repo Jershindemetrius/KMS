@@ -3,10 +3,28 @@
 #include <chrono>
 #include <cstdlib>
 #include <sstream>
+#include <algorithm>
+
+#ifdef __APPLE__
+#include <CoreGraphics/CoreGraphics.h>
+#include <ApplicationServices/ApplicationServices.h>
+#import <AppKit/AppKit.h>
+#include <sys/sysctl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <net/if_dl.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+#include <libproc.h>
+#include <signal.h>
+#endif
 
 namespace kms::platform::macos {
 
+// -------------------------------------------------------------------------------------------------
 // 1. Screen Capture
+// -------------------------------------------------------------------------------------------------
 MacOSScreenCapture::MacOSScreenCapture() = default;
 MacOSScreenCapture::~MacOSScreenCapture() { stopCapture(); }
 
@@ -16,8 +34,8 @@ core::Result<void> MacOSScreenCapture::startCapture(int targetFps, int targetWid
     if (m_isCapturing) stopCapture();
 
     m_targetFps = (targetFps > 0) ? targetFps : 2;
-    m_targetWidth = (targetWidth > 0) ? targetWidth : 320;
-    m_targetHeight = (targetHeight > 0) ? targetHeight : 180;
+    m_targetWidth = (targetWidth > 0) ? targetWidth : 1280;
+    m_targetHeight = (targetHeight > 0) ? targetHeight : 720;
     m_stopRequested = false;
     m_isCapturing = true;
 
@@ -39,7 +57,14 @@ void MacOSScreenCapture::stopCapture() {
 bool MacOSScreenCapture::isCapturing() const noexcept { return m_isCapturing; }
 
 std::vector<ScreenResolution> MacOSScreenCapture::getAvailableDisplays() const {
+#ifdef __APPLE__
+    CGDirectDisplayID mainDisplay = CGMainDisplayID();
+    size_t w = CGDisplayPixelsWide(mainDisplay);
+    size_t h = CGDisplayPixelsHigh(mainDisplay);
+    return { ScreenResolution{ .width = static_cast<int>(w), .height = static_cast<int>(h), .refreshRate = 60 } };
+#else
     return { ScreenResolution{ .width = 1920, .height = 1080, .refreshRate = 60 } };
+#endif
 }
 
 void MacOSScreenCapture::onFrameAvailable(FrameCallback callback) {
@@ -54,6 +79,49 @@ void MacOSScreenCapture::captureWorker() {
     while (!m_stopRequested) {
         auto startTime = steady_clock::now();
 
+#ifdef __APPLE__
+        CGImageRef screenImage = CGDisplayCreateImage(CGMainDisplayID());
+        if (!screenImage) {
+            screenImage = CGWindowListCreateImage(CGRectInfinite, kCGWindowListOptionOnScreenOnly, kCGNullWindowID, kCGWindowImageDefault);
+        }
+
+        if (screenImage) {
+            CapturedFrame frame;
+            frame.width = m_targetWidth;
+            frame.height = m_targetHeight;
+            frame.stride = m_targetWidth * 4;
+            frame.buffer.resize(frame.stride * frame.height);
+            frame.timestampMs = static_cast<uint64_t>(duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count());
+            frame.isKeyFrame = true;
+
+            CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+            CGContextRef context = CGBitmapContextCreate(
+                frame.buffer.data(),
+                m_targetWidth,
+                m_targetHeight,
+                8,
+                frame.stride,
+                colorSpace,
+                kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst
+            );
+
+            if (context) {
+                CGContextSetInterpolationQuality(context, kCGInterpolationMedium);
+                CGRect destRect = CGRectMake(0, 0, m_targetWidth, m_targetHeight);
+                CGContextDrawImage(context, destRect, screenImage);
+                CGContextRelease(context);
+
+                std::lock_guard<std::mutex> lock(m_callbackMutex);
+                if (m_callback) {
+                    m_callback(frame);
+                }
+            }
+
+            CGColorSpaceRelease(colorSpace);
+            CGImageRelease(screenImage);
+        }
+#else
+        // Fallback for non-macOS test builds
         CapturedFrame frame;
         frame.width = m_targetWidth;
         frame.height = m_targetHeight;
@@ -68,6 +136,7 @@ void MacOSScreenCapture::captureWorker() {
                 m_callback(frame);
             }
         }
+#endif
 
         auto elapsed = duration_cast<milliseconds>(steady_clock::now() - startTime);
         if (elapsed < frameInterval) {
@@ -76,47 +145,153 @@ void MacOSScreenCapture::captureWorker() {
     }
 }
 
+// -------------------------------------------------------------------------------------------------
 // 2. Remote Input
-core::Result<void> MacOSRemoteInput::injectMouseMove(int /*x*/, int /*y*/) {
+// -------------------------------------------------------------------------------------------------
+core::Result<void> MacOSRemoteInput::injectMouseMove(int x, int y) {
+#ifdef __APPLE__
+    CGPoint pt = CGPointMake(x, y);
+    CGEventRef event = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, pt, kCGMouseButtonLeft);
+    if (event) {
+        CGEventPost(kCGHIDEventTap, event);
+        CFRelease(event);
+        return core::Result<void>::ok();
+    }
+    return core::Result<void>::err("Failed to inject mouse move event on macOS");
+#else
+    (void)x; (void)y;
     return core::Result<void>::ok();
-}
-core::Result<void> MacOSRemoteInput::injectMouseButton(MouseButton /*button*/, KeyState /*state*/, int /*x*/, int /*y*/) {
-    return core::Result<void>::ok();
-}
-core::Result<void> MacOSRemoteInput::injectKey(uint32_t /*virtualKey*/, KeyState /*state*/) {
-    return core::Result<void>::ok();
-}
-core::Result<void> MacOSRemoteInput::injectText(std::string_view /*text*/) {
-    return core::Result<void>::ok();
+#endif
 }
 
+core::Result<void> MacOSRemoteInput::injectMouseButton(MouseButton button, KeyState state, int x, int y) {
+#ifdef __APPLE__
+    CGPoint pt = CGPointMake(x, y);
+    CGEventType type = kCGEventNull;
+    CGMouseButton cgBtn = kCGMouseButtonLeft;
+
+    if (button == MouseButton::Left) {
+        cgBtn = kCGMouseButtonLeft;
+        type = (state == KeyState::Down) ? kCGEventLeftMouseDown : kCGEventLeftMouseUp;
+    } else if (button == MouseButton::Right) {
+        cgBtn = kCGMouseButtonRight;
+        type = (state == KeyState::Down) ? kCGEventRightMouseDown : kCGEventRightMouseUp;
+    } else {
+        cgBtn = kCGMouseButtonCenter;
+        type = (state == KeyState::Down) ? kCGEventOtherMouseDown : kCGEventOtherMouseUp;
+    }
+
+    CGEventRef event = CGEventCreateMouseEvent(NULL, type, pt, cgBtn);
+    if (event) {
+        CGEventPost(kCGHIDEventTap, event);
+        CFRelease(event);
+        return core::Result<void>::ok();
+    }
+    return core::Result<void>::err("Failed to inject mouse button event on macOS");
+#else
+    (void)button; (void)state; (void)x; (void)y;
+    return core::Result<void>::ok();
+#endif
+}
+
+core::Result<void> MacOSRemoteInput::injectKey(uint32_t virtualKey, KeyState state) {
+#ifdef __APPLE__
+    CGEventRef event = CGEventCreateKeyboardEvent(NULL, static_cast<CGKeyCode>(virtualKey), state == KeyState::Down);
+    if (event) {
+        CGEventPost(kCGHIDEventTap, event);
+        CFRelease(event);
+        return core::Result<void>::ok();
+    }
+    return core::Result<void>::err("Failed to inject keyboard event on macOS");
+#else
+    (void)virtualKey; (void)state;
+    return core::Result<void>::ok();
+#endif
+}
+
+core::Result<void> MacOSRemoteInput::injectText(std::string_view text) {
+#ifdef __APPLE__
+    for (char c : text) {
+        UniChar uc = static_cast<UniChar>(c);
+        CGEventRef down = CGEventCreateKeyboardEvent(NULL, 0, true);
+        if (down) {
+            CGEventKeyboardSetUnicodeString(down, 1, &uc);
+            CGEventPost(kCGHIDEventTap, down);
+            CFRelease(down);
+        }
+        CGEventRef up = CGEventCreateKeyboardEvent(NULL, 0, false);
+        if (up) {
+            CGEventKeyboardSetUnicodeString(up, 1, &uc);
+            CGEventPost(kCGHIDEventTap, up);
+            CFRelease(up);
+        }
+    }
+    return core::Result<void>::ok();
+#else
+    (void)text;
+    return core::Result<void>::ok();
+#endif
+}
+
+// -------------------------------------------------------------------------------------------------
 // 3. Clipboard Control
+// -------------------------------------------------------------------------------------------------
 core::Result<void> MacOSClipboardControl::lockClipboard() {
     m_isLocked = true;
     return clearClipboard();
 }
+
 core::Result<void> MacOSClipboardControl::unlockClipboard() {
     m_isLocked = false;
     return core::Result<void>::ok();
 }
+
 bool MacOSClipboardControl::isClipboardLocked() const noexcept { return m_isLocked; }
+
 core::Result<void> MacOSClipboardControl::clearClipboard() {
+#ifdef __APPLE__
+    @autoreleasepool {
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        [pb clearContents];
+    }
+#endif
     std::lock_guard<std::mutex> lock(m_mutex);
     m_clipboardText.clear();
     return core::Result<void>::ok();
 }
+
 core::Result<std::string> MacOSClipboardControl::getText() {
+#ifdef __APPLE__
+    @autoreleasepool {
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        NSString *str = [pb stringForType:NSPasteboardTypeString];
+        if (str) {
+            return core::Result<std::string>::ok(std::string([str UTF8String]));
+        }
+    }
+#endif
     std::lock_guard<std::mutex> lock(m_mutex);
     return core::Result<std::string>::ok(m_clipboardText);
 }
+
 core::Result<void> MacOSClipboardControl::setText(std::string_view text) {
     if (m_isLocked) return core::Result<void>::err("Clipboard is locked by policy");
+#ifdef __APPLE__
+    @autoreleasepool {
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        [pb clearContents];
+        NSString *str = [NSString stringWithUTF8String:std::string(text).c_str()];
+        [pb setString:str forType:NSPasteboardTypeString];
+    }
+#endif
     std::lock_guard<std::mutex> lock(m_mutex);
     m_clipboardText = std::string(text);
     return core::Result<void>::ok();
 }
 
+// -------------------------------------------------------------------------------------------------
 // 4. App Restriction
+// -------------------------------------------------------------------------------------------------
 MacOSAppRestriction::MacOSAppRestriction() = default;
 MacOSAppRestriction::~MacOSAppRestriction() { (void)clearRestrictions(); }
 
@@ -132,6 +307,7 @@ core::Result<void> MacOSAppRestriction::applyRestrictions(
     m_blockAppSwitching = blockAppSwitching;
     m_stopRequested = false;
     m_isActive = true;
+    m_workerThread = std::thread(&MacOSAppRestriction::monitorWorker, this);
     return core::Result<void>::ok();
 }
 
@@ -151,13 +327,128 @@ core::Result<void> MacOSAppRestriction::clearRestrictions() {
 
 bool MacOSAppRestriction::isRestrictionActive() const noexcept { return m_isActive; }
 
+void MacOSAppRestriction::monitorWorker() {
+    while (!m_stopRequested) {
+#ifdef __APPLE__
+        @autoreleasepool {
+            NSArray<NSRunningApplication*> *apps = [[NSWorkspace sharedWorkspace] runningApplications];
+            std::vector<std::string> blocked;
+            std::vector<std::string> allowed;
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                blocked = m_blockedApps;
+                allowed = m_allowedApps;
+            }
+
+            for (NSRunningApplication *app in apps) {
+                if (app.terminated) continue;
+                NSString *name = app.localizedName;
+                NSString *bundleId = app.bundleIdentifier;
+                std::string appNameStr = name ? [name UTF8String] : "";
+                std::string bundleStr = bundleId ? [bundleId UTF8String] : "";
+
+                bool terminate = false;
+                for (const auto& b : blocked) {
+                    if (appNameStr.find(b) != std::string::npos || (!bundleStr.empty() && bundleStr.find(b) != std::string::npos)) {
+                        terminate = true;
+                        break;
+                    }
+                }
+
+                if (terminate) {
+                    [app terminate];
+                }
+            }
+        }
+#endif
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    }
+}
+
+// -------------------------------------------------------------------------------------------------
 // 5. System Info
-std::string MacOSSystemInfo::getHostname() { return "macOS-LabStation"; }
-std::vector<std::string> MacOSSystemInfo::getMacAddresses() { return {"AC:DE:48:00:11:22"}; }
-std::vector<std::string> MacOSSystemInfo::getIpAddresses() { return {"127.0.0.1"}; }
+// -------------------------------------------------------------------------------------------------
+std::string MacOSSystemInfo::getHostname() {
+#ifdef __APPLE__
+    char hostname[256] = {0};
+    if (gethostname(hostname, sizeof(hostname) - 1) == 0) {
+        return std::string(hostname);
+    }
+#endif
+    return "macOS-LabStation";
+}
+
+std::vector<std::string> MacOSSystemInfo::getMacAddresses() {
+    std::vector<std::string> macs;
+#ifdef __APPLE__
+    struct ifaddrs *ifap = nullptr;
+    if (getifaddrs(&ifap) == 0) {
+        for (struct ifaddrs *cur = ifap; cur != nullptr; cur = cur->ifa_next) {
+            if (cur->ifa_addr != nullptr && cur->ifa_addr->sa_family == AF_LINK) {
+                auto *sdl = reinterpret_cast<struct sockaddr_dl*>(cur->ifa_addr);
+                if (sdl->sdl_type == IFT_ETHER && sdl->sdl_alen == 6) {
+                    unsigned char *cp = reinterpret_cast<unsigned char*>(LLADDR(sdl));
+                    char buf[32];
+                    std::snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X",
+                                  cp[0], cp[1], cp[2], cp[3], cp[4], cp[5]);
+                    macs.push_back(buf);
+                }
+            }
+        }
+        freeifaddrs(ifap);
+    }
+#endif
+    if (macs.empty()) macs.push_back("AC:DE:48:00:11:22");
+    return macs;
+}
+
+std::vector<std::string> MacOSSystemInfo::getIpAddresses() {
+    std::vector<std::string> ips;
+#ifdef __APPLE__
+    struct ifaddrs *ifap = nullptr;
+    if (getifaddrs(&ifap) == 0) {
+        for (struct ifaddrs *cur = ifap; cur != nullptr; cur = cur->ifa_next) {
+            if (cur->ifa_addr != nullptr && cur->ifa_addr->sa_family == AF_INET) {
+                if (!(cur->ifa_flags & IFF_LOOPBACK)) {
+                    auto *sin = reinterpret_cast<struct sockaddr_in*>(cur->ifa_addr);
+                    char buf[INET_ADDRSTRLEN];
+                    if (inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf))) {
+                        ips.push_back(buf);
+                    }
+                }
+            }
+        }
+        freeifaddrs(ifap);
+    }
+#endif
+    if (ips.empty()) ips.push_back("127.0.0.1");
+    return ips;
+}
+
 core::OperatingSystemType MacOSSystemInfo::getOsType() { return core::OperatingSystemType::MacOS; }
-std::string MacOSSystemInfo::getOsVersion() { return "macOS Sonoma 14.x"; }
-std::string MacOSSystemInfo::getCpuArchitecture() { return "ARM64"; }
+
+std::string MacOSSystemInfo::getOsVersion() {
+#ifdef __APPLE__
+    @autoreleasepool {
+        NSOperatingSystemVersion v = [[NSProcessInfo processInfo] operatingSystemVersion];
+        return "macOS " + std::to_string(v.majorVersion) + "." + std::to_string(v.minorVersion) + "." + std::to_string(v.patchVersion);
+    }
+#else
+    return "macOS Sonoma 14.x";
+#endif
+}
+
+std::string MacOSSystemInfo::getCpuArchitecture() {
+#ifdef __APPLE__
+    char arch[64] = {0};
+    size_t len = sizeof(arch);
+    if (sysctlbyname("hw.machine", arch, &len, nullptr, 0) == 0) {
+        return std::string(arch);
+    }
+#endif
+    return "ARM64";
+}
+
 core::DeviceCapabilities MacOSSystemInfo::getCapabilities() {
     return core::DeviceCapabilities{
         .canCaptureScreen = true,
@@ -169,38 +460,120 @@ core::DeviceCapabilities MacOSSystemInfo::getCapabilities() {
     };
 }
 
+// -------------------------------------------------------------------------------------------------
 // 6. Process Manager
+// -------------------------------------------------------------------------------------------------
 std::vector<ProcessItem> MacOSProcessManager::getRunningProcesses() {
-    return {
-        ProcessItem{ .pid = 1, .processName = "launchd", .executablePath = "/sbin/launchd" },
-        ProcessItem{ .pid = 501, .processName = "Finder", .executablePath = "/System/Library/CoreServices/Finder.app" }
-    };
+    std::vector<ProcessItem> items;
+#ifdef __APPLE__
+    @autoreleasepool {
+        NSArray<NSRunningApplication*> *apps = [[NSWorkspace sharedWorkspace] runningApplications];
+        for (NSRunningApplication *app in apps) {
+            ProcessItem item;
+            item.pid = static_cast<uint32_t>(app.processIdentifier);
+            NSString *name = app.localizedName;
+            item.processName = name ? [name UTF8String] : "Unknown";
+            NSURL *url = app.executableURL;
+            item.executablePath = url ? [[url path] UTF8String] : "";
+            items.push_back(item);
+        }
+    }
+#else
+    items.push_back(ProcessItem{ .pid = 1, .processName = "launchd", .executablePath = "/sbin/launchd" });
+    items.push_back(ProcessItem{ .pid = 501, .processName = "Finder", .executablePath = "/System/Library/CoreServices/Finder.app" });
+#endif
+    return items;
 }
-core::Result<void> MacOSProcessManager::terminateProcess(uint32_t /*pid*/) { return core::Result<void>::ok(); }
-bool MacOSProcessManager::isProcessRunning(std::string_view /*processName*/) { return false; }
 
+core::Result<void> MacOSProcessManager::terminateProcess(uint32_t pid) {
+#ifdef __APPLE__
+    if (kill(static_cast<pid_t>(pid), SIGTERM) == 0) {
+        return core::Result<void>::ok();
+    }
+    return core::Result<void>::err("Failed to terminate process PID: " + std::to_string(pid));
+#else
+    (void)pid;
+    return core::Result<void>::ok();
+#endif
+}
+
+bool MacOSProcessManager::isProcessRunning(std::string_view processName) {
+    auto procs = getRunningProcesses();
+    for (const auto& p : procs) {
+        if (p.processName == processName) return true;
+    }
+    return false;
+}
+
+// -------------------------------------------------------------------------------------------------
 // 7. Permissions
-bool MacOSPermissions::hasScreenRecordingPermission() { return true; }
-bool MacOSPermissions::hasAccessibilityPermission() { return true; }
-bool MacOSPermissions::isRunningAsAdministrator() { return true; }
-core::Result<void> MacOSPermissions::requestPermissions() { return core::Result<void>::ok(); }
+// -------------------------------------------------------------------------------------------------
+bool MacOSPermissions::hasScreenRecordingPermission() {
+#ifdef __APPLE__
+    return CGPreflightScreenCaptureAccess();
+#else
+    return true;
+#endif
+}
 
+bool MacOSPermissions::hasAccessibilityPermission() {
+#ifdef __APPLE__
+    return AXIsProcessTrusted();
+#else
+    return true;
+#endif
+}
+
+bool MacOSPermissions::isRunningAsAdministrator() {
+#ifdef __APPLE__
+    return (geteuid() == 0);
+#else
+    return true;
+#endif
+}
+
+core::Result<void> MacOSPermissions::requestPermissions() {
+#ifdef __APPLE__
+    CGRequestScreenCaptureAccess();
+    return core::Result<void>::ok();
+#else
+    return core::Result<void>::ok();
+#endif
+}
+
+// -------------------------------------------------------------------------------------------------
 // 8. Session Manager
+// -------------------------------------------------------------------------------------------------
 core::Result<void> MacOSSessionManager::lockScreen(std::string_view lockMessage) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_lockMessage = lockMessage.empty() ? "Workstation locked by instructor" : std::string(lockMessage);
     m_isLocked = true;
-    core::Logger::instance().info("macOS Session locked. Message: " + m_lockMessage);
+    core::Logger::instance().info("macOS Session locked: " + m_lockMessage);
     return core::Result<void>::ok();
 }
+
 core::Result<void> MacOSSessionManager::unlockScreen() {
+    std::lock_guard<std::mutex> lock(m_mutex);
     m_isLocked = false;
     core::Logger::instance().info("macOS Session unlocked.");
     return core::Result<void>::ok();
 }
+
 bool MacOSSessionManager::isScreenLocked() const noexcept { return m_isLocked; }
+
 core::Result<void> MacOSSessionManager::displayBroadcastMessage(std::string_view title, std::string_view body) {
     core::Logger::instance().info("[macOS Broadcast Alert] " + std::string(title) + ": " + std::string(body));
+#ifdef __APPLE__
+    @autoreleasepool {
+        NSAlert *alert = [[NSAlert alloc] init];
+        [alert setMessageText:[NSString stringWithUTF8String:std::string(title).c_str()]];
+        [alert setInformativeText:[NSString stringWithUTF8String:std::string(body).c_str()]];
+        [alert addButtonWithTitle:@"Dismiss"];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [alert runModal];
+        });
+    }
+#endif
     return core::Result<void>::ok();
 }
 

@@ -99,6 +99,62 @@ void testHttpRouterAndApi() {
     KMS_TEST_CHECK(approvedDev.has_value(), "Approved device must exist");
     KMS_TEST_CHECK(approvedDev->status == core::DeviceStatus::Approved, "Device status must be Approved");
 
+    // 3b. Test Agent Token Authentication & BMP Screen Ingestion
+    HttpRequest agentRegReq;
+    agentRegReq.method = HttpMethod::Post;
+    agentRegReq.path = "/api/v1/devices/register";
+    core::json::Value agentRegBody(core::json::Object{});
+    agentRegBody["deviceId"] = dev.deviceId;
+    agentRegBody["hostname"] = "LAB-PC-TEST-01";
+    agentRegReq.body = agentRegBody.serialize();
+    auto agentRegResp = router.route(agentRegReq);
+    KMS_TEST_CHECK(agentRegResp.statusCode == 200, "Device register HTTP status 200");
+    auto agentRegJson = core::json::Value::parse(agentRegResp.body);
+    std::string deviceAuthToken = agentRegJson["authToken"].asString();
+    KMS_TEST_CHECK(!deviceAuthToken.empty(), "Device authToken must be generated and returned");
+
+    // Invalid Token Heartbeat (must be rejected with 401)
+    HttpRequest badHbReq;
+    badHbReq.method = HttpMethod::Post;
+    badHbReq.path = "/api/v1/devices/heartbeat";
+    core::json::Value hbBody(core::json::Object{});
+    hbBody["deviceId"] = dev.deviceId;
+    badHbReq.body = hbBody.serialize();
+    badHbReq.headers["X-Device-Token"] = "invalid-token-12345";
+    auto badHbResp = router.route(badHbReq);
+    KMS_TEST_CHECK(badHbResp.statusCode == 401, "Heartbeat with invalid token must return 401");
+
+    // Valid Token Heartbeat (must succeed with 200)
+    HttpRequest goodHbReq;
+    goodHbReq.method = HttpMethod::Post;
+    goodHbReq.path = "/api/v1/devices/heartbeat";
+    goodHbReq.body = hbBody.serialize();
+    goodHbReq.headers["X-Device-Token"] = deviceAuthToken;
+    auto goodHbResp = router.route(goodHbReq);
+    KMS_TEST_CHECK(goodHbResp.statusCode == 200, "Heartbeat with valid token must return 200");
+
+    // Ingest Screen Frame with Token
+    HttpRequest screenUploadReq;
+    screenUploadReq.method = HttpMethod::Post;
+    screenUploadReq.path = "/api/v1/devices/" + dev.deviceId + "/screen";
+    screenUploadReq.queryParams["id"] = dev.deviceId;
+    screenUploadReq.headers["X-Device-Token"] = deviceAuthToken;
+    std::vector<uint8_t> mockBgra(1280 * 720 * 4, 128);
+    screenUploadReq.body = std::string(reinterpret_cast<const char*>(mockBgra.data()), mockBgra.size());
+    auto screenUploadResp = router.route(screenUploadReq);
+    KMS_TEST_CHECK(screenUploadResp.statusCode == 200, "Screen upload with valid token must return 200");
+
+    // Fetch Screen Frame (Returns image/bmp with 54-byte BMP header for browser/GUI rendering)
+    HttpRequest screenFetchReq;
+    screenFetchReq.method = HttpMethod::Get;
+    screenFetchReq.path = "/api/v1/devices/" + dev.deviceId + "/screen";
+    screenFetchReq.queryParams["id"] = dev.deviceId;
+    auto screenFetchResp = router.route(screenFetchReq);
+    KMS_TEST_CHECK(screenFetchResp.statusCode == 200, "Screen fetch must return 200");
+    KMS_TEST_CHECK(screenFetchResp.headers["Content-Type"] == "image/bmp", "Screen content type must be image/bmp");
+    KMS_TEST_CHECK(screenFetchResp.body.size() == 54 + (1280 * 720 * 4), "BMP body must include 54-byte header");
+    KMS_TEST_CHECK(screenFetchResp.body[0] == 'B' && screenFetchResp.body[1] == 'M', "BMP magic bytes 'BM'");
+
     // 4. Test Class Creation & List
     ClassRecord testClass;
     testClass.classId = "test-class-01";

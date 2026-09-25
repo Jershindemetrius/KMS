@@ -162,20 +162,6 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 5b. Device Screen Stream Feed Upload
-    router.post("/api/v1/devices/:id/screen", [](const HttpRequest& req) {
-        std::string devId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
-        if (devId.empty()) {
-            return HttpResponse::error(400, "Missing device ID");
-        }
-        std::vector<uint8_t> frameData(req.body.begin(), req.body.end());
-        if (!frameData.empty()) {
-            (void)DeviceRegistryService::instance().updateScreenFrame(devId, std::move(frameData));
-        }
-        core::json::Value resp(core::json::Object{});
-        resp["status"] = "ok";
-        return HttpResponse::ok(resp);
-    });
 
     // 6. Device Registry: Approve Device
     router.post("/api/v1/devices/:id/approve", [](const HttpRequest& req) {
@@ -742,6 +728,14 @@ void ApiController::registerRoutes(HttpRouter& router) {
         dev.currentIpAddress = body["currentIp"].isString() ? body["currentIp"].asString() : req.clientIp;
         dev.agentVersion = body["agentVersion"].isString() ? body["agentVersion"].asString() : "1.0.0";
 
+        // Assign or preserve authToken
+        auto existing = DeviceRegistryService::instance().getDevice(dev.deviceId);
+        if (existing && !existing->authToken.empty()) {
+            dev.authToken = existing->authToken;
+        } else {
+            dev.authToken = core::Uuid::generateV4();
+        }
+
         std::string campusToken = req.headers.count("x-campus-token") ? req.headers.at("x-campus-token") : req.getBearerToken();
         std::string syncToken = PeerSyncService::instance().getSyncToken();
         bool isAuthenticated = (!campusToken.empty() && !syncToken.empty() && campusToken == syncToken);
@@ -763,6 +757,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["deviceId"] = dev.deviceId;
+        resp["authToken"] = dev.authToken;
         resp["status"] = (dev.status == core::DeviceStatus::Approved) ? "Approved" : "PendingApproval";
         return HttpResponse::ok(resp);
     });
@@ -783,6 +778,17 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(403, "Device disabled by administrator");
         }
 
+        // Validate agent authentication token
+        std::string token = req.getHeader("x-device-token");
+        if (token.empty()) {
+            token = req.getBearerToken();
+        }
+        if (!devOpt->authToken.empty()) {
+            if (token.empty() || token != devOpt->authToken) {
+                return HttpResponse::error(401, "Invalid or missing device authentication token");
+            }
+        }
+
         std::string clientIp = body["currentIp"].isString() ? body["currentIp"].asString() : req.clientIp;
         auto res = DeviceRegistryService::instance().updateHeartbeat(deviceId, clientIp);
         if (!res.isOk()) {
@@ -795,11 +801,27 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 22. Screen Streaming: Ingest Frame from Agent
+    // 22. Screen Streaming: Ingest Frame from Authenticated Agent
     router.post("/api/v1/devices/:id/screen", [](const HttpRequest& req) {
         std::string deviceId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
         if (deviceId.empty()) {
             return HttpResponse::error(400, "deviceId is required");
+        }
+
+        auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
+        if (!devOpt) {
+            return HttpResponse::error(404, "Device not registered");
+        }
+
+        // Validate agent authentication token
+        std::string token = req.getHeader("x-device-token");
+        if (token.empty()) {
+            token = req.getBearerToken();
+        }
+        if (!devOpt->authToken.empty()) {
+            if (token.empty() || token != devOpt->authToken) {
+                return HttpResponse::error(401, "Invalid or missing device authentication token");
+            }
         }
 
         std::vector<uint8_t> frameData(req.body.begin(), req.body.end());
@@ -810,7 +832,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 23. Screen Streaming: Fetch Latest Remote Frame
+    // 23. Screen Streaming: Fetch Latest Remote Frame (Formatted as real BMP image for instant browser / GUI rendering)
     router.get("/api/v1/devices/:id/screen", [](const HttpRequest& req) {
         std::string deviceId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
         if (deviceId.empty()) {
@@ -822,7 +844,55 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(404, "No screen frame available for device: " + deviceId);
         }
 
-        return HttpResponse::raw(200, "application/octet-stream", std::string(reinterpret_cast<const char*>(frame.data.data()), frame.data.size()));
+        // If the frame data already contains a 54-byte BMP header, serve directly as image/bmp
+        if (frame.data.size() >= 54 && frame.data[0] == 'B' && frame.data[1] == 'M') {
+            auto resp = HttpResponse::raw(200, "image/bmp", std::string(reinterpret_cast<const char*>(frame.data.data()), frame.data.size()));
+            resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate";
+            return resp;
+        }
+
+        // If raw BGRA pixel buffer, wrap with a valid top-down 54-byte BMP header so any browser <img> or viewer can render it immediately
+        uint32_t imageSize = static_cast<uint32_t>(frame.data.size());
+        uint32_t fileSize = 54 + imageSize;
+        std::vector<uint8_t> bmp(fileSize);
+        uint8_t* p = bmp.data();
+
+        // BITMAPFILEHEADER (14 bytes)
+        p[0] = 'B'; p[1] = 'M';
+        p[2] = static_cast<uint8_t>(fileSize & 0xFF);
+        p[3] = static_cast<uint8_t>((fileSize >> 8) & 0xFF);
+        p[4] = static_cast<uint8_t>((fileSize >> 16) & 0xFF);
+        p[5] = static_cast<uint8_t>((fileSize >> 24) & 0xFF);
+        p[6] = 0; p[7] = 0; p[8] = 0; p[9] = 0;
+        p[10] = 54; p[11] = 0; p[12] = 0; p[13] = 0;
+
+        // BITMAPINFOHEADER (40 bytes)
+        p[14] = 40; p[15] = 0; p[16] = 0; p[17] = 0;
+        int32_t w = frame.width > 0 ? frame.width : 1280;
+        int32_t h = frame.height > 0 ? frame.height : 720;
+        int32_t negH = -h; // Top-down
+        p[18] = static_cast<uint8_t>(w & 0xFF);
+        p[19] = static_cast<uint8_t>((w >> 8) & 0xFF);
+        p[20] = static_cast<uint8_t>((w >> 16) & 0xFF);
+        p[21] = static_cast<uint8_t>((w >> 24) & 0xFF);
+        p[22] = static_cast<uint8_t>(negH & 0xFF);
+        p[23] = static_cast<uint8_t>((negH >> 8) & 0xFF);
+        p[24] = static_cast<uint8_t>((negH >> 16) & 0xFF);
+        p[25] = static_cast<uint8_t>((negH >> 24) & 0xFF);
+        p[26] = 1; p[27] = 0; // Planes
+        p[28] = 32; p[29] = 0; // BitCount
+        p[30] = 0; p[31] = 0; p[32] = 0; p[33] = 0; // Compression (BI_RGB)
+        p[34] = static_cast<uint8_t>(imageSize & 0xFF);
+        p[35] = static_cast<uint8_t>((imageSize >> 8) & 0xFF);
+        p[36] = static_cast<uint8_t>((imageSize >> 16) & 0xFF);
+        p[37] = static_cast<uint8_t>((imageSize >> 24) & 0xFF);
+        std::memset(p + 38, 0, 16);
+
+        std::memcpy(p + 54, frame.data.data(), imageSize);
+
+        auto resp = HttpResponse::raw(200, "image/bmp", std::string(reinterpret_cast<const char*>(bmp.data()), bmp.size()));
+        resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate";
+        return resp;
     });
 
     // 24. Wireless Mesh Sync: State & Version Query
