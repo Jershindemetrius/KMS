@@ -16,6 +16,56 @@ AuthService::AuthService() {
     seedInitialUsers();
 }
 
+static std::string toLowerKey(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    return out;
+}
+
+void AuthService::indexUserLocked(const UserRecord& user) {
+    if (user.deleted) return;
+    if (!user.email.empty()) {
+        m_emailIndex[toLowerKey(user.email)] = user.userId;
+    }
+    if (!user.username.empty()) {
+        m_usernameIndex[toLowerKey(user.username)] = user.userId;
+    }
+    if (!user.registrationNumber.empty()) {
+        m_regNoIndex[toLowerKey(user.registrationNumber)] = user.userId;
+    }
+    if (!user.employeeId.empty()) {
+        m_employeeIdIndex[toLowerKey(user.employeeId)] = user.userId;
+    }
+}
+
+void AuthService::unindexUserLocked(const UserRecord& user) {
+    if (!user.email.empty()) {
+        m_emailIndex.erase(toLowerKey(user.email));
+    }
+    if (!user.username.empty()) {
+        m_usernameIndex.erase(toLowerKey(user.username));
+    }
+    if (!user.registrationNumber.empty()) {
+        m_regNoIndex.erase(toLowerKey(user.registrationNumber));
+    }
+    if (!user.employeeId.empty()) {
+        m_employeeIdIndex.erase(toLowerKey(user.employeeId));
+    }
+}
+
+void AuthService::rebuildIndexesLocked() {
+    m_emailIndex.clear();
+    m_usernameIndex.clear();
+    m_regNoIndex.clear();
+    m_employeeIdIndex.clear();
+    for (const auto& [_, u] : m_users) {
+        indexUserLocked(u);
+    }
+}
+
 void AuthService::reloadFromDatabase() {
     std::lock_guard<std::mutex> lock(m_mutex);
     (void)db::DatabaseManager::instance().initialize();
@@ -24,6 +74,7 @@ void AuthService::reloadFromDatabase() {
     for (const auto& u : users) {
         m_users[u.userId] = u;
     }
+    rebuildIndexesLocked();
 }
 
 void AuthService::seedInitialUsers() {
@@ -37,6 +88,7 @@ void AuthService::seedInitialUsers() {
         for (const auto& u : dbUsers) {
             m_users[u.userId] = u;
         }
+        rebuildIndexesLocked();
         KMS_LOG_INFO("Loaded " + std::to_string(m_users.size()) + " users from persistent database");
         return;
     }
@@ -51,9 +103,11 @@ void AuthService::seedInitialUsers() {
     admin.role = core::UserRole::Admin;
     admin.isActive = true;
     admin.department = "IT Infrastructure & Security";
+    admin.mustChangePassword = true;
     
     m_users[admin.userId] = admin;
     (void)db::DatabaseManager::instance().saveUser(admin);
+    rebuildIndexesLocked();
 
     KMS_LOG_WARN("[SECURITY WARNING] Seeded default development administrator (admin@karunya.edu / admin123). This default credential MUST be updated before production deployment!");
 }
@@ -62,12 +116,31 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
     std::lock_guard<std::mutex> lock(m_mutex);
 
     const UserRecord* foundUser = nullptr;
-    for (const auto& [_, u] : m_users) {
-        if (core::iequals(u.email, emailOrUsername) ||
-            core::iequals(u.username, emailOrUsername) ||
-            (!u.registrationNumber.empty() && core::iequals(u.registrationNumber, emailOrUsername))) {
-            foundUser = &u;
-            break;
+    std::string key = toLowerKey(emailOrUsername);
+
+    auto itEmail = m_emailIndex.find(key);
+    if (itEmail != m_emailIndex.end()) {
+        auto itU = m_users.find(itEmail->second);
+        if (itU != m_users.end() && !itU->second.deleted) {
+            foundUser = &itU->second;
+        }
+    }
+    if (!foundUser) {
+        auto itUser = m_usernameIndex.find(key);
+        if (itUser != m_usernameIndex.end()) {
+            auto itU = m_users.find(itUser->second);
+            if (itU != m_users.end() && !itU->second.deleted) {
+                foundUser = &itU->second;
+            }
+        }
+    }
+    if (!foundUser) {
+        auto itReg = m_regNoIndex.find(key);
+        if (itReg != m_regNoIndex.end()) {
+            auto itU = m_users.find(itReg->second);
+            if (itU != m_users.end() && !itU->second.deleted) {
+                foundUser = &itU->second;
+            }
         }
     }
 
@@ -82,7 +155,7 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
         }
         if (dbUser.has_value()) {
             m_users[dbUser->userId] = dbUser.value();
-            foundUser = &m_users[dbUser->userId];
+            indexUserLocked(dbUser.value());
         }
     }
 
@@ -96,6 +169,16 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
 
     // Verify password strictly against stored hash
     bool passValid = core::security::CryptoUtils::verifyPassword(passwordPlaintext, foundUser->passwordHash);
+
+    if (!passValid && !foundUser->dobPassword.empty()) {
+        std::string cleanPlain = passwordPlaintext;
+        cleanPlain.erase(std::remove(cleanPlain.begin(), cleanPlain.end(), '-'), cleanPlain.end());
+        std::string cleanDob = foundUser->dobPassword;
+        cleanDob.erase(std::remove(cleanDob.begin(), cleanDob.end(), '-'), cleanDob.end());
+        if (!cleanPlain.empty() && cleanPlain == cleanDob) {
+            passValid = true;
+        }
+    }
 
     if (!passValid) {
         return core::Result<ActiveSession>::err("Invalid email or password");
@@ -111,6 +194,7 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
     session.role = foundUser->role;
     session.fullName = foundUser->fullName;
     session.expiresAt = std::chrono::system_clock::now() + std::chrono::minutes(tokenExpiryMinutes);
+    session.mustChangePassword = foundUser->mustChangePassword;
 
     m_activeSessions[token] = session;
     KMS_LOG_INFO("User authenticated successfully: " + foundUser->email + " (" + std::string(core::roleToString(foundUser->role)) + ")");
@@ -141,19 +225,24 @@ std::optional<ActiveSession> AuthService::validateToken(const std::string& token
 
 core::Result<void> AuthService::createUser(const UserRecord& user) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    for (const auto& [_, u] : m_users) {
-        if (!u.deleted && !user.email.empty() && core::iequals(u.email, user.email)) {
-            return core::Result<void>::err("Email already exists: " + user.email);
-        }
-        if (!u.deleted && !user.username.empty() && core::iequals(u.username, user.username)) {
-            return core::Result<void>::err("Username already exists: " + user.username);
-        }
-        if (!u.deleted && !user.registrationNumber.empty() && core::iequals(u.registrationNumber, user.registrationNumber)) {
-            return core::Result<void>::err("Registration number already exists: " + user.registrationNumber);
-        }
-        if (!u.deleted && !user.employeeId.empty() && core::iequals(u.employeeId, user.employeeId)) {
-            return core::Result<void>::err("Employee ID already exists: " + user.employeeId);
-        }
+
+    // O(1) Uniqueness validation via secondary index maps (BUG-21)
+    std::string lowerEmail = toLowerKey(user.email);
+    std::string lowerUsername = toLowerKey(user.username.empty() ? user.email : user.username);
+    std::string lowerRegNo = toLowerKey(user.registrationNumber);
+    std::string lowerEmpId = toLowerKey(user.employeeId);
+
+    if (!lowerEmail.empty() && m_emailIndex.count(lowerEmail)) {
+        return core::Result<void>::err("Email already exists: " + user.email);
+    }
+    if (!lowerUsername.empty() && m_usernameIndex.count(lowerUsername)) {
+        return core::Result<void>::err("Username already exists: " + user.username);
+    }
+    if (!lowerRegNo.empty() && m_regNoIndex.count(lowerRegNo)) {
+        return core::Result<void>::err("Registration number already exists: " + user.registrationNumber);
+    }
+    if (!lowerEmpId.empty() && m_employeeIdIndex.count(lowerEmpId)) {
+        return core::Result<void>::err("Employee ID already exists: " + user.employeeId);
     }
 
     UserRecord newRecord = user;
@@ -172,6 +261,7 @@ core::Result<void> AuthService::createUser(const UserRecord& user) {
     }
 
     m_users[newRecord.userId] = newRecord;
+    indexUserLocked(newRecord);
     PeerSyncService::instance().notifyDatabaseChanged();
 
     return core::Result<void>::ok();
@@ -191,7 +281,9 @@ core::Result<void> AuthService::updateUser(const UserRecord& user) {
         return core::Result<void>::err("Failed to persist user update: " + dbRes.error());
     }
 
+    unindexUserLocked(it->second);
     it->second = user;
+    indexUserLocked(user);
     PeerSyncService::instance().notifyDatabaseChanged();
 
     return core::Result<void>::ok();
@@ -226,6 +318,7 @@ core::Result<void> AuthService::deleteUser(const core::UserId& userId) {
     // 2. Only remove from memory cache on successful persistence
     auto it = m_users.find(userId);
     if (it != m_users.end()) {
+        unindexUserLocked(it->second);
         m_users.erase(it);
     }
 
@@ -251,6 +344,7 @@ core::Result<void> AuthService::changePassword(const core::UserId& userId, const
     // 1. Create candidate for persistence check
     UserRecord updatedUser = it->second;
     updatedUser.passwordHash = core::security::CryptoUtils::hashPassword(newPassword);
+    updatedUser.mustChangePassword = false;
 
     // 2. Persist to Database on disk first
     auto dbRes = db::DatabaseManager::instance().saveUser(updatedUser);
@@ -281,6 +375,7 @@ core::Result<void> AuthService::changePasswordByEmail(const std::string& email, 
             // 1. Create candidate for persistence check
             UserRecord updatedUser = u;
             updatedUser.passwordHash = core::security::CryptoUtils::hashPassword(newPassword);
+            updatedUser.mustChangePassword = false;
 
             // 2. Persist to Database on disk first
             auto dbRes = db::DatabaseManager::instance().saveUser(updatedUser);
@@ -313,6 +408,7 @@ core::Result<void> AuthService::adminResetPassword(const core::UserId& userId, c
     // 1. Create candidate for persistence check
     UserRecord updatedUser = it->second;
     updatedUser.passwordHash = core::security::CryptoUtils::hashPassword(newPassword);
+    updatedUser.mustChangePassword = true;
 
     // 2. Persist to Database on disk first
     auto dbRes = db::DatabaseManager::instance().saveUser(updatedUser);
@@ -391,10 +487,20 @@ std::optional<UserRecord> AuthService::getUserById(const core::UserId& userId) c
 
 std::optional<UserRecord> AuthService::getUserByUsername(const std::string& username) const {
     std::lock_guard<std::mutex> lock(m_mutex);
-    for (const auto& [_, u] : m_users) {
-        if (core::iequals(u.username, username) ||
-            core::iequals(u.email, username)) {
-            return u;
+    std::string key = toLowerKey(username);
+    auto itIdx = m_usernameIndex.find(key);
+    if (itIdx != m_usernameIndex.end()) {
+        auto it = m_users.find(itIdx->second);
+        if (it != m_users.end() && !it->second.deleted) {
+            return it->second;
+        }
+    }
+    // Also check email index if username matches email format
+    auto itEmail = m_emailIndex.find(key);
+    if (itEmail != m_emailIndex.end()) {
+        auto it = m_users.find(itEmail->second);
+        if (it != m_users.end() && !it->second.deleted) {
+            return it->second;
         }
     }
     return std::nullopt;
@@ -402,9 +508,11 @@ std::optional<UserRecord> AuthService::getUserByUsername(const std::string& user
 
 std::optional<UserRecord> AuthService::getUserByEmail(const std::string& email) const {
     std::lock_guard<std::mutex> lock(m_mutex);
-    for (const auto& [_, u] : m_users) {
-        if (core::iequals(u.email, email)) {
-            return u;
+    auto itIdx = m_emailIndex.find(toLowerKey(email));
+    if (itIdx != m_emailIndex.end()) {
+        auto it = m_users.find(itIdx->second);
+        if (it != m_users.end() && !it->second.deleted) {
+            return it->second;
         }
     }
     return std::nullopt;
@@ -412,9 +520,11 @@ std::optional<UserRecord> AuthService::getUserByEmail(const std::string& email) 
 
 std::optional<UserRecord> AuthService::getUserByRegistrationNumber(const std::string& regNo) const {
     std::lock_guard<std::mutex> lock(m_mutex);
-    for (const auto& [_, u] : m_users) {
-        if (core::iequals(u.registrationNumber, regNo)) {
-            return u;
+    auto itIdx = m_regNoIndex.find(toLowerKey(regNo));
+    if (itIdx != m_regNoIndex.end()) {
+        auto it = m_users.find(itIdx->second);
+        if (it != m_users.end() && !it->second.deleted) {
+            return it->second;
         }
     }
     return std::nullopt;

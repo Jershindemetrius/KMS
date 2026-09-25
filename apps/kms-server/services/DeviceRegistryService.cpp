@@ -70,6 +70,9 @@ core::Result<void> DeviceRegistryService::deleteDevice(const core::DeviceId& dev
     // 2. Remove from memory (Candidate)
     m_devices.erase(deviceId);
     m_screenFrames.erase(deviceId);
+    m_frameAliasMap.erase(deviceId);
+    if (!oldDev.hostname.empty()) m_frameAliasMap.erase(oldDev.hostname);
+    if (!oldDev.currentIpAddress.empty()) m_frameAliasMap.erase(oldDev.currentIpAddress);
 
     // 3. Persist deletion to Database on disk
     auto dbRes = db::DatabaseManager::instance().deleteDevice(deviceId);
@@ -237,6 +240,7 @@ std::vector<core::DeviceInfo> DeviceRegistryService::getAllDevices() const {
 std::vector<core::DeviceInfo> DeviceRegistryService::getPendingDevices() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     std::vector<core::DeviceInfo> list;
+    list.reserve(m_devices.size());
     for (const auto& [_, dev] : m_devices) {
         if (dev.status == core::DeviceStatus::PendingApproval) {
             list.push_back(dev);
@@ -248,6 +252,7 @@ std::vector<core::DeviceInfo> DeviceRegistryService::getPendingDevices() const {
 std::vector<core::DeviceInfo> DeviceRegistryService::getOnlineDevices() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     std::vector<core::DeviceInfo> list;
+    list.reserve(m_devices.size());
     for (const auto& [_, dev] : m_devices) {
         if (dev.status == core::DeviceStatus::Online || dev.status == core::DeviceStatus::InSession) {
             list.push_back(dev);
@@ -269,16 +274,116 @@ size_t DeviceRegistryService::getOnlineDeviceCount() const {
 
 core::Result<void> DeviceRegistryService::updateScreenFrame(const core::DeviceId& deviceId, std::vector<uint8_t> frameData, int width, int height) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_screenFrames[deviceId] = ScreenFrameBuffer{std::move(frameData), width, height};
+
+    // Sanitize scope ID if IPv6
+    std::string cleanId = deviceId;
+    size_t pctPos = cleanId.find('%');
+    if (pctPos != std::string::npos) {
+        cleanId = cleanId.substr(0, pctPos);
+    }
+
+    // Determine canonical device ID
+    core::DeviceId canonicalId = cleanId.empty() ? deviceId : cleanId;
+    const core::DeviceInfo* matchedDev = nullptr;
+
+    auto itDev = m_devices.find(canonicalId);
+    if (itDev != m_devices.end()) {
+        canonicalId = itDev->second.deviceId;
+        matchedDev = &itDev->second;
+    } else {
+        // Search registry by alias
+        for (const auto& [id, dev] : m_devices) {
+            if (id == deviceId || id == cleanId ||
+                (!dev.hostname.empty() && (dev.hostname == deviceId || dev.hostname == cleanId)) ||
+                (!dev.currentIpAddress.empty() && (dev.currentIpAddress == deviceId || dev.currentIpAddress == cleanId))) {
+                canonicalId = dev.deviceId;
+                matchedDev = &dev;
+                break;
+            }
+        }
+    }
+
+    int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+
+    // Store single canonical frame buffer (moves memory, no duplication)
+    m_screenFrames[canonicalId] = ScreenFrameBuffer{std::move(frameData), width, height, nowMs};
+
+    // Update alias pointers (string mappings only)
+    m_frameAliasMap[deviceId] = canonicalId;
+    m_frameAliasMap[cleanId] = canonicalId;
+    m_frameAliasMap[canonicalId] = canonicalId;
+
+    if (matchedDev) {
+        if (!matchedDev->deviceId.empty()) m_frameAliasMap[matchedDev->deviceId] = canonicalId;
+        if (!matchedDev->hostname.empty()) m_frameAliasMap[matchedDev->hostname] = canonicalId;
+        if (!matchedDev->currentIpAddress.empty()) m_frameAliasMap[matchedDev->currentIpAddress] = canonicalId;
+    }
+
+    // Frame buffer memory bounds: if > 100 frames, evict frames older than 60s
+    if (m_screenFrames.size() > 100) {
+        for (auto it = m_screenFrames.begin(); it != m_screenFrames.end(); ) {
+            if (nowMs - it->second.timestampMs > 60000) {
+                it = m_screenFrames.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
     return core::Result<void>::ok();
 }
 
 DeviceRegistryService::ScreenFrameBuffer DeviceRegistryService::getLatestScreenFrame(const core::DeviceId& deviceId) const {
     std::lock_guard<std::mutex> lock(m_mutex);
-    auto it = m_screenFrames.find(deviceId);
-    if (it != m_screenFrames.end() && !it->second.data.empty()) {
-        return it->second;
+
+    // Helper lambda to lookup a key in canonical storage
+    auto findFrame = [this](const std::string& key) -> const ScreenFrameBuffer* {
+        auto itAlias = m_frameAliasMap.find(key);
+        if (itAlias != m_frameAliasMap.end()) {
+            auto itFrame = m_screenFrames.find(itAlias->second);
+            if (itFrame != m_screenFrames.end() && !itFrame->second.data.empty()) {
+                return &itFrame->second;
+            }
+        }
+        auto itDirect = m_screenFrames.find(key);
+        if (itDirect != m_screenFrames.end() && !itDirect->second.data.empty()) {
+            return &itDirect->second;
+        }
+        return nullptr;
+    };
+
+    // 1. Direct match or alias lookup
+    if (const auto* frame = findFrame(deviceId)) {
+        return *frame;
     }
+
+    // 2. Stripped scope ID match
+    std::string cleanId = deviceId;
+    size_t pctPos = cleanId.find('%');
+    if (pctPos != std::string::npos) {
+        cleanId = cleanId.substr(0, pctPos);
+        if (const auto* frame = findFrame(cleanId)) {
+            return *frame;
+        }
+    }
+
+    // 3. Search registry device aliases
+    for (const auto& [id, dev] : m_devices) {
+        if (id == deviceId || id == cleanId ||
+            (!dev.hostname.empty() && (dev.hostname == deviceId || dev.hostname == cleanId)) ||
+            (!dev.currentIpAddress.empty() && (dev.currentIpAddress == deviceId || dev.currentIpAddress == cleanId))) {
+            if (const auto* frame = findFrame(dev.deviceId)) return *frame;
+            if (!dev.hostname.empty()) {
+                if (const auto* frame = findFrame(dev.hostname)) return *frame;
+            }
+            if (!dev.currentIpAddress.empty()) {
+                if (const auto* frame = findFrame(dev.currentIpAddress)) return *frame;
+            }
+        }
+    }
+
+    // Isolated per-device feed: no global fallback across disparate machines (Privacy protection)
     return ScreenFrameBuffer{};
 }
 

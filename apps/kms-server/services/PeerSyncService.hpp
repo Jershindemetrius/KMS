@@ -45,6 +45,7 @@ public:
 
     void setSyncToken(const std::string& token);
     std::string getSyncToken() const;
+    void ensureSyncTokenInitialized();
 
     std::string getLastSyncedPeer() const;
     std::string getLastSyncTime() const;
@@ -58,6 +59,7 @@ private:
 
     std::atomic<bool> m_running{false};
     std::atomic<bool> m_notifyPending{false};
+    std::atomic<bool> m_syncInProgress{false};
     uint16_t m_httpPort{8080};
     uint16_t m_udpPort{8081};
     std::unique_ptr<std::thread> m_workerThread;

@@ -3,32 +3,13 @@
 #include "MasterDiscoveryBroadcaster.hpp"
 #include "core/logging/Logger.hpp"
 
+#include "core/networking/WinsockGuard.hpp"
 #ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
 #include <iphlpapi.h>
-#pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "iphlpapi.lib")
-using socket_t = SOCKET;
-#define INVALID_SOCK INVALID_SOCKET
-#define SOCK_ERR SOCKET_ERROR
-#define CLOSE_SOCK closesocket
 #else
-#include <sys/types.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <unistd.h>
-#include <netdb.h>
 #include <ifaddrs.h>
 #include <fcntl.h>
-using socket_t = int;
-#define INVALID_SOCK (-1)
-#define SOCK_ERR (-1)
-#define CLOSE_SOCK close
 #endif
 
 #include <chrono>
@@ -55,8 +36,7 @@ MasterDiscoveryBroadcaster::~MasterDiscoveryBroadcaster() {
 
 std::string MasterDiscoveryBroadcaster::getLocalIpAddress() {
 #ifdef _WIN32
-    WSADATA wsaData;
-    (void)WSAStartup(MAKEWORD(2, 2), &wsaData);
+    core::networking::WinsockGuard::ensureInitialized();
 
     ULONG outBufLen = 15000;
     std::vector<BYTE> buffer(outBufLen);
@@ -184,10 +164,7 @@ bool MasterDiscoveryBroadcaster::isRunning() const noexcept {
 }
 
 void MasterDiscoveryBroadcaster::serverLoop() {
-#ifdef _WIN32
-    WSADATA wsaData;
-    WSAStartup(MAKEWORD(2, 2), &wsaData);
-#endif
+    core::networking::WinsockGuard::ensureInitialized();
 
     socket_t sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (sock == INVALID_SOCK) {
@@ -256,10 +233,7 @@ void MasterDiscoveryBroadcaster::serverLoop() {
 }
 
 bool MasterDiscoveryBroadcaster::probeServerHealth(const std::string& host, uint16_t port, uint32_t timeoutMs) {
-#ifdef _WIN32
-    WSADATA wsaData;
-    (void)WSAStartup(MAKEWORD(2, 2), &wsaData);
-#endif
+    core::networking::WinsockGuard::ensureInitialized();
 
     socket_t sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (sock == INVALID_SOCK) return false;
@@ -330,8 +304,7 @@ std::vector<std::string> MasterDiscoveryBroadcaster::getAllLocalIpAddresses() {
     ips.push_back("localhost");
 
 #ifdef _WIN32
-    WSADATA wsaData;
-    (void)WSAStartup(MAKEWORD(2, 2), &wsaData);
+    core::networking::WinsockGuard::ensureInitialized();
 
     ULONG outBufLen = 15000;
     std::vector<BYTE> buffer(outBufLen);
@@ -481,10 +454,7 @@ std::string MasterDiscoveryBroadcaster::scanSubnetForMasterServer(uint16_t port)
 }
 
 static std::string discoverViaUdpInternal(uint16_t timeoutMs, uint16_t udpPort) {
-#ifdef _WIN32
-    WSADATA wsaData;
-    WSAStartup(MAKEWORD(2, 2), &wsaData);
-#endif
+    core::networking::WinsockGuard::ensureInitialized();
 
     socket_t sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (sock == INVALID_SOCK) return "";

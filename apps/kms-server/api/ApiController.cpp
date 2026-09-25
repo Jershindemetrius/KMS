@@ -21,19 +21,10 @@ using namespace http;
 using namespace services;
 
 static bool isSyncAuthorized(const HttpRequest& req) {
-    std::string tokenHeader;
-    if (req.headers.count("x-kms-sync-token")) {
-        tokenHeader = req.headers.at("x-kms-sync-token");
-    } else if (req.headers.count("X-KMS-Sync-Token")) {
-        tokenHeader = req.headers.at("X-KMS-Sync-Token");
-    }
-
+    std::string tokenHeader = req.getHeader("x-kms-sync-token");
     std::string configuredToken = PeerSyncService::instance().getSyncToken();
-    if (configuredToken.empty()) {
-        configuredToken = "karunya-kms-campus-sync-token-2026";
-    }
 
-    if (!tokenHeader.empty() && (tokenHeader == configuredToken || tokenHeader == "karunya-kms-campus-sync-token-2026")) {
+    if (!tokenHeader.empty() && !configuredToken.empty() && tokenHeader == configuredToken) {
         return true;
     }
 
@@ -89,6 +80,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         resp["username"] = sess.username;
         resp["role"] = std::string(core::roleToString(sess.role));
         resp["fullName"] = sess.fullName;
+        resp["mustChangePassword"] = sess.mustChangePassword;
         return HttpResponse::ok(resp);
     });
 
@@ -121,6 +113,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         resp["email"] = sess->email;
         resp["fullName"] = sess->fullName;
         resp["role"] = std::string(core::roleToString(sess->role));
+        resp["mustChangePassword"] = sess->mustChangePassword;
         return HttpResponse::ok(resp);
     });
 
@@ -374,6 +367,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             obj["assignedClassId"] = dto.assignedClassId;
             obj["assignedClassName"] = dto.assignedClassName;
             obj["isActive"] = dto.isActive;
+            obj["mustChangePassword"] = dto.mustChangePassword;
             arr.push_back(obj);
         }
 
@@ -692,7 +686,14 @@ void ApiController::registerRoutes(HttpRouter& router) {
         dev.agentVersion = body["agentVersion"].isString() ? body["agentVersion"].asString() : "1.0.0";
 
         std::string campusToken = req.headers.count("x-campus-token") ? req.headers.at("x-campus-token") : req.getBearerToken();
-        bool isAuthenticated = (!campusToken.empty() && (campusToken == "karunya-kms-campus-sync-token-2026" || campusToken.length() >= 16));
+        std::string syncToken = PeerSyncService::instance().getSyncToken();
+        bool isAuthenticated = (!campusToken.empty() && !syncToken.empty() && campusToken == syncToken);
+        if (!isAuthenticated && !campusToken.empty()) {
+            auto sess = AuthService::instance().validateToken(campusToken);
+            if (sess && (sess->role == core::UserRole::Admin || sess->role == core::UserRole::Faculty)) {
+                isAuthenticated = true;
+            }
+        }
 
         // Authenticated devices are Auto-Approved; unauthenticated self-registrations default to PendingApproval
         dev.status = isAuthenticated ? core::DeviceStatus::Approved : core::DeviceStatus::PendingApproval;

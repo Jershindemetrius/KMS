@@ -15,6 +15,8 @@ add_library(kms_core STATIC
     networking/IServerDiscovery.hpp
     networking/IHeartbeatService.hpp
     networking/ProtocolMessages.hpp
+    networking/SocketCompat.hpp
+    networking/WinsockGuard.hpp
     authentication/IDeviceAuthenticator.hpp
     authentication/IUserAuthenticator.hpp
     authentication/UserRecord.hpp

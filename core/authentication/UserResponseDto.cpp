@@ -15,7 +15,8 @@ UserResponseDto UserResponseDto::fromRecord(const UserRecord& record) {
         record.employeeId,
         record.assignedClassId,
         record.assignedClassName,
-        record.isActive
+        record.isActive,
+        record.mustChangePassword
     };
 }
 

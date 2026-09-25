@@ -6,10 +6,13 @@
 #include "StaticFileHandler.hpp"
 #include "core/common/Result.hpp"
 #include <string>
+#include <string_view>
 #include <cstdint>
 #include <memory>
 #include <thread>
 #include <atomic>
+#include <vector>
+#include <mutex>
 
 namespace kms::server::http {
 
@@ -27,6 +30,11 @@ public:
     [[nodiscard]] uint16_t port() const noexcept { return m_port; }
 
 private:
+    struct ClientWorker {
+        std::thread thread;
+        std::shared_ptr<std::atomic<bool>> done;
+    };
+
     void serverLoop();
     void handleClient(uintptr_t clientSocket, std::string clientIp);
     static HttpRequest parseRawRequest(std::string_view rawHttp, std::string clientIp);
@@ -39,6 +47,10 @@ private:
     std::atomic<size_t> m_activeClients{0};
     std::unique_ptr<std::thread> m_serverThread;
     uintptr_t m_listenSocket{0};
+
+    mutable std::mutex m_clientMutex;
+    std::vector<uintptr_t> m_activeSockets;
+    std::vector<ClientWorker> m_clientWorkers;
 };
 
 } // namespace kms::server::http

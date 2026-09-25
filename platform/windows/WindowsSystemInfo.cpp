@@ -71,27 +71,55 @@ std::vector<std::string> WindowsSystemInfo::getIpAddresses() {
     std::vector<BYTE> buffer(outBufLen);
     PIP_ADAPTER_ADDRESSES pAddresses = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data());
 
-    DWORD ret = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_INCLUDE_PREFIX, nullptr, pAddresses, &outBufLen);
+    // First query IPv4 addresses
+    DWORD ret = GetAdaptersAddresses(AF_INET, GAA_FLAG_INCLUDE_PREFIX, nullptr, pAddresses, &outBufLen);
     if (ret == ERROR_BUFFER_OVERFLOW) {
         buffer.resize(outBufLen);
         pAddresses = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data());
-        ret = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_INCLUDE_PREFIX, nullptr, pAddresses, &outBufLen);
+        ret = GetAdaptersAddresses(AF_INET, GAA_FLAG_INCLUDE_PREFIX, nullptr, pAddresses, &outBufLen);
     }
 
     if (ret == NO_ERROR) {
         for (PIP_ADAPTER_ADDRESSES curr = pAddresses; curr != nullptr; curr = curr->Next) {
             if (curr->OperStatus == IfOperStatusUp && curr->IfType != IF_TYPE_SOFTWARE_LOOPBACK) {
                 for (PIP_ADAPTER_UNICAST_ADDRESS unicast = curr->FirstUnicastAddress; unicast != nullptr; unicast = unicast->Next) {
-                    char ipStr[INET6_ADDRSTRLEN] = {0};
-                    sockaddr* sa = unicast->Address.lpSockaddr;
-                    if (sa->sa_family == AF_INET) {
-                        sockaddr_in* sa_in = reinterpret_cast<sockaddr_in*>(sa);
+                    if (unicast->Address.lpSockaddr && unicast->Address.lpSockaddr->sa_family == AF_INET) {
+                        sockaddr_in* sa_in = reinterpret_cast<sockaddr_in*>(unicast->Address.lpSockaddr);
+                        char ipStr[INET_ADDRSTRLEN] = {0};
                         inet_ntop(AF_INET, &(sa_in->sin_addr), ipStr, sizeof(ipStr));
-                        ips.push_back(ipStr);
-                    } else if (sa->sa_family == AF_INET6) {
-                        sockaddr_in6* sa_in6 = reinterpret_cast<sockaddr_in6*>(sa);
-                        inet_ntop(AF_INET6, &(sa_in6->sin6_addr), ipStr, sizeof(ipStr));
-                        ips.push_back(ipStr);
+                        std::string sIp(ipStr);
+                        if (!sIp.empty() && sIp.rfind("127.", 0) != 0 && sIp.rfind("169.254.", 0) != 0) {
+                            ips.push_back(sIp);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback query AF_UNSPEC if no IPv4 addresses found
+    if (ips.empty()) {
+        buffer.resize(15000);
+        outBufLen = static_cast<ULONG>(buffer.size());
+        pAddresses = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data());
+        if (GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_INCLUDE_PREFIX, nullptr, pAddresses, &outBufLen) == NO_ERROR) {
+            for (PIP_ADAPTER_ADDRESSES curr = pAddresses; curr != nullptr; curr = curr->Next) {
+                if (curr->OperStatus == IfOperStatusUp && curr->IfType != IF_TYPE_SOFTWARE_LOOPBACK) {
+                    for (PIP_ADAPTER_UNICAST_ADDRESS unicast = curr->FirstUnicastAddress; unicast != nullptr; unicast = unicast->Next) {
+                        if (!unicast->Address.lpSockaddr) continue;
+                        char ipStr[INET6_ADDRSTRLEN] = {0};
+                        if (unicast->Address.lpSockaddr->sa_family == AF_INET) {
+                            sockaddr_in* sa_in = reinterpret_cast<sockaddr_in*>(unicast->Address.lpSockaddr);
+                            inet_ntop(AF_INET, &(sa_in->sin_addr), ipStr, sizeof(ipStr));
+                            ips.push_back(ipStr);
+                        } else if (unicast->Address.lpSockaddr->sa_family == AF_INET6) {
+                            sockaddr_in6* sa_in6 = reinterpret_cast<sockaddr_in6*>(unicast->Address.lpSockaddr);
+                            inet_ntop(AF_INET6, &(sa_in6->sin6_addr), ipStr, sizeof(ipStr));
+                            std::string sIp(ipStr);
+                            size_t pctPos = sIp.find('%');
+                            if (pctPos != std::string::npos) sIp = sIp.substr(0, pctPos);
+                            if (!sIp.empty()) ips.push_back(sIp);
+                        }
                     }
                 }
             }

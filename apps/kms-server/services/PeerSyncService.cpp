@@ -8,34 +8,15 @@
 #include "core/logging/Logger.hpp"
 #include "core/common/DateTime.hpp"
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#pragma comment(lib, "ws2_32.lib")
-using socket_t = SOCKET;
-#define INVALID_SOCK INVALID_SOCKET
-#define SOCK_ERR SOCKET_ERROR
-#define CLOSE_SOCK closesocket
-#else
-#include <sys/types.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <unistd.h>
-#include <netdb.h>
-using socket_t = int;
-#define INVALID_SOCK (-1)
-#define SOCK_ERR (-1)
-#define CLOSE_SOCK close
-#endif
+#include "core/networking/WinsockGuard.hpp"
 
 #include <chrono>
 #include <sstream>
 #include <cstring>
 #include <cstdlib>
+#include <fstream>
+#include <filesystem>
+#include "core/security/CryptoUtils.hpp"
 
 namespace kms::server::services {
 
@@ -50,12 +31,48 @@ PeerSyncService::~PeerSyncService() {
     stop();
 }
 
+void PeerSyncService::ensureSyncTokenInitialized() {
+    std::lock_guard<std::mutex> lock(m_syncMutex);
+    if (!m_syncToken.empty()) {
+        return;
+    }
+
+    const std::string tokenFilePath = "data/sync_token.txt";
+    // 1. Try reading existing persistent token
+    std::ifstream infile(tokenFilePath);
+    if (infile.is_open()) {
+        std::string line;
+        if (std::getline(infile, line)) {
+            size_t start = line.find_first_not_of(" \r\n\t");
+            size_t end = line.find_last_not_of(" \r\n\t");
+            if (start != std::string::npos && end != std::string::npos && (end - start + 1) >= 16) {
+                m_syncToken = line.substr(start, end - start + 1);
+                KMS_LOG_INFO("Loaded persistent campus sync token from " + tokenFilePath);
+                return;
+            }
+        }
+    }
+
+    // 2. Generate random 48-character cryptographic token
+    m_syncToken = core::security::CryptoUtils::generateSalt(24);
+    try {
+        std::filesystem::create_directories("data");
+        std::ofstream outfile(tokenFilePath, std::ios::trunc);
+        if (outfile.is_open()) {
+            outfile << m_syncToken << "\n";
+            KMS_LOG_INFO("Generated new random campus sync token and saved to " + tokenFilePath);
+        }
+    } catch (...) {
+        KMS_LOG_WARN("Failed to persist generated sync token to " + tokenFilePath);
+    }
+}
+
 void PeerSyncService::start(uint16_t httpPort, uint16_t udpPort) {
     if (m_running) return;
 
     if (m_syncToken.empty()) {
-        m_syncToken = "karunya-kms-campus-sync-token-2026";
-        KMS_LOG_INFO("KMS Peer Sync automatically enabled with Default Campus Security Token");
+        KMS_LOG_WARN("PEER SYNC DISABLED — KMS_SYNC_TOKEN NOT CONFIGURED");
+        return;
     }
 
     m_httpPort = httpPort;
@@ -119,10 +136,7 @@ std::string PeerSyncService::getLastSyncError() const {
 
 PeerHttpResponse PeerSyncService::httpGet(const std::string& host, uint16_t port, const std::string& path, const std::string& syncToken, uint32_t timeoutMs) {
     PeerHttpResponse res;
-#ifdef _WIN32
-    WSADATA wsaData;
-    (void)WSAStartup(MAKEWORD(2, 2), &wsaData);
-#endif
+    core::networking::WinsockGuard::ensureInitialized();
 
     socket_t sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (sock == INVALID_SOCK) return res;
@@ -217,10 +231,7 @@ std::vector<std::string> PeerSyncService::getKnownPeers() const {
 
 PeerHttpResponse PeerSyncService::httpPost(const std::string& host, uint16_t port, const std::string& path, const std::string& body, const std::string& syncToken, uint32_t timeoutMs) {
     PeerHttpResponse res;
-#ifdef _WIN32
-    WSADATA wsaData;
-    (void)WSAStartup(MAKEWORD(2, 2), &wsaData);
-#endif
+    core::networking::WinsockGuard::ensureInitialized();
 
     socket_t sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (sock == INVALID_SOCK) return res;
@@ -301,7 +312,7 @@ PeerHttpResponse PeerSyncService::httpPost(const std::string& host, uint16_t por
 
 bool PeerSyncService::pushDatabaseToPeer(const std::string& peerHostAndPort) {
     if (m_syncToken.empty()) {
-        m_syncToken = "karunya-kms-campus-sync-token-2026";
+        return false;
     }
 
     size_t colon = peerHostAndPort.find(':');
@@ -343,11 +354,15 @@ void PeerSyncService::pushLocalDatabaseToAllPeers() {
 }
 
 bool PeerSyncService::syncWithPeer(const std::string& peerHostAndPort) {
-    std::lock_guard<std::mutex> lock(m_syncMutex);
-
-    if (m_syncToken.empty()) {
-        m_syncToken = "karunya-kms-campus-sync-token-2026";
+    bool expected = false;
+    if (!m_syncInProgress.compare_exchange_strong(expected, true)) {
+        return false; // Prevent concurrent re-entrant sync storms (BUG-07)
     }
+
+    struct SyncProgressGuard {
+        std::atomic<bool>& flag;
+        ~SyncProgressGuard() { flag.store(false); }
+    } progressGuard{m_syncInProgress};
 
     size_t colon = peerHostAndPort.find(':');
     if (colon == std::string::npos) return false;
@@ -356,20 +371,32 @@ bool PeerSyncService::syncWithPeer(const std::string& peerHostAndPort) {
     uint16_t port = static_cast<uint16_t>(std::strtoul(peerHostAndPort.substr(colon + 1).c_str(), nullptr, 10));
     if (port == 0) port = 8080;
 
-    if (MasterDiscoveryBroadcaster::isLocalIpAddress(host) && port == m_httpPort) {
-        return false; // Skip self
-    }
+    std::string token;
+    {
+        std::lock_guard<std::mutex> lock(m_syncMutex);
+        if (m_syncToken.empty()) {
+            return false;
+        }
+        token = m_syncToken;
 
-    if (std::find(m_knownPeers.begin(), m_knownPeers.end(), peerHostAndPort) == m_knownPeers.end()) {
-        m_knownPeers.push_back(peerHostAndPort);
+        if (MasterDiscoveryBroadcaster::isLocalIpAddress(host) && port == m_httpPort) {
+            return false; // Skip self
+        }
+
+        if (std::find(m_knownPeers.begin(), m_knownPeers.end(), peerHostAndPort) == m_knownPeers.end()) {
+            m_knownPeers.push_back(peerHostAndPort);
+        }
+
+        m_lastSyncedPeer = peerHostAndPort;
+        m_lastSyncTime = core::DateTime::nowIso8601();
     }
 
     KMS_LOG_INFO("Connecting to Peer KMS node at " + peerHostAndPort + " for wireless database synchronization...");
 
-    m_lastSyncedPeer = peerHostAndPort;
-    m_lastSyncTime = core::DateTime::nowIso8601();
+    // Network I/O executed OUTSIDE mutex lock to prevent deadlock / worker starvation
+    PeerHttpResponse httpRes = httpGet(host, port, "/api/v1/sync/database", token, 3000);
 
-    PeerHttpResponse httpRes = httpGet(host, port, "/api/v1/sync/database", m_syncToken, 3000);
+    std::lock_guard<std::mutex> lock(m_syncMutex);
     if (httpRes.statusCode == 401 || httpRes.statusCode == 403) {
         m_lastSyncStatus = "AUTH_FAILED";
         m_lastSyncError = "HTTP " + std::to_string(httpRes.statusCode) + " Authentication failed for peer: " + peerHostAndPort;
@@ -401,10 +428,7 @@ bool PeerSyncService::syncWithPeer(const std::string& peerHostAndPort) {
 }
 
 void PeerSyncService::syncWorkerLoop() {
-#ifdef _WIN32
-    WSADATA wsaData;
-    WSAStartup(MAKEWORD(2, 2), &wsaData);
-#endif
+    core::networking::WinsockGuard::ensureInitialized();
 
     socket_t sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (sock == INVALID_SOCK) {
@@ -458,21 +482,25 @@ void PeerSyncService::syncWorkerLoop() {
             pushLocalDatabaseToAllPeers();
         }
 
-        // Periodic active TCP Subnet Probe for campus Wi-Fi / AP isolation networks
-        if (std::chrono::duration_cast<std::chrono::seconds>(now - lastSubnetProbe).count() >= 8) {
+        // Periodic active TCP Subnet Probe (throttled to 60s to prevent campus network flooding - BUG-14)
+        constexpr int SUBNET_PROBE_INTERVAL_SECONDS = 60;
+        if (std::chrono::duration_cast<std::chrono::seconds>(now - lastSubnetProbe).count() >= SUBNET_PROBE_INTERVAL_SECONDS) {
             lastSubnetProbe = now;
 
             // 1. Try saved Master Server peer if available
+            bool syncedWithSaved = false;
             std::string savedPeer = MasterDiscoveryBroadcaster::getSavedMasterServer();
             if (!savedPeer.empty() && !MasterDiscoveryBroadcaster::isLocalIpAddress(savedPeer)) {
-                syncWithPeer(savedPeer);
+                syncedWithSaved = syncWithPeer(savedPeer);
             }
 
-            // 2. Active parallel TCP scan across local subnet
-            std::string discovered = MasterDiscoveryBroadcaster::scanSubnetForMasterServer(m_httpPort);
-            if (!discovered.empty() && !MasterDiscoveryBroadcaster::isLocalIpAddress(discovered)) {
-                MasterDiscoveryBroadcaster::saveMasterServer(discovered);
-                syncWithPeer(discovered);
+            // 2. Only perform 254-IP subnet scan if saved peer is absent or unresponsive
+            if (!syncedWithSaved) {
+                std::string discovered = MasterDiscoveryBroadcaster::scanSubnetForMasterServer(m_httpPort);
+                if (!discovered.empty() && !MasterDiscoveryBroadcaster::isLocalIpAddress(discovered)) {
+                    MasterDiscoveryBroadcaster::saveMasterServer(discovered);
+                    syncWithPeer(discovered);
+                }
             }
         }
 

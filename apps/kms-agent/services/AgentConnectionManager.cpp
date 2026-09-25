@@ -6,43 +6,12 @@
 #include <algorithm>
 #include <sstream>
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#pragma comment(lib, "ws2_32.lib")
-#ifdef min
-#undef min
-#endif
-#ifdef max
-#undef max
-#endif
-using socket_t = SOCKET;
-#define INVALID_SOCK INVALID_SOCKET
-#define CLOSE_SOCK closesocket
-#else
-#include <sys/types.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <unistd.h>
-using socket_t = int;
-#define INVALID_SOCK (-1)
-#define CLOSE_SOCK close
-#endif
+#include "core/networking/WinsockGuard.hpp"
 
 namespace kms::agent::services {
 
 static bool sendHttpRequest(const std::string& host, uint16_t port, const std::string& path, const void* data, size_t dataLen, const std::string& contentType) {
-#ifdef _WIN32
-    WSADATA wsaData;
-    (void)WSAStartup(MAKEWORD(2, 2), &wsaData);
-#endif
+    core::networking::WinsockGuard::ensureInitialized();
     std::string ip = host.empty() || host == "localhost" ? "127.0.0.1" : host;
     socket_t s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCK) return false;
@@ -80,10 +49,21 @@ static bool sendHttpRequest(const std::string& host, uint16_t port, const std::s
         send(s, static_cast<const char*>(data), static_cast<int>(dataLen), 0);
     }
 
-    char buf[512];
-    (void)recv(s, buf, sizeof(buf), 0);
+    char buf[512] = {0};
+    int r = recv(s, buf, sizeof(buf) - 1, 0);
     CLOSE_SOCK(s);
-    return true;
+    if (r <= 0) return false;
+
+    // Validate HTTP response status code (BUG-18)
+    std::string respLine(buf, r);
+    size_t space1 = respLine.find(' ');
+    if (space1 != std::string::npos && space1 + 3 < respLine.size()) {
+        try {
+            int statusCode = std::stoi(respLine.substr(space1 + 1, 3));
+            return (statusCode >= 200 && statusCode < 300);
+        } catch (...) {}
+    }
+    return false;
 }
 
 AgentConnectionManager::AgentConnectionManager() {
@@ -104,10 +84,14 @@ AgentConnectionManager::AgentConnectionManager() {
 
     // Wire frame transmission from watchdog capture pipeline to KMS Server
     AgentPolicyWatchdog::instance().setFrameHandler([this](const platform::CapturedFrame& frame) {
-        if (m_state != AgentConnectionState::Online && m_state != AgentConnectionState::Registered) {
+        if (m_activeServer.ipAddress.empty()) {
             return;
         }
-        std::string path = "/api/v1/devices/" + m_registrationService.getDeviceInfo().deviceId + "/screen";
+        std::string devId = m_registrationService.getDeviceInfo().deviceId;
+        size_t pctPos = devId.find('%');
+        if (pctPos != std::string::npos) devId = devId.substr(0, pctPos);
+
+        std::string path = "/api/v1/devices/" + devId + "/screen";
         sendHttpRequest(m_activeServer.ipAddress, m_activeServer.port, path, frame.buffer.data(), frame.buffer.size(), "application/octet-stream");
     });
 }
@@ -166,7 +150,7 @@ void AgentConnectionManager::stateMachineLoop() {
                     setState(AgentConnectionState::Connecting);
                 } else {
                     std::this_thread::sleep_for(std::chrono::milliseconds(m_backoffMs));
-                    m_backoffMs = std::min(m_backoffMs * 2, core::constants::RECONNECT_MAX_DELAY_MS);
+                    m_backoffMs = (std::min)(m_backoffMs * 2, core::constants::RECONNECT_MAX_DELAY_MS);
                 }
                 break;
             }
@@ -211,7 +195,7 @@ void AgentConnectionManager::stateMachineLoop() {
                     m_heartbeatService->stop();
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(m_backoffMs));
-                m_backoffMs = std::min(m_backoffMs * 2, core::constants::RECONNECT_MAX_DELAY_MS);
+                m_backoffMs = (std::min)(m_backoffMs * 2, core::constants::RECONNECT_MAX_DELAY_MS);
                 setState(AgentConnectionState::Discovering);
                 break;
             }

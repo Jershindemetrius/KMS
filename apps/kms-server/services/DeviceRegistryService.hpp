@@ -31,6 +31,7 @@ struct ScreenFrameBuffer {
     std::vector<uint8_t> data;
     int width{1280};
     int height{720};
+    int64_t timestampMs{0};
 };
 
     // Real-time High-Definition Screen Frame Cache
@@ -43,7 +44,8 @@ private:
     DeviceRegistryService();
     mutable std::mutex m_mutex;
     std::map<core::DeviceId, core::DeviceInfo> m_devices;
-    std::map<core::DeviceId, ScreenFrameBuffer> m_screenFrames;
+    std::map<core::DeviceId, ScreenFrameBuffer> m_screenFrames; // Canonical deviceId -> Frame
+    std::map<std::string, core::DeviceId> m_frameAliasMap;     // Alias (IP, hostname, etc.) -> Canonical deviceId
 };
 
 } // namespace kms::server::services
