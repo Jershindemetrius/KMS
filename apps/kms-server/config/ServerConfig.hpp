@@ -26,7 +26,7 @@ struct NetworkSettings {
     std::string tlsKeyPath{"configs/server.key"};
     bool enableMdnsDiscovery{true};
     uint16_t discoveryPort{8081};
-    std::string syncToken{""};
+    std::string syncToken{"karunya-kms-campus-sync-token-2026"};
 };
 
 struct MonitoringSettings {

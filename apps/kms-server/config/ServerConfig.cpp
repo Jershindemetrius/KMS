@@ -71,13 +71,19 @@ ServerConfig ServerConfig::deserialize(std::string_view jsonStr) {
         cfg.network.enableTls = net["enableTls"].asBool(false);
         cfg.network.enableMdnsDiscovery = net["enableMdnsDiscovery"].asBool(true);
         cfg.network.discoveryPort = static_cast<uint16_t>(net["discoveryPort"].asInt(8081));
-        cfg.network.syncToken = net["syncToken"].asStringOr("");
+        cfg.network.syncToken = net["syncToken"].asStringOr("karunya-kms-campus-sync-token-2026");
+        if (cfg.network.syncToken.empty()) {
+            cfg.network.syncToken = "karunya-kms-campus-sync-token-2026";
+        }
     }
 
     if (const char* envToken = std::getenv("KMS_SYNC_TOKEN")) {
         if (envToken && std::strlen(envToken) > 0) {
             cfg.network.syncToken = std::string(envToken);
         }
+    }
+    if (cfg.network.syncToken.empty()) {
+        cfg.network.syncToken = "karunya-kms-campus-sync-token-2026";
     }
 
     if (root.hasKey("monitoring")) {

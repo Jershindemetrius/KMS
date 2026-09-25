@@ -455,14 +455,22 @@ core::Result<void> DatabaseManager::saveToDisk() {
     }
 
     std::error_code ec;
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        ec.clear();
+        fs::copy_file(tempPath, path, fs::copy_options::overwrite_existing, ec);
+        if (!ec) {
+            fs::remove(tempPath, ec);
+            return core::Result<void>::ok();
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    // Secondary fallback via atomic rename
+    ec.clear();
+    fs::remove(path, ec);
     fs::rename(tempPath, path, ec);
     if (ec) {
-        // Fallback for Windows if destination exists
-        fs::remove(path, ec);
-        fs::rename(tempPath, path, ec);
-        if (ec) {
-            return core::Result<void>::err("Failed to commit database file to: " + path + " (" + ec.message() + ")");
-        }
+        return core::Result<void>::err("Failed to commit database file to: " + path + " (" + ec.message() + ")");
     }
 
     return core::Result<void>::ok();

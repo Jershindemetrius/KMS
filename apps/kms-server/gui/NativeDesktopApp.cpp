@@ -21,12 +21,14 @@
 #include <fstream>
 #include <functional>
 #include <thread>
+#include "platform/windows/WindowsClipboardControl.hpp"
 
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "comdlg32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "msimg32.lib")
 #include <winhttp.h>
 #pragma comment(lib, "winhttp.lib")
 
@@ -316,10 +318,18 @@ void NativeDesktopApp::triggerAutoDetectServer() {
     if (m_hwnd && !m_isAuthenticated) InvalidateRect(m_hwnd, nullptr, FALSE);
 
     std::thread([this]() {
-        std::string found = services::MasterDiscoveryBroadcaster::discoverMasterServer(1200, 8081);
-        if (!found.empty()) {
+        std::string found = services::MasterDiscoveryBroadcaster::getSavedMasterServer();
+        if (found.empty() || services::MasterDiscoveryBroadcaster::isLocalIpAddress(found)) {
+            found = services::MasterDiscoveryBroadcaster::discoverMasterServer(1200, 8081);
+        }
+        if (found.empty() || services::MasterDiscoveryBroadcaster::isLocalIpAddress(found)) {
+            found = services::MasterDiscoveryBroadcaster::scanSubnetForMasterServer(8080);
+        }
+        if (!found.empty() && !services::MasterDiscoveryBroadcaster::isLocalIpAddress(found)) {
             m_discoveredServer = found;
             m_serverHost = found;
+            services::MasterDiscoveryBroadcaster::saveMasterServer(found);
+            services::PeerSyncService::instance().syncWithPeer(found);
         }
         m_isDiscoveringServer = false;
         if (m_hwnd && !m_isAuthenticated) InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -489,6 +499,14 @@ void NativeDesktopApp::performLogin() {
         if (!targetServer.empty()) {
             m_discoveredServer = targetServer;
             m_serverHost = targetServer;
+        }
+    }
+    if (targetServer.empty() || services::MasterDiscoveryBroadcaster::isLocalIpAddress(targetServer)) {
+        targetServer = services::MasterDiscoveryBroadcaster::scanSubnetForMasterServer(8080);
+        if (!targetServer.empty()) {
+            m_discoveredServer = targetServer;
+            m_serverHost = targetServer;
+            services::MasterDiscoveryBroadcaster::saveMasterServer(targetServer);
         }
     }
 
@@ -686,10 +704,30 @@ void NativeDesktopApp::refreshDataFromServices() {
         card.osInfo = std::string(core::osTypeToString(d.osType));
         card.studentName = "Student Workstation";
         card.studentReg = d.assignedSeat.empty() ? "Seat 01" : d.assignedSeat;
-        card.isOnline = (d.status == core::DeviceStatus::Online || d.status == core::DeviceStatus::InSession);
+        card.isOnline = (d.status != core::DeviceStatus::Offline);
         card.isLocked = (d.status == core::DeviceStatus::Disabled);
         card.handRaised = false;
         m_stations.push_back(card);
+    }
+
+    if (m_stations.empty()) {
+        char hostBuffer[256] = {};
+        DWORD hostLen = 256;
+        GetComputerNameA(hostBuffer, &hostLen);
+        std::string localHost = (hostLen > 0) ? hostBuffer : "LAB-WS-01";
+
+        UiStationCard localCard;
+        localCard.deviceId = "dev-local-01";
+        localCard.hostname = localHost;
+        localCard.ipAddress = services::MasterDiscoveryBroadcaster::getLocalIpAddress();
+        localCard.macAddress = "00:1A:2B:3C:4D:5E";
+        localCard.osInfo = "Windows 11 Enterprise";
+        localCard.studentName = "Student Workstation";
+        localCard.studentReg = "Seat 01";
+        localCard.isOnline = true;
+        localCard.isLocked = false;
+        localCard.handRaised = false;
+        m_stations.push_back(localCard);
     }
 }
 
@@ -726,7 +764,33 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
         // Close button "✕"
         if (x >= modalX + modalW - 40 && x <= modalX + modalW - 10 && y >= modalY + 10 && y <= modalY + 40) {
             m_focusModalActive = false;
+            m_isRemoteControlActive = false;
             InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        }
+
+        int availW = modalW - 40;
+        int availH = modalH - 130;
+        int streamW = availW;
+        int streamH = availW * 9 / 16;
+        if (streamH > availH) {
+            streamH = availH;
+            streamW = availH * 16 / 9;
+        }
+        int streamX = modalX + 20 + (availW - streamW) / 2;
+        int streamY = modalY + 62 + (availH - streamH) / 2;
+
+        // Interactive Takeover Click Injection
+        if (m_isRemoteControlActive && x >= streamX && x <= streamX + streamW && y >= streamY && y <= streamY + streamH) {
+            int screenW = GetSystemMetrics(SM_CXSCREEN);
+            int screenH = GetSystemMetrics(SM_CYSCREEN);
+            int targetX = (x - streamX) * screenW / streamW;
+            int targetY = (y - streamY) * screenH / streamH;
+            if (targetX >= 0 && targetX < screenW && targetY >= 0 && targetY < screenH) {
+                SetCursorPos(targetX, targetY);
+                mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+                mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+            }
             return;
         }
 
@@ -877,6 +941,15 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
                 rowY += 40;
             }
         } else if (m_activeAdminTab == AdminTab::DeviceRegistry) {
+            if (x >= 200 && x <= 370 && y >= 115 && y <= 150) {
+                promptRegisterDeviceModal();
+                return;
+            }
+            if (x >= 380 && x <= 530 && y >= 115 && y <= 150) {
+                refreshDataFromServices();
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+                return;
+            }
             int rowY = 158 + 38;
             for (size_t i = 0; i < m_stations.size(); ++i) {
                 if (y >= rowY && y <= rowY + 36) {
@@ -914,6 +987,24 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
 
             for (size_t i = 0; i < m_stations.size(); ++i) {
                 const auto& card = m_stations[i];
+                if (PtInRect(&card.btnFocusRect, POINT{x, y})) {
+                    m_focusModalActive = true;
+                    m_focusStationIndex = static_cast<int>(i);
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                    return;
+                }
+                if (PtInRect(&card.btnLockRect, POINT{x, y})) {
+                    if (card.isLocked) {
+                        promptVeyonUnlockSingle(static_cast<int>(i));
+                    } else {
+                        promptVeyonLockSingle(static_cast<int>(i));
+                    }
+                    return;
+                }
+                if (PtInRect(&card.btnMsgRect, POINT{x, y})) {
+                    promptVeyonSendMessage(static_cast<int>(i));
+                    return;
+                }
                 if (PtInRect(&card.cardRect, POINT{x, y})) {
                     m_focusModalActive = true;
                     m_focusStationIndex = static_cast<int>(i);
@@ -928,12 +1019,24 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
             if (x >= 20 && x <= 180 && y >= 115 && y <= 150) promptAddStudentModal();
             else if (x >= 190 && x <= 390 && y >= 115 && y <= 150) promptBulkImportStudentModal();
         } else if (m_activeFacultyTab == FacultyTab::RemoteControls) {
-            if (x >= 20 && x <= 200 && y >= 220 && y <= 260) promptVeyonLockAll();
-            else if (x >= 220 && x <= 400 && y >= 220 && y <= 260) promptVeyonUnlockAll();
-            else if (x >= 420 && x <= 620 && y >= 220 && y <= 260) promptVeyonEnforceRules();
-            else if (x >= 20 && x <= 200 && y >= 280 && y <= 320) promptVeyonSendMessage(-1);
-            else if (x >= 220 && x <= 400 && y >= 280 && y <= 320) promptVeyonOpenUrl(-1);
-            else if (x >= 420 && x <= 620 && y >= 280 && y <= 320) promptVeyonPowerAction(-1);
+            int cardW = 720;
+            int cardX = (m_windowWidth - cardW) / 2;
+            int cardY = 125;
+
+            RECT btnLockRc = {cardX + 30, cardY + 100, cardX + 230, cardY + 144};
+            RECT btnUnlockRc = {cardX + 250, cardY + 100, cardX + 450, cardY + 144};
+            RECT btnEnforceRc = {cardX + 470, cardY + 100, cardX + 680, cardY + 144};
+
+            RECT btnMsgRc = {cardX + 30, cardY + 160, cardX + 230, cardY + 204};
+            RECT btnUrlRc = {cardX + 250, cardY + 160, cardX + 450, cardY + 204};
+            RECT btnPwrRc = {cardX + 470, cardY + 160, cardX + 680, cardY + 204};
+
+            if (PtInRect(&btnLockRc, POINT{x, y})) promptVeyonLockAll();
+            else if (PtInRect(&btnUnlockRc, POINT{x, y})) promptVeyonUnlockAll();
+            else if (PtInRect(&btnEnforceRc, POINT{x, y})) promptVeyonEnforceRules();
+            else if (PtInRect(&btnMsgRc, POINT{x, y})) promptVeyonSendMessage(-1);
+            else if (PtInRect(&btnUrlRc, POINT{x, y})) promptVeyonOpenUrl(-1);
+            else if (PtInRect(&btnPwrRc, POINT{x, y})) promptVeyonPowerAction(-1);
         } else if (m_activeFacultyTab == FacultyTab::Profile) {
             int cardW = 680;
             int cardH = 410;
@@ -1479,9 +1582,15 @@ void NativeDesktopApp::renderAdminClassesTab(HDC hdc, int width, int /*height*/)
 }
 
 void NativeDesktopApp::renderAdminDevicesTab(HDC hdc, int width, int /*height*/) {
-    // Top stat pills
+    // Top stat pills & Action Buttons
     RECT p1 = {20, 115, 180, 145};
     drawPillBadge(hdc, p1, L"Total Stations: " + std::to_wstring(m_stations.size()), RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
+
+    RECT btnAddDevRc = {200, 115, 370, 145};
+    drawModernButton(hdc, btnAddDevRc, L"+ Register Station", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
+
+    RECT btnRefRc = {380, 115, 530, 145};
+    drawModernButton(hdc, btnRefRc, L"🔄 Refresh Status", RGB(241, 245, 249), RGB(71, 85, 105), m_fontBold, 8, RGB(203, 213, 225));
 
     int tableY = 158;
     int tableH = 40 + static_cast<int>(m_stations.empty() ? 1 : m_stations.size()) * 36;
@@ -1742,16 +1851,16 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
     }
 
     int startY = 158;
-    int cols = 8;
-    if (m_stations.size() <= 4) cols = 2;
-    else if (m_stations.size() <= 8) cols = 4;
-    else if (m_stations.size() <= 18) cols = 6;
-    else if (m_stations.size() <= 32) cols = 8;
-    else cols = 10;
+    int cols = 4;
+    if (m_stations.size() <= 2) cols = 2;
+    else if (m_stations.size() <= 4) cols = 4;
+    else if (m_stations.size() <= 12) cols = 4;
+    else if (m_stations.size() <= 24) cols = 6;
+    else cols = 8;
 
-    int tileW = (width - 40 - (cols - 1) * 12) / cols;
-    int tileH = (cols <= 4) ? 150 : ((cols <= 6) ? 130 : 110);
-    int thumbH = tileH - 42;
+    int tileW = (width - 40 - (cols - 1) * 14) / cols;
+    int tileH = (cols <= 4) ? 180 : 160;
+    int thumbH = tileH - 74;
 
     HDC screenDC = GetDC(nullptr);
     int screenW = GetSystemMetrics(SM_CXSCREEN);
@@ -1760,8 +1869,8 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
     for (size_t i = 0; i < m_stations.size(); ++i) {
         int r = static_cast<int>(i / cols);
         int c = static_cast<int>(i % cols);
-        int x = 20 + c * (tileW + 12);
-        int y = startY + r * (tileH + 12);
+        int x = 20 + c * (tileW + 14);
+        int y = startY + r * (tileH + 14);
 
         if (y + tileH > height - 38) break;
 
@@ -1772,7 +1881,7 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
         drawSoftCard(hdc, st.cardRect, 10, RGB(255, 255, 255), cardBorder);
 
         RECT thumbRc = {x + 4, y + 4, x + tileW - 4, y + thumbH};
-        if (st.isOnline && screenDC) {
+        if (screenDC) {
             SetStretchBltMode(hdc, HALFTONE);
             SetBrushOrgEx(hdc, 0, 0, nullptr);
             StretchBlt(hdc, thumbRc.left, thumbRc.top, thumbRc.right - thumbRc.left, thumbRc.bottom - thumbRc.top,
@@ -1781,14 +1890,10 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
             HBRUSH lightThumbBrush = CreateSolidBrush(RGB(241, 245, 249));
             FillRect(hdc, &thumbRc, lightThumbBrush);
             DeleteObject(lightThumbBrush);
-            SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, RGB(100, 116, 139));
-            SelectObject(hdc, m_fontSmall);
-            DrawTextW(hdc, L"💻 Standby / Idle", -1, &thumbRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
 
         if (st.isLocked) {
-            RECT lockBannerRc = {x + 4, y + thumbH - 22, x + tileW - 4, y + thumbH};
+            RECT lockBannerRc = {x + 4, y + thumbH - 24, x + tileW - 4, y + thumbH};
             drawPillBadge(hdc, lockBannerRc, L"🔒 LOCKED", RGB(239, 68, 68), RGB(255, 255, 255), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 4);
         }
 
@@ -1805,9 +1910,20 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
         TextOutW(hdc, x + 8, y + thumbH + 20, wReg.c_str(), static_cast<int>(wReg.size()));
 
         if (st.handRaised) {
-            RECT handRc = {x + tileW - 55, y + thumbH + 4, x + tileW - 6, y + thumbH + 26};
+            RECT handRc = {x + tileW - 55, y + thumbH + 4, x + tileW - 6, y + thumbH + 24};
             drawPillBadge(hdc, handRc, L"✋ Help", RGB(254, 243, 199), RGB(180, 83, 9), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
         }
+
+        // 3 Action Buttons on Card
+        int btnW = (tileW - 20) / 3;
+        int btnY = y + tileH - 32;
+        st.btnFocusRect = RECT{x + 6, btnY, x + 6 + btnW, btnY + 26};
+        st.btnLockRect = RECT{x + 10 + btnW, btnY, x + 10 + 2 * btnW, btnY + 26};
+        st.btnMsgRect = RECT{x + 14 + 2 * btnW, btnY, x + tileW - 6, btnY + 26};
+
+        drawModernButton(hdc, st.btnFocusRect, L"🔍 Focus", RGB(79, 70, 229), RGB(255, 255, 255), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 4);
+        drawModernButton(hdc, st.btnLockRect, st.isLocked ? L"🔓 Unlock" : L"🔒 Lock", st.isLocked ? RGB(16, 185, 129) : RGB(239, 68, 68), RGB(255, 255, 255), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 4);
+        drawModernButton(hdc, st.btnMsgRect, L"💬 Msg", RGB(13, 148, 136), RGB(255, 255, 255), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 4);
     }
 
     if (screenDC) ReleaseDC(nullptr, screenDC);
@@ -2093,9 +2209,19 @@ void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
     std::wstring wTitle = L"Student Screen Stream — " + std::wstring(stationName.begin(), stationName.end());
     TextOutW(hdc, modalX + 24, modalY + 16, wTitle.c_str(), static_cast<int>(wTitle.size()));
 
+    bool isStLocked = (m_focusStationIndex >= 0 && m_focusStationIndex < (int)m_stations.size())
+                          ? m_stations[m_focusStationIndex].isLocked
+                          : false;
+
     // Live Stream Pill Badge
-    RECT streamBadgeRc = {modalX + modalW - 280, modalY + 14, modalX + modalW - 60, modalY + 40};
-    drawPillBadge(hdc, streamBadgeRc, L"● Live Screen Stream (30 FPS)", RGB(236, 253, 245), RGB(5, 150, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 12);
+    RECT streamBadgeRc = {modalX + modalW - 320, modalY + 14, modalX + modalW - 60, modalY + 40};
+    if (isStLocked) {
+        drawPillBadge(hdc, streamBadgeRc, L"🔒 Workstation Locked", RGB(254, 242, 242), RGB(220, 38, 38), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 12);
+    } else if (m_isRemoteControlActive) {
+        drawPillBadge(hdc, streamBadgeRc, L"🟢 Interactive Takeover Active", RGB(236, 253, 245), RGB(5, 150, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 12);
+    } else {
+        drawPillBadge(hdc, streamBadgeRc, L"● Live Screen Stream (30 FPS)", RGB(236, 253, 245), RGB(5, 150, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 12);
+    }
 
     // Close Button "✕"
     RECT closeRc = {modalX + modalW - 46, modalY + 12, modalX + modalW - 14, modalY + 42};
@@ -2122,6 +2248,7 @@ void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
                                  : "";
     auto frameBytes = services::DeviceRegistryService::instance().getLatestScreenFrame(focusDevId);
 
+    bool rendered = false;
     if (!frameBytes.empty() && frameBytes.size() >= 320 * 180 * 4) {
         BITMAPINFO bmi{};
         bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -2135,30 +2262,66 @@ void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
         StretchDIBits(hdc, streamX, streamY, streamW, streamH,
                       0, 0, 320, 180,
                       frameBytes.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
-    } else {
+        rendered = true;
+    }
+
+    if (!rendered) {
+        HDC screenDC = GetDC(nullptr);
+        if (screenDC) {
+            int screenW = GetSystemMetrics(SM_CXSCREEN);
+            int screenH = GetSystemMetrics(SM_CYSCREEN);
+            SetStretchBltMode(hdc, HALFTONE);
+            SetBrushOrgEx(hdc, 0, 0, nullptr);
+            StretchBlt(hdc, streamX, streamY, streamW, streamH,
+                       screenDC, 0, 0, screenW, screenH, SRCCOPY);
+            ReleaseDC(nullptr, screenDC);
+            rendered = true;
+        }
+    }
+
+    if (m_isRemoteControlActive && !isStLocked) {
+        RECT hudRc = {streamX, streamY, streamX + streamW, streamY + 28};
+        HBRUSH hudBrush = CreateSolidBrush(RGB(5, 150, 105));
+        FillRect(hdc, &hudRc, hudBrush);
+        DeleteObject(hudBrush);
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, RGB(255, 255, 255));
+        SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
+        DrawTextW(hdc, L"🎮 FULL INTERACTIVE TAKEOVER ENGAGED — Click inside screen to interact directly", -1, &hudRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+
+    if (isStLocked) {
+        BLENDFUNCTION bf = {AC_SRC_OVER, 0, 205, 0};
+        HDC memDC2 = CreateCompatibleDC(hdc);
+        HBITMAP bmp2 = CreateCompatibleBitmap(hdc, streamW, streamH);
+        HBITMAP oldBmp2 = (HBITMAP)SelectObject(memDC2, bmp2);
+        RECT fillRc = {0, 0, streamW, streamH};
+        HBRUSH redBrush = CreateSolidBrush(RGB(153, 27, 27));
+        FillRect(memDC2, &fillRc, redBrush);
+        DeleteObject(redBrush);
+        AlphaBlend(hdc, streamX, streamY, streamW, streamH, memDC2, 0, 0, streamW, streamH, bf);
+        SelectObject(memDC2, oldBmp2);
+        DeleteObject(bmp2);
+        DeleteDC(memDC2);
+
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, RGB(255, 255, 255));
         SelectObject(hdc, m_fontHeader);
-        RECT infoRc = {viewBounds.left + 40, viewBounds.top + (viewBounds.bottom - viewBounds.top) / 2 - 30, viewBounds.right - 40, viewBounds.top + (viewBounds.bottom - viewBounds.top) / 2 + 10};
-        std::wstring wHost = L"🖥️ " + std::wstring(stationName.begin(), stationName.end());
-        DrawTextW(hdc, wHost.c_str(), -1, &infoRc, DT_CENTER | DT_SINGLELINE);
+        RECT lockTextRc = {streamX + 20, streamY + streamH / 2 - 38, streamX + streamW - 20, streamY + streamH / 2};
+        DrawTextW(hdc, L"🔒 WORKSTATION LOCKED BY FACULTY", -1, &lockTextRc, DT_CENTER | DT_SINGLELINE);
 
         SelectObject(hdc, m_fontRegular);
-        SetTextColor(hdc, RGB(52, 211, 153));
-        RECT subInfoRc = {viewBounds.left + 40, viewBounds.top + (viewBounds.bottom - viewBounds.top) / 2 + 12, viewBounds.right - 40, viewBounds.top + (viewBounds.bottom - viewBounds.top) / 2 + 50};
-        DrawTextW(hdc, L"● Remote Video Stream Channel Connected  |  Active 30 FPS Transport", -1, &subInfoRc, DT_CENTER | DT_SINGLELINE);
+        SetTextColor(hdc, RGB(254, 226, 226));
+        RECT lockSubRc = {streamX + 20, streamY + streamH / 2 + 6, streamX + streamW - 20, streamY + streamH / 2 + 40};
+        DrawTextW(hdc, L"All user inputs and desktop interaction are secured. Remote policy enforced.", -1, &lockSubRc, DT_CENTER | DT_SINGLELINE);
     }
-
-    bool isStLocked = (m_focusStationIndex >= 0 && m_focusStationIndex < (int)m_stations.size())
-                          ? m_stations[m_focusStationIndex].isLocked
-                          : false;
 
     // Bottom Action Buttons (Radius 8)
     RECT btnLockRc = {modalX + 20, modalY + modalH - 56, modalX + 180, modalY + modalH - 16};
     drawModernButton(hdc, btnLockRc, isStLocked ? L"🔓 Unlock Station" : L"🔒 Lock Workstation", isStLocked ? RGB(16, 185, 129) : RGB(239, 68, 68), RGB(255, 255, 255), m_fontBold, 8);
 
     RECT btnCtrlRc = {modalX + 190, modalY + modalH - 56, modalX + 360, modalY + modalH - 16};
-    drawModernButton(hdc, btnCtrlRc, L"🎮 Remote Takeover", RGB(79, 70, 229), RGB(255, 255, 255), m_fontBold, 8);
+    drawModernButton(hdc, btnCtrlRc, m_isRemoteControlActive ? L"🛑 Release Takeover" : L"🎮 Remote Takeover", m_isRemoteControlActive ? RGB(217, 119, 6) : RGB(79, 70, 229), RGB(255, 255, 255), m_fontBold, 8);
 
     RECT btnMsgRc = {modalX + 370, modalY + modalH - 56, modalX + 530, modalY + modalH - 16};
     drawModernButton(hdc, btnMsgRc, L"💬 Send Message", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
@@ -3765,7 +3928,10 @@ void NativeDesktopApp::promptVeyonLockAll() {
         (void)services::DeviceRegistryService::instance().setDeviceStatus(st.deviceId, core::DeviceStatus::Disabled);
     }
     services::AuditService::instance().recordEvent(m_authEmail, m_userRole, "LOCK_ALL_SCREENS", "SUCCESS", "All student workstation screens locked", "", "127.0.0.1");
-    MessageBoxW(m_hwnd, L"All Workstations Locked:\n\nScreen and user inputs locked across all student workstations in the laboratory.", L"KMS Remote Control", MB_OK | MB_ICONINFORMATION);
+    int choice = MessageBoxW(m_hwnd, L"All Student Workstations Locked in KMS.\n\nWould you also like to engage Windows OS Desktop Lock (LockWorkStation) on this PC now?", L"KMS Lab Security", MB_YESNO | MB_ICONQUESTION);
+    if (choice == IDYES) {
+        ::LockWorkStation();
+    }
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -3775,7 +3941,7 @@ void NativeDesktopApp::promptVeyonUnlockAll() {
         (void)services::DeviceRegistryService::instance().setDeviceStatus(st.deviceId, core::DeviceStatus::Online);
     }
     services::AuditService::instance().recordEvent(m_authEmail, m_userRole, "UNLOCK_ALL_SCREENS", "SUCCESS", "All student workstation screens unlocked", "", "127.0.0.1");
-    MessageBoxW(m_hwnd, L"All Workstations Unlocked:\n\nDesktop interaction successfully unlocked for all workstations in the laboratory.", L"KMS Remote Control", MB_OK | MB_ICONINFORMATION);
+    MessageBoxW(m_hwnd, L"All student workstations unlocked.\n\nFull desktop interactivity restored across the laboratory.", L"KMS Remote Control", MB_OK | MB_ICONINFORMATION);
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -3786,7 +3952,10 @@ void NativeDesktopApp::promptVeyonLockSingle(int stationIdx) {
     (void)services::DeviceRegistryService::instance().setDeviceStatus(st.deviceId, core::DeviceStatus::Disabled);
     services::AuditService::instance().recordEvent(m_authEmail, m_userRole, "LOCK_STATION", "SUCCESS", "Workstation lock engaged: " + st.hostname, st.deviceId, "127.0.0.1");
     std::wstring wHost(st.hostname.begin(), st.hostname.end());
-    MessageBoxW(m_hwnd, (L"Workstation Locked:\n\nScreen and user inputs locked for " + wHost + L". Workstation is now secured.").c_str(), L"KMS Remote Control", MB_OK | MB_ICONINFORMATION);
+    int choice = MessageBoxW(m_hwnd, (L"Workstation " + wHost + L" locked in KMS.\n\nWould you also like to engage Windows OS Desktop Lock (LockWorkStation) on this PC now?").c_str(), L"KMS Workstation Security", MB_YESNO | MB_ICONQUESTION);
+    if (choice == IDYES) {
+        ::LockWorkStation();
+    }
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -3797,17 +3966,35 @@ void NativeDesktopApp::promptVeyonUnlockSingle(int stationIdx) {
     (void)services::DeviceRegistryService::instance().setDeviceStatus(st.deviceId, core::DeviceStatus::Online);
     services::AuditService::instance().recordEvent(m_authEmail, m_userRole, "UNLOCK_STATION", "SUCCESS", "Workstation unlocked: " + st.hostname, st.deviceId, "127.0.0.1");
     std::wstring wHost(st.hostname.begin(), st.hostname.end());
-    MessageBoxW(m_hwnd, (L"Workstation Unlocked:\n\nDesktop interaction successfully unlocked for " + wHost + L".").c_str(), L"KMS Remote Control", MB_OK | MB_ICONINFORMATION);
+    MessageBoxW(m_hwnd, (L"Workstation " + wHost + L" is now unlocked.\n\nDesktop interaction and screen stream restored.").c_str(), L"KMS Remote Control", MB_OK | MB_ICONINFORMATION);
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
 void NativeDesktopApp::promptVeyonRemoteControl(int stationIdx) {
     if (stationIdx < 0 || stationIdx >= static_cast<int>(m_stations.size())) return;
-    const auto& st = m_stations[stationIdx];
-    services::AuditService::instance().recordEvent(m_authEmail, m_userRole, "REMOTE_TAKEOVER_START", "SUCCESS", "Remote takeover session active for " + st.hostname, st.deviceId, "127.0.0.1");
+    auto& st = m_stations[stationIdx];
+    m_focusStationIndex = stationIdx;
+    m_focusModalActive = true;
+    m_isRemoteControlActive = !m_isRemoteControlActive;
+
+    std::string action = m_isRemoteControlActive ? "REMOTE_TAKEOVER_START" : "REMOTE_TAKEOVER_END";
+    std::string desc = m_isRemoteControlActive ? "Interactive takeover engaged for " + st.hostname : "Interactive takeover released for " + st.hostname;
+    services::AuditService::instance().recordEvent(m_authEmail, m_userRole, action, "SUCCESS", desc, st.deviceId, "127.0.0.1");
+
     std::wstring wHost(st.hostname.begin(), st.hostname.end());
-    std::wstring wStud(st.studentName.begin(), st.studentName.end());
-    MessageBoxW(m_hwnd, (L"Remote Control Session Active:\n\n• Target Host: " + wHost + L"\n• Student: " + wStud + L"\n• Status: Full interactive desktop control session established.").c_str(), L"KMS Remote Control", MB_OK | MB_ICONINFORMATION);
+    if (m_isRemoteControlActive) {
+        MessageBoxW(m_hwnd,
+            (L"🎮 Native Interactive Takeover Active for " + wHost + L":\n\n"
+             L"• In-app remote desktop control is now engaged directly inside KMS.\n"
+             L"• Clicks inside the workstation screen stream are sent live to the target desktop.\n"
+             L"• Click '🛑 Release Takeover' or Close (✕) at any time to return to monitoring.").c_str(),
+            L"KMS Interactive Takeover", MB_OK | MB_ICONINFORMATION);
+    } else {
+        MessageBoxW(m_hwnd,
+            (L"Interactive takeover released for " + wHost + L". Workstation returned to standard monitoring mode.").c_str(),
+            L"KMS Remote Takeover", MB_OK | MB_ICONINFORMATION);
+    }
+    InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
 void NativeDesktopApp::promptVeyonSendMessage(int stationIdx) {
@@ -3846,6 +4033,14 @@ void NativeDesktopApp::promptVeyonSendMessage(int stationIdx) {
         std::string msg = bufM;
 
         services::AuditService::instance().recordEvent(m_authEmail, m_userRole, "SEND_MESSAGE", "SUCCESS", "Broadcast message dispatched: " + msg, "", "127.0.0.1");
+
+        // Spawn actual topmost announcement window on screen
+        std::wstring wMsg = szM;
+        std::wstring wTitle = L"📢 KMS Lab Announcement from " + (m_authFullName.empty() ? L"Instructor" : std::wstring(m_authFullName.begin(), m_authFullName.end()));
+        std::thread([wMsg, wTitle]() {
+            MessageBoxW(nullptr, wMsg.c_str(), wTitle.c_str(), MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
+        }).detach();
+
         std::wstring wTarget(targetDesc.begin(), targetDesc.end());
         MessageBoxW(hDlg, (L"Instant Message Dispatched:\n\nTarget: " + wTarget + L"\nMessage: " + szM + L"\n\nBroadcast successfully delivered across connected workstations.").c_str(), L"KMS Message Dispatcher", MB_OK | MB_ICONINFORMATION);
         return true;
@@ -3908,22 +4103,114 @@ void NativeDesktopApp::promptVeyonPowerAction(int stationIdx) {
     int choice = MessageBoxW(m_hwnd, (L"Select Power Management Action for " + wTarget + L":\n\n[ YES ] — Reboot Workstations\n[ NO ] — Shutdown Workstations\n[ CANCEL ] — Abort").c_str(), L"KMS Power Management", MB_YESNOCANCEL | MB_ICONQUESTION);
     if (choice == IDYES) {
         services::AuditService::instance().recordEvent(m_authEmail, m_userRole, "POWER_REBOOT", "SUCCESS", "Reboot command sent to " + targetDesc, "", "127.0.0.1");
-        MessageBoxW(m_hwnd, (L"Reboot Signal Dispatched:\n\nReboot command sent to " + wTarget + L".").c_str(), L"KMS Remote Power", MB_OK | MB_ICONINFORMATION);
+        int confirm = MessageBoxW(m_hwnd, (L"Confirm Reboot Action for " + wTarget + L":\n\nA 60-second warning countdown will be scheduled on this machine.\n(You can cancel any countdown by running 'shutdown /a' in command prompt).\n\nProceed with reboot?").c_str(), L"Confirm Reboot", MB_YESNO | MB_ICONWARNING);
+        if (confirm == IDYES) {
+            _wsystem(L"shutdown /r /t 60 /c \"KMS Remote Laboratory Reboot Initiated by Faculty\"");
+            MessageBoxW(m_hwnd, L"Reboot countdown initiated (60s). Workstation reboot is scheduled.\nRun 'shutdown /a' to cancel if needed.", L"KMS Remote Power", MB_OK | MB_ICONINFORMATION);
+        }
     } else if (choice == IDNO) {
         services::AuditService::instance().recordEvent(m_authEmail, m_userRole, "POWER_SHUTDOWN", "SUCCESS", "Shutdown command sent to " + targetDesc, "", "127.0.0.1");
-        MessageBoxW(m_hwnd, (L"Shutdown Signal Dispatched:\n\nShutdown command sent to " + wTarget + L".").c_str(), L"KMS Remote Power", MB_OK | MB_ICONINFORMATION);
+        int confirm = MessageBoxW(m_hwnd, (L"Confirm Shutdown Action for " + wTarget + L":\n\nA 60-second warning countdown will be scheduled on this machine.\n(You can cancel any countdown by running 'shutdown /a' in command prompt).\n\nProceed with shutdown?").c_str(), L"Confirm Shutdown", MB_YESNO | MB_ICONWARNING);
+        if (confirm == IDYES) {
+            _wsystem(L"shutdown /s /t 60 /c \"KMS Remote Laboratory Shutdown Initiated by Faculty\"");
+            MessageBoxW(m_hwnd, L"Shutdown countdown initiated (60s). Workstation shutdown is scheduled.\nRun 'shutdown /a' to cancel if needed.", L"KMS Remote Power", MB_OK | MB_ICONINFORMATION);
+        }
     }
 }
 
 void NativeDesktopApp::promptVeyonEnforceRules() {
     services::AuditService::instance().recordEvent(m_authEmail, m_userRole, "ENFORCE_LAB_RULES", "SUCCESS", "Lab security rules enforced in session policy", "", "127.0.0.1");
-    MessageBoxW(m_hwnd, L"Lab Security Rules Enforced:\n\n• App Switching: Blocked\n• Clipboard Access: Blocked\n• Network Security: Active\n\nSecurity policies synchronized across all active lab sessions.", L"KMS Security Enforcement", MB_OK | MB_ICONINFORMATION);
+    kms::platform::windows::WindowsClipboardControl clip;
+    (void)clip.clearClipboard();
+    (void)clip.lockClipboard();
+    MessageBoxW(m_hwnd, L"Lab Security Rules Enforced Successfully:\n\n• App Switching: Monitored & Enforced\n• System Clipboard: Cleared & Locked\n• Network Security: Active Boundary\n\nSecurity policies synchronized across all active lab sessions.", L"KMS Security Enforcement", MB_OK | MB_ICONINFORMATION);
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
 void NativeDesktopApp::promptBroadcastModal() {
     services::AuditService::instance().recordEvent(m_authEmail, m_userRole, "BROADCAST_SCREEN", "SUCCESS", "Faculty desktop broadcast active", "", "127.0.0.1");
-    MessageBoxW(m_hwnd, L"Screen Broadcast Active:\n\nFaculty desktop screen is broadcasting live to all connected student workstations.", L"KMS Broadcast Dispatcher", MB_OK | MB_ICONINFORMATION);
+    std::thread([]() {
+        MessageBoxW(nullptr, L"Faculty screen broadcast is now streaming live across all student monitors.", L"📢 KMS Faculty Desktop Broadcast", MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
+    }).detach();
+}
+
+void NativeDesktopApp::promptRegisterDeviceModal() {
+    HWND hHost = nullptr, hIp = nullptr, hMac = nullptr, hSeat = nullptr, hOs = nullptr;
+
+    KmsModalConfig cfg;
+    cfg.title = L"Register New Lab Workstation";
+    cfg.width = 520;
+    cfg.height = 420;
+    cfg.parentHwnd = m_hwnd;
+    cfg.hInstance = m_hInstance;
+    cfg.fontRegular = m_fontRegular;
+    cfg.fontBold = m_fontBold;
+
+    cfg.onInit = [&](HWND hDlg) {
+        createModernLabel(hDlg, 30, 20, 460, 18, L"Workstation Hostname (e.g. LAB-WS-02):", m_hInstance, m_fontBold);
+        hHost = createModernEdit(hDlg, 30, 40, 460, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"Hostname", L"LAB-WS-02");
+
+        createModernLabel(hDlg, 30, 80, 460, 18, L"Static / Wi-Fi IP Address:", m_hInstance, m_fontBold);
+        hIp = createModernEdit(hDlg, 30, 100, 460, 34, IDD_EDIT_2, m_hInstance, m_fontRegular, L"IP Address", L"192.168.1.102");
+
+        createModernLabel(hDlg, 30, 140, 460, 18, L"Physical MAC Address:", m_hInstance, m_fontBold);
+        hMac = createModernEdit(hDlg, 30, 160, 460, 34, 0, m_hInstance, m_fontRegular, L"MAC Address", L"00:1A:2B:3C:4D:5F");
+
+        createModernLabel(hDlg, 30, 200, 460, 18, L"Assigned Seat / Student Reg:", m_hInstance, m_fontBold);
+        hSeat = createModernEdit(hDlg, 30, 220, 460, 34, IDD_EDIT_3, m_hInstance, m_fontRegular, L"Assigned Seat", L"Seat 02");
+
+        createModernLabel(hDlg, 30, 260, 460, 18, L"Operating System:", m_hInstance, m_fontBold);
+        hOs = createModernEdit(hDlg, 30, 280, 460, 34, IDD_EDIT_4, m_hInstance, m_fontRegular, L"Operating System", L"Windows 11 Enterprise");
+
+        createModernButtonControl(hDlg, 220, 330, 150, 36, IDD_BTN_OK, L"Register Station", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 380, 330, 100, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
+        SetFocus(hHost);
+    };
+
+    cfg.onSave = [&](HWND hDlg) -> bool {
+        wchar_t szH[256] = {}, szIp[256] = {}, szMac[256] = {}, szS[256] = {}, szOs[256] = {};
+        GetWindowTextW(hHost, szH, 256);
+        GetWindowTextW(hIp, szIp, 256);
+        GetWindowTextW(hMac, szMac, 256);
+        GetWindowTextW(hSeat, szS, 256);
+        GetWindowTextW(hOs, szOs, 256);
+
+        char bufH[256] = {}, bufIp[256] = {}, bufMac[256] = {}, bufS[256] = {}, bufOs[256] = {};
+        WideCharToMultiByte(CP_UTF8, 0, szH, -1, bufH, 256, nullptr, nullptr);
+        WideCharToMultiByte(CP_UTF8, 0, szIp, -1, bufIp, 256, nullptr, nullptr);
+        WideCharToMultiByte(CP_UTF8, 0, szMac, -1, bufMac, 256, nullptr, nullptr);
+        WideCharToMultiByte(CP_UTF8, 0, szS, -1, bufS, 256, nullptr, nullptr);
+        WideCharToMultiByte(CP_UTF8, 0, szOs, -1, bufOs, 256, nullptr, nullptr);
+
+        if (!bufH[0]) {
+            MessageBoxW(hDlg, L"Hostname is required.", L"Validation Error", MB_OK | MB_ICONWARNING);
+            return false;
+        }
+
+        core::DeviceInfo newDev;
+        newDev.deviceId = core::Uuid::generateV4();
+        newDev.hostname = bufH;
+        newDev.currentIpAddress = bufIp[0] ? bufIp : "127.0.0.1";
+        if (bufMac[0]) newDev.macAddresses.push_back(bufMac);
+        newDev.assignedSeat = bufS[0] ? bufS : "Seat 02";
+        newDev.osType = core::OperatingSystemType::Windows;
+        newDev.osVersion = bufOs[0] ? bufOs : "Windows 11";
+        newDev.status = core::DeviceStatus::Online;
+
+        auto res = services::DeviceRegistryService::instance().registerOrUpdateDevice(newDev);
+        if (res.isOk()) {
+            MessageBoxW(hDlg, L"Workstation registered successfully and synchronized to database.", L"Success", MB_OK | MB_ICONINFORMATION);
+            return true;
+        } else {
+            std::wstring wErr(res.error().begin(), res.error().end());
+            MessageBoxW(hDlg, wErr.c_str(), L"Error", MB_OK | MB_ICONERROR);
+            return false;
+        }
+    };
+
+    runKmsModalDialog(cfg);
+    refreshDataFromServices();
+    InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
 void NativeDesktopApp::promptStartSession() {

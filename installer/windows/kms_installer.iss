@@ -50,13 +50,13 @@ Name: "tools"; Description: "KMS Campus Security & Certificate Utilities"; Types
 
 [Files]
 ; Server Binaries & Native UI
-Source: "..\..\out\build\x64-debug\apps\kms-server\kms-server.exe"; DestDir: "{app}\bin"; Components: server; Flags: ignoreversion
+Source: "..\..\out\build\x64-release\apps\kms-server\kms-server.exe"; DestDir: "{app}\bin"; Components: server; Flags: ignoreversion
 
 ; Workstation Agent
-Source: "..\..\out\build\x64-debug\apps\kms-agent\kms-agent.exe"; DestDir: "{app}\bin"; Components: agent; Flags: ignoreversion
+Source: "..\..\out\build\x64-release\apps\kms-agent\kms-agent.exe"; DestDir: "{app}\bin"; Components: agent; Flags: ignoreversion
 
 ; Certificate Generation Utility
-Source: "..\..\out\build\x64-debug\apps\kms-tools\kms-certgen.exe"; DestDir: "{app}\bin"; Components: tools; Flags: ignoreversion
+Source: "..\..\out\build\x64-release\apps\kms-tools\kms-certgen.exe"; DestDir: "{app}\bin"; Components: tools; Flags: ignoreversion
 
 ; Initial Database Setup Seed
 Source: "..\..\data\kms_database.json"; DestDir: "{app}\data"; Components: server; Flags: onlyifdoesntexist uninsneveruninstall

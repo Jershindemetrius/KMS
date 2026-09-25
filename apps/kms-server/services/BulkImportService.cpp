@@ -1,5 +1,6 @@
 #include "BulkImportService.hpp"
 #include "DeviceRegistryService.hpp"
+#include "database/src/DatabaseManager.hpp"
 #include "core/common/Uuid.hpp"
 #include "core/security/CryptoUtils.hpp"
 #include "core/logging/Logger.hpp"
@@ -97,8 +98,27 @@ core::Result<ImportSummary> BulkImportService::importFacultyCsv(const std::strin
         if (createRes.isOk()) {
             summary.importedCount++;
         } else {
-            summary.failedCount++;
-            summary.errorMessages.push_back("Line " + std::to_string(lineNumber) + " (" + email + "): " + createRes.error());
+            auto existingOpt = kms::db::DatabaseManager::instance().getUserByEmail(email);
+            if (!existingOpt.has_value()) {
+                existingOpt = kms::db::DatabaseManager::instance().getUserByUsername(email);
+            }
+            if (existingOpt.has_value()) {
+                UserRecord existing = existingOpt.value();
+                existing.passwordHash = u.passwordHash;
+                existing.dobPassword = u.dobPassword;
+                existing.courseCoordinator = coordinator;
+                existing.fullName = u.fullName;
+                auto updateRes = AuthService::instance().updateUser(existing);
+                if (updateRes.isOk()) {
+                    summary.importedCount++;
+                } else {
+                    summary.failedCount++;
+                    summary.errorMessages.push_back("Line " + std::to_string(lineNumber) + " (" + email + "): " + updateRes.error());
+                }
+            } else {
+                summary.failedCount++;
+                summary.errorMessages.push_back("Line " + std::to_string(lineNumber) + " (" + email + "): " + createRes.error());
+            }
         }
     }
 
@@ -162,7 +182,25 @@ core::Result<ImportSummary> BulkImportService::importStudentCsv(const std::strin
         u.isActive = true;
 
         auto createRes = AuthService::instance().createUser(u);
-        if (createRes.isOk()) {
+        bool success = createRes.isOk();
+        if (!success) {
+            auto existingOpt = kms::db::DatabaseManager::instance().getUserByEmail(email);
+            if (!existingOpt.has_value()) {
+                existingOpt = kms::db::DatabaseManager::instance().getUserByRegistrationNumber(regNo);
+            }
+            if (existingOpt.has_value()) {
+                UserRecord existing = existingOpt.value();
+                existing.passwordHash = u.passwordHash;
+                existing.dobPassword = u.dobPassword;
+                existing.registrationNumber = regNo;
+                if (!mac.empty()) existing.macAddress = mac;
+                if (!ipOrHost.empty()) existing.ipOrHostname = ipOrHost;
+                auto updateRes = AuthService::instance().updateUser(existing);
+                success = updateRes.isOk();
+            }
+        }
+
+        if (success) {
             summary.importedCount++;
 
             // If IP/Hostname or MAC is provided, link or register device in DeviceRegistry
