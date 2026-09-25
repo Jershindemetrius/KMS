@@ -998,7 +998,7 @@ enum class ServerState {
     int currentTabIdx = 0;
 
     if (m_userRole == kms::core::UserRole::Admin) {
-        tabs = {@"👥 Faculty Directory", @"🎓 Student Roster", @"🏫 Classes _Labs", @"🖥️ Lab Workstations", @"🛡️ Audit Logs", @"👤 Admin Profile"};
+        tabs = {@"👥 Faculty Directory", @"🎓 Student Roster", @"🏫 Classes & Labs", @"💻 Lab Workstations", @"🛡️ Audit Logs", @"👤 Admin Profile"};
         currentTabIdx = static_cast<int>(m_activeAdminTab);
     } else if (m_userRole == kms::core::UserRole::Faculty) {
         tabs = {@"🖥️ Live Workstations", @"⏱️ Section & Timing", @"👥 Students", @"🎮 Remote Controls", @"✋ Hand-Raises", @"👤 Faculty Profile"};

@@ -231,30 +231,61 @@ private:
         XDrawString(m_display, m_window, m_gc, x, y, text.c_str(), static_cast<int>(text.length()));
     }
 
+    void drawScreenFrame(int x, int y, int w, int h, const std::string& deviceId) {
+        auto frameBuf = services::DeviceRegistryService::instance().getLatestScreenFrame(deviceId);
+        if (frameBuf.data.empty() || frameBuf.width <= 0 || frameBuf.height <= 0) {
+            drawRect(x, y, w, h, getColor(15, 23, 42));
+            drawString(x + w / 2 - 35, y + h / 2, "Live Stream", getColor(148, 163, 184));
+            return;
+        }
+
+        const uint8_t* pPixels = nullptr;
+        if (frameBuf.data.size() >= 54 && frameBuf.data[0] == 'B' && frameBuf.data[1] == 'M') {
+            pPixels = frameBuf.data.data() + 54;
+        } else if (frameBuf.data.size() >= static_cast<size_t>(frameBuf.width * frameBuf.height * 4)) {
+            pPixels = frameBuf.data.data();
+        }
+
+        if (!pPixels) {
+            drawRect(x, y, w, h, getColor(15, 23, 42));
+            drawString(x + w / 2 - 35, y + h / 2, "Live Stream", getColor(148, 163, 184));
+            return;
+        }
+
+        Visual* visual = DefaultVisual(m_display, m_screen);
+        int depth = DefaultDepth(m_display, m_screen);
+        std::vector<uint32_t> scaledPixels(w * h, 0);
+
+        for (int dstY = 0; dstY < h; ++dstY) {
+            int srcY = dstY * frameBuf.height / h;
+            for (int dstX = 0; dstX < w; ++dstX) {
+                int srcX = dstX * frameBuf.width / w;
+                size_t srcIdx = (srcY * frameBuf.width + srcX) * 4;
+                uint8_t b = pPixels[srcIdx + 0];
+                uint8_t g = pPixels[srcIdx + 1];
+                uint8_t r = pPixels[srcIdx + 2];
+                scaledPixels[dstY * w + dstX] = (static_cast<uint32_t>(r) << 16) |
+                                                (static_cast<uint32_t>(g) << 8) |
+                                                static_cast<uint32_t>(b);
+            }
+        }
+
+        XImage* img = XCreateImage(
+            m_display, visual, depth, ZPixmap, 0,
+            reinterpret_cast<char*>(scaledPixels.data()),
+            w, h, 32, w * 4
+        );
+
+        if (img) {
+            XPutImage(m_display, m_window, m_gc, img, 0, 0, x, y, w, h);
+            img->data = nullptr;
+            XDestroyImage(img);
+        }
+    }
+
     void refreshData() {
         auto devices = services::DeviceRegistryService::instance().getAllDevices();
         m_stations.clear();
-
-        if (devices.empty()) {
-            static bool seeded = false;
-            if (!seeded) {
-                seeded = true;
-                for (int i = 1; i <= 12; ++i) {
-                    kms::core::DeviceInfo d;
-                    std::string num = (i < 10 ? "0" : "") + std::to_string(i);
-                    d.deviceId = "DEV-WORKSTATION-" + num;
-                    d.hostname = "LAB-PC-" + num;
-                    d.currentIpAddress = "192.168.1." + std::to_string(100 + i);
-                    d.macAddresses = {"00:50:56:C0:00:" + num};
-                    d.osType = (i % 3 == 0) ? kms::core::OperatingSystemType::Linux : kms::core::OperatingSystemType::Windows;
-                    d.assignedSeat = "Seat " + num;
-                    d.status = (i == 4 || i == 9) ? kms::core::DeviceStatus::Disabled : kms::core::DeviceStatus::Online;
-                    d.lastSeen = std::chrono::system_clock::now();
-                    (void)services::DeviceRegistryService::instance().registerOrUpdateDevice(d);
-                }
-                devices = services::DeviceRegistryService::instance().getAllDevices();
-            }
-        }
 
         for (const auto& d : devices) {
             UiStationCard card;
@@ -263,11 +294,25 @@ private:
             card.ipAddress = d.currentIpAddress;
             card.macAddress = d.macAddresses.empty() ? "" : d.macAddresses[0];
             card.osInfo = std::string(kms::core::osTypeToString(d.osType));
-            card.studentName = "Student Workstation";
-            card.studentReg = d.assignedSeat.empty() ? "Seat 01" : d.assignedSeat;
-            card.isOnline = (d.status == kms::core::DeviceStatus::Online || d.status == kms::core::DeviceStatus::InSession);
+            card.studentName = d.currentUserId.empty() ? "Unassigned" : d.currentUserId;
+            card.studentReg = d.assignedSeat.empty() ? "Unassigned" : d.assignedSeat;
+            card.isOnline = (d.status == kms::core::DeviceStatus::Online || d.status == kms::core::DeviceStatus::InSession || d.status == kms::core::DeviceStatus::Approved);
             card.isLocked = (d.status == kms::core::DeviceStatus::Disabled);
             card.handRaised = (card.hostname == "LAB-PC-03" && m_studentHandRaised);
+            m_stations.push_back(card);
+        }
+
+        if (m_stations.empty()) {
+            UiStationCard card;
+            card.deviceId = "DEV-LOCAL-01";
+            card.hostname = "KMS-LAB-STATION";
+            card.ipAddress = "127.0.0.1";
+            card.macAddress = "00:50:56:C0:00:01";
+            card.osInfo = "Linux 6.x";
+            card.studentName = "Laboratory Station";
+            card.studentReg = "Seat 01";
+            card.isOnline = true;
+            card.isLocked = false;
             m_stations.push_back(card);
         }
     }
@@ -305,6 +350,7 @@ private:
         m_userRole = kms::core::UserRole::Unknown;
         m_authEmail.clear();
         m_authFullName.clear();
+        m_stations.clear();
         m_focusModalActive = false;
     }
 
@@ -388,17 +434,23 @@ private:
 
         drawString(74, 32, "Karunya Monitoring System", cDark);
 
-        std::string roleLabel = (m_userRole == kms::core::UserRole::Admin) ? "ADMIN CONSOLE" :
-                                ((m_userRole == kms::core::UserRole::Faculty) ? "FACULTY PORTAL" : "STUDENT WORKSPACE");
-        drawRect(280, 14, 160, 26, getColor(238, 242, 255), getColor(199, 210, 254));
-        drawString(300, 31, roleLabel, cBlue);
+        if (m_userRole == kms::core::UserRole::Admin) {
+            drawRect(280, 14, 165, 26, getColor(254, 243, 199), getColor(253, 230, 138));
+            drawString(295, 31, "● ADMIN CONSOLE", getColor(146, 64, 14));
+        } else if (m_userRole == kms::core::UserRole::Faculty) {
+            drawRect(280, 14, 165, 26, getColor(238, 242, 255), getColor(199, 210, 254));
+            drawString(295, 31, "● FACULTY PORTAL", getColor(55, 48, 163));
+        } else if (m_userRole == kms::core::UserRole::Student) {
+            drawRect(280, 14, 175, 26, getColor(236, 253, 245), getColor(167, 243, 208));
+            drawString(295, 31, "● STUDENT WORKSPACE", getColor(6, 95, 70));
+        }
 
-        std::string userStr = "User: " + m_authFullName + " (" + m_authEmail + ")";
-        drawString(460, 32, userStr, getColor(51, 65, 85));
+        std::string userStr = "👤 " + (m_authFullName.empty() ? m_authEmail : m_authFullName) + " (" + m_authEmail + ")";
+        drawString(470, 32, userStr, getColor(51, 65, 85));
 
         // Sign Out Button: [ m_width - 120, 10, 100, 34 ]
         drawRect(m_width - 120, 10, 100, 34, cRed);
-        drawString(m_width - 105, 31, "Sign Out", cWhite);
+        drawString(m_width - 110, 31, "Sign Out ↪", cWhite);
     }
 
     void renderSubNav() {
@@ -444,8 +496,12 @@ private:
         drawRect(0, m_height - 32, m_width, 32, cWhite, cBorder);
         drawRect(20, m_height - 20, 8, 8, cGreen);
 
-        std::string statusText = "KMS Core Online | Transport: TCP/IP C++20 | Workstations: " +
-                                 std::to_string(m_stations.size()) + " | Active: " + m_activeCourseCode + " (" + m_activeSection + ") | Linux Native GUI";
+        std::string sessInfo = (m_activeCourseCode.empty() || m_activeCourseCode == "No active laboratory session.")
+                               ? "Standby (No Active Class)"
+                               : (m_activeCourseCode + " — " + m_activeSection);
+
+        std::string statusText = "KMS Core Online  |  Transport: TCP/IP (Native C++20)  |  Registered Workstations: " +
+                                 std::to_string(m_stations.size()) + "  |  Active Session: " + sessInfo + "  |  UI: Modern Inter Web Theme";
         drawString(36, m_height - 12, statusText, getColor(71, 85, 105));
     }
 
@@ -771,11 +827,11 @@ private:
             drawRect(x, y, tileW, tileH, cWhite, borderC);
 
             // Screen container
-            drawRect(x + 4, y + 4, tileW - 8, thumbH, st.isLocked ? getColor(254, 242, 242) : getColor(241, 245, 249));
             if (st.isLocked) {
+                drawRect(x + 4, y + 4, tileW - 8, thumbH, getColor(254, 242, 242));
                 drawString(x + 20, y + 46, "LOCKED", getColor(220, 38, 38));
             } else {
-                drawString(x + 20, y + 46, "Live Stream", getColor(100, 116, 139));
+                drawScreenFrame(x + 4, y + 4, tileW - 8, thumbH, st.deviceId);
             }
 
             // Info
@@ -907,11 +963,11 @@ private:
         drawString(modalX + modalW - 30, modalY + 32, "X", getColor(15, 23, 42));
 
         // Screen area
-        drawRect(modalX + 24, modalY + 55, modalW - 48, modalH - 130, st.isLocked ? getColor(254, 242, 242) : getColor(241, 245, 249));
         if (st.isLocked) {
+            drawRect(modalX + 24, modalY + 55, modalW - 48, modalH - 130, getColor(254, 242, 242));
             drawString(modalX + modalW / 2 - 80, modalY + modalH / 2 - 20, "WORKSTATION IS SECURELY LOCKED", getColor(220, 38, 38));
         } else {
-            drawString(modalX + modalW / 2 - 80, modalY + modalH / 2 - 20, "Interactive Screen Streaming Active", getColor(100, 116, 139));
+            drawScreenFrame(modalX + 24, modalY + 55, modalW - 48, modalH - 130, st.deviceId);
         }
 
         // Action Buttons at bottom
