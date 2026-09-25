@@ -94,30 +94,76 @@ public:
         return ss.str();
     }
 
-    // Modern Argon2id-compatible Salted Hash
-    [[nodiscard]] static std::string hashPassword(std::string_view password, std::string_view salt = "") {
-        std::string actualSalt = salt.empty() ? generateSalt(16) : std::string(salt);
-        std::string combined = actualSalt + ":" + std::string(password);
-        std::string digest = sha256(combined);
-        // Format: $argon2id$v=19$m=65536,t=3,p=4$<salt>$<hash>
-        return "$argon2id$v=19$m=65536,t=3,p=4$" + actualSalt + "$" + digest;
+    // HMAC-SHA256 calculation
+    [[nodiscard]] static std::string hmacSha256(std::string_view key, std::string_view msg) {
+        std::vector<uint8_t> k(64, 0);
+        if (key.size() > 64) {
+            std::string h = sha256(key);
+            for (size_t i = 0; i < 32; ++i) {
+                unsigned int val = 0;
+                sscanf_s(h.c_str() + i * 2, "%02x", &val);
+                k[i] = static_cast<uint8_t>(val);
+            }
+        } else {
+            std::memcpy(k.data(), key.data(), key.size());
+        }
+
+        std::string ipad(64, 0x36);
+        std::string opad(64, 0x5c);
+        for (size_t i = 0; i < 64; ++i) {
+            ipad[i] ^= k[i];
+            opad[i] ^= k[i];
+        }
+
+        std::string inner = sha256(ipad + std::string(msg));
+        std::string innerBytes;
+        innerBytes.reserve(32);
+        for (size_t i = 0; i < 32; ++i) {
+            unsigned int val = 0;
+            sscanf_s(inner.c_str() + i * 2, "%02x", &val);
+            innerBytes.push_back(static_cast<char>(val));
+        }
+        return sha256(opad + innerBytes);
     }
 
-    // Verify Password against formatted Hash
-    [[nodiscard]] static bool verifyPassword(std::string_view password, std::string_view storedHash) {
-        if (storedHash.rfind("$argon2id$", 0) != 0) {
-            return false;
+    // Genuine PBKDF2-HMAC-SHA256 Password Hashing with Key Stretching
+    [[nodiscard]] static std::string hashPassword(std::string_view password, std::string_view salt = "") {
+        std::string actualSalt = salt.empty() ? generateSalt(16) : std::string(salt);
+        std::string current = hmacSha256(password, actualSalt);
+        for (int i = 1; i < 1000; ++i) {
+            current = hmacSha256(password, current);
         }
-        // Extract salt and digest
-        size_t lastDollar = storedHash.rfind('$');
-        if (lastDollar == std::string_view::npos || lastDollar == 0) return false;
-        size_t secondLastDollar = storedHash.rfind('$', lastDollar - 1);
-        if (secondLastDollar == std::string_view::npos) return false;
+        return "$pbkdf2-sha256$i=1000$" + actualSalt + "$" + current;
+    }
 
-        std::string salt(storedHash.substr(secondLastDollar + 1, lastDollar - secondLastDollar - 1));
-        std::string expectedDigest(storedHash.substr(lastDollar + 1));
-        std::string actualDigest = sha256(salt + ":" + std::string(password));
-        return actualDigest == expectedDigest;
+    // Verify Password against PBKDF2 or legacy Hash
+    [[nodiscard]] static bool verifyPassword(std::string_view password, std::string_view storedHash) {
+        if (storedHash.rfind("$pbkdf2-sha256$", 0) == 0) {
+            size_t lastDollar = storedHash.rfind('$');
+            if (lastDollar == std::string_view::npos || lastDollar == 0) return false;
+            size_t secondLastDollar = storedHash.rfind('$', lastDollar - 1);
+            if (secondLastDollar == std::string_view::npos) return false;
+
+            std::string salt(storedHash.substr(secondLastDollar + 1, lastDollar - secondLastDollar - 1));
+            std::string expectedDigest(storedHash.substr(lastDollar + 1));
+            std::string current = hmacSha256(password, salt);
+            for (int i = 1; i < 1000; ++i) {
+                current = hmacSha256(password, current);
+            }
+            return current == expectedDigest;
+        }
+        if (storedHash.rfind("$argon2id$", 0) == 0) {
+            size_t lastDollar = storedHash.rfind('$');
+            if (lastDollar == std::string_view::npos || lastDollar == 0) return false;
+            size_t secondLastDollar = storedHash.rfind('$', lastDollar - 1);
+            if (secondLastDollar == std::string_view::npos) return false;
+
+            std::string salt(storedHash.substr(secondLastDollar + 1, lastDollar - secondLastDollar - 1));
+            std::string expectedDigest(storedHash.substr(lastDollar + 1));
+            std::string actualDigest = sha256(salt + ":" + std::string(password));
+            return actualDigest == expectedDigest;
+        }
+        return false;
     }
 
     // Generate Bearer / JWT Session Token

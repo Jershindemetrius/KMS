@@ -136,24 +136,7 @@ std::string MasterDiscoveryBroadcaster::getLocalIpAddress() {
 
     if (!bestIp.empty()) return bestIp;
     if (!fallbackIp.empty()) return fallbackIp;
-
-    char hostname[256] = {};
-    if (gethostname(hostname, sizeof(hostname)) == 0) {
-        struct hostent* host = gethostbyname(hostname);
-        if (host && host->h_addr_list[0]) {
-            for (int i = 0; host->h_addr_list[i] != nullptr; ++i) {
-                struct in_addr addr;
-                memcpy(&addr, host->h_addr_list[i], sizeof(struct in_addr));
-                char* ipStr = inet_ntoa(addr);
-                if (ipStr) {
-                    std::string sIp(ipStr);
-                    if (sIp.rfind("127.", 0) != 0 && sIp.rfind("169.254.", 0) != 0 && sIp.rfind("192.168.56.", 0) != 0) {
-                        return sIp;
-                    }
-                }
-            }
-        }
-    }
+    return "127.0.0.1";
 #else
     struct ifaddrs* ifAddrStruct = nullptr;
     if (getifaddrs(&ifAddrStruct) == 0) {
@@ -230,7 +213,7 @@ void MasterDiscoveryBroadcaster::serverLoop() {
     sockaddr_in bcastAddr{};
     bcastAddr.sin_family = AF_INET;
     bcastAddr.sin_port = htons(m_udpPort);
-    bcastAddr.sin_addr.s_addr = inet_addr("255.255.255.255");
+    bcastAddr.sin_addr.s_addr = htonl(INADDR_BROADCAST);
 
     auto lastBroadcast = std::chrono::steady_clock::now() - std::chrono::seconds(10);
 
@@ -379,23 +362,6 @@ std::vector<std::string> MasterDiscoveryBroadcaster::getAllLocalIpAddresses() {
         }
     }
 
-    char hostname[256] = {};
-    if (gethostname(hostname, sizeof(hostname)) == 0) {
-        struct hostent* host = gethostbyname(hostname);
-        if (host && host->h_addr_list[0]) {
-            for (int i = 0; host->h_addr_list[i] != nullptr; ++i) {
-                struct in_addr addr;
-                memcpy(&addr, host->h_addr_list[i], sizeof(struct in_addr));
-                char* ipStr = inet_ntoa(addr);
-                if (ipStr) {
-                    std::string sIp(ipStr);
-                    if (!sIp.empty() && std::find(ips.begin(), ips.end(), sIp) == ips.end()) {
-                        ips.push_back(sIp);
-                    }
-                }
-            }
-        }
-    }
 #else
     struct ifaddrs* ifAddrStruct = nullptr;
     if (getifaddrs(&ifAddrStruct) == 0) {
@@ -530,7 +496,7 @@ static std::string discoverViaUdpInternal(uint16_t timeoutMs, uint16_t udpPort) 
     sockaddr_in bcastAddr{};
     bcastAddr.sin_family = AF_INET;
     bcastAddr.sin_port = htons(udpPort);
-    bcastAddr.sin_addr.s_addr = inet_addr("255.255.255.255");
+    bcastAddr.sin_addr.s_addr = htonl(INADDR_BROADCAST);
 
     std::string msg = "KMS_DISCOVER_SERVER";
     sendto(sock, msg.c_str(), static_cast<int>(msg.length()), 0, reinterpret_cast<sockaddr*>(&bcastAddr), sizeof(bcastAddr));

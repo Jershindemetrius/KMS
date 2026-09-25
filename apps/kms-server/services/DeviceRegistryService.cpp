@@ -3,6 +3,14 @@
 #include "database/src/DatabaseManager.hpp"
 #include "core/logging/Logger.hpp"
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <windows.h>
+#endif
+
 namespace kms::server::services {
 
 DeviceRegistryService& DeviceRegistryService::instance() {
@@ -259,19 +267,19 @@ size_t DeviceRegistryService::getOnlineDeviceCount() const {
     return count;
 }
 
-core::Result<void> DeviceRegistryService::updateScreenFrame(const core::DeviceId& deviceId, std::vector<uint8_t> frameData, int /*width*/, int /*height*/) {
+core::Result<void> DeviceRegistryService::updateScreenFrame(const core::DeviceId& deviceId, std::vector<uint8_t> frameData, int width, int height) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_screenFrames[deviceId] = std::move(frameData);
+    m_screenFrames[deviceId] = ScreenFrameBuffer{std::move(frameData), width, height};
     return core::Result<void>::ok();
 }
 
-std::vector<uint8_t> DeviceRegistryService::getLatestScreenFrame(const core::DeviceId& deviceId) const {
+DeviceRegistryService::ScreenFrameBuffer DeviceRegistryService::getLatestScreenFrame(const core::DeviceId& deviceId) const {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_screenFrames.find(deviceId);
-    if (it != m_screenFrames.end()) {
+    if (it != m_screenFrames.end() && !it->second.data.empty()) {
         return it->second;
     }
-    return {};
+    return ScreenFrameBuffer{};
 }
 
 } // namespace kms::server::services

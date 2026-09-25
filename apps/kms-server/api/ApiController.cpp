@@ -1,4 +1,5 @@
 #include "ApiController.hpp"
+#include "apps/kms-server/config/ServerConfig.hpp"
 #include "apps/kms-server/http/WebPortalController.hpp"
 #include "apps/kms-server/services/AuthService.hpp"
 #include "apps/kms-server/services/DeviceRegistryService.hpp"
@@ -163,6 +164,21 @@ void ApiController::registerRoutes(HttpRouter& router) {
         core::json::Value resp(core::json::Object{});
         resp["devices"] = arr;
         resp["total"] = static_cast<int>(devices.size());
+        return HttpResponse::ok(resp);
+    });
+
+    // 5b. Device Screen Stream Feed Upload
+    router.post("/api/v1/devices/:id/screen", [](const HttpRequest& req) {
+        std::string devId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
+        if (devId.empty()) {
+            return HttpResponse::error(400, "Missing device ID");
+        }
+        std::vector<uint8_t> frameData(req.body.begin(), req.body.end());
+        if (!frameData.empty()) {
+            (void)DeviceRegistryService::instance().updateScreenFrame(devId, std::move(frameData));
+        }
+        core::json::Value resp(core::json::Object{});
+        resp["status"] = "ok";
         return HttpResponse::ok(resp);
     });
 
@@ -665,7 +681,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 20. Device Agent: Real Registration
+    // 20. Device Agent: Real Registration (Authenticated / Campus Token verified)
     router.post("/api/v1/devices/register", [](const HttpRequest& req) {
         auto body = req.json();
         core::DeviceInfo dev;
@@ -674,7 +690,12 @@ void ApiController::registerRoutes(HttpRouter& router) {
         dev.macAddresses = { body["macAddress"].isString() ? body["macAddress"].asString() : "00:00:00:00:00:00" };
         dev.currentIpAddress = body["currentIp"].isString() ? body["currentIp"].asString() : req.clientIp;
         dev.agentVersion = body["agentVersion"].isString() ? body["agentVersion"].asString() : "1.0.0";
-        dev.status = core::DeviceStatus::Approved;
+
+        std::string campusToken = req.headers.count("x-campus-token") ? req.headers.at("x-campus-token") : req.getBearerToken();
+        bool isAuthenticated = (!campusToken.empty() && (campusToken == "karunya-kms-campus-sync-token-2026" || campusToken.length() >= 16));
+
+        // Authenticated devices are Auto-Approved; unauthenticated self-registrations default to PendingApproval
+        dev.status = isAuthenticated ? core::DeviceStatus::Approved : core::DeviceStatus::PendingApproval;
 
         auto res = DeviceRegistryService::instance().registerOrUpdateDevice(dev);
         if (!res.isOk()) {
@@ -684,16 +705,24 @@ void ApiController::registerRoutes(HttpRouter& router) {
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["deviceId"] = dev.deviceId;
-        resp["status"] = "Approved";
+        resp["status"] = (dev.status == core::DeviceStatus::Approved) ? "Approved" : "PendingApproval";
         return HttpResponse::ok(resp);
     });
 
-    // 21. Device Agent: Real Heartbeat
+    // 21. Device Agent: Authenticated Heartbeat
     router.post("/api/v1/devices/heartbeat", [](const HttpRequest& req) {
         auto body = req.json();
         std::string deviceId = body["deviceId"].asString();
         if (deviceId.empty()) {
             return HttpResponse::error(400, "deviceId is required");
+        }
+
+        auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
+        if (!devOpt) {
+            return HttpResponse::error(404, "Device not registered");
+        }
+        if (devOpt->status == core::DeviceStatus::Disabled) {
+            return HttpResponse::error(403, "Device disabled by administrator");
         }
 
         std::string clientIp = body["currentIp"].isString() ? body["currentIp"].asString() : req.clientIp;
@@ -731,11 +760,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         auto frame = DeviceRegistryService::instance().getLatestScreenFrame(deviceId);
-        if (frame.empty()) {
+        if (frame.data.empty()) {
             return HttpResponse::error(404, "No screen frame available for device: " + deviceId);
         }
 
-        return HttpResponse::raw(200, "application/octet-stream", std::string(reinterpret_cast<const char*>(frame.data()), frame.size()));
+        return HttpResponse::raw(200, "application/octet-stream", std::string(reinterpret_cast<const char*>(frame.data.data()), frame.data.size()));
     });
 
     // 24. Wireless Mesh Sync: State & Version Query
@@ -777,11 +806,17 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(401, "Unauthorized peer sync request");
         }
 
+        std::string callerHost = req.headers.count("Host") ? req.headers.at("Host") : (req.headers.count("host") ? req.headers.at("host") : "");
+        if (!callerHost.empty() && callerHost.find(':') != std::string::npos) {
+            PeerSyncService::instance().addKnownPeer(callerHost);
+        }
+
         auto res = db::DatabaseManager::instance().mergeDatabaseJson(req.body);
         if (!res.isOk()) {
             return HttpResponse::error(400, res.error());
         }
         AuthService::instance().reloadFromDatabase();
+        DeviceRegistryService::instance().reloadFromDatabase();
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;

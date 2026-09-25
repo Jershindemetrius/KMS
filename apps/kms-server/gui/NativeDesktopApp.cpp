@@ -1850,83 +1850,108 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
         return;
     }
 
-    int startY = 158;
-    int cols = 4;
-    if (m_stations.size() <= 2) cols = 2;
-    else if (m_stations.size() <= 4) cols = 4;
-    else if (m_stations.size() <= 12) cols = 4;
-    else if (m_stations.size() <= 24) cols = 6;
-    else cols = 8;
+    int startY = 155;
+    int availW = width - 40;
+    int availH = height - startY - 15;
+    if (availH < 200) availH = 200;
 
-    int tileW = (width - 40 - (cols - 1) * 14) / cols;
-    int tileH = (cols <= 4) ? 180 : 160;
-    int thumbH = tileH - 74;
+    size_t count = m_stations.size();
+    int cols = 10;
+    int rows = static_cast<int>((count + 9) / 10);
+    if (rows < 1) rows = 1;
 
-    HDC screenDC = GetDC(nullptr);
-    int screenW = GetSystemMetrics(SM_CXSCREEN);
-    int screenH = GetSystemMetrics(SM_CYSCREEN);
+    int gap = (cols >= 10) ? 6 : 8;
+    int tileW = (availW - (cols - 1) * gap) / cols;
+    if (tileW > 180) tileW = 180; // Cap width so low station counts (e.g. 1 PC) do not balloon into giant cards
+    if (tileW < 90) tileW = 90;
 
-    for (size_t i = 0; i < m_stations.size(); ++i) {
+    int thumbW = tileW - 4;
+    int thumbH = (thumbW * 9) / 16;
+    if (thumbH < 45) thumbH = 45;
+
+    int maxTileH = (availH - (rows - 1) * gap) / rows;
+    if (maxTileH < 45) maxTileH = 45;
+
+    int tileH = thumbH + 22;
+    if (tileH > maxTileH) {
+        tileH = maxTileH;
+        thumbH = tileH - 20;
+        if (thumbH < 25) thumbH = 25;
+    }
+
+    for (size_t i = 0; i < count; ++i) {
         int r = static_cast<int>(i / cols);
         int c = static_cast<int>(i % cols);
-        int x = 20 + c * (tileW + 14);
-        int y = startY + r * (tileH + 14);
-
-        if (y + tileH > height - 38) break;
+        int x = 20 + c * (tileW + gap);
+        int y = startY + r * (tileH + gap);
 
         auto& st = m_stations[i];
         st.cardRect = RECT{x, y, x + tileW, y + tileH};
+        st.btnFocusRect = st.cardRect; // Entire card is clickable to open Focus / Live interactive view
+        st.btnLockRect = RECT{0, 0, 0, 0};
+        st.btnMsgRect = RECT{0, 0, 0, 0};
 
-        COLORREF cardBorder = st.isLocked ? RGB(239, 68, 68) : (st.handRaised ? RGB(245, 158, 11) : RGB(226, 232, 240));
-        drawSoftCard(hdc, st.cardRect, 10, RGB(255, 255, 255), cardBorder);
+        COLORREF cardBorder = st.isLocked ? RGB(239, 68, 68) : (st.handRaised ? RGB(245, 158, 11) : RGB(203, 213, 225));
+        drawSoftCard(hdc, st.cardRect, 6, RGB(15, 23, 42), cardBorder);
 
-        RECT thumbRc = {x + 4, y + 4, x + tileW - 4, y + thumbH};
-        if (screenDC) {
+        int labelH = (tileH >= 110) ? 22 : ((tileH >= 80) ? 18 : 15);
+        int cardThumbH = tileH - labelH - 3;
+        if (cardThumbH < 25) cardThumbH = 25;
+
+        RECT thumbRc = {x + 2, y + 2, x + tileW - 2, y + 2 + cardThumbH};
+
+        // Render Ultra-Clear Live Screen Feed
+        auto frameBuf = services::DeviceRegistryService::instance().getLatestScreenFrame(st.deviceId);
+        bool frameRendered = false;
+
+        if (!frameBuf.data.empty() && frameBuf.data.size() >= static_cast<size_t>(frameBuf.width * frameBuf.height * 4)) {
+            BITMAPINFO bmi{};
+            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth = frameBuf.width;
+            bmi.bmiHeader.biHeight = -frameBuf.height; // Top-down DIB
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+
             SetStretchBltMode(hdc, HALFTONE);
             SetBrushOrgEx(hdc, 0, 0, nullptr);
-            StretchBlt(hdc, thumbRc.left, thumbRc.top, thumbRc.right - thumbRc.left, thumbRc.bottom - thumbRc.top,
-                       screenDC, 0, 0, screenW, screenH, SRCCOPY);
-        } else {
-            HBRUSH lightThumbBrush = CreateSolidBrush(RGB(241, 245, 249));
-            FillRect(hdc, &thumbRc, lightThumbBrush);
-            DeleteObject(lightThumbBrush);
+            StretchDIBits(hdc, thumbRc.left, thumbRc.top, thumbRc.right - thumbRc.left, thumbRc.bottom - thumbRc.top,
+                          0, 0, frameBuf.width, frameBuf.height,
+                          frameBuf.data.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
+            frameRendered = true;
         }
 
-        if (st.isLocked) {
-            RECT lockBannerRc = {x + 4, y + thumbH - 24, x + tileW - 4, y + thumbH};
-            drawPillBadge(hdc, lockBannerRc, L"🔒 LOCKED", RGB(239, 68, 68), RGB(255, 255, 255), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 4);
+        if (!frameRendered) {
+            HBRUSH bgBrush = CreateSolidBrush(RGB(15, 23, 42));
+            FillRect(hdc, &thumbRc, bgBrush);
+            DeleteObject(bgBrush);
+
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, RGB(148, 163, 184));
+            HFONT fontToUse = (tileH >= 100) ? (m_fontSmallBold ? m_fontSmallBold : m_fontSmall) : m_fontSmall;
+            SelectObject(hdc, fontToUse);
+            DrawTextW(hdc, L"🖥️ LIVE SCREEN", -1, &thumbRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
+
+        // Bottom Strip: Student Name & Status Badges ONLY (No Focus/Lock/Msg buttons)
+        RECT labelRc = {x + 4, y + 2 + thumbH + 1, x + tileW - 4, y + tileH - 1};
 
         SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, RGB(15, 23, 42));
-        SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
+        SetTextColor(hdc, RGB(248, 250, 252));
+        SelectObject(hdc, (tileH >= 100) ? (m_fontSmallBold ? m_fontSmallBold : m_fontSmall) : m_fontSmall);
 
-        std::wstring wHost(st.hostname.begin(), st.hostname.end());
-        std::wstring wReg = st.studentReg.empty() || st.studentReg == "-" ? L"Unassigned" : std::wstring(st.studentReg.begin(), st.studentReg.end());
-        TextOutW(hdc, x + 8, y + thumbH + 4, wHost.c_str(), static_cast<int>(wHost.size()));
+        std::string displayName = !st.studentName.empty() ? st.studentName : (!st.studentReg.empty() && st.studentReg != "-" ? st.studentReg : st.hostname);
+        std::wstring wName(displayName.begin(), displayName.end());
 
-        SelectObject(hdc, m_fontSmall);
-        SetTextColor(hdc, RGB(100, 116, 139));
-        TextOutW(hdc, x + 8, y + thumbH + 20, wReg.c_str(), static_cast<int>(wReg.size()));
-
+        if (st.isLocked) {
+            wName = L"🔒 " + wName;
+        }
         if (st.handRaised) {
-            RECT handRc = {x + tileW - 55, y + thumbH + 4, x + tileW - 6, y + thumbH + 24};
-            drawPillBadge(hdc, handRc, L"✋ Help", RGB(254, 243, 199), RGB(180, 83, 9), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
+            wName = L"✋ " + wName;
         }
 
-        // 3 Action Buttons on Card
-        int btnW = (tileW - 20) / 3;
-        int btnY = y + tileH - 32;
-        st.btnFocusRect = RECT{x + 6, btnY, x + 6 + btnW, btnY + 26};
-        st.btnLockRect = RECT{x + 10 + btnW, btnY, x + 10 + 2 * btnW, btnY + 26};
-        st.btnMsgRect = RECT{x + 14 + 2 * btnW, btnY, x + tileW - 6, btnY + 26};
-
-        drawModernButton(hdc, st.btnFocusRect, L"🔍 Focus", RGB(79, 70, 229), RGB(255, 255, 255), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 4);
-        drawModernButton(hdc, st.btnLockRect, st.isLocked ? L"🔓 Unlock" : L"🔒 Lock", st.isLocked ? RGB(16, 185, 129) : RGB(239, 68, 68), RGB(255, 255, 255), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 4);
-        drawModernButton(hdc, st.btnMsgRect, L"💬 Msg", RGB(13, 148, 136), RGB(255, 255, 255), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 4);
+        DrawTextW(hdc, wName.c_str(), -1, &labelRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
-
-    if (screenDC) ReleaseDC(nullptr, screenDC);
 }
 
 void NativeDesktopApp::renderFacultySectionTimingTab(HDC hdc, int width, int /*height*/) {
@@ -2246,37 +2271,37 @@ void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
     std::string focusDevId = (m_focusStationIndex >= 0 && m_focusStationIndex < (int)m_stations.size())
                                  ? m_stations[m_focusStationIndex].deviceId
                                  : "";
-    auto frameBytes = services::DeviceRegistryService::instance().getLatestScreenFrame(focusDevId);
+    auto frameBuf = services::DeviceRegistryService::instance().getLatestScreenFrame(focusDevId);
 
     bool rendered = false;
-    if (!frameBytes.empty() && frameBytes.size() >= 320 * 180 * 4) {
+    if (!frameBuf.data.empty() && frameBuf.data.size() >= static_cast<size_t>(frameBuf.width * frameBuf.height * 4)) {
         BITMAPINFO bmi{};
         bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bmi.bmiHeader.biWidth = 320;
-        bmi.bmiHeader.biHeight = -180; // Top-down
+        bmi.bmiHeader.biWidth = frameBuf.width;
+        bmi.bmiHeader.biHeight = -frameBuf.height; // Top-down HD DIB
         bmi.bmiHeader.biPlanes = 1;
         bmi.bmiHeader.biBitCount = 32;
         bmi.bmiHeader.biCompression = BI_RGB;
 
         SetStretchBltMode(hdc, HALFTONE);
+        SetBrushOrgEx(hdc, 0, 0, nullptr);
         StretchDIBits(hdc, streamX, streamY, streamW, streamH,
-                      0, 0, 320, 180,
-                      frameBytes.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
+                      0, 0, frameBuf.width, frameBuf.height,
+                      frameBuf.data.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
         rendered = true;
     }
 
     if (!rendered) {
-        HDC screenDC = GetDC(nullptr);
-        if (screenDC) {
-            int screenW = GetSystemMetrics(SM_CXSCREEN);
-            int screenH = GetSystemMetrics(SM_CYSCREEN);
-            SetStretchBltMode(hdc, HALFTONE);
-            SetBrushOrgEx(hdc, 0, 0, nullptr);
-            StretchBlt(hdc, streamX, streamY, streamW, streamH,
-                       screenDC, 0, 0, screenW, screenH, SRCCOPY);
-            ReleaseDC(nullptr, screenDC);
-            rendered = true;
-        }
+        HBRUSH bgBrush = CreateSolidBrush(RGB(15, 23, 42));
+        RECT streamRc = {streamX, streamY, streamX + streamW, streamY + streamH};
+        FillRect(hdc, &streamRc, bgBrush);
+        DeleteObject(bgBrush);
+
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, RGB(226, 232, 240));
+        SelectObject(hdc, m_fontBold ? m_fontBold : m_fontSmall);
+        RECT statusRc = {streamX, streamY + streamH / 2 - 30, streamX + streamW, streamY + streamH / 2 + 30};
+        DrawTextW(hdc, L"🖥️ CONNECTING TO REMOTE WORKSTATION STREAM...\nWaiting for live screen feed from agent", -1, &statusRc, DT_CENTER | DT_VCENTER);
     }
 
     if (m_isRemoteControlActive && !isStLocked) {

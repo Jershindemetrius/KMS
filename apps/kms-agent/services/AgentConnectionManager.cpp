@@ -188,6 +188,11 @@ void AgentConnectionManager::stateMachineLoop() {
                     setState(AgentConnectionState::Online);
                     m_backoffMs = 1000;
                     m_heartbeatService->start(core::constants::HEARTBEAT_INTERVAL_SECONDS);
+
+                    // Automatically start HD screen capture pipeline on agent connection
+                    core::LabSessionPolicy activePolicy{};
+                    activePolicy.screenMonitoringEnabled = true;
+                    AgentPolicyWatchdog::instance().applyPolicy(activePolicy);
                 } else {
                     KMS_LOG_WARN("Could not reach KMS Server at " + m_activeServer.ipAddress + ":" + std::to_string(m_activeServer.port) + ", retrying in " + std::to_string(m_backoffMs) + "ms");
                     setState(AgentConnectionState::Reconnecting);
