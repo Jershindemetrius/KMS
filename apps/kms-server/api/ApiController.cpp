@@ -1,6 +1,5 @@
 #include "ApiController.hpp"
 #include "apps/kms-server/config/ServerConfig.hpp"
-#include "apps/kms-server/http/WebPortalController.hpp"
 #include "apps/kms-server/services/AuthService.hpp"
 #include "apps/kms-server/services/DeviceRegistryService.hpp"
 #include "apps/kms-server/services/SessionCoordinatorService.hpp"
@@ -40,8 +39,14 @@ static bool isSyncAuthorized(const HttpRequest& req) {
 }
 
 void ApiController::registerRoutes(HttpRouter& router) {
-    // 0. Register HTML Web Portals (/, /student, /faculty, /admin, /login)
-    WebPortalController::registerRoutes(router);
+    // Legacy peer synchronization is intentionally unreachable. KMS has one
+    // server authority and one database; clients use the API only.
+    router.addMiddleware([](const HttpRequest& req) -> std::optional<HttpResponse> {
+        if (req.path.rfind("/api/v1/sync/", 0) == 0) {
+            return HttpResponse::error(410, "Peer database synchronization is disabled; connect to the configured KMS server");
+        }
+        return std::nullopt;
+    });
 
     // 1. Health Status
     router.get("/api/v1/health", [](const HttpRequest&) {

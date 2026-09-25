@@ -20,7 +20,7 @@
     static MacKmsApiClient *s_instance = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        s_instance = [[MacKmsApiClient alloc] initWithHost:@"127.0.0.1" port:8080];
+        s_instance = [[MacKmsApiClient alloc] initWithHost:@"kms-server.local" port:8080];
     });
     return s_instance;
 }
@@ -70,7 +70,7 @@
 }
 
 - (NSString *)baseUrl {
-    NSString *clean = self.serverHost ?: @"127.0.0.1";
+    NSString *clean = self.serverHost ?: @"";
     clean = [clean stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     clean = [clean stringByReplacingOccurrencesOfString:@"http://" withString:@""];
     clean = [clean stringByReplacingOccurrencesOfString:@"https://" withString:@""];

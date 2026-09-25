@@ -7,6 +7,8 @@
 #include <iomanip>
 #include <random>
 #include <chrono>
+#include <cstdio>
+#include <cstring>
 
 namespace kms::core::security {
 
@@ -101,7 +103,7 @@ public:
             std::string h = sha256(key);
             for (size_t i = 0; i < 32; ++i) {
                 unsigned int val = 0;
-                sscanf_s(h.c_str() + i * 2, "%02x", &val);
+                std::sscanf(h.c_str() + i * 2, "%02x", &val);
                 k[i] = static_cast<uint8_t>(val);
             }
         } else {
@@ -120,7 +122,7 @@ public:
         innerBytes.reserve(32);
         for (size_t i = 0; i < 32; ++i) {
             unsigned int val = 0;
-            sscanf_s(inner.c_str() + i * 2, "%02x", &val);
+            std::sscanf(inner.c_str() + i * 2, "%02x", &val);
             innerBytes.push_back(static_cast<char>(val));
         }
         return sha256(opad + innerBytes);

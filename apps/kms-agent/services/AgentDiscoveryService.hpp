@@ -30,7 +30,7 @@ private:
     mutable std::mutex m_mutex;
     std::vector<core::DiscoveredServer> m_servers;
     core::ServerFoundCallback m_callback;
-    core::DiscoveredServer m_fallbackServer{"kms-server.local", "127.0.0.1", core::constants::DEFAULT_HTTP_PORT, "1.0.0", false};
+    core::DiscoveredServer m_fallbackServer{"", "", 0, "1.0.0", false};
 };
 
 } // namespace kms::agent::services

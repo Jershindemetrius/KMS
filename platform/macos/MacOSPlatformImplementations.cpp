@@ -12,6 +12,7 @@
 #include <sys/sysctl.h>
 #include <ifaddrs.h>
 #include <net/if.h>
+#include <net/if_types.h>
 #include <net/if_dl.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -28,21 +29,15 @@ namespace kms::platform::macos {
 MacOSScreenCapture::MacOSScreenCapture() = default;
 MacOSScreenCapture::~MacOSScreenCapture() { stopCapture(); }
 
-core::Result<void> MacOSScreenCapture::initialize() { return core::Result<void>::ok(); }
+core::Result<void> MacOSScreenCapture::initialize() {
+    return core::Result<void>::err("macOS screen capture requires the ScreenCaptureKit implementation");
+}
 
 core::Result<void> MacOSScreenCapture::startCapture(int targetFps, int targetWidth, int targetHeight) {
-    if (m_isCapturing) stopCapture();
-
-    m_targetFps = (targetFps > 0) ? targetFps : 2;
-    m_targetWidth = (targetWidth > 0) ? targetWidth : 1280;
-    m_targetHeight = (targetHeight > 0) ? targetHeight : 720;
-    m_stopRequested = false;
-    m_isCapturing = true;
-
-    m_workerThread = std::thread(&MacOSScreenCapture::captureWorker, this);
-    core::Logger::instance().info("macOS Screen capture pipeline active (" + std::to_string(m_targetWidth) + "x" +
-                                 std::to_string(m_targetHeight) + " @" + std::to_string(m_targetFps) + " FPS)");
-    return core::Result<void>::ok();
+    (void)targetFps;
+    (void)targetWidth;
+    (void)targetHeight;
+    return core::Result<void>::err("macOS screen capture is unsupported until ScreenCaptureKit is configured");
 }
 
 void MacOSScreenCapture::stopCapture() {
@@ -78,65 +73,6 @@ void MacOSScreenCapture::captureWorker() {
 
     while (!m_stopRequested) {
         auto startTime = steady_clock::now();
-
-#ifdef __APPLE__
-        CGImageRef screenImage = CGDisplayCreateImage(CGMainDisplayID());
-        if (!screenImage) {
-            screenImage = CGWindowListCreateImage(CGRectInfinite, kCGWindowListOptionOnScreenOnly, kCGNullWindowID, kCGWindowImageDefault);
-        }
-
-        if (screenImage) {
-            CapturedFrame frame;
-            frame.width = m_targetWidth;
-            frame.height = m_targetHeight;
-            frame.stride = m_targetWidth * 4;
-            frame.buffer.resize(frame.stride * frame.height);
-            frame.timestampMs = static_cast<uint64_t>(duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count());
-            frame.isKeyFrame = true;
-
-            CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
-            CGContextRef context = CGBitmapContextCreate(
-                frame.buffer.data(),
-                m_targetWidth,
-                m_targetHeight,
-                8,
-                frame.stride,
-                colorSpace,
-                kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst
-            );
-
-            if (context) {
-                CGContextSetInterpolationQuality(context, kCGInterpolationMedium);
-                CGRect destRect = CGRectMake(0, 0, m_targetWidth, m_targetHeight);
-                CGContextDrawImage(context, destRect, screenImage);
-                CGContextRelease(context);
-
-                std::lock_guard<std::mutex> lock(m_callbackMutex);
-                if (m_callback) {
-                    m_callback(frame);
-                }
-            }
-
-            CGColorSpaceRelease(colorSpace);
-            CGImageRelease(screenImage);
-        }
-#else
-        // Fallback for non-macOS test builds
-        CapturedFrame frame;
-        frame.width = m_targetWidth;
-        frame.height = m_targetHeight;
-        frame.stride = m_targetWidth * 4;
-        frame.buffer.resize(frame.stride * frame.height, 0);
-        frame.timestampMs = static_cast<uint64_t>(duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count());
-        frame.isKeyFrame = true;
-
-        {
-            std::lock_guard<std::mutex> lock(m_callbackMutex);
-            if (m_callback) {
-                m_callback(frame);
-            }
-        }
-#endif
 
         auto elapsed = duration_cast<milliseconds>(steady_clock::now() - startTime);
         if (elapsed < frameInterval) {

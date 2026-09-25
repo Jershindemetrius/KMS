@@ -18,7 +18,10 @@ struct HttpAgentResponse {
 static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port, const std::string& path, const void* data, size_t dataLen, const std::string& contentType, const std::string& token = "") {
     HttpAgentResponse resp{};
     core::networking::WinsockGuard::ensureInitialized();
-    std::string ip = host.empty() || host == "localhost" ? "127.0.0.1" : host;
+    if (host.empty() || host == "localhost" || host == "127.0.0.1") {
+        return resp;
+    }
+    std::string ip = host;
     socket_t s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCK) return resp;
 

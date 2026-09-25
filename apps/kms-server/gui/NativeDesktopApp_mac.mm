@@ -4,6 +4,7 @@
 #include "NativeDesktopApp.hpp"
 #include "core/common/Types.hpp"
 #include "core/common/PathManager.hpp"
+#include "apps/kms-server/services/DeviceRegistryService.hpp"
 #import <objc/runtime.h>
 #include <string>
 #include <vector>

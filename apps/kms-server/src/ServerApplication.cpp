@@ -1,7 +1,5 @@
 #include "ServerApplication.hpp"
 #include "apps/kms-server/api/ApiController.hpp"
-#include "apps/kms-server/services/MasterDiscoveryBroadcaster.hpp"
-#include "apps/kms-server/services/PeerSyncService.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "core/common/PathManager.hpp"
 #include "core/logging/Logger.hpp"
@@ -60,42 +58,22 @@ int ServerApplication::run(int argc, char* argv[]) {
     m_config = config::ServerConfig::loadFromFileOrDefault(core::PathManager::instance().getServerConfigFilePath());
     KMS_LOG_INFO("Configured HTTP Port: " + std::to_string(m_config.network.httpPort));
 
-    // 3. Initialize Embedded HTTP & REST Server with port retry fallback
-    uint16_t primaryPort = m_config.network.httpPort;
-    bool started = false;
-    for (uint16_t offset = 0; offset < 10; ++offset) {
-        uint16_t portToTry = primaryPort + offset;
-        m_httpServer = std::make_unique<http::HttpServer>(
-            m_config.network.bindAddress,
-            portToTry,
-            m_config.portal.staticAssetsPath
-        );
-        api::ApiController::registerRoutes(m_httpServer->router());
-        auto startRes = m_httpServer->start();
-        if (startRes.isOk()) {
-            m_config.network.httpPort = portToTry;
-            started = true;
-            KMS_LOG_INFO("HTTP REST API Server successfully listening on port " + std::to_string(portToTry));
-            break;
-        } else {
-            KMS_LOG_WARN("Port " + std::to_string(portToTry) + " busy or unavailable, trying next port...");
-        }
+    // 3. Bind exactly the configured API port. A second port would create a
+    // different endpoint and can split clients across server authorities.
+    m_httpServer = std::make_unique<http::HttpServer>(
+        m_config.network.bindAddress,
+        m_config.network.httpPort,
+        ""
+    );
+    api::ApiController::registerRoutes(m_httpServer->router());
+    auto startRes = m_httpServer->start();
+    if (!startRes.isOk()) {
+        KMS_LOG_ERROR("KMS API failed to bind configured port " + std::to_string(m_config.network.httpPort) + ": " + startRes.error());
+        return 1;
     }
+    KMS_LOG_INFO("HTTP REST API Server successfully listening on configured port " + std::to_string(m_config.network.httpPort));
 
-    if (!started) {
-        KMS_LOG_ERROR("Could not bind HTTP server on ports " + std::to_string(primaryPort) + "-" + std::to_string(primaryPort + 9) + ". Continuing with Native Desktop Interface.");
-    }
-
-    // 4. Start Master UDP Discovery Broadcaster & Peer-to-Peer Sync Engine for Campus LAN & Wi-Fi
-    services::MasterDiscoveryBroadcaster::instance().start(m_config.network.httpPort, m_config.network.discoveryPort);
-    if (!m_config.network.syncToken.empty()) {
-        services::PeerSyncService::instance().setSyncToken(m_config.network.syncToken);
-    } else {
-        services::PeerSyncService::instance().ensureSyncTokenInitialized();
-    }
-    services::PeerSyncService::instance().start(m_config.network.httpPort, m_config.network.discoveryPort);
-
-    // 5. Auto-launch background workstation agent if present
+    // 4. Auto-launch background workstation agent if present
     std::string agentExe = core::PathManager::instance().getAgentExecutablePath();
     if (fs::exists(agentExe)) {
 #ifdef _WIN32
@@ -129,8 +107,6 @@ void ServerApplication::shutdown() {
     if (!m_running) return;
 
     m_running = false;
-    services::PeerSyncService::instance().stop();
-    services::MasterDiscoveryBroadcaster::instance().stop();
     if (m_httpServer) {
         m_httpServer->stop();
     }

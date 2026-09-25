@@ -31,11 +31,13 @@ if(WIN32)
         windows/WindowsSessionManager.cpp
     )
 elseif(APPLE)
+    enable_language(OBJCXX)
     list(APPEND PLATFORM_SOURCES
         macos/MacOSPlatformFactory.cpp
         macos/MacOSPlatformImplementations.hpp
         macos/MacOSPlatformImplementations.cpp
     )
+    set_source_files_properties(macos/MacOSPlatformImplementations.cpp PROPERTIES LANGUAGE OBJCXX)
 elseif(UNIX)
     list(APPEND PLATFORM_SOURCES
         linux/LinuxPlatformFactory.cpp

@@ -12,8 +12,6 @@ set(SERVER_SOURCES
     http/HttpRouter.cpp
     http/StaticFileHandler.hpp
     http/StaticFileHandler.cpp
-    http/WebPortalController.hpp
-    http/WebPortalController.cpp
     http/HttpServer.hpp
     http/HttpServer.cpp
     services/DeviceRegistryService.hpp

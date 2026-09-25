@@ -15,14 +15,15 @@ void AgentDiscoveryService::startDiscovery() {
     m_discovering = true;
     KMS_LOG_INFO("Agent network discovery started (UDP Broadcast on port 8081 + Fallback Hostname/IP)");
 
-    // Always ensure active fallback server is registered
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_servers.clear();
-        m_servers.push_back(m_fallbackServer);
+        if (!m_fallbackServer.hostname.empty() && !m_fallbackServer.ipAddress.empty() && m_fallbackServer.port != 0) {
+            m_servers.push_back(m_fallbackServer);
+        }
     }
 
-    if (m_callback) {
+    if (m_callback && !m_fallbackServer.hostname.empty() && !m_fallbackServer.ipAddress.empty() && m_fallbackServer.port != 0) {
         m_callback(m_fallbackServer);
     }
 }
