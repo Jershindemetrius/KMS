@@ -32,6 +32,34 @@ ServerApplication::~ServerApplication() {
     shutdown();
 }
 
+bool ServerApplication::acquireAuthorityLock() {
+    m_authorityLockPath = (fs::path(core::PathManager::instance().getDataDirectory()) / "kms-server.authority.lock").string();
+    std::error_code error;
+    if (fs::exists(m_authorityLockPath)) {
+        KMS_LOG_ERROR("Another KMS server authority is already registered at " + m_authorityLockPath);
+        return false;
+    }
+
+    if (!fs::create_directory(m_authorityLockPath, error)) {
+        KMS_LOG_ERROR("Unable to acquire KMS server authority lock " + m_authorityLockPath + ": " + error.message());
+        return false;
+    }
+
+    m_authorityLockHeld = true;
+    return true;
+}
+
+void ServerApplication::releaseAuthorityLock() {
+    if (!m_authorityLockHeld) return;
+
+    std::error_code error;
+    fs::remove(m_authorityLockPath, error);
+    if (error) {
+        KMS_LOG_WARN("Unable to release KMS server authority lock: " + error.message());
+    }
+    m_authorityLockHeld = false;
+}
+
 int ServerApplication::run(int argc, char* argv[]) {
     (void)argc;
     (void)argv;
@@ -51,6 +79,10 @@ int ServerApplication::run(int argc, char* argv[]) {
     KMS_LOG_INFO("  [Documents]  " + core::PathManager::instance().getUserDocumentsDirectory());
     KMS_LOG_INFO("=================================================");
 
+    if (!acquireAuthorityLock()) {
+        return 1;
+    }
+
     // 1. Ensure Database Engine is initialized automatically
     (void)db::DatabaseManager::instance().initialize(core::PathManager::instance().getDatabaseFilePath());
 
@@ -69,6 +101,7 @@ int ServerApplication::run(int argc, char* argv[]) {
     auto startRes = m_httpServer->start();
     if (!startRes.isOk()) {
         KMS_LOG_ERROR("KMS API failed to bind configured port " + std::to_string(m_config.network.httpPort) + ": " + startRes.error());
+        releaseAuthorityLock();
         return 1;
     }
     KMS_LOG_INFO("HTTP REST API Server successfully listening on configured port " + std::to_string(m_config.network.httpPort));
@@ -104,13 +137,16 @@ int ServerApplication::run(int argc, char* argv[]) {
 }
 
 void ServerApplication::shutdown() {
-    if (!m_running) return;
-
-    m_running = false;
-    if (m_httpServer) {
+    if (m_running) {
+        m_running = false;
+    }
+    if (m_httpServer && m_httpServer->isRunning()) {
         m_httpServer->stop();
     }
-    KMS_LOG_INFO("KMS Server shutting down gracefully.");
+    releaseAuthorityLock();
+    if (!m_running) {
+        KMS_LOG_INFO("KMS Server shutting down gracefully.");
+    }
 }
 
 } // namespace kms::server

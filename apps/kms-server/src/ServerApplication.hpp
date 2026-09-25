@@ -16,7 +16,12 @@ public:
     void shutdown();
 
 private:
+    bool acquireAuthorityLock();
+    void releaseAuthorityLock();
+
     std::atomic<bool> m_running{false};
+    bool m_authorityLockHeld{false};
+    std::string m_authorityLockPath;
     config::ServerConfig m_config;
     std::unique_ptr<http::HttpServer> m_httpServer;
 };

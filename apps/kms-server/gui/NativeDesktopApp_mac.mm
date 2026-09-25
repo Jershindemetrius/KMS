@@ -241,7 +241,7 @@ enum class ServerState {
 - (instancetype)initWithFrame:(NSRect)frameRect port:(uint16_t)port {
     self = [super initWithFrame:frameRect];
     if (self) {
-        m_configuredHost = @"127.0.0.1";
+        m_configuredHost = @"kms-server.local";
         m_configuredPort = port > 0 ? port : 8080;
         [[MacKmsApiClient sharedClient] updateServerHost:m_configuredHost port:m_configuredPort];
 
@@ -673,7 +673,7 @@ enum class ServerState {
     [acc addSubview:lblHost];
 
     NSTextField *hostField = [[NSTextField alloc] initWithFrame:NSMakeRect(105, 108, 255, 24)];
-    [hostField setStringValue:m_configuredHost ? m_configuredHost : @"127.0.0.1"];
+    [hostField setStringValue:m_configuredHost ? m_configuredHost : @"kms-server.local"];
     [acc addSubview:hostField];
 
     NSTextField *lblPort = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 75, 100, 20)];

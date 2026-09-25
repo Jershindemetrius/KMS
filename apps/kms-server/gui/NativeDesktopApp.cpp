@@ -555,7 +555,12 @@ void NativeDesktopApp::performLogin() {
         try { port = std::stoi(host.substr(colonPos + 1)); } catch (...) { port = 8080; }
         host = host.substr(0, colonPos);
     }
-    if (host.empty() || host == "localhost") host = "127.0.0.1";
+    if (host.empty() || host == "localhost" || host == "127.0.0.1") {
+        m_loginErrorMessage = "KMS server endpoint is not configured. Enter the authoritative server address.";
+        onSize(m_windowWidth, m_windowHeight);
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
 
     // 3. Network Login via WinHTTP to Campus Master Server
     std::wstring wHost(host.begin(), host.end());

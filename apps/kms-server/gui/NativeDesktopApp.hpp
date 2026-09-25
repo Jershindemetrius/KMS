@@ -201,7 +201,7 @@ private:
     HWND m_editPassword{nullptr};
     HWND m_btnLogin{nullptr};
 
-    std::string m_serverHost{"127.0.0.1:8080"};
+    std::string m_serverHost{"kms-server.local:8080"};
     std::string m_discoveredServer;
     bool m_isDiscoveringServer{false};
     std::string m_authToken;
