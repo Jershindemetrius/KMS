@@ -62,6 +62,7 @@ endif()
 # ==========================================
 install(TARGETS kms-server kms-agent kms-certgen
     RUNTIME DESTINATION bin
+    BUNDLE DESTINATION Applications
 )
 
 install(FILES README.md

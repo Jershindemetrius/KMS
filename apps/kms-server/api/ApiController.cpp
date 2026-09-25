@@ -48,6 +48,16 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return std::nullopt;
     });
 
+    // Keep the root endpoint machine-readable; the native GUI remains the only UI.
+    router.get("/", [](const HttpRequest&) {
+        core::json::Value resp(core::json::Object{});
+        resp["service"] = "KMS Native Server";
+        resp["status"] = "healthy";
+        resp["apiBase"] = "/api/v1";
+        resp["version"] = std::string(core::constants::APP_VERSION);
+        return HttpResponse::ok(resp);
+    });
+
     // 1. Health Status
     router.get("/api/v1/health", [](const HttpRequest&) {
         core::json::Value val(core::json::Object{});

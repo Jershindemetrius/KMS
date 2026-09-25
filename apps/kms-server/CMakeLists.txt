@@ -63,6 +63,16 @@ else()
     add_executable(kms-server ${SERVER_SOURCES})
 endif()
 
+if(APPLE)
+    set_target_properties(kms-server PROPERTIES
+        MACOSX_BUNDLE TRUE
+        MACOSX_BUNDLE_GUI_IDENTIFIER "edu.karunya.kms"
+        MACOSX_BUNDLE_BUNDLE_NAME "Karunya Monitoring System"
+        MACOSX_BUNDLE_BUNDLE_VERSION "1.0.0"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "1.0.0"
+    )
+endif()
+
 target_include_directories(kms-server PRIVATE
     ${CMAKE_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}

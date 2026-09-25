@@ -8,6 +8,9 @@
 #include <thread>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
+#include <cstdlib>
+#include <cerrno>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -15,6 +18,9 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#else
+#include <csignal>
+#include <unistd.h>
 #endif
 
 #if defined(_WIN32) || defined(__APPLE__)
@@ -33,11 +39,34 @@ ServerApplication::~ServerApplication() {
 }
 
 bool ServerApplication::acquireAuthorityLock() {
-    m_authorityLockPath = (fs::path(core::PathManager::instance().getDataDirectory()) / "kms-server.authority.lock").string();
+    fs::path databasePath = core::PathManager::instance().getDatabaseFilePath();
+    m_authorityLockPath = (databasePath.parent_path() / "kms-server.authority.lock").string();
     std::error_code error;
     if (fs::exists(m_authorityLockPath)) {
-        KMS_LOG_ERROR("Another KMS server authority is already registered at " + m_authorityLockPath);
-        return false;
+        std::ifstream ownerFile(fs::path(m_authorityLockPath) / "owner.pid");
+        unsigned long long ownerPid = 0;
+        ownerFile >> ownerPid;
+        bool ownerAlive = false;
+        if (ownerPid != 0) {
+#ifdef _WIN32
+            HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(ownerPid));
+            if (process) {
+                ownerAlive = true;
+                CloseHandle(process);
+            }
+#else
+            ownerAlive = (kill(static_cast<pid_t>(ownerPid), 0) == 0 || errno == EPERM);
+#endif
+        }
+        if (ownerAlive) {
+            KMS_LOG_ERROR("Another KMS server authority is already registered at " + m_authorityLockPath);
+            return false;
+        }
+        fs::remove_all(m_authorityLockPath, error);
+        if (error) {
+            KMS_LOG_ERROR("Unable to remove stale KMS authority lock: " + error.message());
+            return false;
+        }
     }
 
     if (!fs::create_directory(m_authorityLockPath, error)) {
@@ -46,6 +75,12 @@ bool ServerApplication::acquireAuthorityLock() {
     }
 
     m_authorityLockHeld = true;
+    std::ofstream ownerFile(fs::path(m_authorityLockPath) / "owner.pid", std::ios::trunc);
+#ifdef _WIN32
+    ownerFile << static_cast<unsigned long long>(GetCurrentProcessId());
+#else
+    ownerFile << static_cast<unsigned long long>(getpid());
+#endif
     return true;
 }
 

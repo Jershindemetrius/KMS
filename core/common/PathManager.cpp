@@ -173,10 +173,14 @@ std::string PathManager::getDatabaseFilePath() const {
         return fs::canonical("../../../data/kms_database.json").string();
     }
     if (!m_binDir.empty()) {
-        fs::path p1 = fs::path(m_binDir).parent_path().parent_path() / "data" / "kms_database.json";
-        if (fs::exists(p1)) return fs::canonical(p1).string();
-        fs::path p2 = fs::path(m_binDir).parent_path().parent_path().parent_path() / "data" / "kms_database.json";
-        if (fs::exists(p2)) return fs::canonical(p2).string();
+        fs::path candidateRoot = fs::path(m_binDir);
+        for (int depth = 0; depth < 8 && !candidateRoot.empty(); ++depth) {
+            fs::path candidate = candidateRoot / "data" / "kms_database.json";
+            if (fs::exists(candidate)) return fs::canonical(candidate).string();
+            fs::path parent = candidateRoot.parent_path();
+            if (parent == candidateRoot) break;
+            candidateRoot = parent;
+        }
     }
 
     fs::path targetDb = fs::path(m_dataDir) / "kms_database.json";
