@@ -140,6 +140,7 @@ private:
     void promptDeleteClassModal(const std::string& classId);
     void promptAssignFacultyModal();
     void promptAssignStudentModal();
+    void promptRegisterDeviceModal();
     void promptEditDeviceModal(const std::string& deviceId);
     void promptDeleteDeviceModal(const std::string& deviceId);
     void promptConfigureSectionTimingModal();

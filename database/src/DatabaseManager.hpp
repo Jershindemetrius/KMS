@@ -4,6 +4,7 @@
 #include "core/common/Types.hpp"
 #include "core/authentication/UserRecord.hpp"
 #include "core/sessions/ClassRecord.hpp"
+#include "core/sessions/SessionState.hpp"
 #include "core/devices/DeviceInfo.hpp"
 #include "core/logging/ILogger.hpp"
 #include <string>
@@ -75,6 +76,11 @@ public:
     [[nodiscard]] std::vector<core::AuditEvent> getRecentAuditEvents(size_t limit = 100) const;
     [[nodiscard]] std::vector<core::AuditEvent> searchAuditEvents(const std::string& query) const;
 
+    // Session Operations (BUG-09)
+    [[nodiscard]] core::Result<void> saveSession(const core::MonitoringSession& session);
+    [[nodiscard]] std::vector<core::MonitoringSession> getAllSessions() const;
+    [[nodiscard]] std::optional<core::MonitoringSession> getSessionById(const core::SessionId& sessionId) const;
+
     // Wireless Mesh Database Sync & Replication Operations
     [[nodiscard]] std::string exportFullDatabaseJson() const;
     [[nodiscard]] core::Result<int> mergeDatabaseJson(std::string_view jsonStr);
@@ -90,16 +96,27 @@ public:
     );
 
 private:
+    [[nodiscard]] core::Result<void> loadFromDisk_locked();
+    [[nodiscard]] core::Result<void> seedInitialDataIfEmpty_locked();
+    [[nodiscard]] core::Result<void> saveToDisk_locked();
+    [[nodiscard]] core::Result<void> commitCandidateState_locked(
+        std::map<core::UserId, core::UserRecord> users,
+        std::map<core::ClassId, core::ClassRecord> classes,
+        std::map<core::DeviceId, core::DeviceInfo> devices,
+        uint64_t candidateVersion
+    );
+
     DatabaseConfig m_config;
     bool m_connected{false};
     bool m_initialized{false};
     uint64_t m_dbVersion{1};
-    mutable std::recursive_mutex m_mutex;
+    mutable std::mutex m_mutex;
 
     std::map<core::UserId, core::UserRecord> m_users;
     std::map<core::ClassId, core::ClassRecord> m_classes;
     std::map<core::DeviceId, core::DeviceInfo> m_devices;
     std::vector<core::AuditEvent> m_auditEvents;
+    std::map<core::SessionId, core::MonitoringSession> m_sessions;
 };
 
 } // namespace kms::db

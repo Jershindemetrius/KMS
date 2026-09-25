@@ -19,12 +19,70 @@ void HttpRouter::del(const std::string& path, HttpHandler handler) {
     addRoute(HttpMethod::Delete, path, std::move(handler));
 }
 
+std::vector<std::string_view> HttpRouter::splitPathSegments(std::string_view path) {
+    std::vector<std::string_view> segs;
+    size_t start = 0;
+    while (start < path.size()) {
+        while (start < path.size() && path[start] == '/') ++start;
+        if (start >= path.size()) break;
+        size_t end = path.find('/', start);
+        if (end == std::string_view::npos) {
+            segs.push_back(path.substr(start));
+            break;
+        }
+        segs.push_back(path.substr(start, end - start));
+        start = end + 1;
+    }
+    return segs;
+}
+
 void HttpRouter::addRoute(HttpMethod method, const std::string& path, HttpHandler handler) {
-    m_routes.push_back(RouteEntry{method, path, std::move(handler)});
+    RouteEntry entry;
+    entry.method = method;
+    entry.path = path;
+    entry.handler = handler;
+
+    auto segViews = splitPathSegments(path);
+    entry.segmentCount = segViews.size();
+    entry.isParameterized = false;
+
+    for (auto sv : segViews) {
+        RouteSegment seg;
+        if (!sv.empty() && sv.front() == ':') {
+            seg.isParam = true;
+            seg.paramName = std::string(sv.substr(1));
+            entry.isParameterized = true;
+        } else {
+            seg.value = std::string(sv);
+        }
+        entry.segments.push_back(std::move(seg));
+    }
+
+    if (!entry.isParameterized) {
+        m_exactRoutes[method][path] = handler;
+    } else {
+        m_parameterizedRoutes.push_back(entry);
+    }
+    m_routes.push_back(std::move(entry));
 }
 
 void HttpRouter::addMiddleware(HttpMiddleware middleware) {
     m_middlewares.push_back(std::move(middleware));
+}
+
+bool HttpRouter::matchParameterized(const RouteEntry& entry, const std::vector<std::string_view>& reqSegs, std::map<std::string, std::string>& params) {
+    if (entry.segmentCount != reqSegs.size()) return false;
+
+    for (size_t i = 0; i < entry.segments.size(); ++i) {
+        const auto& routeSeg = entry.segments[i];
+        auto reqSeg = reqSegs[i];
+        if (routeSeg.isParam) {
+            params[routeSeg.paramName] = std::string(reqSeg);
+        } else if (routeSeg.value != reqSeg) {
+            return false;
+        }
+    }
+    return true;
 }
 
 HttpResponse HttpRouter::route(const HttpRequest& request) const {
@@ -43,11 +101,23 @@ HttpResponse HttpRouter::route(const HttpRequest& request) const {
         }
     }
 
-    for (const auto& entry : m_routes) {
+    // 1. Fast O(1) exact route lookup
+    auto exactMapIt = m_exactRoutes.find(request.method);
+    if (exactMapIt != m_exactRoutes.end()) {
+        auto routeIt = exactMapIt->second.find(request.path);
+        if (routeIt != exactMapIt->second.end()) {
+            return routeIt->second(request);
+        }
+    }
+
+    // 2. Parameterized routes with fast segment count pre-rejection
+    auto reqSegs = splitPathSegments(request.path);
+    for (const auto& entry : m_parameterizedRoutes) {
         if (entry.method != request.method) continue;
+        if (entry.segmentCount != reqSegs.size()) continue;
 
         std::map<std::string, std::string> params;
-        if (matchPath(entry.path, request.path, params)) {
+        if (matchParameterized(entry, reqSegs, params)) {
             HttpRequest enrichedReq = request;
             for (const auto& [k, v] : params) {
                 enrichedReq.queryParams[k] = v;
@@ -57,35 +127,6 @@ HttpResponse HttpRouter::route(const HttpRequest& request) const {
     }
 
     return HttpResponse::error(404, "Endpoint not found: " + request.path);
-}
-
-bool HttpRouter::matchPath(const std::string& routePath, const std::string& reqPath, std::map<std::string, std::string>& params) {
-    if (routePath == reqPath) return true;
-
-    auto splitSegments = [](const std::string& path) {
-        std::vector<std::string> segs;
-        std::stringstream ss(path);
-        std::string s;
-        while (std::getline(ss, s, '/')) {
-            if (!s.empty()) segs.push_back(s);
-        }
-        return segs;
-    };
-
-    auto routeSegs = splitSegments(routePath);
-    auto reqSegs = splitSegments(reqPath);
-
-    if (routeSegs.size() != reqSegs.size()) return false;
-
-    for (size_t i = 0; i < routeSegs.size(); ++i) {
-        if (!routeSegs[i].empty() && routeSegs[i].front() == ':') {
-            params[routeSegs[i].substr(1)] = reqSegs[i];
-        } else if (routeSegs[i] != reqSegs[i]) {
-            return false;
-        }
-    }
-
-    return true;
 }
 
 } // namespace kms::server::http

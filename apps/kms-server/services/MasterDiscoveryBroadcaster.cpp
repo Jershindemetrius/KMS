@@ -3,32 +3,13 @@
 #include "MasterDiscoveryBroadcaster.hpp"
 #include "core/logging/Logger.hpp"
 
+#include "core/networking/WinsockGuard.hpp"
 #ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
 #include <iphlpapi.h>
-#pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "iphlpapi.lib")
-using socket_t = SOCKET;
-#define INVALID_SOCK INVALID_SOCKET
-#define SOCK_ERR SOCKET_ERROR
-#define CLOSE_SOCK closesocket
 #else
-#include <sys/types.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <unistd.h>
-#include <netdb.h>
 #include <ifaddrs.h>
 #include <fcntl.h>
-using socket_t = int;
-#define INVALID_SOCK (-1)
-#define SOCK_ERR (-1)
-#define CLOSE_SOCK close
 #endif
 
 #include <chrono>
@@ -55,8 +36,7 @@ MasterDiscoveryBroadcaster::~MasterDiscoveryBroadcaster() {
 
 std::string MasterDiscoveryBroadcaster::getLocalIpAddress() {
 #ifdef _WIN32
-    WSADATA wsaData;
-    (void)WSAStartup(MAKEWORD(2, 2), &wsaData);
+    core::networking::WinsockGuard::ensureInitialized();
 
     ULONG outBufLen = 15000;
     std::vector<BYTE> buffer(outBufLen);
@@ -136,24 +116,7 @@ std::string MasterDiscoveryBroadcaster::getLocalIpAddress() {
 
     if (!bestIp.empty()) return bestIp;
     if (!fallbackIp.empty()) return fallbackIp;
-
-    char hostname[256] = {};
-    if (gethostname(hostname, sizeof(hostname)) == 0) {
-        struct hostent* host = gethostbyname(hostname);
-        if (host && host->h_addr_list[0]) {
-            for (int i = 0; host->h_addr_list[i] != nullptr; ++i) {
-                struct in_addr addr;
-                memcpy(&addr, host->h_addr_list[i], sizeof(struct in_addr));
-                char* ipStr = inet_ntoa(addr);
-                if (ipStr) {
-                    std::string sIp(ipStr);
-                    if (sIp.rfind("127.", 0) != 0 && sIp.rfind("169.254.", 0) != 0 && sIp.rfind("192.168.56.", 0) != 0) {
-                        return sIp;
-                    }
-                }
-            }
-        }
-    }
+    return "127.0.0.1";
 #else
     struct ifaddrs* ifAddrStruct = nullptr;
     if (getifaddrs(&ifAddrStruct) == 0) {
@@ -201,10 +164,7 @@ bool MasterDiscoveryBroadcaster::isRunning() const noexcept {
 }
 
 void MasterDiscoveryBroadcaster::serverLoop() {
-#ifdef _WIN32
-    WSADATA wsaData;
-    WSAStartup(MAKEWORD(2, 2), &wsaData);
-#endif
+    core::networking::WinsockGuard::ensureInitialized();
 
     socket_t sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (sock == INVALID_SOCK) {
@@ -230,7 +190,7 @@ void MasterDiscoveryBroadcaster::serverLoop() {
     sockaddr_in bcastAddr{};
     bcastAddr.sin_family = AF_INET;
     bcastAddr.sin_port = htons(m_udpPort);
-    bcastAddr.sin_addr.s_addr = inet_addr("255.255.255.255");
+    bcastAddr.sin_addr.s_addr = htonl(INADDR_BROADCAST);
 
     auto lastBroadcast = std::chrono::steady_clock::now() - std::chrono::seconds(10);
 
@@ -273,10 +233,7 @@ void MasterDiscoveryBroadcaster::serverLoop() {
 }
 
 bool MasterDiscoveryBroadcaster::probeServerHealth(const std::string& host, uint16_t port, uint32_t timeoutMs) {
-#ifdef _WIN32
-    WSADATA wsaData;
-    (void)WSAStartup(MAKEWORD(2, 2), &wsaData);
-#endif
+    core::networking::WinsockGuard::ensureInitialized();
 
     socket_t sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (sock == INVALID_SOCK) return false;
@@ -347,8 +304,7 @@ std::vector<std::string> MasterDiscoveryBroadcaster::getAllLocalIpAddresses() {
     ips.push_back("localhost");
 
 #ifdef _WIN32
-    WSADATA wsaData;
-    (void)WSAStartup(MAKEWORD(2, 2), &wsaData);
+    core::networking::WinsockGuard::ensureInitialized();
 
     ULONG outBufLen = 15000;
     std::vector<BYTE> buffer(outBufLen);
@@ -379,23 +335,6 @@ std::vector<std::string> MasterDiscoveryBroadcaster::getAllLocalIpAddresses() {
         }
     }
 
-    char hostname[256] = {};
-    if (gethostname(hostname, sizeof(hostname)) == 0) {
-        struct hostent* host = gethostbyname(hostname);
-        if (host && host->h_addr_list[0]) {
-            for (int i = 0; host->h_addr_list[i] != nullptr; ++i) {
-                struct in_addr addr;
-                memcpy(&addr, host->h_addr_list[i], sizeof(struct in_addr));
-                char* ipStr = inet_ntoa(addr);
-                if (ipStr) {
-                    std::string sIp(ipStr);
-                    if (!sIp.empty() && std::find(ips.begin(), ips.end(), sIp) == ips.end()) {
-                        ips.push_back(sIp);
-                    }
-                }
-            }
-        }
-    }
 #else
     struct ifaddrs* ifAddrStruct = nullptr;
     if (getifaddrs(&ifAddrStruct) == 0) {
@@ -515,10 +454,7 @@ std::string MasterDiscoveryBroadcaster::scanSubnetForMasterServer(uint16_t port)
 }
 
 static std::string discoverViaUdpInternal(uint16_t timeoutMs, uint16_t udpPort) {
-#ifdef _WIN32
-    WSADATA wsaData;
-    WSAStartup(MAKEWORD(2, 2), &wsaData);
-#endif
+    core::networking::WinsockGuard::ensureInitialized();
 
     socket_t sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (sock == INVALID_SOCK) return "";
@@ -530,7 +466,7 @@ static std::string discoverViaUdpInternal(uint16_t timeoutMs, uint16_t udpPort) 
     sockaddr_in bcastAddr{};
     bcastAddr.sin_family = AF_INET;
     bcastAddr.sin_port = htons(udpPort);
-    bcastAddr.sin_addr.s_addr = inet_addr("255.255.255.255");
+    bcastAddr.sin_addr.s_addr = htonl(INADDR_BROADCAST);
 
     std::string msg = "KMS_DISCOVER_SERVER";
     sendto(sock, msg.c_str(), static_cast<int>(msg.length()), 0, reinterpret_cast<sockaddr*>(&bcastAddr), sizeof(bcastAddr));

@@ -27,9 +27,16 @@ public:
     [[nodiscard]] std::vector<core::DeviceInfo> getOnlineDevices() const;
     [[nodiscard]] size_t getOnlineDeviceCount() const;
 
-    // Real-time Screen Frame Cache
-    [[nodiscard]] core::Result<void> updateScreenFrame(const core::DeviceId& deviceId, std::vector<uint8_t> frameData, int width = 320, int height = 180);
-    [[nodiscard]] std::vector<uint8_t> getLatestScreenFrame(const core::DeviceId& deviceId) const;
+struct ScreenFrameBuffer {
+    std::vector<uint8_t> data;
+    int width{1280};
+    int height{720};
+    int64_t timestampMs{0};
+};
+
+    // Real-time High-Definition Screen Frame Cache
+    [[nodiscard]] core::Result<void> updateScreenFrame(const core::DeviceId& deviceId, std::vector<uint8_t> frameData, int width = 1280, int height = 720);
+    [[nodiscard]] ScreenFrameBuffer getLatestScreenFrame(const core::DeviceId& deviceId) const;
 
     void reloadFromDatabase();
 
@@ -37,7 +44,8 @@ private:
     DeviceRegistryService();
     mutable std::mutex m_mutex;
     std::map<core::DeviceId, core::DeviceInfo> m_devices;
-    std::map<core::DeviceId, std::vector<uint8_t>> m_screenFrames;
+    std::map<core::DeviceId, ScreenFrameBuffer> m_screenFrames; // Canonical deviceId -> Frame
+    std::map<std::string, core::DeviceId> m_frameAliasMap;     // Alias (IP, hostname, etc.) -> Canonical deviceId
 };
 
 } // namespace kms::server::services

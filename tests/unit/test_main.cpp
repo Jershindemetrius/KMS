@@ -17,7 +17,10 @@ int main(int argc, char* argv[]) {
     (void)argv;
     
     std::string testDbPath = "data/kms_unit_test_db.json";
-    std::filesystem::remove(testDbPath);
+    std::error_code cleanEc;
+    std::filesystem::remove(testDbPath, cleanEc);
+    std::filesystem::remove(testDbPath + ".bak", cleanEc);
+    std::filesystem::remove(testDbPath + ".tmp", cleanEc);
     kms::db::DatabaseManager::instance().setDatabaseFilePath(testDbPath);
     (void)kms::db::DatabaseManager::instance().initialize(testDbPath);
 
@@ -35,6 +38,8 @@ int main(int argc, char* argv[]) {
     kms::db::DatabaseManager::instance().disconnect();
     std::error_code ec;
     std::filesystem::remove(testDbPath, ec);
+    std::filesystem::remove(testDbPath + ".bak", ec);
+    std::filesystem::remove(testDbPath + ".tmp", ec);
 
     return 0;
 }

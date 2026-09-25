@@ -20,6 +20,7 @@ struct ActiveSession {
     std::string fullName;
     std::string email;
     std::chrono::system_clock::time_point expiresAt;
+    bool mustChangePassword{false};
 };
 
 class AuthService {
@@ -52,10 +53,19 @@ private:
     AuthService();
     void seedInitialUsers();
     void invalidateUserSessionsLocked(const core::UserId& userId);
+    void indexUserLocked(const UserRecord& user);
+    void unindexUserLocked(const UserRecord& user);
+    void rebuildIndexesLocked();
 
     mutable std::mutex m_mutex;
     std::map<core::UserId, UserRecord> m_users;
     std::map<std::string, ActiveSession> m_activeSessions; // Token -> Session
+
+    // BUG-21: Secondary index maps for O(1) lookups and uniqueness validation
+    std::map<std::string, core::UserId> m_emailIndex;
+    std::map<std::string, core::UserId> m_usernameIndex;
+    std::map<std::string, core::UserId> m_regNoIndex;
+    std::map<std::string, core::UserId> m_employeeIdIndex;
 };
 
 } // namespace kms::server::services

@@ -25,16 +25,26 @@ void SessionCoordinatorService::reloadFromDatabase() {
     for (const auto& c : classes) {
         m_classes[c.classId] = c;
     }
+    auto sessions = db::DatabaseManager::instance().getAllSessions();
+    m_sessions.clear();
+    for (const auto& s : sessions) {
+        m_sessions[s.sessionId] = s;
+    }
 }
 
 void SessionCoordinatorService::seedInitialClasses() {
     m_classes.clear();
+    m_sessions.clear();
     (void)db::DatabaseManager::instance().initialize();
     auto dbClasses = db::DatabaseManager::instance().getAllClasses();
     for (const auto& c : dbClasses) {
         m_classes[c.classId] = c;
     }
-    KMS_LOG_INFO("Loaded " + std::to_string(m_classes.size()) + " academic classes from persistent database");
+    auto dbSessions = db::DatabaseManager::instance().getAllSessions();
+    for (const auto& s : dbSessions) {
+        m_sessions[s.sessionId] = s;
+    }
+    KMS_LOG_INFO("Loaded " + std::to_string(m_classes.size()) + " academic classes and " + std::to_string(m_sessions.size()) + " monitoring sessions from persistent database");
 }
 
 core::Result<void> SessionCoordinatorService::createClass(const ClassRecord& classRec) {
@@ -153,6 +163,7 @@ core::Result<void> SessionCoordinatorService::assignStudentToClass(const core::C
 std::vector<ClassRecord> SessionCoordinatorService::getAllClasses() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     std::vector<ClassRecord> list;
+    list.reserve(m_classes.size());
     for (const auto& [_, c] : m_classes) {
         list.push_back(c);
     }
@@ -162,6 +173,7 @@ std::vector<ClassRecord> SessionCoordinatorService::getAllClasses() const {
 std::vector<ClassRecord> SessionCoordinatorService::getClassesForFaculty(const std::string& facultyEmailOrId) const {
     std::lock_guard<std::mutex> lock(m_mutex);
     std::vector<ClassRecord> list;
+    list.reserve(m_classes.size());
     for (const auto& [_, c] : m_classes) {
         if (c.assignedFacultyId == facultyEmailOrId ||
             core::iequals(c.assignedFacultyEmail, facultyEmailOrId)) {
@@ -211,6 +223,7 @@ core::Result<core::SessionId> SessionCoordinatorService::startSession(
     }
 
     m_sessions[sess.sessionId] = sess;
+    db::DatabaseManager::instance().saveSession(sess);
     KMS_LOG_INFO("Lab Monitoring Session started: " + sess.sessionTitle + " (" + sess.sessionId + ")");
     return core::Result<core::SessionId>::ok(sess.sessionId);
 }
@@ -224,6 +237,7 @@ core::Result<void> SessionCoordinatorService::endSession(const core::SessionId& 
 
     it->second.status = core::SessionStatus::Completed;
     it->second.endTime = std::chrono::system_clock::now();
+    db::DatabaseManager::instance().saveSession(it->second);
     KMS_LOG_INFO("Lab Monitoring Session ended: " + it->second.sessionTitle + " by " + requestingUserId);
     return core::Result<void>::ok();
 }
@@ -236,6 +250,7 @@ core::Result<void> SessionCoordinatorService::updateSessionPolicy(const core::Se
     }
 
     it->second.policy = policy;
+    db::DatabaseManager::instance().saveSession(it->second);
     KMS_LOG_INFO("Session policy updated for session " + sessionId + " by " + requestingUserId);
     return core::Result<void>::ok();
 }
@@ -302,6 +317,7 @@ std::optional<core::MonitoringSession> SessionCoordinatorService::getActiveSessi
 std::vector<core::MonitoringSession> SessionCoordinatorService::getAllSessions() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     std::vector<core::MonitoringSession> list;
+    list.reserve(m_sessions.size());
     for (const auto& [_, s] : m_sessions) {
         list.push_back(s);
     }
@@ -311,6 +327,7 @@ std::vector<core::MonitoringSession> SessionCoordinatorService::getAllSessions()
 std::vector<core::MonitoringSession> SessionCoordinatorService::getActiveSessions() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     std::vector<core::MonitoringSession> list;
+    list.reserve(m_sessions.size());
     for (const auto& [_, s] : m_sessions) {
         if (s.status == core::SessionStatus::Active) {
             list.push_back(s);

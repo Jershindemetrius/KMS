@@ -9,7 +9,6 @@ public:
     static void registerRoutes(HttpRouter& router);
 
     static std::string getPortalHubHtml();
-    static std::string getDesktopAppHtml();
     static std::string getStudentPortalHtml();
     static std::string getFacultyPortalHtml();
     static std::string getAdminPortalHtml();

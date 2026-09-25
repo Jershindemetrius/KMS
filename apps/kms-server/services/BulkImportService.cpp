@@ -1,11 +1,13 @@
 #include "BulkImportService.hpp"
 #include "DeviceRegistryService.hpp"
+#include "database/src/DatabaseManager.hpp"
 #include "core/common/Uuid.hpp"
 #include "core/security/CryptoUtils.hpp"
 #include "core/logging/Logger.hpp"
 #include <sstream>
 #include <fstream>
 #include <algorithm>
+#include <unordered_set>
 
 namespace kms::server::services {
 
@@ -50,6 +52,16 @@ core::Result<ImportSummary> BulkImportService::importFacultyCsv(const std::strin
     bool isHeader = true;
     size_t lineNumber = 0;
 
+    struct StagedFaculty {
+        size_t lineNum;
+        std::string email;
+        std::string password;
+        std::string coordinator;
+    };
+    std::vector<StagedFaculty> staged;
+    std::unordered_set<std::string> seenEmails;
+
+    // Pass 1: Syntax & Validation Check (No DB mutation)
     while (std::getline(stream, line)) {
         lineNumber++;
         std::string trimmed = trim(line);
@@ -80,25 +92,76 @@ core::Result<ImportSummary> BulkImportService::importFacultyCsv(const std::strin
             continue;
         }
 
+        std::string lowerEmail = email;
+        std::transform(lowerEmail.begin(), lowerEmail.end(), lowerEmail.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (!seenEmails.insert(lowerEmail).second) {
+            summary.failedCount++;
+            summary.errorMessages.push_back("Line " + std::to_string(lineNumber) + ": Duplicate email within CSV batch: " + email);
+            continue;
+        }
+
+        staged.push_back({lineNumber, email, password, coordinator});
+    }
+
+    // Transactional check: If any line failed validation, abort before any DB writes
+    if (summary.failedCount > 0) {
+        core::Logger::instance().warn("Faculty CSV validation failed (" + std::to_string(summary.failedCount) + " errors). Transaction aborted.");
+        summary.importedCount = 0;
+        return core::Result<ImportSummary>::ok(summary);
+    }
+
+    // Pass 2: Transactional Execution with Rollback
+    std::vector<core::UserId> createdUserIds;
+    for (const auto& row : staged) {
         UserRecord u;
         u.userId = core::Uuid::generateV4();
-        u.email = email;
-        u.username = email;
-        u.fullName = coordinator.empty() ? email : coordinator;
-        u.passwordHash = core::security::CryptoUtils::hashPassword(password);
-        u.dobPassword = password;
+        u.email = row.email;
+        u.username = row.email;
+        u.fullName = row.coordinator.empty() ? row.email : row.coordinator;
+        u.passwordHash = core::security::CryptoUtils::hashPassword(row.password);
+        u.dobPassword = row.password;
         u.role = core::UserRole::Faculty;
-        u.courseCoordinator = coordinator;
+        u.courseCoordinator = row.coordinator;
         u.department = "Computer Science & Engineering";
-        u.employeeId = email;
+        u.employeeId = row.email;
         u.isActive = true;
 
         auto createRes = AuthService::instance().createUser(u);
         if (createRes.isOk()) {
+            createdUserIds.push_back(u.userId);
             summary.importedCount++;
         } else {
-            summary.failedCount++;
-            summary.errorMessages.push_back("Line " + std::to_string(lineNumber) + " (" + email + "): " + createRes.error());
+            auto existingOpt = kms::db::DatabaseManager::instance().getUserByEmail(row.email);
+            if (!existingOpt.has_value()) {
+                existingOpt = kms::db::DatabaseManager::instance().getUserByUsername(row.email);
+            }
+            if (existingOpt.has_value()) {
+                UserRecord existing = existingOpt.value();
+                existing.passwordHash = u.passwordHash;
+                existing.dobPassword = u.dobPassword;
+                existing.courseCoordinator = row.coordinator;
+                existing.fullName = u.fullName;
+                auto updateRes = AuthService::instance().updateUser(existing);
+                if (updateRes.isOk()) {
+                    summary.importedCount++;
+                } else {
+                    for (const auto& uid : createdUserIds) {
+                        (void)AuthService::instance().deleteUser(uid);
+                    }
+                    summary.importedCount = 0;
+                    summary.failedCount = summary.totalRows;
+                    summary.errorMessages.push_back("Line " + std::to_string(row.lineNum) + " (" + row.email + "): " + updateRes.error() + ". Rolled back transaction.");
+                    return core::Result<ImportSummary>::ok(summary);
+                }
+            } else {
+                for (const auto& uid : createdUserIds) {
+                    (void)AuthService::instance().deleteUser(uid);
+                }
+                summary.importedCount = 0;
+                summary.failedCount = summary.totalRows;
+                summary.errorMessages.push_back("Line " + std::to_string(row.lineNum) + " (" + row.email + "): " + createRes.error() + ". Rolled back transaction.");
+                return core::Result<ImportSummary>::ok(summary);
+            }
         }
     }
 
@@ -115,6 +178,19 @@ core::Result<ImportSummary> BulkImportService::importStudentCsv(const std::strin
     bool isHeader = true;
     size_t lineNumber = 0;
 
+    struct StagedStudent {
+        size_t lineNum;
+        std::string email;
+        std::string regNo;
+        std::string password;
+        std::string mac;
+        std::string ipOrHost;
+    };
+    std::vector<StagedStudent> staged;
+    std::unordered_set<std::string> seenEmails;
+    std::unordered_set<std::string> seenRegNos;
+
+    // Pass 1: Validation
     while (std::getline(stream, line)) {
         lineNumber++;
         std::string trimmed = trim(line);
@@ -147,39 +223,99 @@ core::Result<ImportSummary> BulkImportService::importStudentCsv(const std::strin
             continue;
         }
 
+        std::string lowerEmail = email;
+        std::transform(lowerEmail.begin(), lowerEmail.end(), lowerEmail.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (!seenEmails.insert(lowerEmail).second) {
+            summary.failedCount++;
+            summary.errorMessages.push_back("Line " + std::to_string(lineNumber) + ": Duplicate email within CSV batch: " + email);
+            continue;
+        }
+
+        std::string lowerReg = regNo;
+        std::transform(lowerReg.begin(), lowerReg.end(), lowerReg.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (!seenRegNos.insert(lowerReg).second) {
+            summary.failedCount++;
+            summary.errorMessages.push_back("Line " + std::to_string(lineNumber) + ": Duplicate registration number within CSV batch: " + regNo);
+            continue;
+        }
+
+        staged.push_back({lineNumber, email, regNo, password, mac, ipOrHost});
+    }
+
+    if (summary.failedCount > 0) {
+        core::Logger::instance().warn("Student CSV validation failed (" + std::to_string(summary.failedCount) + " errors). Transaction aborted.");
+        summary.importedCount = 0;
+        return core::Result<ImportSummary>::ok(summary);
+    }
+
+    // Pass 2: Transactional Execution with Rollback
+    std::vector<core::UserId> createdUserIds;
+    std::vector<core::DeviceId> createdDeviceIds;
+
+    for (const auto& row : staged) {
         UserRecord u;
         u.userId = core::Uuid::generateV4();
-        u.email = email;
-        u.username = email;
-        u.registrationNumber = regNo;
-        u.fullName = regNo + " (" + email.substr(0, email.find('@')) + ")";
-        u.passwordHash = core::security::CryptoUtils::hashPassword(password);
-        u.dobPassword = password;
-        u.macAddress = mac;
-        u.ipOrHostname = ipOrHost;
+        u.email = row.email;
+        u.username = row.email;
+        u.registrationNumber = row.regNo;
+        u.fullName = row.regNo + " (" + row.email.substr(0, row.email.find('@')) + ")";
+        u.passwordHash = core::security::CryptoUtils::hashPassword(row.password);
+        u.dobPassword = row.password;
+        u.macAddress = row.mac;
+        u.ipOrHostname = row.ipOrHost;
         u.role = core::UserRole::Student;
         u.department = "Computer Science & Engineering";
         u.isActive = true;
 
         auto createRes = AuthService::instance().createUser(u);
-        if (createRes.isOk()) {
-            summary.importedCount++;
-
-            // If IP/Hostname or MAC is provided, link or register device in DeviceRegistry
-            if (!ipOrHost.empty()) {
-                core::DeviceInfo dev;
-                dev.deviceId = core::Uuid::generateV4();
-                dev.hostname = ipOrHost.find('.') == std::string::npos ? ipOrHost : ("LAB-" + regNo);
-                dev.currentIpAddress = ipOrHost.find('.') != std::string::npos ? ipOrHost : "192.168.10." + std::to_string(100 + (summary.importedCount % 100));
-                dev.macAddresses = {mac.empty() ? "00:1A:2B:3C:4D:5E" : mac};
-                dev.osType = core::OperatingSystemType::Windows;
-                dev.status = core::DeviceStatus::Approved;
-                dev.assignedSeat = regNo;
-                (void)DeviceRegistryService::instance().registerOrUpdateDevice(dev);
-            }
+        bool success = createRes.isOk();
+        if (success) {
+            createdUserIds.push_back(u.userId);
         } else {
-            summary.failedCount++;
-            summary.errorMessages.push_back("Line " + std::to_string(lineNumber) + " (" + email + "): " + createRes.error());
+            auto existingOpt = kms::db::DatabaseManager::instance().getUserByEmail(row.email);
+            if (!existingOpt.has_value()) {
+                existingOpt = kms::db::DatabaseManager::instance().getUserByRegistrationNumber(row.regNo);
+            }
+            if (existingOpt.has_value()) {
+                UserRecord existing = existingOpt.value();
+                existing.passwordHash = u.passwordHash;
+                existing.dobPassword = u.dobPassword;
+                existing.registrationNumber = row.regNo;
+                if (!row.mac.empty()) existing.macAddress = row.mac;
+                if (!row.ipOrHost.empty()) existing.ipOrHostname = row.ipOrHost;
+                auto updateRes = AuthService::instance().updateUser(existing);
+                success = updateRes.isOk();
+            }
+        }
+
+        if (!success) {
+            for (const auto& uid : createdUserIds) {
+                (void)AuthService::instance().deleteUser(uid);
+            }
+            for (const auto& did : createdDeviceIds) {
+                (void)DeviceRegistryService::instance().deleteDevice(did);
+            }
+            summary.importedCount = 0;
+            summary.failedCount = summary.totalRows;
+            summary.errorMessages.push_back("Line " + std::to_string(row.lineNum) + " (" + row.email + "): " + createRes.error() + ". Rolled back transaction.");
+            return core::Result<ImportSummary>::ok(summary);
+        }
+
+        summary.importedCount++;
+
+        if (!row.ipOrHost.empty()) {
+            core::DeviceInfo dev;
+            dev.deviceId = core::Uuid::generateV4();
+            dev.hostname = row.ipOrHost.find('.') == std::string::npos ? row.ipOrHost : ("LAB-" + row.regNo);
+            dev.currentIpAddress = row.ipOrHost.find('.') != std::string::npos ? row.ipOrHost : "192.168.10." + std::to_string(100 + (summary.importedCount % 100));
+            dev.macAddresses = {row.mac.empty() ? "00:1A:2B:3C:4D:5E" : row.mac};
+            dev.osType = core::OperatingSystemType::Windows;
+            dev.status = core::DeviceStatus::Approved;
+            dev.assignedSeat = row.regNo;
+            auto devRes = DeviceRegistryService::instance().registerOrUpdateDevice(dev);
+            if (devRes.isOk()) {
+                createdDeviceIds.push_back(dev.deviceId);
+            }
         }
     }
 
@@ -194,6 +330,21 @@ core::Result<ImportSummary> BulkImportService::importUsersFromCsv(const std::str
     bool isHeader = true;
     size_t lineNumber = 0;
 
+    struct StagedUser {
+        size_t lineNum;
+        std::string username;
+        std::string password;
+        std::string fullName;
+        std::string email;
+        std::string roleStr;
+        std::string regId;
+        std::string dept;
+    };
+    std::vector<StagedUser> staged;
+    std::unordered_set<std::string> seenUsernames;
+    std::unordered_set<std::string> seenEmails;
+
+    // Pass 1: Validation
     while (std::getline(stream, line)) {
         lineNumber++;
         std::string trimmed = trim(line);
@@ -228,8 +379,38 @@ core::Result<ImportSummary> BulkImportService::importUsersFromCsv(const std::str
             continue;
         }
 
+        std::string lowerUser = username;
+        std::transform(lowerUser.begin(), lowerUser.end(), lowerUser.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (!seenUsernames.insert(lowerUser).second) {
+            summary.failedCount++;
+            summary.errorMessages.push_back("Line " + std::to_string(lineNumber) + ": Duplicate username within CSV batch: " + username);
+            continue;
+        }
+
+        if (!email.empty()) {
+            std::string lowerEmail = email;
+            std::transform(lowerEmail.begin(), lowerEmail.end(), lowerEmail.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (!seenEmails.insert(lowerEmail).second) {
+                summary.failedCount++;
+                summary.errorMessages.push_back("Line " + std::to_string(lineNumber) + ": Duplicate email within CSV batch: " + email);
+                continue;
+            }
+        }
+
+        staged.push_back({lineNumber, username, password, fullName, email, roleStr, regId, dept});
+    }
+
+    if (summary.failedCount > 0) {
+        core::Logger::instance().warn("Users CSV validation failed (" + std::to_string(summary.failedCount) + " errors). Transaction aborted.");
+        summary.importedCount = 0;
+        return core::Result<ImportSummary>::ok(summary);
+    }
+
+    // Pass 2: Transactional Execution with Rollback
+    std::vector<core::UserId> createdUserIds;
+    for (const auto& row : staged) {
         core::UserRole role = core::UserRole::Student;
-        std::string roleLower = roleStr;
+        std::string roleLower = row.roleStr;
         std::transform(roleLower.begin(), roleLower.end(), roleLower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         if (roleLower == "admin" || roleLower == "administrator") {
             role = core::UserRole::Admin;
@@ -239,26 +420,33 @@ core::Result<ImportSummary> BulkImportService::importUsersFromCsv(const std::str
 
         UserRecord u;
         u.userId = core::Uuid::generateV4();
-        u.username = username;
-        u.passwordHash = core::security::CryptoUtils::hashPassword(password);
-        u.fullName = fullName;
-        u.email = email;
+        u.username = row.username;
+        u.passwordHash = core::security::CryptoUtils::hashPassword(row.password);
+        u.fullName = row.fullName;
+        u.email = row.email;
         u.role = role;
         u.isActive = true;
-        u.department = dept;
+        u.department = row.dept;
 
         if (role == core::UserRole::Student) {
-            u.registrationNumber = regId.empty() ? username : regId;
+            u.registrationNumber = row.regId.empty() ? row.username : row.regId;
         } else if (role == core::UserRole::Faculty) {
-            u.employeeId = regId.empty() ? username : regId;
+            u.employeeId = row.regId.empty() ? row.username : row.regId;
         }
 
         auto createRes = AuthService::instance().createUser(u);
         if (createRes.isOk()) {
+            createdUserIds.push_back(u.userId);
             summary.importedCount++;
         } else {
-            summary.failedCount++;
-            summary.errorMessages.push_back("Line " + std::to_string(lineNumber) + " (" + username + "): " + createRes.error());
+            // Rollback all previously created users in this transaction!
+            for (const auto& uid : createdUserIds) {
+                (void)AuthService::instance().deleteUser(uid);
+            }
+            summary.importedCount = 0;
+            summary.failedCount = summary.totalRows;
+            summary.errorMessages.push_back("Line " + std::to_string(row.lineNum) + " (" + row.username + "): " + createRes.error() + ". Rolled back transaction.");
+            return core::Result<ImportSummary>::ok(summary);
         }
     }
 
@@ -277,6 +465,15 @@ core::Result<ImportSummary> BulkImportService::importClassRosterCsv(const core::
     bool isHeader = true;
     size_t lineNumber = 0;
 
+    struct StagedRosterEntry {
+        size_t lineNum;
+        std::string identifier;
+        std::string studentEmail;
+    };
+    std::vector<StagedRosterEntry> staged;
+    std::unordered_set<std::string> seenIds;
+
+    // Pass 1: Validation
     while (std::getline(stream, line)) {
         lineNumber++;
         std::string trimmed = trim(line);
@@ -292,19 +489,47 @@ core::Result<ImportSummary> BulkImportService::importClassRosterCsv(const core::
 
         summary.totalRows++;
         std::string identifier = trim(fields[0]);
+        if (identifier.empty()) {
+            summary.failedCount++;
+            summary.errorMessages.push_back("Line " + std::to_string(lineNumber) + ": Empty student identifier");
+            continue;
+        }
+
+        std::string lowerId = identifier;
+        std::transform(lowerId.begin(), lowerId.end(), lowerId.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (!seenIds.insert(lowerId).second) {
+            summary.failedCount++;
+            summary.errorMessages.push_back("Line " + std::to_string(lineNumber) + ": Duplicate student identifier in roster CSV: " + identifier);
+            continue;
+        }
 
         auto userOpt = AuthService::instance().getUserByUsername(identifier);
         if (!userOpt) {
             userOpt = AuthService::instance().getUserByRegistrationNumber(identifier);
         }
+        if (!userOpt) {
+            userOpt = AuthService::instance().getUserByEmail(identifier);
+        }
+
         if (userOpt) {
-            (void)SessionCoordinatorService::instance().assignStudentToClass(classId, userOpt->email);
-            (void)AuthService::instance().assignStudentToClass(userOpt->email, classId, classOpt->courseCode + " - " + classOpt->section);
-            summary.importedCount++;
+            staged.push_back({lineNumber, identifier, userOpt->email});
         } else {
             summary.failedCount++;
             summary.errorMessages.push_back("Line " + std::to_string(lineNumber) + ": Student '" + identifier + "' not found in directory");
         }
+    }
+
+    if (summary.failedCount > 0) {
+        core::Logger::instance().warn("Class roster validation failed (" + std::to_string(summary.failedCount) + " errors). Transaction aborted.");
+        summary.importedCount = 0;
+        return core::Result<ImportSummary>::ok(summary);
+    }
+
+    // Pass 2: Execute Assignments
+    for (const auto& entry : staged) {
+        (void)SessionCoordinatorService::instance().assignStudentToClass(classId, entry.studentEmail);
+        (void)AuthService::instance().assignStudentToClass(entry.studentEmail, classId, classOpt->courseCode + " - " + classOpt->section);
+        summary.importedCount++;
     }
 
     return core::Result<ImportSummary>::ok(summary);

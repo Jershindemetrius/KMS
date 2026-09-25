@@ -1,30 +1,7 @@
 #include "HttpServer.hpp"
 #include "core/logging/Logger.hpp"
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#pragma comment(lib, "ws2_32.lib")
-using socket_t = SOCKET;
-#define INVALID_SOCK INVALID_SOCKET
-#define SOCK_ERR SOCKET_ERROR
-#define CLOSE_SOCK closesocket
-#define SHUTDOWN_WRITE SD_SEND
-#else
-#include <sys/types.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <unistd.h>
-using socket_t = int;
-#define INVALID_SOCK (-1)
-#define SOCK_ERR (-1)
-#define CLOSE_SOCK close
-#define SHUTDOWN_WRITE SHUT_WR
-#endif
+#include "core/networking/WinsockGuard.hpp"
 
 namespace kms::server::http {
 
@@ -42,12 +19,7 @@ core::Result<void> HttpServer::start() {
         return core::Result<void>::ok();
     }
 
-#ifdef _WIN32
-    WSADATA wsaData;
-    if (WSAStartup(MAKEWORD(2, 2), &wsaData) != 0) {
-        return core::Result<void>::err("Failed to initialize Windows Sockets (WSAStartup)");
-    }
-#endif
+    core::networking::WinsockGuard::ensureInitialized();
 
     socket_t listenSock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (listenSock == INVALID_SOCK) {
@@ -98,21 +70,36 @@ void HttpServer::stop() {
         m_listenSocket = 0;
     }
 
+    // Shut down and close all active client sockets so pending recv/send aborts immediately
+    {
+        std::lock_guard<std::mutex> lock(m_clientMutex);
+        for (uintptr_t s : m_activeSockets) {
+            socket_t sock = static_cast<socket_t>(s);
+#ifdef _WIN32
+            shutdown(sock, SD_BOTH);
+#else
+            shutdown(sock, SHUT_RDWR);
+#endif
+            CLOSE_SOCK(sock);
+        }
+        m_activeSockets.clear();
+    }
+
     if (m_serverThread && m_serverThread->joinable()) {
         m_serverThread->join();
     }
     m_serverThread.reset();
 
-    // Gracefully drain active in-flight client connections with timeout
-    auto startTime = std::chrono::steady_clock::now();
-    while (m_activeClients > 0 && std::chrono::steady_clock::now() - startTime < std::chrono::seconds(2)) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    // Join all in-flight client threads deterministically before Winsock cleanup
+    {
+        std::lock_guard<std::mutex> lock(m_clientMutex);
+        for (auto& task : m_clientWorkers) {
+            if (task.thread.joinable()) {
+                task.thread.join();
+            }
+        }
+        m_clientWorkers.clear();
     }
-
-#ifdef _WIN32
-    WSACleanup();
-#endif
-
     KMS_LOG_INFO("HTTP server stopped.");
 }
 
@@ -139,11 +126,61 @@ void HttpServer::serverLoop() {
         char clientIp[INET_ADDRSTRLEN] = {0};
         inet_ntop(AF_INET, &(clientAddr.sin_addr), clientIp, INET_ADDRSTRLEN);
 
-        m_activeClients++;
-        std::thread([this, clientSock, ipStr = std::string(clientIp)]() {
-            handleClient(static_cast<uintptr_t>(clientSock), ipStr);
-            m_activeClients--;
-        }).detach();
+        // Socket timeout (5 seconds) so dropped/laggy clients don't wedge server threads
+#ifdef _WIN32
+        DWORD timeoutMs = 5000;
+        setsockopt(clientSock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
+        setsockopt(clientSock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
+#else
+        struct timeval tv;
+        tv.tv_sec = 5;
+        tv.tv_usec = 0;
+        setsockopt(clientSock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
+        setsockopt(clientSock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
+#endif
+
+        // Bound concurrent client workers to prevent unbounded thread creation and thread exhaustion (BUG-12)
+        constexpr size_t MAX_CONCURRENT_CLIENT_WORKERS = 128;
+        if (m_activeClients.load() >= MAX_CONCURRENT_CLIENT_WORKERS) {
+            const char* busyResp = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 28\r\n\r\nServer Busy: Max Load Exceeded";
+            send(clientSock, busyResp, static_cast<int>(strlen(busyResp)), 0);
+            CLOSE_SOCK(clientSock);
+            continue;
+        }
+
+        auto finishedFlag = std::make_shared<std::atomic<bool>>(false);
+        uintptr_t sockHandle = static_cast<uintptr_t>(clientSock);
+
+        {
+            std::lock_guard<std::mutex> lock(m_clientMutex);
+            // Clean up finished threads
+            for (auto it = m_clientWorkers.begin(); it != m_clientWorkers.end(); ) {
+                if (*(it->done) && it->thread.joinable()) {
+                    it->thread.join();
+                    it = m_clientWorkers.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+
+            m_activeSockets.push_back(sockHandle);
+            m_activeClients++;
+            m_clientWorkers.push_back(ClientWorker{
+                std::thread([this, sockHandle, ipStr = std::string(clientIp), finishedFlag]() {
+                    handleClient(sockHandle, std::move(ipStr));
+                    {
+                        std::lock_guard<std::mutex> lock(m_clientMutex);
+                        auto it = std::find(m_activeSockets.begin(), m_activeSockets.end(), sockHandle);
+                        if (it != m_activeSockets.end()) {
+                            m_activeSockets.erase(it);
+                        }
+                    }
+                    m_activeClients--;
+                    *finishedFlag = true;
+                }),
+                finishedFlag
+            });
+        }
     }
 }
 
@@ -172,38 +209,62 @@ static std::string urlDecode(std::string_view in) {
 
 void HttpServer::handleClient(uintptr_t clientSocket, std::string clientIp) {
     socket_t sock = static_cast<socket_t>(clientSocket);
+    std::string rawHttp;
+    rawHttp.reserve(16384);
     std::vector<char> buffer(8192);
-    int bytesRead = recv(sock, buffer.data(), static_cast<int>(buffer.size()) - 1, 0);
 
-    if (bytesRead > 0) {
-        std::string rawHttp(buffer.data(), bytesRead);
+    size_t headerEnd = std::string::npos;
+    size_t headerDelimiterLen = 4;
 
-        // Check for Content-Length header to determine if more data needs to be read
-        size_t headerEnd = rawHttp.find("\r\n\r\n");
-        size_t headerDelimiterLen = 4;
-        if (headerEnd == std::string::npos) {
-            headerEnd = rawHttp.find("\n\n");
-            headerDelimiterLen = 2;
-        }
+    // Multi-pass header accumulation loop until complete headers or max limit (BUG-08)
+    constexpr size_t MAX_HEADER_BYTES = 32768; // 32KB max headers
+    while (rawHttp.size() < MAX_HEADER_BYTES) {
+        int bytesRead = recv(sock, buffer.data(), static_cast<int>(buffer.size()), 0);
+        if (bytesRead <= 0) break;
+        rawHttp.append(buffer.data(), bytesRead);
 
+        headerEnd = rawHttp.find("\r\n\r\n");
         if (headerEnd != std::string::npos) {
-            std::string headersPart = rawHttp.substr(0, headerEnd);
+            headerDelimiterLen = 4;
+            break;
+        }
+        headerEnd = rawHttp.find("\n\n");
+        if (headerEnd != std::string::npos) {
+            headerDelimiterLen = 2;
+            break;
+        }
+    }
+
+    if (!rawHttp.empty() && headerEnd != std::string::npos) {
+        std::string headersPart = rawHttp.substr(0, headerEnd);
             size_t bodyStart = headerEnd + headerDelimiterLen;
             size_t initialBodyBytes = rawHttp.size() - bodyStart;
 
             size_t clPos = std::string::npos;
+            size_t targetLen = 0;
             for (std::string_view target : {"content-length:", "Content-Length:", "CONTENT-LENGTH:"}) {
                 clPos = headersPart.find(target);
-                if (clPos != std::string::npos) break;
+                if (clPos != std::string::npos) {
+                    targetLen = target.size();
+                    break;
+                }
             }
 
             if (clPos != std::string::npos) {
-                size_t valStart = headersPart.find_first_not_of(" \t", clPos + 15);
+                size_t valStart = headersPart.find_first_not_of(" \t", clPos + targetLen);
                 size_t valEnd = headersPart.find_first_of("\r\n", valStart);
                 if (valStart != std::string::npos) {
                     std::string clStr = headersPart.substr(valStart, (valEnd != std::string::npos ? valEnd - valStart : std::string::npos));
                     try {
                         size_t contentLength = std::stoull(clStr);
+                        constexpr size_t MAX_PAYLOAD_SIZE = 32 * 1024 * 1024; // 32MB max body size (BUG-23)
+                        if (contentLength > MAX_PAYLOAD_SIZE) {
+                            HttpResponse tooLarge = HttpResponse::error(413, "Payload Too Large: Exceeds 32MB limit");
+                            std::string s = tooLarge.serializeToString();
+                            send(sock, s.data(), static_cast<int>(s.size()), 0);
+                            CLOSE_SOCK(sock);
+                            return;
+                        }
                         while (initialBodyBytes < contentLength) {
                             int r = recv(sock, buffer.data(), static_cast<int>(buffer.size()), 0);
                             if (r <= 0) break;
@@ -215,6 +276,7 @@ void HttpServer::handleClient(uintptr_t clientSocket, std::string clientIp) {
             }
         }
 
+    if (!rawHttp.empty()) {
         HttpRequest req = parseRawRequest(rawHttp, std::move(clientIp));
 
         HttpResponse resp;
@@ -292,6 +354,11 @@ HttpRequest HttpServer::parseRawRequest(std::string_view rawHttp, std::string cl
             std::string val = headerLine.substr(colonPos + 1);
             size_t valStart = val.find_first_not_of(" \t");
             if (valStart != std::string::npos) val = val.substr(valStart);
+
+            std::string lowerKey = key;
+            std::transform(lowerKey.begin(), lowerKey.end(), lowerKey.begin(),
+                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            req.headers[lowerKey] = val;
             req.headers[std::move(key)] = std::move(val);
         }
     }
