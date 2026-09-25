@@ -310,8 +310,22 @@ HttpRequest HttpServer::parseRawRequest(std::string_view rawHttp, std::string cl
     HttpRequest req;
     req.clientIp = std::move(clientIp);
 
-    std::string rawStr(rawHttp);
-    std::stringstream ss(rawStr);
+    size_t headerEnd = rawHttp.find("\r\n\r\n");
+    size_t headerDelimiterLen = 4;
+    if (headerEnd == std::string::npos) {
+        headerEnd = rawHttp.find("\n\n");
+        if (headerEnd != std::string::npos) {
+            headerDelimiterLen = 2;
+        }
+    }
+
+    std::string_view headersPart = (headerEnd != std::string::npos) ? rawHttp.substr(0, headerEnd) : rawHttp;
+    if (headerEnd != std::string::npos) {
+        req.body = std::string(rawHttp.substr(headerEnd + headerDelimiterLen));
+    }
+
+    std::string headersStr(headersPart);
+    std::stringstream ss(headersStr);
     std::string requestLine;
     if (!std::getline(ss, requestLine)) return req;
 
@@ -362,11 +376,6 @@ HttpRequest HttpServer::parseRawRequest(std::string_view rawHttp, std::string cl
             req.headers[std::move(key)] = std::move(val);
         }
     }
-
-    // Remaining is body
-    std::stringstream bodyStream;
-    bodyStream << ss.rdbuf();
-    req.body = bodyStream.str();
 
     return req;
 }

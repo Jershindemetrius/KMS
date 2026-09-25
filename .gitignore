@@ -1,4 +1,4 @@
-﻿# ── Visual Studio / VS Code ───────────────────────────────────────
+# ── Visual Studio / VS Code ───────────────────────────────────────
 .vs/
 *.user
 *.suo
@@ -60,3 +60,4 @@ desktop.ini
 
 # ── Test / runtime data ───────────────────────────────────────────
 test_device_identity.json
+data/test_*.json

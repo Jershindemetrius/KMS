@@ -488,6 +488,7 @@ void NativeDesktopApp::performLogin() {
             sess.userId, sess.role, "LOGIN_SUCCESS", "SUCCESS",
             "Native desktop sign-in (Local): " + m_authEmail, "", "127.0.0.1"
         );
+        refreshDataFromServices();
         onSize(m_windowWidth, m_windowHeight);
         InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
@@ -538,6 +539,7 @@ void NativeDesktopApp::performLogin() {
             sess.userId, sess.role, "LOGIN_SUCCESS", "SUCCESS",
             "Native desktop sign-in (Synced): " + m_authEmail, "", targetServer
         );
+        refreshDataFromServices();
         onSize(m_windowWidth, m_windowHeight);
         InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
@@ -667,6 +669,7 @@ void NativeDesktopApp::performLogin() {
             m_authEmail, m_userRole, "LOGIN_SUCCESS", "SUCCESS",
             "Native desktop sign-in (Campus Network): " + m_authEmail + " via " + host, "", host
         );
+        refreshDataFromServices();
     } else {
         m_loginErrorMessage = "Invalid password for " + email + " on Campus Master Server (" + host + ").";
     }
@@ -689,6 +692,7 @@ void NativeDesktopApp::performLogout() {
     m_authRoleString.clear();
     m_loginErrorMessage.clear();
     m_focusModalActive = false;
+    m_stations.clear();
 
     showLoginControls(true);
     onSize(m_windowWidth, m_windowHeight);
@@ -3803,7 +3807,18 @@ void NativeDesktopApp::promptEditDeviceModal(const std::string& deviceId) {
         if (bufH[0]) dev.hostname = bufH;
         if (bufIp[0]) dev.currentIpAddress = bufIp;
         if (bufS[0]) dev.assignedSeat = bufS;
-        if (bufOs[0]) dev.osVersion = bufOs;
+        if (bufOs[0]) {
+            dev.osVersion = bufOs;
+            std::string osStr = bufOs;
+            std::transform(osStr.begin(), osStr.end(), osStr.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (osStr.find("mac") != std::string::npos || osStr.find("darwin") != std::string::npos) {
+                dev.osType = core::OperatingSystemType::MacOS;
+            } else if (osStr.find("linux") != std::string::npos || osStr.find("ubuntu") != std::string::npos) {
+                dev.osType = core::OperatingSystemType::Linux;
+            } else {
+                dev.osType = core::OperatingSystemType::Windows;
+            }
+        }
 
         auto res = services::DeviceRegistryService::instance().updateDevice(dev);
         if (res.isOk()) {
@@ -4242,8 +4257,17 @@ void NativeDesktopApp::promptRegisterDeviceModal() {
         newDev.currentIpAddress = bufIp[0] ? bufIp : "127.0.0.1";
         if (bufMac[0]) newDev.macAddresses.push_back(bufMac);
         newDev.assignedSeat = bufS[0] ? bufS : "Seat 02";
-        newDev.osType = core::OperatingSystemType::Windows;
-        newDev.osVersion = bufOs[0] ? bufOs : "Windows 11";
+        std::string osStr = bufOs[0] ? bufOs : "Windows 11";
+        std::string osLower = osStr;
+        std::transform(osLower.begin(), osLower.end(), osLower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (osLower.find("mac") != std::string::npos || osLower.find("darwin") != std::string::npos) {
+            newDev.osType = core::OperatingSystemType::MacOS;
+        } else if (osLower.find("linux") != std::string::npos || osLower.find("ubuntu") != std::string::npos) {
+            newDev.osType = core::OperatingSystemType::Linux;
+        } else {
+            newDev.osType = core::OperatingSystemType::Windows;
+        }
+        newDev.osVersion = osStr;
         newDev.status = core::DeviceStatus::Online;
 
         auto res = services::DeviceRegistryService::instance().registerOrUpdateDevice(newDev);

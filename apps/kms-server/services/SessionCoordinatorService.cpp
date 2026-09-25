@@ -223,7 +223,10 @@ core::Result<core::SessionId> SessionCoordinatorService::startSession(
     }
 
     m_sessions[sess.sessionId] = sess;
-    db::DatabaseManager::instance().saveSession(sess);
+    auto dbRes1 = db::DatabaseManager::instance().saveSession(sess);
+    if (!dbRes1.isOk()) {
+        KMS_LOG_WARN("Failed to persist session to database: " + dbRes1.error());
+    }
     KMS_LOG_INFO("Lab Monitoring Session started: " + sess.sessionTitle + " (" + sess.sessionId + ")");
     return core::Result<core::SessionId>::ok(sess.sessionId);
 }
@@ -237,7 +240,10 @@ core::Result<void> SessionCoordinatorService::endSession(const core::SessionId& 
 
     it->second.status = core::SessionStatus::Completed;
     it->second.endTime = std::chrono::system_clock::now();
-    db::DatabaseManager::instance().saveSession(it->second);
+    auto dbRes2 = db::DatabaseManager::instance().saveSession(it->second);
+    if (!dbRes2.isOk()) {
+        KMS_LOG_WARN("Failed to persist session end state to database: " + dbRes2.error());
+    }
     KMS_LOG_INFO("Lab Monitoring Session ended: " + it->second.sessionTitle + " by " + requestingUserId);
     return core::Result<void>::ok();
 }
@@ -250,7 +256,10 @@ core::Result<void> SessionCoordinatorService::updateSessionPolicy(const core::Se
     }
 
     it->second.policy = policy;
-    db::DatabaseManager::instance().saveSession(it->second);
+    auto dbRes3 = db::DatabaseManager::instance().saveSession(it->second);
+    if (!dbRes3.isOk()) {
+        KMS_LOG_WARN("Failed to persist session policy update to database: " + dbRes3.error());
+    }
     KMS_LOG_INFO("Session policy updated for session " + sessionId + " by " + requestingUserId);
     return core::Result<void>::ok();
 }

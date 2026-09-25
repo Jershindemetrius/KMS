@@ -106,6 +106,29 @@ AgentConnectionManager::AgentConnectionManager() {
         }
         bool ok = (resp.statusCode >= 200 && resp.statusCode < 300);
         if (ok) {
+            AgentPolicyWatchdog::instance().recordServerHeartbeat();
+            try {
+                auto respVal = core::json::Value::parse(resp.body);
+                if (respVal.hasKey("policy") && respVal["policy"].isObject()) {
+                    core::LabSessionPolicy policy;
+                    const auto& pObj = respVal["policy"];
+                    if (pObj.hasKey("screenMonitoringEnabled")) policy.screenMonitoringEnabled = pObj["screenMonitoringEnabled"].asBool(true);
+                    if (pObj.hasKey("clipboardAccess")) policy.clipboardAccess = (pObj["clipboardAccess"].asString() == "Deny") ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
+                    if (pObj.hasKey("screenLock")) policy.screenLock = (pObj["screenLock"].asString() == "Deny") ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
+                    if (pObj.hasKey("appSwitching")) policy.appSwitching = (pObj["appSwitching"].asString() == "Deny") ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
+                    if (pObj.hasKey("blockedProcessNames") && pObj["blockedProcessNames"].isArray()) {
+                        for (const auto& item : pObj["blockedProcessNames"].asArray()) {
+                            policy.blockedProcessNames.push_back(item.asString());
+                        }
+                    }
+                    if (pObj.hasKey("allowedProcessNames") && pObj["allowedProcessNames"].isArray()) {
+                        for (const auto& item : pObj["allowedProcessNames"].asArray()) {
+                            policy.allowedProcessNames.push_back(item.asString());
+                        }
+                    }
+                    AgentPolicyWatchdog::instance().applyPolicy(policy);
+                }
+            } catch (...) {}
             KMS_LOG_DEBUG("Heartbeat ping sent over HTTP to KMS Master at " + m_activeServer.ipAddress + ":" + std::to_string(m_activeServer.port));
         }
         return ok;

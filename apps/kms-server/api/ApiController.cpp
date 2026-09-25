@@ -798,6 +798,33 @@ void ApiController::registerRoutes(HttpRouter& router) {
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["status"] = "Online";
+
+        // Attach active session policy if device/student is currently in an active lab session
+        std::optional<core::MonitoringSession> activeSess;
+        if (!devOpt->currentUserId.empty()) {
+            activeSess = SessionCoordinatorService::instance().getActiveSessionForStudent(devOpt->currentUserId);
+        }
+        if (!activeSess) {
+            auto activeList = SessionCoordinatorService::instance().getActiveSessions();
+            if (!activeList.empty()) {
+                activeSess = activeList.front();
+            }
+        }
+        if (activeSess) {
+            core::json::Value pObj(core::json::Object{});
+            pObj["screenMonitoringEnabled"] = activeSess->policy.screenMonitoringEnabled;
+            pObj["clipboardAccess"] = (activeSess->policy.clipboardAccess == core::PolicyPermission::Deny) ? "Deny" : "Allow";
+            pObj["screenLock"] = (activeSess->policy.screenLock == core::PolicyPermission::Deny) ? "Deny" : "Allow";
+            pObj["appSwitching"] = (activeSess->policy.appSwitching == core::PolicyPermission::Deny) ? "Deny" : "Allow";
+            core::json::Array blocked;
+            for (const auto& b : activeSess->policy.blockedProcessNames) blocked.push_back(b);
+            pObj["blockedProcessNames"] = core::json::Value(std::move(blocked));
+            core::json::Array allowed;
+            for (const auto& a : activeSess->policy.allowedProcessNames) allowed.push_back(a);
+            pObj["allowedProcessNames"] = core::json::Value(std::move(allowed));
+            resp["policy"] = pObj;
+        }
+
         return HttpResponse::ok(resp);
     });
 
