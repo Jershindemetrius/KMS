@@ -219,13 +219,13 @@ macos/MacOSPlatformFactory.cpp.s:
 	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-gui && $(MAKE) $(MAKESILENT) -f platform/CMakeFiles/kms_platform.dir/build.make platform/CMakeFiles/kms_platform.dir/macos/MacOSPlatformFactory.cpp.s
 .PHONY : macos/MacOSPlatformFactory.cpp.s
 
-macos/MacOSPlatformImplementations.o: macos/MacOSPlatformImplementations.cpp.o
+macos/MacOSPlatformImplementations.o: macos/MacOSPlatformImplementations.mm.o
 .PHONY : macos/MacOSPlatformImplementations.o
 
 # target to build an object file
-macos/MacOSPlatformImplementations.cpp.o:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-gui && $(MAKE) $(MAKESILENT) -f platform/CMakeFiles/kms_platform.dir/build.make platform/CMakeFiles/kms_platform.dir/macos/MacOSPlatformImplementations.cpp.o
-.PHONY : macos/MacOSPlatformImplementations.cpp.o
+macos/MacOSPlatformImplementations.mm.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-gui && $(MAKE) $(MAKESILENT) -f platform/CMakeFiles/kms_platform.dir/build.make platform/CMakeFiles/kms_platform.dir/macos/MacOSPlatformImplementations.mm.o
+.PHONY : macos/MacOSPlatformImplementations.mm.o
 
 # Help Target
 help:

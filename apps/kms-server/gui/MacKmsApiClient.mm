@@ -70,7 +70,7 @@
 }
 
 - (NSString *)baseUrl {
-    NSString *clean = self.serverHost ?: @"";
+    NSString *clean = self.serverHost ? self.serverHost : @"";
     clean = [clean stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     clean = [clean stringByReplacingOccurrencesOfString:@"http://" withString:@""];
     clean = [clean stringByReplacingOccurrencesOfString:@"https://" withString:@""];

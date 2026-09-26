@@ -10,6 +10,8 @@
 # ── CMake build output ────────────────────────────────────────────
 out/
 build/
+build-*/
+.cache/
 cmake-build-*/
 CMakeCache.txt
 CMakeFiles/

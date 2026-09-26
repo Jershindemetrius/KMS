@@ -1,0 +1,10 @@
+CompileFlags:
+  CompilationDatabase: "."
+  FallbackFlags:
+    - -std=c++20
+    - -I.
+    - -Iapps/kms-server
+    - -Iapps/kms-agent
+    - -Iplatform
+    - -Icore
+    - -D__APPLE__

@@ -88,7 +88,7 @@ void ServerApplication::releaseAuthorityLock() {
     if (!m_authorityLockHeld) return;
 
     std::error_code error;
-    fs::remove(m_authorityLockPath, error);
+    fs::remove_all(m_authorityLockPath, error);
     if (error) {
         KMS_LOG_WARN("Unable to release KMS server authority lock: " + error.message());
     }

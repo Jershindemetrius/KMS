@@ -1441,12 +1441,12 @@ enum class ServerState {
                     CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, p, frameBuf.width * frameBuf.height * 4, NULL);
                     CGImageRef cgImg = CGImageCreate(
                         frameBuf.width, frameBuf.height, 8, 32, frameBuf.width * 4,
-                        colorSpace, kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst,
+                        colorSpace, static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little) | static_cast<CGBitmapInfo>(kCGImageAlphaPremultipliedFirst),
                         provider, NULL, false, kCGRenderingIntentDefault
                     );
                     if (cgImg) {
                         NSGraphicsContext* gc = [NSGraphicsContext currentContext];
-                        CGContextRef ctx = (CGContextRef)[gc graphicsPort];
+                        CGContextRef ctx = [gc CGContext];
                         CGContextSaveGState(ctx);
                         NSRectClip(thumbRc);
                         CGContextDrawImage(ctx, thumbRc, cgImg);
@@ -1739,12 +1739,12 @@ enum class ServerState {
                 CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, p, frameBuf.width * frameBuf.height * 4, NULL);
                 CGImageRef cgImg = CGImageCreate(
                     frameBuf.width, frameBuf.height, 8, 32, frameBuf.width * 4,
-                    colorSpace, kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst,
+                    colorSpace, static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little) | static_cast<CGBitmapInfo>(kCGImageAlphaPremultipliedFirst),
                     provider, NULL, false, kCGRenderingIntentDefault
                 );
                 if (cgImg) {
                     NSGraphicsContext* gc = [NSGraphicsContext currentContext];
-                    CGContextRef ctx = (CGContextRef)[gc graphicsPort];
+                    CGContextRef ctx = [gc CGContext];
                     CGContextSaveGState(ctx);
                     NSRectClip(screenRc);
                     CGContextDrawImage(ctx, screenRc, cgImg);

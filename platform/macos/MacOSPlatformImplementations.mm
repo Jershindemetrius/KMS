@@ -112,9 +112,9 @@ core::Result<void> MacOSScreenCapture::startCapture(int targetFps, int targetWid
             return;
         }
 
-        owner->m_stream = (__bridge_retained void*)stream;
-        owner->m_streamOutput = (__bridge_retained void*)output;
-        owner->m_sampleQueue = (__bridge_retained void*)queue;
+        owner->m_stream = (void*)CFBridgingRetain(stream);
+        owner->m_streamOutput = (void*)CFBridgingRetain(output);
+        owner->m_sampleQueue = (void*)CFBridgingRetain(queue);
         owner->m_isCapturing = true;
         [stream startCaptureWithCompletionHandler:^(NSError* startError) {
             if (startError) {

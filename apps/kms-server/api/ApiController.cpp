@@ -39,19 +39,10 @@ static bool isSyncAuthorized(const HttpRequest& req) {
 }
 
 void ApiController::registerRoutes(HttpRouter& router) {
-    // Legacy peer synchronization is intentionally unreachable. KMS has one
-    // server authority and one database; clients use the API only.
-    router.addMiddleware([](const HttpRequest& req) -> std::optional<HttpResponse> {
-        if (req.path.rfind("/api/v1/sync/", 0) == 0) {
-            return HttpResponse::error(410, "Peer database synchronization is disabled; connect to the configured KMS server");
-        }
-        return std::nullopt;
-    });
-
     // Keep the root endpoint machine-readable; the native GUI remains the only UI.
     router.get("/", [](const HttpRequest&) {
         core::json::Value resp(core::json::Object{});
-        resp["service"] = "KMS Native Server";
+        resp["service"] = "Karunya Monitoring System (KMS) Native Server";
         resp["status"] = "healthy";
         resp["apiBase"] = "/api/v1";
         resp["version"] = std::string(core::constants::APP_VERSION);

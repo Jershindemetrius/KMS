@@ -35,9 +35,8 @@ elseif(APPLE)
     list(APPEND PLATFORM_SOURCES
         macos/MacOSPlatformFactory.cpp
         macos/MacOSPlatformImplementations.hpp
-        macos/MacOSPlatformImplementations.cpp
+        macos/MacOSPlatformImplementations.mm
     )
-    set_source_files_properties(macos/MacOSPlatformImplementations.cpp PROPERTIES LANGUAGE OBJCXX)
 elseif(UNIX)
     list(APPEND PLATFORM_SOURCES
         linux/LinuxPlatformFactory.cpp
