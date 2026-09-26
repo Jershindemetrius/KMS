@@ -1,10 +1,12 @@
 CompileFlags:
   CompilationDatabase: "."
-  FallbackFlags:
+  Add:
     - -std=c++20
-    - -I.
-    - -Iapps/kms-server
-    - -Iapps/kms-agent
-    - -Iplatform
-    - -Icore
+    - -I/Users/Jivithesh/Desktop/PROJECTS/KMS
+    - -I/Users/Jivithesh/Desktop/PROJECTS/KMS/apps/kms-server
+    - -I/Users/Jivithesh/Desktop/PROJECTS/KMS/apps/kms-server/src
+    - -I/Users/Jivithesh/Desktop/PROJECTS/KMS/apps/kms-agent
+    - -I/Users/Jivithesh/Desktop/PROJECTS/KMS/platform
+    - -I/Users/Jivithesh/Desktop/PROJECTS/KMS/core
+    - -I/Users/Jivithesh/Desktop/PROJECTS/KMS/database/src
     - -D__APPLE__
