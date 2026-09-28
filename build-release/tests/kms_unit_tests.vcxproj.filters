@@ -64,6 +64,15 @@
     <ClCompile Include="C:\Karunya\KITS\KMS\apps\kms-agent\services\AgentPolicyWatchdog.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="C:\Karunya\KITS\KMS\apps\kms-server\http\HttpServer.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="C:\Karunya\KITS\KMS\apps\kms-server\config\ServerConfig.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="C:\Karunya\KITS\KMS\apps\kms-server\src\ServerApplication.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="C:\Karunya\KITS\KMS\apps\kms-server\http\HttpRequest.hpp">
@@ -118,6 +127,15 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="C:\Karunya\KITS\KMS\apps\kms-agent\services\AgentPolicyWatchdog.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="C:\Karunya\KITS\KMS\apps\kms-server\http\HttpServer.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="C:\Karunya\KITS\KMS\apps\kms-server\config\ServerConfig.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="C:\Karunya\KITS\KMS\apps\kms-server\src\ServerApplication.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
   </ItemGroup>

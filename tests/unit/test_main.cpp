@@ -10,6 +10,7 @@ namespace kms::tests {
     void testHttpRouterAndApi();
     void testAgentLifecycleAndServices();
     void testServerStartupConfigurationWiring();
+    void testTwoKmsServersAndPropagation();
 }
 
 int main(int argc, char* argv[]) {
@@ -27,6 +28,7 @@ int main(int argc, char* argv[]) {
     kms::tests::runAllTests();
     kms::tests::testServerStartupConfigurationWiring();
     kms::tests::testHttpRouterAndApi();
+    kms::tests::testTwoKmsServersAndPropagation();
     kms::tests::testAgentLifecycleAndServices();
     
     // Scale & Advanced Integration Tests

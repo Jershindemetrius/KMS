@@ -1071,15 +1071,7 @@ core::Result<int> DatabaseManager::mergeDatabaseJson(std::string_view jsonStr) {
             u.assignedClassId = uVal["assignedClassId"].asString();
             u.assignedClassName = uVal["assignedClassName"].asString();
 
-            // Peer Sensitive Field Handling: preserve local dobPassword if not provided
-            if (uVal.hasKey("dobPassword")) {
-                u.dobPassword = uVal["dobPassword"].asString();
-            } else {
-                auto itLocal = m_users.find(uId);
-                if (itLocal != m_users.end()) {
-                    u.dobPassword = itLocal->second.dobPassword;
-                }
-            }
+            u.dobPassword.clear();
 
             u.mustChangePassword = uVal["mustChangePassword"].asBool(false);
             u.revision = static_cast<uint64_t>(uVal["revision"].asInt64(1));
@@ -1094,6 +1086,11 @@ core::Result<int> DatabaseManager::mergeDatabaseJson(std::string_view jsonStr) {
                 // Conflict Resolution: revision -> updatedAtMs tie-break
                 bool incomingIsNewer = (u.revision > it->second.revision) ||
                     (u.revision == it->second.revision && u.updatedAtMs > it->second.updatedAtMs);
+
+                // Tombstone protection: A deleted entity cannot be resurrected by lower or equal revision
+                if (it->second.deleted && !u.deleted && u.revision <= it->second.revision) {
+                    incomingIsNewer = false;
+                }
 
                 if (incomingIsNewer) {
                     it->second = u;

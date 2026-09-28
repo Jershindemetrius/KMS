@@ -40,12 +40,22 @@ add_executable(kms_unit_tests
     ../apps/kms-agent/services/AgentConnectionManager.cpp
     ../apps/kms-agent/services/AgentPolicyWatchdog.hpp
     ../apps/kms-agent/services/AgentPolicyWatchdog.cpp
+    ../apps/kms-server/http/HttpServer.hpp
+    ../apps/kms-server/http/HttpServer.cpp
+    ../apps/kms-server/config/ServerConfig.hpp
+    ../apps/kms-server/config/ServerConfig.cpp
+    ../apps/kms-server/src/ServerApplication.hpp
+    ../apps/kms-server/src/ServerApplication.cpp
 )
 
 target_include_directories(kms_unit_tests PRIVATE
     ${CMAKE_SOURCE_DIR}
     ${CMAKE_SOURCE_DIR}/apps/kms-server
     ${CMAKE_SOURCE_DIR}/apps/kms-agent
+)
+
+target_compile_definitions(kms_unit_tests PRIVATE
+    KMS_TEST_NO_GUI=1
 )
 
 target_link_libraries(kms_unit_tests PRIVATE
@@ -58,6 +68,7 @@ if(WIN32)
     target_link_libraries(kms_unit_tests PRIVATE
         ws2_32
         iphlpapi
+        shell32
     )
 endif()
 

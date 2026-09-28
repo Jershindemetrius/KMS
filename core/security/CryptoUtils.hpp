@@ -96,15 +96,24 @@ public:
         return ss.str();
     }
 
+    [[nodiscard]] static uint8_t hexNibble(char c) {
+        if (c >= '0' && c <= '9') return static_cast<uint8_t>(c - '0');
+        if (c >= 'a' && c <= 'f') return static_cast<uint8_t>(c - 'a' + 10);
+        if (c >= 'A' && c <= 'F') return static_cast<uint8_t>(c - 'A' + 10);
+        return 0;
+    }
+
+    [[nodiscard]] static uint8_t hexByte(char hi, char lo) {
+        return static_cast<uint8_t>((hexNibble(hi) << 4) | hexNibble(lo));
+    }
+
     // HMAC-SHA256 calculation
     [[nodiscard]] static std::string hmacSha256(std::string_view key, std::string_view msg) {
         std::vector<uint8_t> k(64, 0);
         if (key.size() > 64) {
             std::string h = sha256(key);
-            for (size_t i = 0; i < 32; ++i) {
-                unsigned int val = 0;
-                std::sscanf(h.c_str() + i * 2, "%02x", &val);
-                k[i] = static_cast<uint8_t>(val);
+            for (size_t i = 0; i < 32 && (i * 2 + 1) < h.size(); ++i) {
+                k[i] = hexByte(h[i * 2], h[i * 2 + 1]);
             }
         } else {
             std::memcpy(k.data(), key.data(), key.size());
@@ -120,10 +129,8 @@ public:
         std::string inner = sha256(ipad + std::string(msg));
         std::string innerBytes;
         innerBytes.reserve(32);
-        for (size_t i = 0; i < 32; ++i) {
-            unsigned int val = 0;
-            std::sscanf(inner.c_str() + i * 2, "%02x", &val);
-            innerBytes.push_back(static_cast<char>(val));
+        for (size_t i = 0; i < 32 && (i * 2 + 1) < inner.size(); ++i) {
+            innerBytes.push_back(static_cast<char>(hexByte(inner[i * 2], inner[i * 2 + 1])));
         }
         return sha256(opad + innerBytes);
     }

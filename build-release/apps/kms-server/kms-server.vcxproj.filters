@@ -16,9 +16,6 @@
     <ClCompile Include="C:\Karunya\KITS\KMS\apps\kms-server\http\StaticFileHandler.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="C:\Karunya\KITS\KMS\apps\kms-server\http\WebPortalController.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="C:\Karunya\KITS\KMS\apps\kms-server\http\HttpServer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -67,9 +64,6 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="C:\Karunya\KITS\KMS\apps\kms-server\http\StaticFileHandler.hpp">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="C:\Karunya\KITS\KMS\apps\kms-server\http\WebPortalController.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="C:\Karunya\KITS\KMS\apps\kms-server\http\HttpServer.hpp">

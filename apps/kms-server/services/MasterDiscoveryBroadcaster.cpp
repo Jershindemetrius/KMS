@@ -135,8 +135,8 @@ std::string MasterDiscoveryBroadcaster::getLocalIpAddress() {
         }
         if (ifAddrStruct) freeifaddrs(ifAddrStruct);
     }
-#endif
     return "127.0.0.1";
+#endif
 }
 
 void MasterDiscoveryBroadcaster::start(uint16_t httpPort, uint16_t udpPort) {

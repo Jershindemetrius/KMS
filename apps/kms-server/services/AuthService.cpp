@@ -156,6 +156,7 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
         if (dbUser.has_value()) {
             m_users[dbUser->userId] = dbUser.value();
             indexUserLocked(dbUser.value());
+            foundUser = &m_users[dbUser->userId];
         }
     }
 
@@ -169,16 +170,6 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
 
     // Verify password strictly against stored hash
     bool passValid = core::security::CryptoUtils::verifyPassword(passwordPlaintext, foundUser->passwordHash);
-
-    if (!passValid && !foundUser->dobPassword.empty()) {
-        std::string cleanPlain = passwordPlaintext;
-        cleanPlain.erase(std::remove(cleanPlain.begin(), cleanPlain.end(), '-'), cleanPlain.end());
-        std::string cleanDob = foundUser->dobPassword;
-        cleanDob.erase(std::remove(cleanDob.begin(), cleanDob.end(), '-'), cleanDob.end());
-        if (!cleanPlain.empty() && cleanPlain == cleanDob) {
-            passValid = true;
-        }
-    }
 
     if (!passValid) {
         return core::Result<ActiveSession>::err("Invalid email or password");
@@ -246,6 +237,7 @@ core::Result<void> AuthService::createUser(const UserRecord& user) {
     }
 
     UserRecord newRecord = user;
+    newRecord.dobPassword.clear();
     if (newRecord.userId.empty()) {
         newRecord.userId = core::Uuid::generateV4();
     }
@@ -274,16 +266,19 @@ core::Result<void> AuthService::updateUser(const UserRecord& user) {
         return core::Result<void>::err("User not found");
     }
 
+    UserRecord updatedRecord = user;
+    updatedRecord.dobPassword.clear();
+
     // Persist to Database on disk
-    auto dbRes = db::DatabaseManager::instance().saveUser(user);
+    auto dbRes = db::DatabaseManager::instance().saveUser(updatedRecord);
     if (!dbRes.isOk()) {
         KMS_LOG_WARN("Failed to persist updated user to database: " + dbRes.error());
         return core::Result<void>::err("Failed to persist user update: " + dbRes.error());
     }
 
     unindexUserLocked(it->second);
-    it->second = user;
-    indexUserLocked(user);
+    it->second = updatedRecord;
+    indexUserLocked(updatedRecord);
     PeerSyncService::instance().notifyDatabaseChanged();
 
     return core::Result<void>::ok();

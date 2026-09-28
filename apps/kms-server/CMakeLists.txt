@@ -102,6 +102,7 @@ elseif(UNIX AND NOT APPLE)
     if(X11_FOUND)
         target_include_directories(kms-server PRIVATE ${X11_INCLUDE_DIR})
         target_link_libraries(kms-server PRIVATE ${X11_LIBRARIES})
+        target_compile_definitions(kms-server PRIVATE HAVE_X11=1)
     endif()
 endif()
 

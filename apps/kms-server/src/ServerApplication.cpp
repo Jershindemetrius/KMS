@@ -1,5 +1,8 @@
+#define _CRT_SECURE_NO_WARNINGS
 #include "ServerApplication.hpp"
 #include "apps/kms-server/api/ApiController.hpp"
+#include "apps/kms-server/services/MasterDiscoveryBroadcaster.hpp"
+#include "apps/kms-server/services/PeerSyncService.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "core/common/PathManager.hpp"
 #include "core/logging/Logger.hpp"
@@ -23,10 +26,12 @@
 #include <unistd.h>
 #endif
 
+#ifndef KMS_TEST_NO_GUI
 #if defined(_WIN32) || defined(__APPLE__)
 #include "apps/kms-server/gui/NativeDesktopApp.hpp"
 #elif defined(__linux__) || (defined(__unix__) && !defined(__APPLE__))
 #include "apps/kms-server/gui/LinuxNativeApp.hpp"
+#endif
 #endif
 
 namespace kms::server {
@@ -95,11 +100,10 @@ void ServerApplication::releaseAuthorityLock() {
     m_authorityLockHeld = false;
 }
 
-int ServerApplication::run(int argc, char* argv[]) {
-    (void)argc;
-    (void)argv;
+bool ServerApplication::start(const config::ServerConfig* customConfig, bool launchGui) {
+    if (m_running) return true;
 
-    // 0. Initialize VS Code-like multi-location directory hierarchy
+    // 0. PathManager initialization
     core::PathManager::instance().initializeEnvironment();
     core::Logger::instance().setLogFile(core::PathManager::instance().getServerLogFilePath());
 
@@ -115,18 +119,43 @@ int ServerApplication::run(int argc, char* argv[]) {
     KMS_LOG_INFO("=================================================");
 
     if (!acquireAuthorityLock()) {
-        return 1;
+        return false;
     }
 
-    // 1. Ensure Database Engine is initialized automatically
+    // 1. DatabaseManager initialization
     (void)db::DatabaseManager::instance().initialize(core::PathManager::instance().getDatabaseFilePath());
 
-    // 2. Load Server Configuration
-    m_config = config::ServerConfig::loadFromFileOrDefault(core::PathManager::instance().getServerConfigFilePath());
+    // 2. ServerConfig loading
+    if (customConfig) {
+        m_config = *customConfig;
+    } else {
+        m_config = config::ServerConfig::loadFromFileOrDefault(core::PathManager::instance().getServerConfigFilePath());
+    }
     KMS_LOG_INFO("Configured HTTP Port: " + std::to_string(m_config.network.httpPort));
+    KMS_LOG_INFO("Configured Discovery Port: " + std::to_string(m_config.network.discoveryPort));
 
-    // 3. Bind exactly the configured API port. A second port would create a
-    // different endpoint and can split clients across server authorities.
+    // 3. sync token initialization/configuration
+    std::string syncToken;
+    if (!m_config.network.syncToken.empty()) {
+        syncToken = m_config.network.syncToken;
+    } else if (const char* envToken = std::getenv("KMS_SYNC_TOKEN"); envToken && std::strlen(envToken) > 0) {
+        syncToken = std::string(envToken);
+    } else {
+        services::PeerSyncService::instance().ensureSyncTokenInitialized();
+        syncToken = services::PeerSyncService::instance().getSyncToken();
+    }
+
+    // 4. PeerSyncService token configured
+    services::PeerSyncService::instance().setSyncToken(syncToken);
+    KMS_LOG_INFO("Campus peer-to-peer sync token configured successfully.");
+
+    // 5. PeerSyncService started
+    services::PeerSyncService::instance().start(m_config.network.httpPort, m_config.network.discoveryPort);
+
+    // 6. MasterDiscoveryBroadcaster started
+    services::MasterDiscoveryBroadcaster::instance().start(m_config.network.httpPort, m_config.network.discoveryPort);
+
+    // 7. Embedded HTTP & REST Server
     m_httpServer = std::make_unique<http::HttpServer>(
         m_config.network.bindAddress,
         m_config.network.httpPort,
@@ -136,12 +165,12 @@ int ServerApplication::run(int argc, char* argv[]) {
     auto startRes = m_httpServer->start();
     if (!startRes.isOk()) {
         KMS_LOG_ERROR("KMS API failed to bind configured port " + std::to_string(m_config.network.httpPort) + ": " + startRes.error());
-        releaseAuthorityLock();
-        return 1;
+        shutdown();
+        return false;
     }
     KMS_LOG_INFO("HTTP REST API Server successfully listening on configured port " + std::to_string(m_config.network.httpPort));
 
-    // 4. Auto-launch background workstation agent if present
+    // 8. Auto-launch background workstation agent if present
     std::string agentExe = core::PathManager::instance().getAgentExecutablePath();
     if (fs::exists(agentExe)) {
 #ifdef _WIN32
@@ -152,36 +181,53 @@ int ServerApplication::run(int argc, char* argv[]) {
 
     m_running = true;
 
+    // 9. GUI
+    if (launchGui) {
+#ifndef KMS_TEST_NO_GUI
 #if defined(_WIN32) || defined(__APPLE__)
-    // Launch Native Desktop GUI window (Unified KMS client for Windows and macOS)
-    int exitCode = gui::NativeDesktopApp::run(m_config.network.httpPort);
-    shutdown();
-    return exitCode;
+        int exitCode = gui::NativeDesktopApp::run(m_config.network.httpPort);
+        shutdown();
+        (void)exitCode;
 #elif defined(__linux__) || (defined(__unix__) && !defined(__APPLE__))
-    // Launch Native Linux GUI window (with headless fallback if no display)
-    int exitCode = gui::LinuxNativeApp::run(m_config.network.httpPort);
-    shutdown();
-    return exitCode;
-#else
-    // Keep server running on non-Windows/non-macOS/non-Linux headless daemon
-    while (m_running) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        int exitCode = gui::LinuxNativeApp::run(m_config.network.httpPort);
+        shutdown();
+        (void)exitCode;
+#endif
+#endif
+    }
+
+    return true;
+}
+
+int ServerApplication::run(int argc, char* argv[]) {
+    bool headless = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::string_view(argv[i]) == "--headless" || std::string_view(argv[i]) == "--no-gui") {
+            headless = true;
+        }
+    }
+
+    if (!start(nullptr, !headless)) {
+        return 1;
+    }
+
+    if (headless) {
+        KMS_LOG_INFO("KMS Server running in headless background mode.");
     }
     return 0;
-#endif
 }
 
 void ServerApplication::shutdown() {
-    if (m_running) {
-        m_running = false;
-    }
+    if (!m_running && !m_authorityLockHeld) return;
+
+    m_running = false;
+    services::MasterDiscoveryBroadcaster::instance().stop();
+    services::PeerSyncService::instance().stop();
     if (m_httpServer && m_httpServer->isRunning()) {
         m_httpServer->stop();
     }
     releaseAuthorityLock();
-    if (!m_running) {
-        KMS_LOG_INFO("KMS Server shutting down gracefully.");
-    }
+    KMS_LOG_INFO("KMS Server shutting down gracefully.");
 }
 
 } // namespace kms::server

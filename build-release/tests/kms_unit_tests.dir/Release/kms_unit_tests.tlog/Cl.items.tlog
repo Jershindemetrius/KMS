@@ -19,3 +19,6 @@ C:\Karunya\KITS\KMS\apps\kms-agent\services\AgentRegistrationService.cpp;C:\Karu
 C:\Karunya\KITS\KMS\apps\kms-agent\services\AgentHeartbeatService.cpp;C:\Karunya\KITS\KMS\build-release\tests\kms_unit_tests.dir\Release\AgentHeartbeatService.obj
 C:\Karunya\KITS\KMS\apps\kms-agent\services\AgentConnectionManager.cpp;C:\Karunya\KITS\KMS\build-release\tests\kms_unit_tests.dir\Release\AgentConnectionManager.obj
 C:\Karunya\KITS\KMS\apps\kms-agent\services\AgentPolicyWatchdog.cpp;C:\Karunya\KITS\KMS\build-release\tests\kms_unit_tests.dir\Release\AgentPolicyWatchdog.obj
+C:\Karunya\KITS\KMS\apps\kms-server\http\HttpServer.cpp;C:\Karunya\KITS\KMS\build-release\tests\kms_unit_tests.dir\Release\HttpServer.obj
+C:\Karunya\KITS\KMS\apps\kms-server\config\ServerConfig.cpp;C:\Karunya\KITS\KMS\build-release\tests\kms_unit_tests.dir\Release\ServerConfig.obj
+C:\Karunya\KITS\KMS\apps\kms-server\src\ServerApplication.cpp;C:\Karunya\KITS\KMS\build-release\tests\kms_unit_tests.dir\Release\ServerApplication.obj

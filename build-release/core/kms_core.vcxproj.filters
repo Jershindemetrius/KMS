@@ -51,6 +51,12 @@
     <ClInclude Include="C:\Karunya\KITS\KMS\core\networking\ProtocolMessages.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="C:\Karunya\KITS\KMS\core\networking\SocketCompat.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="C:\Karunya\KITS\KMS\core\networking\WinsockGuard.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="C:\Karunya\KITS\KMS\core\authentication\IDeviceAuthenticator.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>

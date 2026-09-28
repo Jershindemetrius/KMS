@@ -119,7 +119,7 @@ core::Result<ImportSummary> BulkImportService::importFacultyCsv(const std::strin
         u.username = row.email;
         u.fullName = row.coordinator.empty() ? row.email : row.coordinator;
         u.passwordHash = core::security::CryptoUtils::hashPassword(row.password);
-        u.dobPassword = row.password;
+        u.dobPassword.clear();
         u.role = core::UserRole::Faculty;
         u.courseCoordinator = row.coordinator;
         u.department = "Computer Science & Engineering";
@@ -138,7 +138,7 @@ core::Result<ImportSummary> BulkImportService::importFacultyCsv(const std::strin
             if (existingOpt.has_value()) {
                 UserRecord existing = existingOpt.value();
                 existing.passwordHash = u.passwordHash;
-                existing.dobPassword = u.dobPassword;
+                existing.dobPassword.clear();
                 existing.courseCoordinator = row.coordinator;
                 existing.fullName = u.fullName;
                 auto updateRes = AuthService::instance().updateUser(existing);
@@ -260,7 +260,7 @@ core::Result<ImportSummary> BulkImportService::importStudentCsv(const std::strin
         u.registrationNumber = row.regNo;
         u.fullName = row.regNo + " (" + row.email.substr(0, row.email.find('@')) + ")";
         u.passwordHash = core::security::CryptoUtils::hashPassword(row.password);
-        u.dobPassword = row.password;
+        u.dobPassword.clear();
         u.macAddress = row.mac;
         u.ipOrHostname = row.ipOrHost;
         u.role = core::UserRole::Student;
@@ -279,7 +279,7 @@ core::Result<ImportSummary> BulkImportService::importStudentCsv(const std::strin
             if (existingOpt.has_value()) {
                 UserRecord existing = existingOpt.value();
                 existing.passwordHash = u.passwordHash;
-                existing.dobPassword = u.dobPassword;
+                existing.dobPassword.clear();
                 existing.registrationNumber = row.regNo;
                 if (!row.mac.empty()) existing.macAddress = row.mac;
                 if (!row.ipOrHost.empty()) existing.ipOrHostname = row.ipOrHost;

@@ -12,8 +12,11 @@ public:
     ServerApplication();
     ~ServerApplication();
 
+    bool start(const config::ServerConfig* customConfig = nullptr, bool launchGui = false);
     int run(int argc, char* argv[]);
     void shutdown();
+    bool isRunning() const noexcept { return m_running; }
+    const config::ServerConfig& getConfig() const noexcept { return m_config; }
 
 private:
     bool acquireAuthorityLock();

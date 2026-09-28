@@ -6,11 +6,21 @@
 #include "core/common/Uuid.hpp"
 #include "core/logging/Logger.hpp"
 #include <iostream>
-#include <cassert>
+#include <cstdlib>
 #include <vector>
 #include <thread>
 #include <future>
 #include <chrono>
+
+#ifndef KMS_TEST_CHECK
+#define KMS_TEST_CHECK(cond, msg) \
+    do { \
+        if (!(cond)) { \
+            std::cerr << "[TEST FAILURE] " << (msg) << " (" #cond ") at " << __FILE__ << ":" << __LINE__ << std::endl; \
+            std::exit(1); \
+        } \
+    } while (0)
+#endif
 
 using namespace kms;
 using namespace kms::server::services;
@@ -34,16 +44,16 @@ void testBulkCsvImport() {
         "csv_faculty1,facpass123,Dr. Alice Faculty,afac@karunya.edu,Faculty,EMP901,CSE\n";
 
     auto res = BulkImportService::instance().importUsersFromCsv(sampleCsv);
-    assert(res.isOk());
+    KMS_TEST_CHECK(res.isOk(), "Bulk CSV import must succeed");
     auto summary = res.value();
-    assert(summary.totalRows == 4);
-    assert(summary.importedCount == 4);
-    assert(summary.failedCount == 0);
+    KMS_TEST_CHECK(summary.totalRows == 4, "Total rows imported mismatch");
+    KMS_TEST_CHECK(summary.importedCount == 4, "Imported count mismatch");
+    KMS_TEST_CHECK(summary.failedCount == 0, "Failed count should be zero");
 
     // Verify imported student can authenticate
     auto authRes = AuthService::instance().login("csv_student1", "pass123");
-    assert(authRes.isOk());
-    assert(authRes.value().fullName == "Alice Smith");
+    KMS_TEST_CHECK(authRes.isOk(), "Imported student login must succeed");
+    KMS_TEST_CHECK(authRes.value().fullName == "Alice Smith", "Imported student fullName mismatch");
 
     std::cout << "[PASS] testBulkCsvImport\n";
 }
@@ -61,11 +71,11 @@ void testPolicyWatchdogFailSafe() {
     policy.blockedProcessNames = {"notepad.exe", "calc.exe"};
 
     watchdog.applyPolicy(policy);
-    assert(watchdog.isPolicyActive());
+    KMS_TEST_CHECK(watchdog.isPolicyActive(), "Policy watchdog should be active");
 
     // Reset to default
     watchdog.resetToDefaultState();
-    assert(!watchdog.isPolicyActive());
+    KMS_TEST_CHECK(!watchdog.isPolicyActive(), "Policy watchdog should be inactive after reset");
 
     watchdog.stop();
     std::cout << "[PASS] testPolicyWatchdogFailSafe\n";
@@ -115,8 +125,7 @@ void test60DeviceScaleConcurrency() {
 
     for (auto& f : futures) {
         bool res = f.get();
-        (void)res;
-        assert(res == true);
+        KMS_TEST_CHECK(res == true, "Device thread simulation failed");
     }
 
     auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -124,8 +133,7 @@ void test60DeviceScaleConcurrency() {
     ).count();
 
     size_t onlineCount = DeviceRegistryService::instance().getOnlineDeviceCount();
-    (void)onlineCount;
-    assert(onlineCount >= NUM_DEVICES);
+    KMS_TEST_CHECK(onlineCount >= NUM_DEVICES, "Online devices count must be at least 60");
 
     std::cout << "Successfully processed 60 concurrent lab workstations with heartbeats in "
               << elapsed << " ms!\n";

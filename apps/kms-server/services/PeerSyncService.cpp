@@ -7,6 +7,7 @@
 #include "database/src/DatabaseManager.hpp"
 #include "core/logging/Logger.hpp"
 #include "core/common/DateTime.hpp"
+#include "core/common/PathManager.hpp"
 
 #include "core/networking/WinsockGuard.hpp"
 
@@ -37,33 +38,50 @@ void PeerSyncService::ensureSyncTokenInitialized() {
         return;
     }
 
-    const std::string tokenFilePath = "data/sync_token.txt";
+    std::vector<std::string> candidatePaths = {
+        "data/sync_token.txt"
+    };
+    try {
+        std::string managedDataDir = core::PathManager::instance().getDataDirectory();
+        if (!managedDataDir.empty()) {
+            candidatePaths.insert(candidatePaths.begin(), (std::filesystem::path(managedDataDir) / "sync_token.txt").string());
+        }
+    } catch (...) {}
+
     // 1. Try reading existing persistent token
-    std::ifstream infile(tokenFilePath);
-    if (infile.is_open()) {
-        std::string line;
-        if (std::getline(infile, line)) {
-            size_t start = line.find_first_not_of(" \r\n\t");
-            size_t end = line.find_last_not_of(" \r\n\t");
-            if (start != std::string::npos && end != std::string::npos && (end - start + 1) >= 16) {
-                m_syncToken = line.substr(start, end - start + 1);
-                KMS_LOG_INFO("Loaded persistent campus sync token from " + tokenFilePath);
-                return;
+    for (const auto& tokenFilePath : candidatePaths) {
+        std::ifstream infile(tokenFilePath);
+        if (infile.is_open()) {
+            std::string line;
+            if (std::getline(infile, line)) {
+                size_t start = line.find_first_not_of(" \r\n\t");
+                size_t end = line.find_last_not_of(" \r\n\t");
+                if (start != std::string::npos && end != std::string::npos && (end - start + 1) >= 16) {
+                    m_syncToken = line.substr(start, end - start + 1);
+                    KMS_LOG_INFO("Loaded persistent campus sync token from " + tokenFilePath);
+                    return;
+                }
             }
         }
     }
 
     // 2. Generate random 48-character cryptographic token
     m_syncToken = core::security::CryptoUtils::generateSalt(24);
-    try {
-        std::filesystem::create_directories("data");
-        std::ofstream outfile(tokenFilePath, std::ios::trunc);
-        if (outfile.is_open()) {
-            outfile << m_syncToken << "\n";
-            KMS_LOG_INFO("Generated new random campus sync token and saved to " + tokenFilePath);
+    for (const auto& tokenFilePath : candidatePaths) {
+        try {
+            std::filesystem::path p(tokenFilePath);
+            if (p.has_parent_path()) {
+                std::filesystem::create_directories(p.parent_path());
+            }
+            std::ofstream outfile(tokenFilePath, std::ios::trunc);
+            if (outfile.is_open()) {
+                outfile << m_syncToken << "\n";
+                KMS_LOG_INFO("Generated new random campus sync token and saved to " + tokenFilePath);
+                break;
+            }
+        } catch (...) {
+            KMS_LOG_WARN("Failed to persist generated sync token to " + tokenFilePath);
         }
-    } catch (...) {
-        KMS_LOG_WARN("Failed to persist generated sync token to " + tokenFilePath);
     }
 }
 
@@ -328,15 +346,41 @@ bool PeerSyncService::pushDatabaseToPeer(const std::string& peerHostAndPort) {
 
     std::string dbPayload = db::DatabaseManager::instance().exportFullDatabaseJson();
     PeerHttpResponse res = httpPost(host, port, "/api/v1/sync/merge", dbPayload, m_syncToken, 3000);
+
+    std::lock_guard<std::mutex> lock(m_syncMutex);
+    m_lastSyncedPeer = peerHostAndPort;
+    m_lastSyncTime = core::DateTime::nowIso8601();
+
     if (res.statusCode == 200) {
-        m_lastSyncedPeer = peerHostAndPort;
-        m_lastSyncTime = core::DateTime::nowIso8601();
         m_lastSyncStatus = "SUCCESS";
         m_lastSyncError.clear();
         KMS_LOG_INFO("Real-Time Database Push to Peer " + peerHostAndPort + " Successful!");
         return true;
+    } else if (res.statusCode == 401 || res.statusCode == 403) {
+        m_lastSyncStatus = "AUTH_FAILED";
+        m_lastSyncError = "HTTP " + std::to_string(res.statusCode) + " Authentication failed for peer: " + peerHostAndPort;
+        KMS_LOG_WARN("Peer push authentication rejected by node: " + peerHostAndPort);
+        return false;
+    } else if (res.statusCode == 404) {
+        m_lastSyncStatus = "ENDPOINT_FAILED";
+        m_lastSyncError = "HTTP 404 Endpoint failure for peer: " + peerHostAndPort;
+        KMS_LOG_WARN("Peer push endpoint not found on node: " + peerHostAndPort);
+        return false;
+    } else if (res.statusCode == 500) {
+        m_lastSyncStatus = "SERVER_FAILED";
+        m_lastSyncError = "HTTP 500 Server failure on peer: " + peerHostAndPort;
+        KMS_LOG_WARN("Peer push server error on node: " + peerHostAndPort);
+        return false;
+    } else if (res.statusCode == 0) {
+        m_lastSyncStatus = "NETWORK_FAILED";
+        m_lastSyncError = "Network failure / connection failed to peer: " + peerHostAndPort;
+        KMS_LOG_WARN("Network connection failed during push to peer: " + peerHostAndPort);
+        return false;
+    } else {
+        m_lastSyncStatus = "FAILED";
+        m_lastSyncError = "HTTP " + std::to_string(res.statusCode) + " push failed to peer: " + peerHostAndPort;
+        return false;
     }
-    return false;
 }
 
 void PeerSyncService::pushLocalDatabaseToAllPeers() {
@@ -397,32 +441,45 @@ bool PeerSyncService::syncWithPeer(const std::string& peerHostAndPort) {
     PeerHttpResponse httpRes = httpGet(host, port, "/api/v1/sync/database", token, 3000);
 
     std::lock_guard<std::mutex> lock(m_syncMutex);
-    if (httpRes.statusCode == 401 || httpRes.statusCode == 403) {
+    if (httpRes.statusCode == 200 && !httpRes.body.empty()) {
+        auto mergeRes = db::DatabaseManager::instance().mergeDatabaseJson(httpRes.body);
+        if (mergeRes.isOk()) {
+            AuthService::instance().reloadFromDatabase();
+            DeviceRegistryService::instance().reloadFromDatabase();
+            m_lastSyncStatus = "SUCCESS";
+            m_lastSyncError.clear();
+            KMS_LOG_INFO("Wireless Database Synchronization Successful! Merged " + std::to_string(mergeRes.value()) + " records from peer " + peerHostAndPort);
+            return true;
+        } else {
+            m_lastSyncStatus = "FAILED";
+            m_lastSyncError = "Database merge failed: " + mergeRes.error();
+            KMS_LOG_WARN("Failed to merge peer database payload: " + mergeRes.error());
+            return false;
+        }
+    } else if (httpRes.statusCode == 401 || httpRes.statusCode == 403) {
         m_lastSyncStatus = "AUTH_FAILED";
         m_lastSyncError = "HTTP " + std::to_string(httpRes.statusCode) + " Authentication failed for peer: " + peerHostAndPort;
         KMS_LOG_WARN("Peer authentication rejected by node: " + peerHostAndPort + " (HTTP " + std::to_string(httpRes.statusCode) + ")");
         return false;
-    }
-
-    if (httpRes.statusCode != 200 || httpRes.body.empty()) {
+    } else if (httpRes.statusCode == 404) {
+        m_lastSyncStatus = "ENDPOINT_FAILED";
+        m_lastSyncError = "HTTP 404 Endpoint failure for peer: " + peerHostAndPort;
+        KMS_LOG_WARN("Peer endpoint not found on node: " + peerHostAndPort + " (HTTP 404)");
+        return false;
+    } else if (httpRes.statusCode == 500) {
+        m_lastSyncStatus = "SERVER_FAILED";
+        m_lastSyncError = "HTTP 500 Server failure on peer: " + peerHostAndPort;
+        KMS_LOG_WARN("Peer server failure on node: " + peerHostAndPort + " (HTTP 500)");
+        return false;
+    } else if (httpRes.statusCode == 0) {
+        m_lastSyncStatus = "NETWORK_FAILED";
+        m_lastSyncError = "Network failure / connection failed to peer: " + peerHostAndPort;
+        KMS_LOG_WARN("Network connection failed to peer: " + peerHostAndPort);
+        return false;
+    } else {
         m_lastSyncStatus = "FAILED";
         m_lastSyncError = "HTTP " + std::to_string(httpRes.statusCode) + " payload retrieval failed from peer: " + peerHostAndPort;
         KMS_LOG_WARN("Could not retrieve database payload from peer: " + peerHostAndPort + " (HTTP " + std::to_string(httpRes.statusCode) + ")");
-        return false;
-    }
-
-    auto mergeRes = db::DatabaseManager::instance().mergeDatabaseJson(httpRes.body);
-    if (mergeRes.isOk()) {
-        AuthService::instance().reloadFromDatabase();
-        DeviceRegistryService::instance().reloadFromDatabase();
-        m_lastSyncStatus = "SUCCESS";
-        m_lastSyncError.clear();
-        KMS_LOG_INFO("Wireless Database Synchronization Successful! Merged " + std::to_string(mergeRes.value()) + " records from peer " + peerHostAndPort);
-        return true;
-    } else {
-        m_lastSyncStatus = "FAILED";
-        m_lastSyncError = mergeRes.error();
-        KMS_LOG_WARN("Failed to merge peer database payload: " + mergeRes.error());
         return false;
     }
 }

@@ -109,7 +109,13 @@ ServerConfig ServerConfig::loadFromFileOrDefault(const std::string& filePath) {
 
     std::ifstream file(path);
     if (!file.is_open()) {
-        return ServerConfig{};
+        ServerConfig cfg;
+        if (const char* envToken = std::getenv("KMS_SYNC_TOKEN")) {
+            if (envToken && std::strlen(envToken) > 0) {
+                cfg.network.syncToken = std::string(envToken);
+            }
+        }
+        return cfg;
     }
     std::stringstream buffer;
     buffer << file.rdbuf();

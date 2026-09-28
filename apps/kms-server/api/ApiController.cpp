@@ -455,7 +455,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(400, "Invalid role. Allowed values: Admin, Faculty, Student");
         }
 
-        std::string initialPassword = body["initialPassword"].asString();
+        std::string initialPassword = body.hasKey("initialPassword") ? body["initialPassword"].asString() : (body.hasKey("password") ? body["password"].asString() : "");
         std::string temporaryPassword;
         std::string hashedPassword;
 
@@ -474,6 +474,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         u.fullName = fullName;
         u.role = role;
         u.passwordHash = hashedPassword;
+        u.dobPassword.clear();
         u.department = body["department"].asString();
         u.registrationNumber = body["registrationNumber"].asString();
         u.employeeId = body["employeeId"].asString();
@@ -1040,14 +1041,13 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (body.hasKey("assignedClassId")) u.assignedClassId = body["assignedClassId"].asString();
         if (body.hasKey("macAddress")) u.macAddress = body["macAddress"].asString();
         if (body.hasKey("ipOrHostname")) u.ipOrHostname = body["ipOrHostname"].asString();
-        if (body.hasKey("dobPassword")) {
-            u.dobPassword = body["dobPassword"].asString();
-            if (!u.dobPassword.empty()) {
-                u.passwordHash = core::security::CryptoUtils::hashPassword(u.dobPassword);
-            }
+        if (body.hasKey("dobPassword") && !body["dobPassword"].asString().empty()) {
+            u.passwordHash = core::security::CryptoUtils::hashPassword(body["dobPassword"].asString());
+            u.dobPassword.clear();
         }
         if (body.hasKey("password") && !body["password"].asString().empty()) {
             u.passwordHash = core::security::CryptoUtils::hashPassword(body["password"].asString());
+            u.dobPassword.clear();
         }
 
         auto updateRes = AuthService::instance().updateUser(u);

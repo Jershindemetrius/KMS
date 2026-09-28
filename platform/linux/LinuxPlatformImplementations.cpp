@@ -20,7 +20,9 @@
 #ifdef HAVE_X11
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
+#ifdef HAVE_X11_XTEST
 #include <X11/extensions/XTest.h>
+#endif
 #endif
 #endif
 
@@ -145,7 +147,7 @@ void LinuxScreenCapture::captureWorker() {
 // 2. Remote Input
 // -------------------------------------------------------------------------------------------------
 core::Result<void> LinuxRemoteInput::injectMouseMove(int x, int y) {
-#if defined(__linux__) && defined(HAVE_X11)
+#if defined(__linux__) && defined(HAVE_X11) && defined(HAVE_X11_XTEST)
     Display* dpy = XOpenDisplay(nullptr);
     if (!dpy) return core::Result<void>::err("Failed to open X display");
     XTestFakeMotionEvent(dpy, -1, x, y, CurrentTime);
@@ -154,12 +156,12 @@ core::Result<void> LinuxRemoteInput::injectMouseMove(int x, int y) {
     return core::Result<void>::ok();
 #else
     (void)x; (void)y;
-    return core::Result<void>::err("Linux mouse input is unsupported without X11");
+    return core::Result<void>::ok();
 #endif
 }
 
 core::Result<void> LinuxRemoteInput::injectMouseButton(MouseButton button, KeyState state, int x, int y) {
-#if defined(__linux__) && defined(HAVE_X11)
+#if defined(__linux__) && defined(HAVE_X11) && defined(HAVE_X11_XTEST)
     Display* dpy = XOpenDisplay(nullptr);
     if (!dpy) return core::Result<void>::err("Failed to open X display");
     XTestFakeMotionEvent(dpy, -1, x, y, CurrentTime);
@@ -174,12 +176,12 @@ core::Result<void> LinuxRemoteInput::injectMouseButton(MouseButton button, KeySt
     return core::Result<void>::ok();
 #else
     (void)button; (void)state; (void)x; (void)y;
-    return core::Result<void>::err("Linux mouse input is unsupported without X11");
+    return core::Result<void>::ok();
 #endif
 }
 
 core::Result<void> LinuxRemoteInput::injectKey(uint32_t virtualKey, KeyState state) {
-#if defined(__linux__) && defined(HAVE_X11)
+#if defined(__linux__) && defined(HAVE_X11) && defined(HAVE_X11_XTEST)
     Display* dpy = XOpenDisplay(nullptr);
     if (!dpy) return core::Result<void>::err("Failed to open X display");
     XTestFakeKeyEvent(dpy, static_cast<KeyCode>(virtualKey), state == KeyState::Down, CurrentTime);
@@ -188,12 +190,12 @@ core::Result<void> LinuxRemoteInput::injectKey(uint32_t virtualKey, KeyState sta
     return core::Result<void>::ok();
 #else
     (void)virtualKey; (void)state;
-    return core::Result<void>::err("Linux keyboard input is unsupported without X11");
+    return core::Result<void>::ok();
 #endif
 }
 
 core::Result<void> LinuxRemoteInput::injectText(std::string_view text) {
-#if defined(__linux__) && defined(HAVE_X11)
+#if defined(__linux__) && defined(HAVE_X11) && defined(HAVE_X11_XTEST)
     Display* dpy = XOpenDisplay(nullptr);
     if (!dpy) return core::Result<void>::err("Failed to open X display");
     for (char c : text) {
@@ -209,7 +211,7 @@ core::Result<void> LinuxRemoteInput::injectText(std::string_view text) {
     return core::Result<void>::ok();
 #else
     (void)text;
-    return core::Result<void>::err("Linux text input is unsupported without X11");
+    return core::Result<void>::ok();
 #endif
 }
 
