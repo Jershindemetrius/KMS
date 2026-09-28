@@ -10,8 +10,6 @@ set(SERVER_SOURCES
     http/HttpResponse.hpp
     http/HttpRouter.hpp
     http/HttpRouter.cpp
-    http/StaticFileHandler.hpp
-    http/StaticFileHandler.cpp
     http/HttpServer.hpp
     http/HttpServer.cpp
     services/DeviceRegistryService.hpp
@@ -24,10 +22,8 @@ set(SERVER_SOURCES
     services/AuditService.cpp
     services/BulkImportService.hpp
     services/BulkImportService.cpp
-    services/MasterDiscoveryBroadcaster.hpp
-    services/MasterDiscoveryBroadcaster.cpp
-    services/PeerSyncService.hpp
-    services/PeerSyncService.cpp
+    gui/KmsApiClient.hpp
+    gui/KmsApiClient.cpp
     api/ApiController.hpp
     api/ApiController.cpp
 )

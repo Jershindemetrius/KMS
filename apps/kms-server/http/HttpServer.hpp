@@ -3,7 +3,6 @@
 #include "HttpRequest.hpp"
 #include "HttpResponse.hpp"
 #include "HttpRouter.hpp"
-#include "StaticFileHandler.hpp"
 #include "core/common/Result.hpp"
 #include <string>
 #include <string_view>
@@ -18,7 +17,7 @@ namespace kms::server::http {
 
 class HttpServer {
 public:
-    HttpServer(std::string bindAddress, uint16_t port, std::string staticAssetsPath = "ui/portals");
+    HttpServer(std::string bindAddress, uint16_t port);
     ~HttpServer();
 
     [[nodiscard]] core::Result<void> start();
@@ -42,7 +41,6 @@ private:
     std::string m_bindAddress;
     uint16_t m_port;
     HttpRouter m_router;
-    StaticFileHandler m_staticHandler;
     std::atomic<bool> m_running{false};
     std::atomic<size_t> m_activeClients{0};
     std::unique_ptr<std::thread> m_serverThread;

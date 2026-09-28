@@ -5,8 +5,6 @@
 #include "apps/kms-server/services/SessionCoordinatorService.hpp"
 #include "apps/kms-server/services/AuditService.hpp"
 #include "apps/kms-server/services/BulkImportService.hpp"
-#include "apps/kms-server/services/PeerSyncService.hpp"
-#include "apps/kms-server/services/MasterDiscoveryBroadcaster.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "core/security/CryptoUtils.hpp"
 #include "core/common/Constants.hpp"
@@ -19,36 +17,7 @@ namespace kms::server::api {
 using namespace http;
 using namespace services;
 
-static bool isSyncAuthorized(const HttpRequest& req) {
-    std::string tokenHeader = req.getHeader("x-kms-sync-token");
-    std::string configuredToken = PeerSyncService::instance().getSyncToken();
-
-    if (!tokenHeader.empty() && !configuredToken.empty() && tokenHeader == configuredToken) {
-        return true;
-    }
-
-    std::string bearer = req.getBearerToken();
-    if (!bearer.empty()) {
-        auto sess = AuthService::instance().validateToken(bearer);
-        if (sess && sess->role == core::UserRole::Admin) {
-            return true;
-        }
-    }
-
-    return false;
-}
-
 void ApiController::registerRoutes(HttpRouter& router) {
-    // Keep the root endpoint machine-readable; the native GUI remains the only UI.
-    router.get("/", [](const HttpRequest&) {
-        core::json::Value resp(core::json::Object{});
-        resp["service"] = "Karunya Monitoring System (KMS) Native Server";
-        resp["status"] = "healthy";
-        resp["apiBase"] = "/api/v1";
-        resp["version"] = std::string(core::constants::APP_VERSION);
-        return HttpResponse::ok(resp);
-    });
-
     // 1. Health Status
     router.get("/api/v1/health", [](const HttpRequest&) {
         core::json::Value val(core::json::Object{});
@@ -57,8 +26,39 @@ void ApiController::registerRoutes(HttpRouter& router) {
         val["version"] = std::string(core::constants::APP_VERSION);
         val["onlineDevices"] = static_cast<int>(DeviceRegistryService::instance().getOnlineDeviceCount());
         val["activeSessions"] = static_cast<int>(SessionCoordinatorService::instance().getActiveSessions().size());
+        val["requiresSetup"] = !AuthService::instance().hasAnyAdmin();
         val["timestamp"] = core::DateTime::nowIso8601();
         return HttpResponse::ok(val);
+    });
+
+    // 1b. First-run Administrator Setup (One-time, locked once admin exists)
+    router.post("/api/v1/auth/setup-admin", [](const HttpRequest& req) {
+        if (AuthService::instance().hasAnyAdmin()) {
+            return HttpResponse::error(403, "Administrator setup has already been completed. First-run setup is locked.");
+        }
+        auto body = req.json();
+        std::string email = body["email"].isString() ? body["email"].asString() : "";
+        std::string username = body["username"].isString() ? body["username"].asString() : email;
+        std::string password = body["password"].isString() ? body["password"].asString() : "";
+        std::string fullName = body["fullName"].isString() ? body["fullName"].asString() : "System Administrator";
+
+        if (email.empty() || password.empty()) {
+            return HttpResponse::error(400, "email and password are required for initial administrator setup");
+        }
+
+        auto res = AuthService::instance().setupInitialAdmin(email, username, password, fullName);
+        if (!res.isOk()) {
+            return HttpResponse::error(400, res.error());
+        }
+
+        AuditService::instance().recordEvent(res.value().userId, core::UserRole::Admin, "ADMIN_SETUP", "SUCCESS", "Initial administrator registered", "", req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["message"] = "Initial administrator created successfully";
+        resp["userId"] = res.value().userId;
+        resp["email"] = res.value().email;
+        return HttpResponse::ok(resp);
     });
 
     // 2. Authentication: Login
@@ -744,9 +744,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         std::string campusToken = req.headers.count("x-campus-token") ? req.headers.at("x-campus-token") : req.getBearerToken();
-        std::string syncToken = PeerSyncService::instance().getSyncToken();
-        bool isAuthenticated = (!campusToken.empty() && !syncToken.empty() && campusToken == syncToken);
-        if (!isAuthenticated && !campusToken.empty()) {
+        bool isAuthenticated = false;
+        if (!campusToken.empty()) {
             auto sess = AuthService::instance().validateToken(campusToken);
             if (sess && (sess->role == core::UserRole::Admin || sess->role == core::UserRole::Faculty)) {
                 isAuthenticated = true;
@@ -929,93 +928,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return resp;
     });
 
-    // 24. Wireless Mesh Sync: State & Version Query
-    router.get("/api/v1/sync/state", [](const HttpRequest& req) {
-        if (!isSyncAuthorized(req)) {
-            return HttpResponse::error(401, "Unauthorized peer sync request");
-        }
 
-        std::string localIp = MasterDiscoveryBroadcaster::getLocalIpAddress();
-        core::json::Value resp(core::json::Object{});
-        resp["nodeIdentity"] = localIp + ":8080";
-        resp["localIp"] = localIp;
-        resp["httpPort"] = 8080;
-        resp["dbVersion"] = static_cast<int64_t>(db::DatabaseManager::instance().getDatabaseVersion());
-        resp["usersCount"] = static_cast<int>(db::DatabaseManager::instance().getAllUsers().size());
-        resp["classesCount"] = static_cast<int>(db::DatabaseManager::instance().getAllClasses().size());
-        resp["devicesCount"] = static_cast<int>(db::DatabaseManager::instance().getAllDevices().size());
-        resp["lastSyncPeer"] = PeerSyncService::instance().getLastSyncedPeer();
-        resp["lastSyncTime"] = PeerSyncService::instance().getLastSyncTime();
-        resp["syncStatus"] = PeerSyncService::instance().getLastSyncStatus();
-        resp["lastSyncError"] = PeerSyncService::instance().getLastSyncError();
-        resp["timestamp"] = core::DateTime::nowIso8601();
-        return HttpResponse::ok(resp);
-    });
-
-    // 25. Wireless Mesh Sync: Full Database Export
-    router.get("/api/v1/sync/database", [](const HttpRequest& req) {
-        if (!isSyncAuthorized(req)) {
-            return HttpResponse::error(401, "Unauthorized peer sync request");
-        }
-
-        std::string dbJson = db::DatabaseManager::instance().exportFullDatabaseJson();
-        return HttpResponse::raw(200, "application/json; charset=utf-8", dbJson);
-    });
-
-    // 26. Wireless Mesh Sync: Database Merge Payload
-    router.post("/api/v1/sync/merge", [](const HttpRequest& req) {
-        if (!isSyncAuthorized(req)) {
-            return HttpResponse::error(401, "Unauthorized peer sync request");
-        }
-
-        std::string callerHost = req.headers.count("Host") ? req.headers.at("Host") : (req.headers.count("host") ? req.headers.at("host") : "");
-        if (!callerHost.empty() && callerHost.find(':') != std::string::npos) {
-            PeerSyncService::instance().addKnownPeer(callerHost);
-        }
-
-        auto res = db::DatabaseManager::instance().mergeDatabaseJson(req.body);
-        if (!res.isOk()) {
-            return HttpResponse::error(400, res.error());
-        }
-        AuthService::instance().reloadFromDatabase();
-        DeviceRegistryService::instance().reloadFromDatabase();
-
-        core::json::Value resp(core::json::Object{});
-        resp["success"] = true;
-        resp["mergedRecords"] = res.value();
-        resp["newDbVersion"] = static_cast<int64_t>(db::DatabaseManager::instance().getDatabaseVersion());
-        return HttpResponse::ok(resp);
-    });
-
-    // 26b. Wireless Mesh Sync: Test Peer Connectivity
-    router.post("/api/v1/sync/test-peer", [](const HttpRequest& req) {
-        if (!isSyncAuthorized(req)) {
-            return HttpResponse::error(401, "Unauthorized peer sync test");
-        }
-
-        auto body = req.json();
-        std::string peer = body["peer"].isString() ? body["peer"].asString() : (req.queryParams.count("peer") ? req.queryParams.at("peer") : "");
-        if (peer.empty()) {
-            return HttpResponse::error(400, "peer (host:port) parameter is required");
-        }
-
-        bool success = PeerSyncService::instance().syncWithPeer(peer);
-        core::json::Value resp(core::json::Object{});
-        resp["peer"] = peer;
-        resp["success"] = success;
-        resp["lastSyncPeer"] = PeerSyncService::instance().getLastSyncedPeer();
-        resp["lastSyncTime"] = PeerSyncService::instance().getLastSyncTime();
-        resp["syncStatus"] = PeerSyncService::instance().getLastSyncStatus();
-        resp["lastSyncError"] = PeerSyncService::instance().getLastSyncError();
-        resp["usersCount"] = static_cast<int>(db::DatabaseManager::instance().getAllUsers().size());
-        resp["databaseVersion"] = static_cast<int64_t>(db::DatabaseManager::instance().getDatabaseVersion());
-
-        if (success) {
-            return HttpResponse::ok(resp);
-        } else {
-            return HttpResponse::error(400, "Peer sync test failed: " + PeerSyncService::instance().getLastSyncError());
-        }
-    });
 
     // 27. Admin User Management: Edit/Update User
     router.put("/api/v1/users/:id", [](const HttpRequest& req) {

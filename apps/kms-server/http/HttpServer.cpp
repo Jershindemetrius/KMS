@@ -5,10 +5,9 @@
 
 namespace kms::server::http {
 
-HttpServer::HttpServer(std::string bindAddress, uint16_t port, std::string staticAssetsPath)
+HttpServer::HttpServer(std::string bindAddress, uint16_t port)
     : m_bindAddress(std::move(bindAddress)),
-      m_port(port),
-      m_staticHandler(std::move(staticAssetsPath)) {}
+      m_port(port) {}
 
 HttpServer::~HttpServer() {
     stop();
@@ -281,12 +280,7 @@ void HttpServer::handleClient(uintptr_t clientSocket, std::string clientIp) {
             resp.statusCode = 204;
             resp.statusText = "No Content";
         } else {
-            // First check dynamic router (which includes embedded Web Portals for /student, /faculty, /admin, etc.)
             resp = m_router.route(req);
-            if (resp.statusCode == 404) {
-                // Fallback to offline static disk assets if any
-                resp = m_staticHandler.serveFile(req);
-            }
         }
 
         std::string responseStr = resp.serializeToString();

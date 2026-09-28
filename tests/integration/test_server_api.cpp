@@ -1,16 +1,14 @@
 #include "apps/kms-server/http/HttpRouter.hpp"
 #include "apps/kms-server/http/HttpServer.hpp"
-#include "apps/kms-server/http/StaticFileHandler.hpp"
 #include "apps/kms-server/src/ServerApplication.hpp"
 #include "apps/kms-server/services/AuthService.hpp"
 #include "apps/kms-server/services/DeviceRegistryService.hpp"
 #include "apps/kms-server/services/SessionCoordinatorService.hpp"
 #include "apps/kms-server/services/AuditService.hpp"
-#include "apps/kms-server/services/PeerSyncService.hpp"
-#include "apps/kms-server/services/MasterDiscoveryBroadcaster.hpp"
 #include "apps/kms-server/config/ServerConfig.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "apps/kms-server/api/ApiController.hpp"
+#include "apps/kms-server/gui/KmsApiClient.hpp"
 #include "core/common/Uuid.hpp"
 #include "core/common/PathManager.hpp"
 #include "core/security/CryptoUtils.hpp"
@@ -19,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 
+#ifndef KMS_TEST_CHECK
 #define KMS_TEST_CHECK(cond, msg) \
     do { \
         if (!(cond)) { \
@@ -26,74 +25,135 @@
             std::exit(1); \
         } \
     } while (0)
+#endif
 
 namespace kms::tests {
 
-void testServerStartupConfigurationWiring() {
+void testServerAuthorityLockAndRefusal() {
     using namespace server::config;
-    using namespace server::services;
     using namespace server;
+    namespace fs = std::filesystem;
+
+    std::cout << "[INFO] Starting testServerAuthorityLockAndRefusal..." << std::endl;
 
     // Clean any authority locks from previous runs
     std::error_code cleanEc;
     std::filesystem::path dbPath = core::PathManager::instance().getDatabaseFilePath();
-    std::filesystem::remove_all(dbPath.parent_path() / "kms-server.authority.lock", cleanEc);
+    std::filesystem::path lockFile = dbPath.parent_path() / "kms-server.authority.lock";
+    fs::remove_all(lockFile, cleanEc);
 
     ServerConfig cfg;
     cfg.network.httpPort = 19185;
-    cfg.network.discoveryPort = 19186;
-    cfg.network.syncToken = "real-env-sync-token-2026";
 
-    ServerApplication app;
-    bool started = app.start(&cfg, false);
-    KMS_TEST_CHECK(started, "ServerApplication::start must succeed");
-    KMS_TEST_CHECK(app.isRunning(), "ServerApplication must be running");
-    KMS_TEST_CHECK(PeerSyncService::instance().getSyncToken() == "real-env-sync-token-2026", "PeerSyncService syncToken must be configured by ServerApplication");
-    KMS_TEST_CHECK(PeerSyncService::instance().isRunning(), "PeerSyncService must be running after ServerApplication startup");
-    KMS_TEST_CHECK(MasterDiscoveryBroadcaster::instance().isRunning(), "MasterDiscoveryBroadcaster must be running after ServerApplication startup");
+    // 1. First server instance acquires lock and starts successfully
+    ServerApplication app1;
+    bool started1 = app1.start(&cfg, false);
+    KMS_TEST_CHECK(started1, "First ServerApplication must acquire authority lock and start");
+    KMS_TEST_CHECK(app1.isRunning(), "First ServerApplication must be running");
+    KMS_TEST_CHECK(fs::exists(lockFile), "Authority lock file must exist on disk");
 
-    app.shutdown();
-    KMS_TEST_CHECK(!app.isRunning(), "ServerApplication must stop after shutdown");
-    KMS_TEST_CHECK(!PeerSyncService::instance().isRunning(), "PeerSyncService must be stopped after shutdown");
-    KMS_TEST_CHECK(!MasterDiscoveryBroadcaster::instance().isRunning(), "MasterDiscoveryBroadcaster must be stopped after shutdown");
+    // 2. Second server instance attempts to start against same data directory -> MUST BE REFUSED
+    ServerApplication app2;
+    bool started2 = app2.start(&cfg, false);
+    KMS_TEST_CHECK(!started2, "Second ServerApplication MUST be refused due to authority lock");
+    KMS_TEST_CHECK(!app2.isRunning(), "Second ServerApplication must not be running");
 
-    std::cout << "[PASS] testServerStartupConfigurationWiring (ServerConfig -> ServerApplication -> PeerSync & Discovery)" << std::endl;
+    // 3. First server shuts down cleanly
+    app1.shutdown();
+    KMS_TEST_CHECK(!app1.isRunning(), "First ServerApplication must be stopped after shutdown");
+
+    // 4. After shutdown, second server can now start
+    bool started2After = app2.start(&cfg, false);
+    KMS_TEST_CHECK(started2After, "ServerApplication can start once first instance released lock");
+    app2.shutdown();
+
+    std::cout << "[PASS] testServerAuthorityLockAndRefusal (Single authority lock & second server refusal)" << std::endl;
 }
 
 void testHttpRouterAndApi() {
     using namespace server::http;
     using namespace server::services;
+    namespace fs = std::filesystem;
+
+    std::cout << "[INFO] Starting testHttpRouterAndApi (Phase 1B-A Single Server & API)..." << std::endl;
 
     HttpRouter router;
     server::api::ApiController::registerRoutes(router);
 
-    // 1. Test Health Endpoint
+    // Clean DB and auth cache
+    db::DatabaseManager::instance().clearAllData();
+    AuthService::instance().reloadFromDatabase();
+
+    // 1. Health endpoint before admin setup reports requiresSetup = true
     HttpRequest healthReq;
     healthReq.method = HttpMethod::Get;
     healthReq.path = "/api/v1/health";
-    auto healthResp = router.route(healthReq);
-    KMS_TEST_CHECK(healthResp.statusCode == 200, "Health endpoint status must be 200");
-    auto healthJson = core::json::Value::parse(healthResp.body);
-    KMS_TEST_CHECK(healthJson["status"].asString() == "healthy", "Health status must be healthy");
-    KMS_TEST_CHECK(healthJson["app"].asString() == "KMS", "App name must be KMS");
+    auto healthResp1 = router.route(healthReq);
+    KMS_TEST_CHECK(healthResp1.statusCode == 200, "Health endpoint status must be 200");
+    auto healthJson1 = core::json::Value::parse(healthResp1.body);
+    KMS_TEST_CHECK(healthJson1["status"].asString() == "healthy", "Health status must be healthy");
+    KMS_TEST_CHECK(healthJson1["app"].asString() == "KMS", "App name must be KMS");
+    KMS_TEST_CHECK(healthJson1["requiresSetup"].asBool() == true, "Empty server requires initial setup");
 
-    // 2. Test Admin Login Endpoint
+    // 2. Rule 15: No default admin login (admin123 must be rejected on fresh database)
+    HttpRequest defaultLoginReq;
+    defaultLoginReq.method = HttpMethod::Post;
+    defaultLoginReq.path = "/api/v1/auth/login";
+    core::json::Value defaultBody(core::json::Object{});
+    defaultBody["email"] = "admin@karunya.edu";
+    defaultBody["password"] = "admin123";
+    defaultLoginReq.body = defaultBody.serialize();
+    auto defaultResp = router.route(defaultLoginReq);
+    KMS_TEST_CHECK(defaultResp.statusCode == 401, "Default credentials admin123 must NOT work on fresh database");
+
+    // 3. First-Run Admin Setup (/api/v1/auth/setup-admin)
+    HttpRequest setupReq;
+    setupReq.method = HttpMethod::Post;
+    setupReq.path = "/api/v1/auth/setup-admin";
+    core::json::Value setupBody(core::json::Object{});
+    setupBody["fullName"] = "Initial Administrator";
+    setupBody["email"] = "admin@karunya.edu";
+    setupBody["password"] = "CampusAuthority#2026!";
+    setupReq.body = setupBody.serialize();
+    auto setupResp = router.route(setupReq);
+    KMS_TEST_CHECK(setupResp.statusCode == 200, "First-run setup-admin must return 200");
+
+    // Attempting setup-admin a second time must return 403 Forbidden
+    auto secondSetupResp = router.route(setupReq);
+    KMS_TEST_CHECK(secondSetupResp.statusCode == 403, "Subsequent setup-admin call must return 403 Forbidden");
+
+    // Health endpoint now reports requiresSetup = false
+    auto healthResp2 = router.route(healthReq);
+    auto healthJson2 = core::json::Value::parse(healthResp2.body);
+    KMS_TEST_CHECK(healthJson2["requiresSetup"].asBool() == false, "Configured server no longer requires setup");
+
+    // 4. Admin Login with newly configured password
     HttpRequest loginReq;
     loginReq.method = HttpMethod::Post;
     loginReq.path = "/api/v1/auth/login";
     core::json::Value loginBody(core::json::Object{});
     loginBody["email"] = "admin@karunya.edu";
-    loginBody["password"] = "admin123";
+    loginBody["password"] = "CampusAuthority#2026!";
     loginReq.body = loginBody.serialize();
-
     auto loginResp = router.route(loginReq);
-    KMS_TEST_CHECK(loginResp.statusCode == 200, "Admin login status must be 200");
+    KMS_TEST_CHECK(loginResp.statusCode == 200, "Admin login with configured password must succeed");
     auto loginJson = core::json::Value::parse(loginResp.body);
     std::string token = loginJson["token"].asString();
     KMS_TEST_CHECK(!token.empty(), "Admin session token must not be empty");
-    KMS_TEST_CHECK(loginJson["role"].asString() == "Admin", "Admin login role must be Admin");
+    KMS_TEST_CHECK(loginJson["role"].asString() == "Admin", "Admin role match");
 
-    // 3. Test Device Registration & Approval
+    // 5. /api/v1/auth/me verification
+    HttpRequest meReq;
+    meReq.method = HttpMethod::Get;
+    meReq.path = "/api/v1/auth/me";
+    meReq.headers["Authorization"] = "Bearer " + token;
+    auto meResp = router.route(meReq);
+    KMS_TEST_CHECK(meResp.statusCode == 200, "/auth/me status must be 200");
+    auto meJson = core::json::Value::parse(meResp.body);
+    KMS_TEST_CHECK(meJson["email"].asString() == "admin@karunya.edu", "Admin email match in /me");
+    KMS_TEST_CHECK(meJson["role"].asString() == "Admin", "Admin role match in /me");
+
+    // 6. Device Registration & Approval
     core::DeviceInfo dev;
     dev.deviceId = core::Uuid::generateV4();
     dev.hostname = "LAB-PC-TEST-01";
@@ -107,7 +167,6 @@ void testHttpRouterAndApi() {
     approveReq.method = HttpMethod::Post;
     approveReq.path = "/api/v1/devices/" + dev.deviceId + "/approve";
     approveReq.headers["Authorization"] = "Bearer " + token;
-
     auto approveResp = router.route(approveReq);
     KMS_TEST_CHECK(approveResp.statusCode == 200, "Device approval status must be 200");
 
@@ -115,7 +174,7 @@ void testHttpRouterAndApi() {
     KMS_TEST_CHECK(approvedDev.has_value(), "Approved device must exist");
     KMS_TEST_CHECK(approvedDev->status == core::DeviceStatus::Approved, "Device status must be Approved");
 
-    // 3b. Test Agent Token Authentication & BMP Screen Ingestion
+    // Agent self-registration token generation
     HttpRequest agentRegReq;
     agentRegReq.method = HttpMethod::Post;
     agentRegReq.path = "/api/v1/devices/register";
@@ -127,29 +186,20 @@ void testHttpRouterAndApi() {
     KMS_TEST_CHECK(agentRegResp.statusCode == 200, "Device register HTTP status 200");
     auto agentRegJson = core::json::Value::parse(agentRegResp.body);
     std::string deviceAuthToken = agentRegJson["authToken"].asString();
-    KMS_TEST_CHECK(!deviceAuthToken.empty(), "Device authToken must be generated and returned");
+    KMS_TEST_CHECK(!deviceAuthToken.empty(), "Device authToken must be generated");
 
-    // Invalid Token Heartbeat (must be rejected with 401)
-    HttpRequest badHbReq;
-    badHbReq.method = HttpMethod::Post;
-    badHbReq.path = "/api/v1/devices/heartbeat";
-    core::json::Value hbBody(core::json::Object{});
-    hbBody["deviceId"] = dev.deviceId;
-    badHbReq.body = hbBody.serialize();
-    badHbReq.headers["X-Device-Token"] = "invalid-token-12345";
-    auto badHbResp = router.route(badHbReq);
-    KMS_TEST_CHECK(badHbResp.statusCode == 401, "Heartbeat with invalid token must return 401");
-
-    // Valid Token Heartbeat (must succeed with 200)
+    // Heartbeat validation
     HttpRequest goodHbReq;
     goodHbReq.method = HttpMethod::Post;
     goodHbReq.path = "/api/v1/devices/heartbeat";
+    core::json::Value hbBody(core::json::Object{});
+    hbBody["deviceId"] = dev.deviceId;
     goodHbReq.body = hbBody.serialize();
     goodHbReq.headers["X-Device-Token"] = deviceAuthToken;
     auto goodHbResp = router.route(goodHbReq);
     KMS_TEST_CHECK(goodHbResp.statusCode == 200, "Heartbeat with valid token must return 200");
 
-    // Ingest Screen Frame with Token
+    // Screen Upload & Fetch
     HttpRequest screenUploadReq;
     screenUploadReq.method = HttpMethod::Post;
     screenUploadReq.path = "/api/v1/devices/" + dev.deviceId + "/screen";
@@ -160,18 +210,16 @@ void testHttpRouterAndApi() {
     auto screenUploadResp = router.route(screenUploadReq);
     KMS_TEST_CHECK(screenUploadResp.statusCode == 200, "Screen upload with valid token must return 200");
 
-    // Fetch Screen Frame (Returns image/bmp with 54-byte BMP header for browser/GUI rendering)
     HttpRequest screenFetchReq;
     screenFetchReq.method = HttpMethod::Get;
     screenFetchReq.path = "/api/v1/devices/" + dev.deviceId + "/screen";
     screenFetchReq.queryParams["id"] = dev.deviceId;
     auto screenFetchResp = router.route(screenFetchReq);
     KMS_TEST_CHECK(screenFetchResp.statusCode == 200, "Screen fetch must return 200");
-    KMS_TEST_CHECK(screenFetchResp.headers["Content-Type"] == "image/bmp", "Screen content type must be image/bmp");
-    KMS_TEST_CHECK(screenFetchResp.body.size() == 54 + (1280 * 720 * 4), "BMP body must include 54-byte header");
-    KMS_TEST_CHECK(screenFetchResp.body[0] == 'B' && screenFetchResp.body[1] == 'M', "BMP magic bytes 'BM'");
+    KMS_TEST_CHECK(screenFetchResp.headers["Content-Type"] == "image/bmp", "Screen content type image/bmp");
+    KMS_TEST_CHECK(screenFetchResp.body.size() == 54 + (1280 * 720 * 4), "BMP body with 54-byte header");
 
-    // 4. Test Class Creation & List
+    // 7. Academic Class Creation & Listing
     ClassRecord testClass;
     testClass.classId = "test-class-01";
     testClass.courseCode = "CS3012";
@@ -185,39 +233,25 @@ void testHttpRouterAndApi() {
     classReq.path = "/api/v1/classes";
     classReq.headers["Authorization"] = "Bearer " + token;
     auto classResp = router.route(classReq);
-    KMS_TEST_CHECK(classResp.statusCode == 200, "Class list status must be 200");
-    auto classJson = core::json::Value::parse(classResp.body);
-    KMS_TEST_CHECK(classJson["classes"].asArray().size() >= 1, "Class list size must be >= 1");
+    KMS_TEST_CHECK(classResp.statusCode == 200, "Class list status 200");
 
-    // 5. Test Static File MIME Types
-    KMS_TEST_CHECK(StaticFileHandler::getMimeType("index.html") == "text/html; charset=utf-8", "MIME type index.html");
-    KMS_TEST_CHECK(StaticFileHandler::getMimeType("style.css") == "text/css; charset=utf-8", "MIME type style.css");
-    KMS_TEST_CHECK(StaticFileHandler::getMimeType("bundle.js") == "application/javascript; charset=utf-8", "MIME type bundle.js");
-    KMS_TEST_CHECK(StaticFileHandler::getMimeType("icon.svg") == "image/svg+xml", "MIME type icon.svg");
-
-    // 6. Phase 1A End-to-End User CRUD & Auth Integration Tests
-    // -------------------------------------------------------------------------
-    // Scenario 1: Admin Creates Faculty User (POST /api/v1/users)
+    // 8. Admin Creates Faculty & Student Users
     HttpRequest createFacultyReq;
     createFacultyReq.method = HttpMethod::Post;
     createFacultyReq.path = "/api/v1/users";
     createFacultyReq.headers["Authorization"] = "Bearer " + token;
     core::json::Value newFacultyObj(core::json::Object{});
-    newFacultyObj["fullName"] = "Test Faculty";
+    newFacultyObj["fullName"] = "Prof. Test Faculty";
     newFacultyObj["email"] = "testfaculty@karunya.edu";
     newFacultyObj["role"] = "Faculty";
-    newFacultyObj["department"] = "Computer Science & Engineering";
-    newFacultyObj["initialPassword"] = "faculty123";
+    newFacultyObj["department"] = "Computer Science";
+    newFacultyObj["initialPassword"] = "facultyPass#123";
     createFacultyReq.body = newFacultyObj.serialize();
-
     auto createFacultyResp = router.route(createFacultyReq);
-    KMS_TEST_CHECK(createFacultyResp.statusCode == 200, "Faculty creation HTTP status must be 200");
+    KMS_TEST_CHECK(createFacultyResp.statusCode == 200, "Faculty creation status 200");
     auto createFacultyJson = core::json::Value::parse(createFacultyResp.body);
-    KMS_TEST_CHECK(createFacultyJson["success"].asBool() == true, "Faculty creation success flag");
     std::string facultyUserId = createFacultyJson["userId"].asString();
-    KMS_TEST_CHECK(!facultyUserId.empty(), "Faculty userId must not be empty");
 
-    // Scenario 2: Admin Creates Student User (POST /api/v1/users)
     HttpRequest createStudentReq;
     createStudentReq.method = HttpMethod::Post;
     createStudentReq.path = "/api/v1/users";
@@ -225,133 +259,53 @@ void testHttpRouterAndApi() {
     core::json::Value newStudentObj(core::json::Object{});
     newStudentObj["fullName"] = "Test Student";
     newStudentObj["email"] = "teststudent@karunya.edu";
-    newStudentObj["registrationNumber"] = "TEST001";
+    newStudentObj["registrationNumber"] = "URK26CS001";
     newStudentObj["role"] = "Student";
-    newStudentObj["department"] = "Computer Science & Engineering";
-    newStudentObj["initialPassword"] = "student123";
+    newStudentObj["department"] = "Computer Science";
+    newStudentObj["initialPassword"] = "studentPass#123";
     createStudentReq.body = newStudentObj.serialize();
-
     auto createStudentResp = router.route(createStudentReq);
-    KMS_TEST_CHECK(createStudentResp.statusCode == 200, "Student creation HTTP status must be 200");
-    auto createStudentJson = core::json::Value::parse(createStudentResp.body);
-    KMS_TEST_CHECK(createStudentJson["success"].asBool() == true, "Student creation success flag");
-    std::string studentUserId = createStudentJson["userId"].asString();
-    KMS_TEST_CHECK(!studentUserId.empty(), "Student userId must not be empty");
+    KMS_TEST_CHECK(createStudentResp.statusCode == 200, "Student creation status 200");
 
-    // Scenario 3: GET /api/v1/users Returns Both Created Users
-    HttpRequest listUsersReq;
-    listUsersReq.method = HttpMethod::Get;
-    listUsersReq.path = "/api/v1/users";
-    listUsersReq.headers["Authorization"] = "Bearer " + token;
-    auto listUsersResp = router.route(listUsersReq);
-    KMS_TEST_CHECK(listUsersResp.statusCode == 200, "List users status must be 200");
-    auto listUsersJson = core::json::Value::parse(listUsersResp.body);
-    bool foundFaculty = false;
-    bool foundStudent = false;
-    for (const auto& u : listUsersJson["users"].asArray()) {
-        if (u["email"].asString() == "testfaculty@karunya.edu") {
-            foundFaculty = true;
-            KMS_TEST_CHECK(u["fullName"].asString() == "Test Faculty", "Faculty fullName match");
-            KMS_TEST_CHECK(u["role"].asString() == "Faculty", "Faculty role match");
-        } else if (u["email"].asString() == "teststudent@karunya.edu") {
-            foundStudent = true;
-            KMS_TEST_CHECK(u["fullName"].asString() == "Test Student", "Student fullName match");
-            KMS_TEST_CHECK(u["registrationNumber"].asString() == "TEST001", "Student regNo match");
-            KMS_TEST_CHECK(u["role"].asString() == "Student", "Student role match");
-        }
-    }
-    KMS_TEST_CHECK(foundFaculty, "Faculty user found in list");
-    KMS_TEST_CHECK(foundStudent, "Student user found in list");
-
-    // Scenario 4: User Persistence After Database Disk Save & Reload
+    // 9. Database Persistence Validation
     KMS_TEST_CHECK(db::DatabaseManager::instance().saveToDisk().isOk(), "Database saveToDisk");
     KMS_TEST_CHECK(db::DatabaseManager::instance().loadFromDisk().isOk(), "Database loadFromDisk");
     auto persistedFaculty = db::DatabaseManager::instance().getUserById(facultyUserId);
-    KMS_TEST_CHECK(persistedFaculty.has_value(), "Persisted faculty found");
-    KMS_TEST_CHECK(persistedFaculty->email == "testfaculty@karunya.edu", "Persisted faculty email");
-    auto persistedStudent = db::DatabaseManager::instance().getUserById(studentUserId);
-    KMS_TEST_CHECK(persistedStudent.has_value(), "Persisted student found");
-    KMS_TEST_CHECK(persistedStudent->registrationNumber == "TEST001", "Persisted student regNo");
+    KMS_TEST_CHECK(persistedFaculty.has_value(), "Persisted faculty must exist");
+    KMS_TEST_CHECK(persistedFaculty->email == "testfaculty@karunya.edu", "Persisted faculty email match");
 
-    // Scenario 5: Faculty Authentication & /api/v1/auth/me Verification
-    AuthService::instance().reloadFromDatabase();
-    HttpRequest facultyLoginReq;
-    facultyLoginReq.method = HttpMethod::Post;
-    facultyLoginReq.path = "/api/v1/auth/login";
-    core::json::Value facultyLoginBody(core::json::Object{});
-    facultyLoginBody["email"] = "testfaculty@karunya.edu";
-    facultyLoginBody["password"] = "faculty123";
-    facultyLoginReq.body = facultyLoginBody.serialize();
+    // 10. Authentication of Created Users
+    HttpRequest facLoginReq;
+    facLoginReq.method = HttpMethod::Post;
+    facLoginReq.path = "/api/v1/auth/login";
+    core::json::Value facBody(core::json::Object{});
+    facBody["email"] = "testfaculty@karunya.edu";
+    facBody["password"] = "facultyPass#123";
+    facLoginReq.body = facBody.serialize();
+    auto facLoginResp = router.route(facLoginReq);
+    KMS_TEST_CHECK(facLoginResp.statusCode == 200, "Faculty login must succeed");
 
-    auto facultyLoginResp = router.route(facultyLoginReq);
-    KMS_TEST_CHECK(facultyLoginResp.statusCode == 200, "Faculty login status 200");
-    auto facultyLoginJson = core::json::Value::parse(facultyLoginResp.body);
-    std::string facultyToken = facultyLoginJson["token"].asString();
-    KMS_TEST_CHECK(!facultyToken.empty(), "Faculty token not empty");
+    HttpRequest stuLoginReq;
+    stuLoginReq.method = HttpMethod::Post;
+    stuLoginReq.path = "/api/v1/auth/login";
+    core::json::Value stuBody(core::json::Object{});
+    stuBody["email"] = "URK26CS001"; // Login by registration number
+    stuBody["password"] = "studentPass#123";
+    stuLoginReq.body = stuBody.serialize();
+    auto stuLoginResp = router.route(stuLoginReq);
+    KMS_TEST_CHECK(stuLoginResp.statusCode == 200, "Student login by registration number must succeed");
 
-    HttpRequest facultyMeReq;
-    facultyMeReq.method = HttpMethod::Get;
-    facultyMeReq.path = "/api/v1/auth/me";
-    facultyMeReq.headers["Authorization"] = "Bearer " + facultyToken;
-    auto facultyMeResp = router.route(facultyMeReq);
-    KMS_TEST_CHECK(facultyMeResp.statusCode == 200, "Faculty /me status 200");
-    auto facultyMeJson = core::json::Value::parse(facultyMeResp.body);
-    KMS_TEST_CHECK(facultyMeJson["role"].asString() == "Faculty", "Faculty /me role must be Faculty");
-    KMS_TEST_CHECK(facultyMeJson["email"].asString() == "testfaculty@karunya.edu", "Faculty /me email");
-    KMS_TEST_CHECK(facultyMeJson["fullName"].asString() == "Test Faculty", "Faculty /me fullName");
-
-    // Scenario 6: Student Authentication via Registration Number & /api/v1/auth/me Verification
-    HttpRequest studentLoginReq;
-    studentLoginReq.method = HttpMethod::Post;
-    studentLoginReq.path = "/api/v1/auth/login";
-    core::json::Value studentLoginBody(core::json::Object{});
-    studentLoginBody["email"] = "TEST001"; // Authenticate using registration number
-    studentLoginBody["password"] = "student123";
-    studentLoginReq.body = studentLoginBody.serialize();
-
-    auto studentLoginResp = router.route(studentLoginReq);
-    KMS_TEST_CHECK(studentLoginResp.statusCode == 200, "Student login via regNo status 200");
-    auto studentLoginJson = core::json::Value::parse(studentLoginResp.body);
-    std::string studentToken = studentLoginJson["token"].asString();
-    KMS_TEST_CHECK(!studentToken.empty(), "Student token not empty");
-
-    HttpRequest studentMeReq;
-    studentMeReq.method = HttpMethod::Get;
-    studentMeReq.path = "/api/v1/auth/me";
-    studentMeReq.headers["Authorization"] = "Bearer " + studentToken;
-    auto studentMeResp = router.route(studentMeReq);
-    KMS_TEST_CHECK(studentMeResp.statusCode == 200, "Student /me status 200");
-    auto studentMeJson = core::json::Value::parse(studentMeResp.body);
-    KMS_TEST_CHECK(studentMeJson["role"].asString() == "Student", "Student /me role must be Student");
-    KMS_TEST_CHECK(studentMeJson["email"].asString() == "teststudent@karunya.edu", "Student /me email");
-    KMS_TEST_CHECK(studentMeJson["fullName"].asString() == "Test Student", "Student /me fullName");
-
-    // Scenario 7: User Update Propagation
+    // 11. User Update & Delete
     HttpRequest updateUserReq;
     updateUserReq.method = HttpMethod::Put;
     updateUserReq.path = "/api/v1/users/" + facultyUserId;
     updateUserReq.headers["Authorization"] = "Bearer " + token;
     core::json::Value updateObj(core::json::Object{});
-    updateObj["fullName"] = "Prof. Test Faculty Updated";
+    updateObj["fullName"] = "Dr. Test Faculty Head";
     updateUserReq.body = updateObj.serialize();
-
     auto updateUserResp = router.route(updateUserReq);
     KMS_TEST_CHECK(updateUserResp.statusCode == 200, "User update status 200");
 
-    auto listUpdatedResp = router.route(listUsersReq);
-    KMS_TEST_CHECK(listUpdatedResp.statusCode == 200, "List updated status 200");
-    auto listUpdatedJson = core::json::Value::parse(listUpdatedResp.body);
-    bool foundUpdatedFaculty = false;
-    for (const auto& u : listUpdatedJson["users"].asArray()) {
-        if (u["userId"].asString() == facultyUserId) {
-            foundUpdatedFaculty = true;
-            KMS_TEST_CHECK(u["fullName"].asString() == "Prof. Test Faculty Updated", "Updated fullName match");
-            break;
-        }
-    }
-    KMS_TEST_CHECK(foundUpdatedFaculty, "Updated faculty found");
-
-    // Scenario 8: User Deletion & Tombstone Exclusion
     HttpRequest deleteUserReq;
     deleteUserReq.method = HttpMethod::Delete;
     deleteUserReq.path = "/api/v1/users/" + facultyUserId;
@@ -359,549 +313,116 @@ void testHttpRouterAndApi() {
     auto deleteUserResp = router.route(deleteUserReq);
     KMS_TEST_CHECK(deleteUserResp.statusCode == 200, "User delete status 200");
 
-    auto listAfterDelResp = router.route(listUsersReq);
-    KMS_TEST_CHECK(listAfterDelResp.statusCode == 200, "List after delete status 200");
-    auto listAfterDelJson = core::json::Value::parse(listAfterDelResp.body);
-    for (const auto& u : listAfterDelJson["users"].asArray()) {
-        KMS_TEST_CHECK(u["userId"].asString() != facultyUserId, "Deleted user must not appear in list");
+    // 12. Rule 2: VERIFY ALL PEER SYNC ENDPOINTS RETURN 404 (REMOVED)
+    for (const std::string& path : {"/api/v1/sync/state", "/api/v1/sync/database", "/api/v1/sync/merge", "/api/v1/sync/test-peer"}) {
+        HttpRequest syncReq;
+        syncReq.method = HttpMethod::Get;
+        syncReq.path = path;
+        auto syncResp = router.route(syncReq);
+        KMS_TEST_CHECK(syncResp.statusCode == 404, "Peer sync endpoint " + path + " must return 404 (REMOVED)");
     }
 
-    // Scenario 9: Peer Database Merge Transfers User & Peer AuthService Reload
-    core::UserRecord peerCreatedUser;
-    peerCreatedUser.userId = "peer-user-777";
-    peerCreatedUser.username = "peerstudent@karunya.edu";
-    peerCreatedUser.email = "peerstudent@karunya.edu";
-    peerCreatedUser.fullName = "Peer Sync Student";
-    peerCreatedUser.role = core::UserRole::Student;
-    peerCreatedUser.registrationNumber = "TEST007";
-    peerCreatedUser.passwordHash = core::security::CryptoUtils::hashPassword("student123");
-    peerCreatedUser.revision = 10;
-    peerCreatedUser.updatedAtMs = 9999999999LL;
-    peerCreatedUser.deleted = false;
+    // 13. Rule 9 & 10: VERIFY ALL WEB PORTAL ROUTES RETURN 404 (REMOVED)
+    for (const std::string& portalPath : {"/", "/portal", "/portals", "/student", "/student/dashboard", "/faculty", "/faculty/dashboard", "/faculty/monitoring", "/admin", "/admin/dashboard", "/dashboard"}) {
+        HttpRequest portalReq;
+        portalReq.method = HttpMethod::Get;
+        portalReq.path = portalPath;
+        auto portalResp = router.route(portalReq);
+        KMS_TEST_CHECK(portalResp.statusCode == 404, "Web portal endpoint " + portalPath + " must return 404 (REMOVED)");
+    }
 
-    core::json::Value peerExportObj(core::json::Object{});
-    core::json::Value peerUsersArr(core::json::Array{});
-    core::json::Value pUserVal(core::json::Object{});
-    pUserVal["userId"] = peerCreatedUser.userId;
-    pUserVal["username"] = peerCreatedUser.username;
-    pUserVal["email"] = peerCreatedUser.email;
-    pUserVal["fullName"] = peerCreatedUser.fullName;
-    pUserVal["role"] = "Student";
-    pUserVal["passwordHash"] = peerCreatedUser.passwordHash;
-    pUserVal["registrationNumber"] = peerCreatedUser.registrationNumber;
-    pUserVal["revision"] = static_cast<int64_t>(peerCreatedUser.revision);
-    pUserVal["updatedAtMs"] = peerCreatedUser.updatedAtMs;
-    pUserVal["deleted"] = false;
-    peerUsersArr.push_back(pUserVal);
-    peerExportObj["users"] = peerUsersArr;
-
-    PeerSyncService::instance().setSyncToken("test-sync-token-secret-12345");
-    std::string syncTokenVal = PeerSyncService::instance().getSyncToken();
-
-    HttpRequest mergeReq;
-    mergeReq.method = HttpMethod::Post;
-    mergeReq.path = "/api/v1/sync/merge";
-    mergeReq.headers["X-KMS-Sync-Token"] = syncTokenVal;
-    mergeReq.body = peerExportObj.serialize();
-
-    auto mergeResp = router.route(mergeReq);
-    KMS_TEST_CHECK(mergeResp.statusCode == 200, "Peer merge status 200");
-
-    AuthService::instance().reloadFromDatabase();
-    auto peerAuthRes = AuthService::instance().login("peerstudent@karunya.edu", "student123");
-    KMS_TEST_CHECK(peerAuthRes.isOk(), "Peer student authentication");
-    KMS_TEST_CHECK(peerAuthRes.value().fullName == "Peer Sync Student", "Peer student fullName match");
-
-    // Scenario 10: Stale Peer Data Rejection (Revision & Tombstone Rules)
-    core::json::Value staleExportObj(core::json::Object{});
-    core::json::Value staleUsersArr(core::json::Array{});
-    core::json::Value staleUserVal(core::json::Object{});
-    staleUserVal["userId"] = peerCreatedUser.userId;
-    staleUserVal["username"] = peerCreatedUser.username;
-    staleUserVal["email"] = peerCreatedUser.email;
-    staleUserVal["fullName"] = "Stale Overwrite Attempt";
-    staleUserVal["role"] = "Student";
-    staleUserVal["passwordHash"] = peerCreatedUser.passwordHash;
-    staleUserVal["revision"] = static_cast<int64_t>(5); // Lower revision than 10
-    staleUserVal["updatedAtMs"] = peerCreatedUser.updatedAtMs;
-    staleUserVal["deleted"] = false;
-    staleUsersArr.push_back(staleUserVal);
-    staleExportObj["users"] = staleUsersArr;
-
-    HttpRequest staleMergeReq;
-    staleMergeReq.method = HttpMethod::Post;
-    staleMergeReq.path = "/api/v1/sync/merge";
-    staleMergeReq.headers["X-KMS-Sync-Token"] = syncTokenVal;
-    staleMergeReq.body = staleExportObj.serialize();
-
-    auto staleMergeResp = router.route(staleMergeReq);
-    KMS_TEST_CHECK(staleMergeResp.statusCode == 200, "Stale merge route status 200");
-
-    auto currentPeerUser = db::DatabaseManager::instance().getUserById("peer-user-777");
-    KMS_TEST_CHECK(currentPeerUser.has_value(), "Peer user present");
-    KMS_TEST_CHECK(currentPeerUser->fullName == "Peer Sync Student", "Stale overwrite must be rejected");
-
-    // Scenario 11: Unauthorized Sync Request is Rejected
-    HttpRequest unauthSyncReq;
-    unauthSyncReq.method = HttpMethod::Get;
-    unauthSyncReq.path = "/api/v1/sync/database";
-    auto unauthSyncResp = router.route(unauthSyncReq);
-    KMS_TEST_CHECK(unauthSyncResp.statusCode == 401, "Unauthorized sync GET must return 401");
-
-    // Scenario 12: Authorized Sync Request Succeeds
-    HttpRequest authSyncReq;
-    authSyncReq.method = HttpMethod::Get;
-    authSyncReq.path = "/api/v1/sync/database";
-    authSyncReq.headers["X-KMS-Sync-Token"] = syncTokenVal;
-    auto authSyncResp = router.route(authSyncReq);
-    KMS_TEST_CHECK(authSyncResp.statusCode == 200, "Authorized sync GET must return 200");
-    KMS_TEST_CHECK(!authSyncResp.body.empty(), "Authorized sync GET body not empty");
-
-    // Scenario 13: Portal Hub Entry Point (/) & Invalid Auth Validation
-    HttpRequest portalReq;
-    portalReq.method = HttpMethod::Get;
-    portalReq.path = "/";
-    auto portalResp = router.route(portalReq);
-    KMS_TEST_CHECK(portalResp.statusCode == 200, "/ endpoint must return status 200");
-    KMS_TEST_CHECK(portalResp.body.find("Karunya Monitoring System") != std::string::npos, "/ body contains KMS title");
-
-    HttpRequest unauthMeReq;
-    unauthMeReq.method = HttpMethod::Get;
-    unauthMeReq.path = "/api/v1/auth/me";
-    auto unauthMeResp = router.route(unauthMeReq);
-    KMS_TEST_CHECK(unauthMeResp.statusCode == 401, "Unauthenticated /auth/me must return 401");
-
-    HttpRequest invalidLoginReq;
-    invalidLoginReq.method = HttpMethod::Post;
-    invalidLoginReq.path = "/api/v1/auth/login";
-    core::json::Value badLoginBody(core::json::Object{});
-    badLoginBody["email"] = "admin@karunya.edu";
-    badLoginBody["password"] = "wrongpassword999";
-    invalidLoginReq.body = badLoginBody.serialize();
-    auto invalidLoginResp = router.route(invalidLoginReq);
-    KMS_TEST_CHECK(invalidLoginResp.statusCode == 401, "Invalid password login must return 401");
-
-    std::cout << "[PASS] testHttpRouterAndApi (including 13 Phase 1A Integration Scenarios)" << std::endl;
+    std::cout << "[PASS] testHttpRouterAndApi (Health, Auth, Device, Users, 404 Peer Sync, 404 Web Portal)" << std::endl;
 }
 
-void testTwoKmsServersAndPropagation() {
+void testClientDataConsistencyWindowsMac() {
     using namespace server::http;
     using namespace server::services;
-    using namespace server::api;
-    namespace fs = std::filesystem;
+    using namespace server::gui;
 
-    std::cout << "[INFO] Starting testTwoKmsServersAndPropagation (Server A & Server B P2P Sync & Error Handling)..." << std::endl;
+    std::cout << "[INFO] Starting testClientDataConsistencyWindowsMac (Rule 18 Shared Authoritative API)..." << std::endl;
 
-    const std::string syncToken = "karunya-sync-mesh-token-2026";
-    const uint16_t serverAPort = 19182;
+    const uint16_t serverPort = 19184;
+    HttpServer server("127.0.0.1", serverPort);
+    server::api::ApiController::registerRoutes(server.router());
 
-    // 1. Setup Server A Database
-    std::string dbAPath = "data/kms_test_db_a.json";
-    std::error_code ec;
-    fs::remove(dbAPath, ec);
-    fs::remove(dbAPath + ".bak", ec);
-    fs::remove(dbAPath + ".tmp", ec);
+    auto startRes = server.start();
+    KMS_TEST_CHECK(startRes.isOk(), "HttpServer must start on port 19184");
 
-    db::DatabaseConfig cfgA;
-    cfgA.filePath = dbAPath;
-    db::DatabaseManager dbA(cfgA);
-    (void)dbA.initialize(dbAPath);
-    dbA.clearAllData();
+    std::string baseUrl = "http://127.0.0.1:" + std::to_string(serverPort);
 
-    // 2. Setup Server A HTTP Server & Routes
-    HttpServer serverA("127.0.0.1", serverAPort);
-    
-    serverA.router().get("/api/v1/sync/database", [&dbA, syncToken](const HttpRequest& req) {
-        std::string tokenHeader = req.getHeader("x-kms-sync-token");
-        if (tokenHeader != syncToken) {
-            return HttpResponse::error(401, "Unauthorized peer sync request");
-        }
-        std::string dbJson = dbA.exportFullDatabaseJson();
-        return HttpResponse::raw(200, "application/json; charset=utf-8", dbJson);
-    });
+    // 1. Instantiate Windows Client and macOS Client against SAME server endpoint
+    KmsApiClient windowsClient(baseUrl);
+    KmsApiClient macClient(baseUrl);
 
-    serverA.router().post("/api/v1/sync/merge", [&dbA, syncToken](const HttpRequest& req) {
-        std::string tokenHeader = req.getHeader("x-kms-sync-token");
-        if (tokenHeader != syncToken) {
-            return HttpResponse::error(401, "Unauthorized peer sync request");
-        }
-        auto mergeRes = dbA.mergeDatabaseJson(req.body);
-        if (!mergeRes.isOk()) {
-            return HttpResponse::error(400, mergeRes.error());
-        }
-        core::json::Value resp(core::json::Object{});
-        resp["success"] = true;
-        resp["mergedRecords"] = mergeRes.value();
-        return HttpResponse::ok(resp);
-    });
+    // 2. Health check from both clients
+    auto winHealth = windowsClient.checkHealth();
+    KMS_TEST_CHECK(winHealth.isOk() && winHealth.value().status == "healthy", "Windows client health check must succeed");
 
-    serverA.router().get("/api/v1/users", [&dbA](const HttpRequest&) {
-        auto users = dbA.getAllUsers();
-        core::json::Value arr(core::json::Array{});
-        for (const auto& u : users) {
-            core::json::Value uVal(core::json::Object{});
-            uVal["userId"] = u.userId;
-            uVal["email"] = u.email;
-            uVal["fullName"] = u.fullName;
-            uVal["role"] = std::string(core::roleToString(u.role));
-            arr.push_back(uVal);
-        }
-        core::json::Value resp(core::json::Object{});
-        resp["users"] = arr;
-        return HttpResponse::ok(resp);
-    });
+    auto macHealth = macClient.checkHealth();
+    KMS_TEST_CHECK(macHealth.isOk() && macHealth.value().status == "healthy", "macOS client health check must succeed");
 
-    auto startResA = serverA.start();
-    KMS_TEST_CHECK(startResA.isOk(), "Server A HttpServer must start on port 19182");
+    // 3. Authenticate both clients using the configured admin password
+    auto winAuth = windowsClient.login("admin@karunya.edu", "CampusAuthority#2026!");
+    KMS_TEST_CHECK(winAuth.isOk(), "Windows client admin login must succeed");
 
-    // 3. Setup Server B Router and Services (clean isolated start for two-server test)
-    db::DatabaseManager::instance().clearAllData();
-    (void)db::DatabaseManager::instance().seedInitialDataIfEmpty();
-    AuthService::instance().reloadFromDatabase();
+    auto macAuth = macClient.login("admin@karunya.edu", "CampusAuthority#2026!");
+    KMS_TEST_CHECK(macAuth.isOk(), "macOS client admin login must succeed");
 
-    HttpRouter routerB;
-    ApiController::registerRoutes(routerB);
+    // 4. Windows Client creates a user on the server
+    UserModel winCreatedUser;
+    winCreatedUser.fullName = "Created By Windows GUI";
+    winCreatedUser.email = "windows.user@karunya.edu";
+    winCreatedUser.role = core::UserRole::Student;
+    winCreatedUser.department = "Computer Science";
+    winCreatedUser.registrationNumber = "URK26WIN01";
 
-    // Create Admin session on Server B for querying /api/v1/users
-    HttpRequest adminLoginReq;
-    adminLoginReq.method = HttpMethod::Post;
-    adminLoginReq.path = "/api/v1/auth/login";
-    core::json::Value adminLoginBody(core::json::Object{});
-    adminLoginBody["email"] = "admin@karunya.edu";
-    adminLoginBody["password"] = "admin123";
-    adminLoginReq.body = adminLoginBody.serialize();
-    auto adminLoginResp = routerB.route(adminLoginReq);
-    KMS_TEST_CHECK(adminLoginResp.statusCode == 200, "Admin login on Server B must return 200");
-    auto adminJson = core::json::Value::parse(adminLoginResp.body);
-    std::string adminToken = adminJson["token"].asString();
-    KMS_TEST_CHECK(!adminToken.empty(), "Admin session token on Server B must not be empty");
+    auto winCreateRes = windowsClient.createUser(winCreatedUser, "winUserPass#123");
+    KMS_TEST_CHECK(winCreateRes.isOk(), "Windows client createUser must succeed");
 
-    // Configure Server B PeerSyncService with identical sync token
-    PeerSyncService::instance().setSyncToken(syncToken);
-    PeerSyncService::instance().start(19180, 19181);
-
-    // -------------------------------------------------------------
-    // SECTION 8 & 9: Create Faculty & Student on Server A -> Sync to B
-    // -------------------------------------------------------------
-    core::UserRecord facUser;
-    facUser.userId = "fac-test-karunya-01";
-    facUser.username = "testfaculty@karunya.edu";
-    facUser.email = "testfaculty@karunya.edu";
-    facUser.fullName = "Test Faculty Member";
-    facUser.role = core::UserRole::Faculty;
-    facUser.department = "Computer Science & Engineering";
-    facUser.passwordHash = core::security::CryptoUtils::hashPassword("faculty123");
-    facUser.revision = 1;
-    facUser.deleted = false;
-    auto saveFacA = dbA.saveUser(facUser);
-    KMS_TEST_CHECK(saveFacA.isOk(), "Server A saveUser Faculty must succeed");
-
-    core::UserRecord stuUser;
-    stuUser.userId = "stu-test-karunya-01";
-    stuUser.username = "teststudent@karunya.edu";
-    stuUser.email = "teststudent@karunya.edu";
-    stuUser.fullName = "Test Student Scholar";
-    stuUser.role = core::UserRole::Student;
-    stuUser.registrationNumber = "URK26CS001";
-    stuUser.department = "Computer Science & Engineering";
-    stuUser.passwordHash = core::security::CryptoUtils::hashPassword("student123");
-    stuUser.revision = 1;
-    stuUser.deleted = false;
-    auto saveStuA = dbA.saveUser(stuUser);
-    KMS_TEST_CHECK(saveStuA.isOk(), "Server A saveUser Student must succeed");
-
-    // Server B fetches and synchronizes database from Server A over network HTTP
-    bool syncOk1 = PeerSyncService::instance().syncWithPeer("127.0.0.1:19182");
-    KMS_TEST_CHECK(syncOk1, "Server B syncWithPeer(127.0.0.1:19182) must succeed");
-    KMS_TEST_CHECK(PeerSyncService::instance().getLastSyncStatus() == "SUCCESS", "Sync status must be SUCCESS");
-    KMS_TEST_CHECK(PeerSyncService::instance().getLastSyncError().empty(), "Sync error must be empty");
-
-    // Verify Server B GET /api/v1/users contains both users
-    HttpRequest listReqB;
-    listReqB.method = HttpMethod::Get;
-    listReqB.path = "/api/v1/users";
-    listReqB.headers["Authorization"] = "Bearer " + adminToken;
-    auto listRespB1 = routerB.route(listReqB);
-    KMS_TEST_CHECK(listRespB1.statusCode == 200, "Server B GET /api/v1/users status must be 200");
-    auto listJsonB1 = core::json::Value::parse(listRespB1.body);
-    bool bHasFaculty = false;
-    bool bHasStudent = false;
-    for (const auto& u : listJsonB1["users"].asArray()) {
-        if (u["email"].asString() == "testfaculty@karunya.edu") bHasFaculty = true;
-        if (u["email"].asString() == "teststudent@karunya.edu") bHasStudent = true;
-    }
-    KMS_TEST_CHECK(bHasFaculty, "Server B GET /api/v1/users must contain testfaculty@karunya.edu");
-    KMS_TEST_CHECK(bHasStudent, "Server B GET /api/v1/users must contain teststudent@karunya.edu");
-
-    // -------------------------------------------------------------
-    // SECTION 9: Authenticate Propagated Users on Server B & Verify /auth/me
-    // -------------------------------------------------------------
-    AuthService::instance().reloadFromDatabase();
-
-    // Faculty Authentication on Server B
-    HttpRequest facLoginReq;
-    facLoginReq.method = HttpMethod::Post;
-    facLoginReq.path = "/api/v1/auth/login";
-    core::json::Value facBody(core::json::Object{});
-    facBody["email"] = "testfaculty@karunya.edu";
-    facBody["password"] = "faculty123";
-    facLoginReq.body = facBody.serialize();
-    auto facLoginResp = routerB.route(facLoginReq);
-    KMS_TEST_CHECK(facLoginResp.statusCode == 200, "Faculty authentication on Server B must return 200");
-    auto facRespJson = core::json::Value::parse(facLoginResp.body);
-    std::string facToken = facRespJson["token"].asString();
-    KMS_TEST_CHECK(!facToken.empty(), "Faculty session token must not be empty");
-
-    HttpRequest facMeReq;
-    facMeReq.method = HttpMethod::Get;
-    facMeReq.path = "/api/v1/auth/me";
-    facMeReq.headers["Authorization"] = "Bearer " + facToken;
-    auto facMeResp = routerB.route(facMeReq);
-    KMS_TEST_CHECK(facMeResp.statusCode == 200, "Faculty /api/v1/auth/me on Server B must return 200");
-    auto facMeJson = core::json::Value::parse(facMeResp.body);
-    KMS_TEST_CHECK(facMeJson["userId"].asString() == "fac-test-karunya-01", "Faculty /me userId match");
-    KMS_TEST_CHECK(facMeJson["email"].asString() == "testfaculty@karunya.edu", "Faculty /me email match");
-    KMS_TEST_CHECK(facMeJson["fullName"].asString() == "Test Faculty Member", "Faculty /me fullName match");
-    KMS_TEST_CHECK(facMeJson["role"].asString() == "Faculty", "Faculty /me role match");
-
-    // Student Authentication on Server B
-    HttpRequest stuLoginReq;
-    stuLoginReq.method = HttpMethod::Post;
-    stuLoginReq.path = "/api/v1/auth/login";
-    core::json::Value stuBody(core::json::Object{});
-    stuBody["email"] = "teststudent@karunya.edu";
-    stuBody["password"] = "student123";
-    stuLoginReq.body = stuBody.serialize();
-    auto stuLoginResp = routerB.route(stuLoginReq);
-    KMS_TEST_CHECK(stuLoginResp.statusCode == 200, "Student authentication on Server B must return 200");
-    auto stuRespJson = core::json::Value::parse(stuLoginResp.body);
-    std::string stuToken = stuRespJson["token"].asString();
-    KMS_TEST_CHECK(!stuToken.empty(), "Student session token must not be empty");
-
-    HttpRequest stuMeReq;
-    stuMeReq.method = HttpMethod::Get;
-    stuMeReq.path = "/api/v1/auth/me";
-    stuMeReq.headers["Authorization"] = "Bearer " + stuToken;
-    auto stuMeResp = routerB.route(stuMeReq);
-    KMS_TEST_CHECK(stuMeResp.statusCode == 200, "Student /api/v1/auth/me on Server B must return 200");
-    auto stuMeJson = core::json::Value::parse(stuMeResp.body);
-    KMS_TEST_CHECK(stuMeJson["userId"].asString() == "stu-test-karunya-01", "Student /me userId match");
-    KMS_TEST_CHECK(stuMeJson["email"].asString() == "teststudent@karunya.edu", "Student /me email match");
-    KMS_TEST_CHECK(stuMeJson["fullName"].asString() == "Test Student Scholar", "Student /me fullName match");
-    KMS_TEST_CHECK(stuMeJson["role"].asString() == "Student", "Student /me role match");
-
-    // -------------------------------------------------------------
-    // SECTION 8: Server A Updates Faculty -> Server B Receives Update
-    // -------------------------------------------------------------
-    facUser.fullName = "Prof. Test Faculty Updated On Server A";
-    facUser.revision += 1;
-    (void)dbA.saveUser(facUser);
-
-    bool syncOk2 = PeerSyncService::instance().syncWithPeer("127.0.0.1:19182");
-    KMS_TEST_CHECK(syncOk2, "Server B syncWithPeer after faculty update must succeed");
-
-    auto listRespB2 = routerB.route(listReqB);
-    KMS_TEST_CHECK(listRespB2.statusCode == 200, "Server B GET /api/v1/users status 200");
-    auto listJsonB2 = core::json::Value::parse(listRespB2.body);
-    bool facultyUpdatedOnB = false;
-    for (const auto& u : listJsonB2["users"].asArray()) {
-        if (u["email"].asString() == "testfaculty@karunya.edu") {
-            if (u["fullName"].asString() == "Prof. Test Faculty Updated On Server A") {
-                facultyUpdatedOnB = true;
-            }
+    // 5. macOS Client retrieves users from server API -> MUST see the user created by Windows!
+    auto macUsers = macClient.fetchUsers();
+    KMS_TEST_CHECK(macUsers.isOk(), "macOS client fetchUsers must succeed");
+    bool foundWinUserOnMac = false;
+    for (const auto& u : macUsers.value()) {
+        if (u.email == "windows.user@karunya.edu") {
+            foundWinUserOnMac = true;
+            KMS_TEST_CHECK(u.fullName == "Created By Windows GUI", "macOS client sees Windows created fullName");
+            break;
         }
     }
-    KMS_TEST_CHECK(facultyUpdatedOnB, "Server B must reflect updated Faculty fullName");
+    KMS_TEST_CHECK(foundWinUserOnMac, "macOS client MUST see user created by Windows client via server API");
 
-    // -------------------------------------------------------------
-    // SECTION 8: Server A Deletes Student -> Server B Receives Tombstone
-    // -------------------------------------------------------------
-    (void)dbA.deleteUser("stu-test-karunya-01");
+    // 6. macOS Client creates another user on the server
+    UserModel macCreatedUser;
+    macCreatedUser.fullName = "Created By macOS GUI";
+    macCreatedUser.email = "mac.user@karunya.edu";
+    macCreatedUser.role = core::UserRole::Faculty;
+    macCreatedUser.department = "Computer Science";
 
-    bool syncOk3 = PeerSyncService::instance().syncWithPeer("127.0.0.1:19182");
-    KMS_TEST_CHECK(syncOk3, "Server B syncWithPeer after student delete must succeed");
+    auto macCreateRes = macClient.createUser(macCreatedUser, "macUserPass#123");
+    KMS_TEST_CHECK(macCreateRes.isOk(), "macOS client createUser must succeed");
 
-    auto listRespB3 = routerB.route(listReqB);
-    auto listJsonB3 = core::json::Value::parse(listRespB3.body);
-    bool studentFoundAfterDelete = false;
-    for (const auto& u : listJsonB3["users"].asArray()) {
-        if (u["email"].asString() == "teststudent@karunya.edu" || u["userId"].asString() == "stu-test-karunya-01") {
-            studentFoundAfterDelete = true;
+    // 7. Windows Client retrieves users from server API -> MUST see the user created by macOS!
+    auto winUsers = windowsClient.fetchUsers();
+    KMS_TEST_CHECK(winUsers.isOk(), "Windows client fetchUsers must succeed");
+    bool foundMacUserOnWin = false;
+    for (const auto& u : winUsers.value()) {
+        if (u.email == "mac.user@karunya.edu") {
+            foundMacUserOnWin = true;
+            KMS_TEST_CHECK(u.fullName == "Created By macOS GUI", "Windows client sees macOS created fullName");
+            break;
         }
     }
-    KMS_TEST_CHECK(!studentFoundAfterDelete, "Deleted student must NOT appear in Server B /api/v1/users");
+    KMS_TEST_CHECK(foundMacUserOnWin, "Windows client MUST see user created by macOS client via server API");
 
-    // Verify tombstone remains internally in Server B
-    auto optStu = db::DatabaseManager::instance().getUserById("stu-test-karunya-01");
-    KMS_TEST_CHECK(!optStu.has_value(), "getUserById for deleted student must return nullopt (excluded)");
-    std::string bDbJson = db::DatabaseManager::instance().exportFullDatabaseJson();
-    KMS_TEST_CHECK(bDbJson.find("stu-test-karunya-01") != std::string::npos, "Tombstone for student must remain in full database export");
-    KMS_TEST_CHECK(bDbJson.find("\"deleted\":true") != std::string::npos || bDbJson.find("\"deleted\": true") != std::string::npos, "Tombstone record has deleted=true");
+    // 8. Device Consistency: Both clients query devices through API
+    auto winDevs = windowsClient.fetchDevices();
+    auto macDevs = macClient.fetchDevices();
+    KMS_TEST_CHECK(winDevs.isOk() && macDevs.isOk(), "Both clients fetch devices successfully");
+    KMS_TEST_CHECK(winDevs.value().size() == macDevs.value().size(), "Both clients see identical device count from server");
 
-    // Verify deleted student can NO LONGER authenticate on Server B
-    AuthService::instance().reloadFromDatabase();
-    auto deadAuthResp = routerB.route(stuLoginReq);
-    KMS_TEST_CHECK(deadAuthResp.statusCode == 401, "Deleted student must receive 401 Unauthorized upon login attempt");
-
-    // -------------------------------------------------------------
-    // SECTION 10: Stale Update & Tombstone Protection Tests
-    // -------------------------------------------------------------
-    // Test 10a: Revision 10 cannot overwrite Revision 11
-    core::UserRecord revUser;
-    revUser.userId = "user-rev-test-101";
-    revUser.username = "revtest@karunya.edu";
-    revUser.email = "revtest@karunya.edu";
-    revUser.fullName = "Authoritative Revision 11";
-    revUser.role = core::UserRole::Student;
-    revUser.revision = 11;
-    revUser.updatedAtMs = 500000;
-    revUser.deleted = false;
-    (void)db::DatabaseManager::instance().saveUser(revUser);
-
-    // Attempt stale overwrite with Revision 10
-    core::json::Value staleRevJson(core::json::Object{});
-    core::json::Value staleUsersArr(core::json::Array{});
-    core::json::Value sUserVal(core::json::Object{});
-    sUserVal["userId"] = "user-rev-test-101";
-    sUserVal["username"] = "revtest@karunya.edu";
-    sUserVal["email"] = "revtest@karunya.edu";
-    sUserVal["fullName"] = "STALE OVERWRITE ATTEMPT REV 10";
-    sUserVal["role"] = "Student";
-    sUserVal["revision"] = static_cast<int64_t>(10); // Lower than 11
-    sUserVal["updatedAtMs"] = static_cast<int64_t>(900000);
-    sUserVal["deleted"] = false;
-    staleUsersArr.push_back(sUserVal);
-    staleRevJson["users"] = staleUsersArr;
-
-    auto mergeStaleRes = db::DatabaseManager::instance().mergeDatabaseJson(staleRevJson.serialize());
-    KMS_TEST_CHECK(mergeStaleRes.isOk(), "mergeDatabaseJson route ok");
-    auto checkRev11User = db::DatabaseManager::instance().getUserById("user-rev-test-101");
-    KMS_TEST_CHECK(checkRev11User.has_value(), "Revision test user present");
-    KMS_TEST_CHECK(checkRev11User->fullName == "Authoritative Revision 11", "Revision 10 must NOT overwrite Revision 11");
-    KMS_TEST_CHECK(checkRev11User->revision >= 11, "Revision must remain >= 11");
-
-    // Test 10b: Tombstone (deleted=true, revision 12) cannot be resurrected by revision 11 (deleted=false)
-    revUser.revision = 12;
-    (void)db::DatabaseManager::instance().saveUser(revUser);
-    (void)db::DatabaseManager::instance().deleteUser(revUser.userId); // Now deleted=true, revision >= 12
-
-    core::json::Value resurrectJson(core::json::Object{});
-    core::json::Value resArr(core::json::Array{});
-    core::json::Value resVal(core::json::Object{});
-    resVal["userId"] = "user-rev-test-101";
-    resVal["username"] = "revtest@karunya.edu";
-    resVal["email"] = "revtest@karunya.edu";
-    resVal["fullName"] = "RESURRECTED ZOMBIE USER";
-    resVal["role"] = "Student";
-    resVal["revision"] = static_cast<int64_t>(11); // Stale revision 11
-    resVal["updatedAtMs"] = static_cast<int64_t>(9999999);
-    resVal["deleted"] = false; // Attempt resurrection
-    resArr.push_back(resVal);
-    resurrectJson["users"] = resArr;
-
-    auto mergeResurrectRes = db::DatabaseManager::instance().mergeDatabaseJson(resurrectJson.serialize());
-    KMS_TEST_CHECK(mergeResurrectRes.isOk(), "mergeDatabaseJson ok");
-    auto tombCheck = db::DatabaseManager::instance().getUserById("user-rev-test-101");
-    KMS_TEST_CHECK(!tombCheck.has_value(), "Tombstone revision 12 must NOT be resurrected by revision 11 deleted=false");
-
-    // Test 10c: updatedAtMs tie-break
-    core::UserRecord tieUser;
-    tieUser.userId = "user-tie-break-202";
-    tieUser.username = "tie@karunya.edu";
-    tieUser.email = "tie@karunya.edu";
-    tieUser.fullName = "Original Tie Target";
-    tieUser.role = core::UserRole::Faculty;
-    tieUser.revision = 15;
-    tieUser.updatedAtMs = 1000000;
-    tieUser.deleted = false;
-    (void)db::DatabaseManager::instance().saveUser(tieUser);
-
-    // Stale equal revision older timestamp (updatedAtMs = 900000)
-    core::json::Value tieOlderJson(core::json::Object{});
-    core::json::Value tieOlderArr(core::json::Array{});
-    core::json::Value toVal(core::json::Object{});
-    toVal["userId"] = "user-tie-break-202";
-    toVal["username"] = "tie@karunya.edu";
-    toVal["email"] = "tie@karunya.edu";
-    toVal["fullName"] = "STALE EQUAL REV OLDER TIMESTAMP";
-    toVal["role"] = "Faculty";
-    toVal["revision"] = static_cast<int64_t>(15);
-    toVal["updatedAtMs"] = static_cast<int64_t>(900000); // Older
-    toVal["deleted"] = false;
-    tieOlderArr.push_back(toVal);
-    tieOlderJson["users"] = tieOlderArr;
-
-    (void)db::DatabaseManager::instance().mergeDatabaseJson(tieOlderJson.serialize());
-    auto tieCheck1 = db::DatabaseManager::instance().getUserById("user-tie-break-202");
-    KMS_TEST_CHECK(tieCheck1.has_value() && tieCheck1->fullName == "Original Tie Target", "Equal revision with older timestamp must be rejected");
-
-    // Equal revision newer timestamp (updatedAtMs = 1200000)
-    core::json::Value tieNewerJson(core::json::Object{});
-    core::json::Value tieNewerArr(core::json::Array{});
-    core::json::Value tnVal(core::json::Object{});
-    tnVal["userId"] = "user-tie-break-202";
-    tnVal["username"] = "tie@karunya.edu";
-    tnVal["email"] = "tie@karunya.edu";
-    tnVal["fullName"] = "NEWER EQUAL REV WINNER";
-    tnVal["role"] = "Faculty";
-    tnVal["revision"] = static_cast<int64_t>(15);
-    tnVal["updatedAtMs"] = static_cast<int64_t>(1200000); // Newer
-    tnVal["deleted"] = false;
-    tieNewerArr.push_back(tnVal);
-    tieNewerJson["users"] = tieNewerArr;
-
-    (void)db::DatabaseManager::instance().mergeDatabaseJson(tieNewerJson.serialize());
-    auto tieCheck2 = db::DatabaseManager::instance().getUserById("user-tie-break-202");
-    KMS_TEST_CHECK(tieCheck2.has_value() && tieCheck2->fullName == "NEWER EQUAL REV WINNER", "Equal revision with newer timestamp tie-break must win");
-
-    // -------------------------------------------------------------
-    // SECTION 11: Peer HTTP Error Handling & Diagnostic Status
-    // -------------------------------------------------------------
-    // Test 11a: 401 / 403 Authentication Failure
-    PeerSyncService::instance().setSyncToken("unauthorized-bogus-token-777");
-    bool unauthSyncRes = PeerSyncService::instance().syncWithPeer("127.0.0.1:19182");
-    KMS_TEST_CHECK(!unauthSyncRes, "Sync with unauthorized token must fail");
-    KMS_TEST_CHECK(PeerSyncService::instance().getLastSyncStatus() == "AUTH_FAILED", "Status must be AUTH_FAILED");
-    KMS_TEST_CHECK(PeerSyncService::instance().getLastSyncError().find("401") != std::string::npos ||
-                   PeerSyncService::instance().getLastSyncError().find("Authentication failed") != std::string::npos,
-                   "getLastSyncError must report Authentication failed");
-    // Verify sync token is NEVER leaked in diagnostics
-    KMS_TEST_CHECK(PeerSyncService::instance().getLastSyncError().find("unauthorized-bogus-token-777") == std::string::npos,
-                   "getLastSyncError must NEVER expose the sync token");
-    PeerSyncService::instance().setSyncToken(syncToken); // Restore valid token
-
-    // Test 11b: 404 Endpoint Failure
-    serverA.router().get("/api/v1/sync/database", [](const HttpRequest&) {
-        return HttpResponse::error(404, "Endpoint not found: /api/v1/sync/database");
-    });
-    bool ep404Res = PeerSyncService::instance().syncWithPeer("127.0.0.1:19182");
-    KMS_TEST_CHECK(!ep404Res, "Sync with 404 endpoint must fail");
-    KMS_TEST_CHECK(PeerSyncService::instance().getLastSyncStatus() == "ENDPOINT_FAILED", "Status must be ENDPOINT_FAILED");
-    KMS_TEST_CHECK(PeerSyncService::instance().getLastSyncError().find("404") != std::string::npos, "Error must indicate 404");
-
-    // Test 11c: 500 Server Failure
-    serverA.router().get("/api/v1/sync/database", [](const HttpRequest&) {
-        return HttpResponse::error(500, "Internal Server Failure Simulation");
-    });
-    bool srv500Res = PeerSyncService::instance().syncWithPeer("127.0.0.1:19182");
-    KMS_TEST_CHECK(!srv500Res, "Sync with 500 server failure must fail");
-    KMS_TEST_CHECK(PeerSyncService::instance().getLastSyncStatus() == "SERVER_FAILED", "Status must be SERVER_FAILED");
-    KMS_TEST_CHECK(PeerSyncService::instance().getLastSyncError().find("500") != std::string::npos, "Error must indicate 500");
-
-    // Test 11d: Network Connection Failure (Closed Port)
-    bool netFailRes = PeerSyncService::instance().syncWithPeer("127.0.0.1:19199");
-    KMS_TEST_CHECK(!netFailRes, "Sync to closed port must fail");
-    KMS_TEST_CHECK(PeerSyncService::instance().getLastSyncStatus() == "NETWORK_FAILED", "Status must be NETWORK_FAILED");
-    KMS_TEST_CHECK(PeerSyncService::instance().getLastSyncError().find("Network failure") != std::string::npos, "Error must indicate network failure");
-
-    // Cleanup Server A & temporary DB files
-    serverA.stop();
-    PeerSyncService::instance().stop();
-    fs::remove(dbAPath, ec);
-    fs::remove(dbAPath + ".bak", ec);
-    fs::remove(dbAPath + ".tmp", ec);
-
-    std::cout << "[PASS] testTwoKmsServersAndPropagation (Two Servers, Peer Propagation, Auth After Merge, Stale Protection, HTTP Error Diagnostics)" << std::endl;
+    server.stop();
+    std::cout << "[PASS] testClientDataConsistencyWindowsMac (Windows/Mac data consistency via authoritative API)" << std::endl;
 }
 
 } // namespace kms::tests

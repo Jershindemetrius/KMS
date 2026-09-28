@@ -1,5 +1,4 @@
 #include "DeviceRegistryService.hpp"
-#include "PeerSyncService.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "core/logging/Logger.hpp"
 #include "core/common/Uuid.hpp"
@@ -54,7 +53,6 @@ core::Result<void> DeviceRegistryService::updateDevice(const core::DeviceInfo& d
 
     // 3. Only update memory cache on successful persistence
     it->second = updatedDev;
-    PeerSyncService::instance().notifyDatabaseChanged();
     return core::Result<void>::ok();
 }
 
@@ -84,7 +82,6 @@ core::Result<void> DeviceRegistryService::deleteDevice(const core::DeviceId& dev
         return dbRes;
     }
 
-    PeerSyncService::instance().notifyDatabaseChanged();
     KMS_LOG_INFO("Device deleted from registry & database: " + deviceId);
     return core::Result<void>::ok();
 }
@@ -120,8 +117,7 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
         }
 
         it->second = updatedDev;
-        PeerSyncService::instance().notifyDatabaseChanged();
-        KMS_LOG_INFO("Device updated in registry & database: " + updatedDev.hostname + " (" + updatedDev.deviceId + ")");
+            KMS_LOG_INFO("Device updated in registry & database: " + updatedDev.hostname + " (" + updatedDev.deviceId + ")");
     } else {
         // New registration
         core::DeviceInfo newDev = device;
@@ -140,8 +136,7 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
         }
 
         m_devices[device.deviceId] = newDev;
-        PeerSyncService::instance().notifyDatabaseChanged();
-        KMS_LOG_INFO("New device registered in database: " + newDev.hostname + " (" + newDev.deviceId + ")");
+            KMS_LOG_INFO("New device registered in database: " + newDev.hostname + " (" + newDev.deviceId + ")");
     }
     return core::Result<void>::ok();
 }
@@ -163,7 +158,6 @@ core::Result<void> DeviceRegistryService::approveDevice(const core::DeviceId& de
     }
 
     it->second = updatedDev;
-    PeerSyncService::instance().notifyDatabaseChanged();
     KMS_LOG_INFO("Device approved by administrator & saved: " + it->second.hostname + " (" + deviceId + ")");
     return core::Result<void>::ok();
 }
@@ -185,7 +179,6 @@ core::Result<void> DeviceRegistryService::rejectDevice(const core::DeviceId& dev
     }
 
     it->second = updatedDev;
-    PeerSyncService::instance().notifyDatabaseChanged();
     KMS_LOG_INFO("Device rejected/disabled & saved: " + it->second.hostname + " (" + deviceId + ")");
     return core::Result<void>::ok();
 }
@@ -223,7 +216,6 @@ core::Result<void> DeviceRegistryService::setDeviceStatus(const core::DeviceId& 
     }
 
     it->second = updatedDev;
-    PeerSyncService::instance().notifyDatabaseChanged();
     return core::Result<void>::ok();
 }
 

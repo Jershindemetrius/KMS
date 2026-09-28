@@ -5,6 +5,7 @@
 #include <memory>
 #include <cstdint>
 #include "core/common/Types.hpp"
+#include "KmsApiClient.hpp"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -66,7 +67,7 @@ struct UiStationCard {
 class NativeDesktopApp {
 public:
     // Unified cross-platform entry point for both Windows & macOS
-    static int run(uint16_t httpPort = 8080);
+    static int run(uint16_t httpPort = 8443);
 
 #ifdef _WIN32
     // Windows WinMain native entry point
@@ -201,12 +202,8 @@ private:
     HWND m_editPassword{nullptr};
     HWND m_btnLogin{nullptr};
 
-    std::string m_serverHost{"kms-server.local:8080"};
-    std::string m_discoveredServer;
-    bool m_isDiscoveringServer{false};
+    std::string m_serverHost{"127.0.0.1:8443"};
     std::string m_authToken;
-
-    void triggerAutoDetectServer();
 
     int m_windowWidth{1360};
     int m_windowHeight{860};
@@ -218,6 +215,10 @@ private:
     bool m_isRemoteControlActive{false};
 
     std::vector<UiStationCard> m_stations;
+    std::vector<UserModel> m_cachedUsers;
+    std::vector<ClassModel> m_cachedClasses;
+    std::vector<AuditModel> m_cachedAudits;
+    std::vector<SessionModel> m_cachedSessions;
 
     // Light Theme GDI Brushes & Pens
     HBRUSH m_bgBrush{nullptr};        // #f8fafc (Light slate)

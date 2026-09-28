@@ -1,5 +1,4 @@
 #include "AuthService.hpp"
-#include "PeerSyncService.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "core/security/CryptoUtils.hpp"
 #include "core/common/Uuid.hpp"
@@ -93,23 +92,80 @@ void AuthService::seedInitialUsers() {
         return;
     }
 
-    // 2. Master University System Administrator (Only initial account if fresh)
+    // 2. Initial Administrator setup check
+    const char* envAdminPass = std::getenv("KMS_ADMIN_INITIAL_PASSWORD");
+    if (envAdminPass && std::strlen(envAdminPass) > 0) {
+        UserRecord admin;
+        admin.userId = "admin-001";
+        admin.username = "admin@karunya.edu";
+        admin.email = "admin@karunya.edu";
+        admin.passwordHash = core::security::CryptoUtils::hashPassword(envAdminPass);
+        admin.fullName = "System Administrator";
+        admin.role = core::UserRole::Admin;
+        admin.isActive = true;
+        admin.department = "IT Infrastructure & Security";
+        admin.mustChangePassword = true;
+        admin.revision = 1;
+        admin.updatedAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        admin.deleted = false;
+        
+        m_users[admin.userId] = admin;
+        (void)db::DatabaseManager::instance().saveUser(admin);
+        rebuildIndexesLocked();
+        KMS_LOG_INFO("Seeded initial administrator from KMS_ADMIN_INITIAL_PASSWORD");
+    } else {
+        rebuildIndexesLocked();
+        KMS_LOG_INFO("Fresh KMS installation: No default administrator password configured. First-run administrator setup required via /api/v1/auth/setup-admin.");
+    }
+}
+
+bool AuthService::hasAnyAdmin() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const auto& [_, u] : m_users) {
+        if (!u.deleted && u.role == core::UserRole::Admin) {
+            return true;
+        }
+    }
+    return false;
+}
+
+core::Result<UserRecord> AuthService::setupInitialAdmin(const std::string& email, const std::string& username, const std::string& passwordPlaintext, const std::string& fullName) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const auto& [_, u] : m_users) {
+        if (!u.deleted && u.role == core::UserRole::Admin) {
+            return core::Result<UserRecord>::err("An administrator account already exists. First-run setup is locked.");
+        }
+    }
+
+    if (email.empty() || passwordPlaintext.empty()) {
+        return core::Result<UserRecord>::err("Email and password are required.");
+    }
+
     UserRecord admin;
     admin.userId = "admin-001";
-    admin.username = "admin@karunya.edu";
-    admin.email = "admin@karunya.edu";
-    admin.passwordHash = core::security::CryptoUtils::hashPassword("admin123");
-    admin.fullName = "System Administrator";
+    admin.email = email;
+    admin.username = username.empty() ? email : username;
+    admin.fullName = fullName.empty() ? "System Administrator" : fullName;
+    admin.passwordHash = core::security::CryptoUtils::hashPassword(passwordPlaintext);
     admin.role = core::UserRole::Admin;
     admin.isActive = true;
     admin.department = "IT Infrastructure & Security";
-    admin.mustChangePassword = true;
-    
-    m_users[admin.userId] = admin;
-    (void)db::DatabaseManager::instance().saveUser(admin);
-    rebuildIndexesLocked();
+    admin.mustChangePassword = false;
+    admin.revision = 1;
+    admin.updatedAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    admin.deleted = false;
 
-    KMS_LOG_WARN("[SECURITY WARNING] Seeded default development administrator (admin@karunya.edu / admin123). This default credential MUST be updated before production deployment!");
+    m_users[admin.userId] = admin;
+    indexUserLocked(admin);
+    auto saveRes = db::DatabaseManager::instance().saveUser(admin);
+    if (!saveRes.isOk()) {
+        return core::Result<UserRecord>::err("Failed to persist initial administrator: " + saveRes.error());
+    }
+
+    KMS_LOG_INFO("Initial administrator created successfully: " + admin.email);
+    return core::Result<UserRecord>::ok(admin);
 }
 
 core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsername, const std::string& passwordPlaintext, int tokenExpiryMinutes) {
@@ -254,7 +310,6 @@ core::Result<void> AuthService::createUser(const UserRecord& user) {
 
     m_users[newRecord.userId] = newRecord;
     indexUserLocked(newRecord);
-    PeerSyncService::instance().notifyDatabaseChanged();
 
     return core::Result<void>::ok();
 }
@@ -279,7 +334,6 @@ core::Result<void> AuthService::updateUser(const UserRecord& user) {
     unindexUserLocked(it->second);
     it->second = updatedRecord;
     indexUserLocked(updatedRecord);
-    PeerSyncService::instance().notifyDatabaseChanged();
 
     return core::Result<void>::ok();
 }
@@ -320,7 +374,6 @@ core::Result<void> AuthService::deleteUser(const core::UserId& userId) {
     // 3. Security: Invalidate all active sessions for this user
     invalidateUserSessionsLocked(userId);
 
-    PeerSyncService::instance().notifyDatabaseChanged();
     KMS_LOG_INFO("User " + userId + " deleted and sessions invalidated");
     return core::Result<void>::ok();
 }
@@ -354,7 +407,6 @@ core::Result<void> AuthService::changePassword(const core::UserId& userId, const
     // 4. Security: Invalidate all active sessions for this user
     invalidateUserSessionsLocked(userId);
 
-    PeerSyncService::instance().notifyDatabaseChanged();
     KMS_LOG_INFO("Password changed and sessions invalidated for user: " + it->second.email);
     return core::Result<void>::ok();
 }
@@ -385,8 +437,7 @@ core::Result<void> AuthService::changePasswordByEmail(const std::string& email, 
             // 4. Security: Invalidate all active sessions for this user
             invalidateUserSessionsLocked(u.userId);
 
-            PeerSyncService::instance().notifyDatabaseChanged();
-            KMS_LOG_INFO("Password changed successfully for: " + u.email);
+                    KMS_LOG_INFO("Password changed successfully for: " + u.email);
             return core::Result<void>::ok();
         }
     }
@@ -418,7 +469,6 @@ core::Result<void> AuthService::adminResetPassword(const core::UserId& userId, c
     // 4. Security: Invalidate all active sessions for this user
     invalidateUserSessionsLocked(userId);
 
-    PeerSyncService::instance().notifyDatabaseChanged();
     KMS_LOG_INFO("Password reset by administrator for user: " + it->second.email);
     return core::Result<void>::ok();
 }
@@ -444,8 +494,7 @@ core::Result<void> AuthService::assignStudentToClass(const std::string& emailOrR
 
             // 3. Only update memory cache on successful persistence
             u = updatedUser;
-            PeerSyncService::instance().notifyDatabaseChanged();
-            return core::Result<void>::ok();
+                    return core::Result<void>::ok();
         }
     }
     return core::Result<void>::err("Student record not found for assignment: " + emailOrRegNo);

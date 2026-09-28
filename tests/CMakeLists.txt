@@ -10,10 +10,8 @@ add_executable(kms_unit_tests
     ../apps/kms-server/http/HttpResponse.hpp
     ../apps/kms-server/http/HttpRouter.hpp
     ../apps/kms-server/http/HttpRouter.cpp
-    ../apps/kms-server/http/StaticFileHandler.hpp
-    ../apps/kms-server/http/StaticFileHandler.cpp
-    ../apps/kms-server/http/WebPortalController.hpp
-    ../apps/kms-server/http/WebPortalController.cpp
+    ../apps/kms-server/http/HttpServer.hpp
+    ../apps/kms-server/http/HttpServer.cpp
     ../apps/kms-server/services/DeviceRegistryService.hpp
     ../apps/kms-server/services/DeviceRegistryService.cpp
     ../apps/kms-server/services/AuthService.hpp
@@ -24,10 +22,8 @@ add_executable(kms_unit_tests
     ../apps/kms-server/services/AuditService.cpp
     ../apps/kms-server/services/BulkImportService.hpp
     ../apps/kms-server/services/BulkImportService.cpp
-    ../apps/kms-server/services/MasterDiscoveryBroadcaster.hpp
-    ../apps/kms-server/services/MasterDiscoveryBroadcaster.cpp
-    ../apps/kms-server/services/PeerSyncService.hpp
-    ../apps/kms-server/services/PeerSyncService.cpp
+    ../apps/kms-server/gui/KmsApiClient.hpp
+    ../apps/kms-server/gui/KmsApiClient.cpp
     ../apps/kms-server/api/ApiController.hpp
     ../apps/kms-server/api/ApiController.cpp
     ../apps/kms-agent/services/AgentDiscoveryService.hpp
@@ -40,8 +36,6 @@ add_executable(kms_unit_tests
     ../apps/kms-agent/services/AgentConnectionManager.cpp
     ../apps/kms-agent/services/AgentPolicyWatchdog.hpp
     ../apps/kms-agent/services/AgentPolicyWatchdog.cpp
-    ../apps/kms-server/http/HttpServer.hpp
-    ../apps/kms-server/http/HttpServer.cpp
     ../apps/kms-server/config/ServerConfig.hpp
     ../apps/kms-server/config/ServerConfig.cpp
     ../apps/kms-server/src/ServerApplication.hpp

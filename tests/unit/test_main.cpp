@@ -7,10 +7,10 @@ void test60DeviceScaleConcurrency();
 
 namespace kms::tests {
     void runAllTests();
+    void testServerAuthorityLockAndRefusal();
     void testHttpRouterAndApi();
+    void testClientDataConsistencyWindowsMac();
     void testAgentLifecycleAndServices();
-    void testServerStartupConfigurationWiring();
-    void testTwoKmsServersAndPropagation();
 }
 
 int main(int argc, char* argv[]) {
@@ -26,9 +26,9 @@ int main(int argc, char* argv[]) {
     (void)kms::db::DatabaseManager::instance().initialize(testDbPath);
 
     kms::tests::runAllTests();
-    kms::tests::testServerStartupConfigurationWiring();
+    kms::tests::testServerAuthorityLockAndRefusal();
     kms::tests::testHttpRouterAndApi();
-    kms::tests::testTwoKmsServersAndPropagation();
+    kms::tests::testClientDataConsistencyWindowsMac();
     kms::tests::testAgentLifecycleAndServices();
     
     // Scale & Advanced Integration Tests

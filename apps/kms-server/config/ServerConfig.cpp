@@ -5,6 +5,7 @@
 #include <cstring>
 #include "core/common/PathManager.hpp"
 #include <filesystem>
+#include <cstdlib>
 
 namespace kms::server::config {
 
@@ -27,9 +28,6 @@ std::string ServerConfig::serialize() const {
     netObj["httpsPort"] = static_cast<int>(network.httpsPort);
     netObj["wssPort"] = static_cast<int>(network.wssPort);
     netObj["enableTls"] = network.enableTls;
-    netObj["enableMdnsDiscovery"] = network.enableMdnsDiscovery;
-    netObj["discoveryPort"] = static_cast<int>(network.discoveryPort);
-    netObj["syncToken"] = network.syncToken;
     root["network"] = netObj;
 
     core::json::Value monObj(core::json::Object{});
@@ -38,12 +36,6 @@ std::string ServerConfig::serialize() const {
     monObj["heartbeatTimeoutSeconds"] = monitoring.heartbeatTimeoutSeconds;
     monObj["maxConcurrentDevices"] = monitoring.maxConcurrentDevices;
     root["monitoring"] = monObj;
-
-    core::json::Value portalObj(core::json::Object{});
-    portalObj["staticAssetsPath"] = portal.staticAssetsPath;
-    portalObj["enableCors"] = portal.enableCors;
-    portalObj["sessionTokenExpiryMinutes"] = portal.sessionTokenExpiryMinutes;
-    root["portal"] = portalObj;
 
     return root.serialize();
 }
@@ -65,18 +57,30 @@ ServerConfig ServerConfig::deserialize(std::string_view jsonStr) {
     if (root.hasKey("network")) {
         const auto& net = root["network"];
         cfg.network.bindAddress = net["bindAddress"].asStringOr("0.0.0.0");
-        cfg.network.httpPort = static_cast<uint16_t>(net["httpPort"].asInt(core::constants::DEFAULT_HTTP_PORT));
+        cfg.network.httpPort = static_cast<uint16_t>(net["httpPort"].asInt(8443));
         cfg.network.httpsPort = static_cast<uint16_t>(net["httpsPort"].asInt(core::constants::DEFAULT_HTTPS_PORT));
         cfg.network.wssPort = static_cast<uint16_t>(net["wssPort"].asInt(core::constants::DEFAULT_WSS_PORT));
         cfg.network.enableTls = net["enableTls"].asBool(false);
-        cfg.network.enableMdnsDiscovery = net["enableMdnsDiscovery"].asBool(true);
-        cfg.network.discoveryPort = static_cast<uint16_t>(net["discoveryPort"].asInt(8081));
-        cfg.network.syncToken = net["syncToken"].asStringOr("");
     }
 
-    if (const char* envToken = std::getenv("KMS_SYNC_TOKEN")) {
-        if (envToken && std::strlen(envToken) > 0) {
-            cfg.network.syncToken = std::string(envToken);
+    if (const char* envHost = std::getenv("KMS_SERVER_HOST")) {
+        if (envHost && std::strlen(envHost) > 0) {
+            cfg.network.bindAddress = std::string(envHost);
+        }
+    }
+
+    if (const char* envPort = std::getenv("KMS_SERVER_PORT")) {
+        if (envPort && std::strlen(envPort) > 0) {
+            try {
+                cfg.network.httpPort = static_cast<uint16_t>(std::stoi(envPort));
+            } catch (...) {}
+        }
+    }
+
+    if (const char* envTls = std::getenv("KMS_SERVER_TLS")) {
+        if (envTls && std::strlen(envTls) > 0) {
+            std::string tlsStr(envTls);
+            cfg.network.enableTls = (tlsStr == "1" || tlsStr == "true" || tlsStr == "TRUE" || tlsStr == "yes");
         }
     }
 
@@ -86,13 +90,6 @@ ServerConfig ServerConfig::deserialize(std::string_view jsonStr) {
         cfg.monitoring.maxFocusFps = mon["maxFocusFps"].asInt(core::constants::FOCUS_FPS_DEFAULT);
         cfg.monitoring.heartbeatTimeoutSeconds = mon["heartbeatTimeoutSeconds"].asInt(core::constants::HEARTBEAT_TIMEOUT_SECONDS);
         cfg.monitoring.maxConcurrentDevices = mon["maxConcurrentDevices"].asInt(core::constants::MAX_CONCURRENT_LAB_PCS);
-    }
-
-    if (root.hasKey("portal")) {
-        const auto& p = root["portal"];
-        cfg.portal.staticAssetsPath = p["staticAssetsPath"].asStringOr("ui/portals");
-        cfg.portal.enableCors = p["enableCors"].asBool(true);
-        cfg.portal.sessionTokenExpiryMinutes = p["sessionTokenExpiryMinutes"].asInt(60);
     }
 
     return cfg;
@@ -107,19 +104,35 @@ ServerConfig ServerConfig::loadFromFileOrDefault(const std::string& filePath) {
         }
     }
 
+    ServerConfig cfg;
     std::ifstream file(path);
-    if (!file.is_open()) {
-        ServerConfig cfg;
-        if (const char* envToken = std::getenv("KMS_SYNC_TOKEN")) {
-            if (envToken && std::strlen(envToken) > 0) {
-                cfg.network.syncToken = std::string(envToken);
-            }
-        }
-        return cfg;
+    if (file.is_open()) {
+        std::stringstream buffer;
+        buffer << file.rdbuf();
+        cfg = deserialize(buffer.str());
     }
-    std::stringstream buffer;
-    buffer << file.rdbuf();
-    return deserialize(buffer.str());
+
+    // Explicit environment variable overrides
+    if (const char* envHost = std::getenv("KMS_SERVER_HOST")) {
+        if (envHost && std::strlen(envHost) > 0) {
+            cfg.network.bindAddress = std::string(envHost);
+        }
+    }
+    if (const char* envPort = std::getenv("KMS_SERVER_PORT")) {
+        if (envPort && std::strlen(envPort) > 0) {
+            try {
+                cfg.network.httpPort = static_cast<uint16_t>(std::stoi(envPort));
+            } catch (...) {}
+        }
+    }
+    if (const char* envTls = std::getenv("KMS_SERVER_TLS")) {
+        if (envTls && std::strlen(envTls) > 0) {
+            std::string tlsStr(envTls);
+            cfg.network.enableTls = (tlsStr == "1" || tlsStr == "true" || tlsStr == "TRUE" || tlsStr == "yes");
+        }
+    }
+
+    return cfg;
 }
 
 } // namespace kms::server::config

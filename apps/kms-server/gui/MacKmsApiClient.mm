@@ -20,7 +20,7 @@
     static MacKmsApiClient *s_instance = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        s_instance = [[MacKmsApiClient alloc] initWithHost:@"kms-server.local" port:8080];
+        s_instance = [[MacKmsApiClient alloc] initWithHost:@"kms-server.local" port:8443];
     });
     return s_instance;
 }

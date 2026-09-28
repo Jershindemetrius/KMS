@@ -40,6 +40,13 @@ enum class UserRole {
     }
 }
 
+[[nodiscard]] constexpr UserRole stringToRole(std::string_view roleStr) noexcept {
+    if (roleStr == "Admin") return UserRole::Admin;
+    if (roleStr == "Faculty") return UserRole::Faculty;
+    if (roleStr == "Student") return UserRole::Student;
+    return UserRole::Unknown;
+}
+
 enum class DeviceStatus {
     Unregistered,
     PendingApproval,

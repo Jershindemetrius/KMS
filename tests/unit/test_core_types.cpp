@@ -182,10 +182,22 @@ void testDatabasePersistence() {
     auto initRes = dbManager.initialize(testDbPath);
     KMS_TEST_CHECK(initRes.isOk(), "dbManager initialize");
 
-    // 1. Verify default admin seeded
+    // 1. Verify Rule 15: No default admin silently seeded on fresh database
     auto adminOpt = dbManager.getUserByEmail("admin@karunya.edu");
-    KMS_TEST_CHECK(adminOpt.has_value(), "default admin exists");
-    KMS_TEST_CHECK(adminOpt->role == core::UserRole::Admin, "default admin role");
+    KMS_TEST_CHECK(!adminOpt.has_value(), "no default admin seeded without explicit setup");
+
+    core::UserRecord admin;
+    admin.userId = "admin-001";
+    admin.email = "admin@karunya.edu";
+    admin.username = "admin@karunya.edu";
+    admin.fullName = "System Administrator";
+    admin.role = core::UserRole::Admin;
+    admin.passwordHash = core::security::CryptoUtils::hashPassword("ExplicitAdmin#2026");
+    auto adminRes = dbManager.saveUser(admin);
+    KMS_TEST_CHECK(adminRes.isOk(), "admin saveUser");
+    auto savedAdminOpt = dbManager.getUserByEmail("admin@karunya.edu");
+    KMS_TEST_CHECK(savedAdminOpt.has_value(), "saved admin exists");
+    KMS_TEST_CHECK(savedAdminOpt->role == core::UserRole::Admin, "admin role is Admin");
 
     // 2. Save Faculty & Student
     core::UserRecord fac;

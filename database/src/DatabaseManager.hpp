@@ -81,9 +81,7 @@ public:
     [[nodiscard]] std::vector<core::MonitoringSession> getAllSessions() const;
     [[nodiscard]] std::optional<core::MonitoringSession> getSessionById(const core::SessionId& sessionId) const;
 
-    // Wireless Mesh Database Sync & Replication Operations
-    [[nodiscard]] std::string exportFullDatabaseJson() const;
-    [[nodiscard]] core::Result<int> mergeDatabaseJson(std::string_view jsonStr);
+    // Database Version Tracking
     [[nodiscard]] uint64_t getDatabaseVersion() const noexcept;
     void incrementDatabaseVersion() noexcept;
 

@@ -156,50 +156,27 @@ std::string PathManager::getDatabaseFilePath() const {
             return envPath;
         }
     }
+    char* dataDirBuf = nullptr;
+    if (_dupenv_s(&dataDirBuf, &sz, "KMS_SERVER_DATA_DIR") == 0 && dataDirBuf != nullptr) {
+        std::string envDataDir(dataDirBuf);
+        free(dataDirBuf);
+        if (!envDataDir.empty()) {
+            return (fs::path(envDataDir) / "kms_database.json").string();
+        }
+    }
 #else
     const char* env = std::getenv("KMS_DATABASE_PATH");
     if (env && strlen(env) > 0) {
         return std::string(env);
     }
+    const char* envDataDir = std::getenv("KMS_SERVER_DATA_DIR");
+    if (envDataDir && strlen(envDataDir) > 0) {
+        return (fs::path(envDataDir) / "kms_database.json").string();
+    }
 #endif
-    // Unified cross-platform database configuration:
-    // If the shared repository/workspace data/kms_database.json exists, both Windows and Mac use it
-    if (fs::exists("data/kms_database.json")) {
-        return fs::canonical("data/kms_database.json").string();
-    }
-    if (fs::exists("../../data/kms_database.json")) {
-        return fs::canonical("../../data/kms_database.json").string();
-    }
-    if (fs::exists("../../../data/kms_database.json")) {
-        return fs::canonical("../../../data/kms_database.json").string();
-    }
-    if (!m_binDir.empty()) {
-        fs::path candidateRoot = fs::path(m_binDir);
-        for (int depth = 0; depth < 8 && !candidateRoot.empty(); ++depth) {
-            fs::path candidate = candidateRoot / "data" / "kms_database.json";
-            if (fs::exists(candidate)) return fs::canonical(candidate).string();
-            fs::path parent = candidateRoot.parent_path();
-            if (parent == candidateRoot) break;
-            candidateRoot = parent;
-        }
-    }
 
-    fs::path targetDb = fs::path(m_dataDir) / "kms_database.json";
-    if (!fs::exists(targetDb)) {
-        // Copy template database if exists in workspace or bundle resources
-        fs::path templateDb = "data/kms_database.json";
-        if (!fs::exists(templateDb)) {
-            templateDb = "../../data/kms_database.json";
-        }
-        if (fs::exists(templateDb)) {
-            try {
-                fs::create_directories(targetDb.parent_path());
-                fs::copy_file(templateDb, targetDb, fs::copy_options::overwrite_existing);
-            } catch (...) {}
-        }
-    }
-
-    return targetDb.string();
+    // Authoritative server database path owned by server data installation
+    return (fs::path(m_dataDir) / "kms_database.json").string();
 }
 
 std::string PathManager::getConfigDirectory() const { return m_configDir; }
@@ -257,15 +234,13 @@ void PathManager::seedDefaultConfigIfMissing() {
             std::ofstream out(configPath);
             out << "{\n"
                 << "  \"server\": {\n"
-                << "    \"name\": \"Karunya Lab Master Server\",\n"
+                << "    \"name\": \"Karunya Monitoring System Server\",\n"
                 << "    \"environment\": \"Campus-Production\",\n"
                 << "    \"version\": \"1.0.0\"\n"
                 << "  },\n"
                 << "  \"network\": {\n"
                 << "    \"bindAddress\": \"0.0.0.0\",\n"
-                << "    \"httpPort\": 8080,\n"
-                << "    \"discoveryPort\": 8081,\n"
-                << "    \"streamPort\": 8082\n"
+                << "    \"httpPort\": 8443\n"
                 << "  },\n"
                 << "  \"database\": {\n"
                 << "    \"filePath\": \"" << getDatabaseFilePath() << "\"\n"

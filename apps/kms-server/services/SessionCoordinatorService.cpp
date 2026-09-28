@@ -1,5 +1,4 @@
 #include "SessionCoordinatorService.hpp"
-#include "PeerSyncService.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "core/common/Uuid.hpp"
 #include "core/logging/Logger.hpp"
@@ -63,7 +62,6 @@ core::Result<void> SessionCoordinatorService::createClass(const ClassRecord& cla
 
     // Only update memory cache on successful persistence
     m_classes[rec.classId] = rec;
-    PeerSyncService::instance().notifyDatabaseChanged();
 
     KMS_LOG_INFO("Created academic class: " + rec.courseCode + " - " + rec.courseName + " (" + rec.section + ") and stored in database");
     return core::Result<void>::ok();
@@ -85,7 +83,6 @@ core::Result<void> SessionCoordinatorService::updateClass(const ClassRecord& cla
 
     // Only update memory cache on successful persistence
     it->second = classRec;
-    PeerSyncService::instance().notifyDatabaseChanged();
 
     return core::Result<void>::ok();
 }
@@ -102,7 +99,6 @@ core::Result<void> SessionCoordinatorService::deleteClass(const core::ClassId& c
 
     // Only remove from memory cache on successful persistence
     m_classes.erase(classId);
-    PeerSyncService::instance().notifyDatabaseChanged();
 
     return core::Result<void>::ok();
 }
@@ -129,7 +125,6 @@ core::Result<void> SessionCoordinatorService::assignFacultyToClass(const core::C
 
     // Only update memory cache on successful persistence
     it->second = updatedRec;
-    PeerSyncService::instance().notifyDatabaseChanged();
     KMS_LOG_INFO("Assigned faculty " + facultyEmail + " to class " + it->second.courseCode);
     return core::Result<void>::ok();
 }
@@ -154,8 +149,7 @@ core::Result<void> SessionCoordinatorService::assignStudentToClass(const core::C
 
         // Only update memory cache on successful persistence
         it->second = updatedRec;
-        PeerSyncService::instance().notifyDatabaseChanged();
-    }
+        }
     KMS_LOG_INFO("Assigned student " + studentIdOrEmail + " to class " + it->second.courseCode);
     return core::Result<void>::ok();
 }

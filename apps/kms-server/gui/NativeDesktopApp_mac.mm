@@ -242,7 +242,7 @@ enum class ServerState {
     self = [super initWithFrame:frameRect];
     if (self) {
         m_configuredHost = @"kms-server.local";
-        m_configuredPort = port > 0 ? port : 8080;
+        m_configuredPort = port > 0 ? port : 8443;
         [[MacKmsApiClient sharedClient] updateServerHost:m_configuredHost port:m_configuredPort];
 
         m_serverState = ServerState::Starting;
@@ -741,7 +741,7 @@ enum class ServerState {
     [statusLabel setStringValue:@"Testing health connection..."];
     [statusLabel setTextColor:NSColorFromRGB(37, 99, 235)];
 
-    [[MacKmsApiClient sharedClient] checkHealthWithHost:host port:(port > 0 ? port : 8080) completion:^(BOOL online, NSDictionary * _Nullable healthData, NSString *statusString) {
+    [[MacKmsApiClient sharedClient] checkHealthWithHost:host port:(port > 0 ? port : 8443) completion:^(BOOL online, NSDictionary * _Nullable healthData, NSString *statusString) {
         (void)healthData;
         if (online && [statusString isEqualToString:@"CONNECTED"]) {
             [statusLabel setStringValue:@"● CONNECTED (KMS Health Endpoint Active)"];

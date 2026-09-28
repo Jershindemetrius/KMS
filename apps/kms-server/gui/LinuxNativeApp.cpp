@@ -23,8 +23,6 @@
 #include "apps/kms-server/services/AuthService.hpp"
 #include "apps/kms-server/services/AuditService.hpp"
 #include "apps/kms-server/services/BulkImportService.hpp"
-#include "apps/kms-server/services/MasterDiscoveryBroadcaster.hpp"
-#include "apps/kms-server/services/PeerSyncService.hpp"
 #include "core/security/CryptoUtils.hpp"
 #include "core/common/Uuid.hpp"
 #include "core/common/DateTime.hpp"
@@ -292,8 +290,8 @@ private:
     bool m_studentHandRaised{false};
 
     int m_loginFocusField{1}; // 1 = email, 2 = password
-    std::string m_loginEmail{"admin@karunya.edu"};
-    std::string m_loginPass{"admin123"};
+    std::string m_loginEmail{""};
+    std::string m_loginPass{""};
 
     std::string m_activeCourseCode{"CS3012"};
     std::string m_activeCourseName{"Operating Systems & Networking Laboratory"};
@@ -451,7 +449,7 @@ private:
             card.studentReg = d.assignedSeat.empty() ? "Unassigned" : d.assignedSeat;
             card.isOnline = (d.status == kms::core::DeviceStatus::Online || d.status == kms::core::DeviceStatus::InSession || d.status == kms::core::DeviceStatus::Approved);
             card.isLocked = (d.status == kms::core::DeviceStatus::Disabled);
-            card.handRaised = (card.hostname == "LAB-PC-03" && m_studentHandRaised);
+            card.handRaised = m_studentHandRaised;
             m_stations.push_back(card);
         }
     }
@@ -1056,7 +1054,7 @@ private:
             drawString(m_width / 2 - 100, 240, "No pending student assistance requests.", getColor(100, 116, 139));
         } else {
             drawRect(20, 160, m_width - 40, 72, getColor(255, 255, 255), getColor(245, 158, 11));
-            drawString(40, 200, "LAB-PC-03 | Seat 03 (URK23CS103) - Hand Raised", getColor(15, 23, 42));
+            drawString(40, 200, "Assistance Request: Student Hand Raised in Session", getColor(15, 23, 42));
 
             drawRect(m_width - 180, 178, 140, 36, getColor(16, 185, 129));
             drawString(m_width - 155, 200, "Resolve Hand", getColor(255, 255, 255));

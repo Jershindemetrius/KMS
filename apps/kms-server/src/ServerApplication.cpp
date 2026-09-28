@@ -1,8 +1,6 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include "ServerApplication.hpp"
 #include "apps/kms-server/api/ApiController.hpp"
-#include "apps/kms-server/services/MasterDiscoveryBroadcaster.hpp"
-#include "apps/kms-server/services/PeerSyncService.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "core/common/PathManager.hpp"
 #include "core/logging/Logger.hpp"
@@ -108,59 +106,46 @@ bool ServerApplication::start(const config::ServerConfig* customConfig, bool lau
     core::PathManager::instance().initializeEnvironment();
     core::Logger::instance().setLogFile(core::PathManager::instance().getServerLogFilePath());
 
-    KMS_LOG_INFO("=================================================");
-    KMS_LOG_INFO(std::string(core::constants::APP_LONG_NAME) + " - Server v" + std::string(core::constants::APP_VERSION));
-    KMS_LOG_INFO("Operating Mode: Offline-First Private Campus Network");
-    KMS_LOG_INFO("Multi-Location System Hierarchy Configured:");
-    KMS_LOG_INFO("  [Binaries]   " + core::PathManager::instance().getBinDirectory());
-    KMS_LOG_INFO("  [Database]   " + core::PathManager::instance().getDatabaseFilePath());
-    KMS_LOG_INFO("  [Config]     " + core::PathManager::instance().getServerConfigFilePath());
-    KMS_LOG_INFO("  [Logs]       " + core::PathManager::instance().getServerLogFilePath());
-    KMS_LOG_INFO("  [Documents]  " + core::PathManager::instance().getUserDocumentsDirectory());
-    KMS_LOG_INFO("=================================================");
-
-    if (!acquireAuthorityLock()) {
-        return false;
-    }
-
-    // 1. DatabaseManager initialization
-    (void)db::DatabaseManager::instance().initialize(core::PathManager::instance().getDatabaseFilePath());
-
-    // 2. ServerConfig loading
+    // 1. ServerConfig loading
     if (customConfig) {
         m_config = *customConfig;
     } else {
         m_config = config::ServerConfig::loadFromFileOrDefault(core::PathManager::instance().getServerConfigFilePath());
     }
-    KMS_LOG_INFO("Configured HTTP Port: " + std::to_string(m_config.network.httpPort));
-    KMS_LOG_INFO("Configured Discovery Port: " + std::to_string(m_config.network.discoveryPort));
 
-    // 3. sync token initialization/configuration
-    std::string syncToken;
-    if (!m_config.network.syncToken.empty()) {
-        syncToken = m_config.network.syncToken;
-    } else if (const char* envToken = std::getenv("KMS_SYNC_TOKEN"); envToken && std::strlen(envToken) > 0) {
-        syncToken = std::string(envToken);
-    } else {
-        services::PeerSyncService::instance().ensureSyncTokenInitialized();
-        syncToken = services::PeerSyncService::instance().getSyncToken();
+    std::string dbPath = core::PathManager::instance().getDatabaseFilePath();
+    std::string apiEndpoint = m_config.network.bindAddress + ":" + std::to_string(m_config.network.httpPort);
+
+    // Rule 21 Mandatory Startup Logging
+    KMS_LOG_INFO("=================================================");
+    KMS_LOG_INFO("KMS SERVER STARTING");
+    KMS_LOG_INFO("Authority:");
+    KMS_LOG_INFO("  THIS INSTANCE");
+    KMS_LOG_INFO("Database:");
+    KMS_LOG_INFO("  " + dbPath);
+    KMS_LOG_INFO("API:");
+    KMS_LOG_INFO("  " + apiEndpoint);
+    KMS_LOG_INFO("Peer Sync:");
+    KMS_LOG_INFO("  DISABLED / REMOVED");
+    KMS_LOG_INFO("Master Discovery:");
+    KMS_LOG_INFO("  DISABLED / REMOVED");
+    KMS_LOG_INFO("Web Dashboard:");
+    KMS_LOG_INFO("  DISABLED / REMOVED");
+    KMS_LOG_INFO("=================================================");
+
+    // 2. Server Authority Lock Acquisition
+    if (!acquireAuthorityLock()) {
+        KMS_LOG_ERROR("KMS Server Authority lock acquisition failed. Aborting startup.");
+        return false;
     }
 
-    // 4. PeerSyncService token configured
-    services::PeerSyncService::instance().setSyncToken(syncToken);
-    KMS_LOG_INFO("Campus peer-to-peer sync token configured successfully.");
+    // 3. DatabaseManager initialization (Single Authoritative Database)
+    (void)db::DatabaseManager::instance().initialize(dbPath);
 
-    // 5. PeerSyncService started
-    services::PeerSyncService::instance().start(m_config.network.httpPort, m_config.network.discoveryPort);
-
-    // 6. MasterDiscoveryBroadcaster started
-    services::MasterDiscoveryBroadcaster::instance().start(m_config.network.httpPort, m_config.network.discoveryPort);
-
-    // 7. Embedded HTTP & REST Server
+    // 4. Embedded Authoritative HTTP REST API Server
     m_httpServer = std::make_unique<http::HttpServer>(
         m_config.network.bindAddress,
-        m_config.network.httpPort,
-        ""
+        m_config.network.httpPort
     );
     api::ApiController::registerRoutes(m_httpServer->router());
     auto startRes = m_httpServer->start();
@@ -171,7 +156,7 @@ bool ServerApplication::start(const config::ServerConfig* customConfig, bool lau
     }
     KMS_LOG_INFO("HTTP REST API Server successfully listening on configured port " + std::to_string(m_config.network.httpPort));
 
-    // 8. Auto-launch background workstation agent if present
+    // 5. Auto-launch background workstation agent if present
     std::string agentExe = core::PathManager::instance().getAgentExecutablePath();
     if (fs::exists(agentExe)) {
 #ifdef _WIN32
@@ -182,7 +167,7 @@ bool ServerApplication::start(const config::ServerConfig* customConfig, bool lau
 
     m_running = true;
 
-    // 9. GUI
+    // 6. Native GUI Client (Connects to configured API)
     if (launchGui) {
 #ifndef KMS_TEST_NO_GUI
 #if defined(_WIN32) || defined(__APPLE__)
@@ -226,8 +211,6 @@ void ServerApplication::shutdown() {
     if (!m_running && !m_authorityLockHeld) return;
 
     m_running = false;
-    services::MasterDiscoveryBroadcaster::instance().stop();
-    services::PeerSyncService::instance().stop();
     if (m_httpServer && m_httpServer->isRunning()) {
         m_httpServer->stop();
     }
