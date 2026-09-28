@@ -214,6 +214,10 @@ int ServerApplication::run(int argc, char* argv[]) {
 
     if (headless) {
         KMS_LOG_INFO("KMS Server running in headless background mode.");
+        while (m_running) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        }
+        shutdown();
     }
     return 0;
 }

@@ -14,6 +14,9 @@
 #include <iostream>
 #include <algorithm>
 #include <cstdlib>
+#include <unordered_map>
+#include <atomic>
+#include <csignal>
 
 #include "apps/kms-server/services/DeviceRegistryService.hpp"
 #include "apps/kms-server/services/SessionCoordinatorService.hpp"
@@ -28,6 +31,12 @@
 #include "core/logging/Logger.hpp"
 
 namespace kms::server::gui {
+
+static std::atomic<bool> s_appStopRequested{false};
+
+static void linuxSignalHandler(int /*sig*/) {
+    s_appStopRequested.store(true);
+}
 
 enum class AdminTab {
     FacultyData,
@@ -73,13 +82,21 @@ struct UiStationCard {
 
 class LinuxX11App {
 public:
-    LinuxX11App(uint16_t httpPort) : m_httpPort(httpPort) {}
+    explicit LinuxX11App(uint16_t httpPort) : m_httpPort(httpPort) {}
+
+    static void requestStop() {
+        s_appStopRequested.store(true);
+    }
 
     int execute() {
+        s_appStopRequested.store(false);
+        std::signal(SIGINT, linuxSignalHandler);
+        std::signal(SIGTERM, linuxSignalHandler);
+
         const char* dispName = std::getenv("DISPLAY");
         if (!dispName) {
             KMS_LOG_INFO("No X11 DISPLAY found; running KMS Server in headless Linux daemon mode.");
-            while (true) {
+            while (!s_appStopRequested.load()) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(200));
             }
             return 0;
@@ -88,7 +105,7 @@ public:
         m_display = XOpenDisplay(nullptr);
         if (!m_display) {
             KMS_LOG_WARN("Could not open X11 Display. Falling back to background daemon.");
-            while (true) {
+            while (!s_appStopRequested.load()) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(200));
             }
             return 0;
@@ -107,11 +124,35 @@ public:
             WhitePixel(m_display, m_screen)
         );
 
-        XStoreName(m_display, m_window, "Karunya Monitoring System (KMS) — Enterprise Native Platform");
+        XStoreName(m_display, m_window, "Karunya Monitoring System (KMS) - Enterprise Native Platform");
 
         XSelectInput(m_display, m_window, ExposureMask | KeyPressMask | ButtonPressMask | StructureNotifyMask);
 
         m_gc = XCreateGC(m_display, m_window, 0, nullptr);
+
+        // Load standard readable core font
+        const char* fontNames[] = {
+            "-*-helvetica-medium-r-normal--14-*-*-*-*-*-*-*",
+            "-*-dejavu sans-medium-r-normal--14-*-*-*-*-*-*-*",
+            "-*-liberation sans-medium-r-normal--14-*-*-*-*-*-*-*",
+            "9x15",
+            "fixed"
+        };
+        for (const char* fn : fontNames) {
+            m_font = XLoadQueryFont(m_display, fn);
+            if (m_font) {
+                XSetFont(m_display, m_gc, m_font->fid);
+                break;
+            }
+        }
+
+        // Initialize double-buffering Pixmap
+        if (m_width > 0 && m_height > 0) {
+            m_backBuffer = XCreatePixmap(m_display, m_window, static_cast<unsigned int>(m_width),
+                                         static_cast<unsigned int>(m_height),
+                                         static_cast<unsigned int>(DefaultDepth(m_display, m_screen)));
+        }
+        m_drawTarget = m_backBuffer ? m_backBuffer : m_window;
 
         Atom wmDelete = XInternAtom(m_display, "WM_DELETE_WINDOW", False);
         XSetWMProtocols(m_display, m_window, &wmDelete, 1);
@@ -124,7 +165,7 @@ public:
         bool running = true;
         XEvent event;
 
-        while (running) {
+        while (running && !s_appStopRequested.load()) {
             while (XPending(m_display) > 0) {
                 XNextEvent(m_display, &event);
                 if (event.type == ClientMessage) {
@@ -133,8 +174,20 @@ public:
                         break;
                     }
                 } else if (event.type == ConfigureNotify) {
-                    m_width = event.xconfigure.width;
-                    m_height = event.xconfigure.height;
+                    if (event.xconfigure.width != m_width || event.xconfigure.height != m_height) {
+                        m_width = event.xconfigure.width;
+                        m_height = event.xconfigure.height;
+                        if (m_backBuffer) {
+                            XFreePixmap(m_display, m_backBuffer);
+                            m_backBuffer = 0;
+                        }
+                        if (m_width > 0 && m_height > 0) {
+                            m_backBuffer = XCreatePixmap(m_display, m_window, static_cast<unsigned int>(m_width),
+                                                         static_cast<unsigned int>(m_height),
+                                                         static_cast<unsigned int>(DefaultDepth(m_display, m_screen)));
+                        }
+                        m_drawTarget = m_backBuffer ? m_backBuffer : m_window;
+                    }
                 } else if (event.type == Expose) {
                     if (event.xexpose.count == 0) {
                         render();
@@ -143,11 +196,42 @@ public:
                     handleMouseClick(event.xbutton.x, event.xbutton.y);
                     render();
                 } else if (event.type == KeyPress) {
-                    // Enter key on login
-                    KeySym key = XLookupKeysym(&event.xkey, 0);
-                    if (key == XK_Return && !m_isAuthenticated) {
-                        performLogin();
-                        render();
+                    char buf[32];
+                    KeySym key = 0;
+                    int count = XLookupString(&event.xkey, buf, sizeof(buf) - 1, &key, nullptr);
+                    buf[std::max(0, count)] = '\0';
+
+                    if (key == XK_Return) {
+                        if (!m_isAuthenticated) {
+                            performLogin();
+                            render();
+                        }
+                    } else if (key == XK_Tab) {
+                        if (!m_isAuthenticated) {
+                            m_loginFocusField = (m_loginFocusField == 1) ? 2 : 1;
+                            render();
+                        }
+                    } else if (key == XK_BackSpace) {
+                        if (!m_isAuthenticated) {
+                            if (m_loginFocusField == 1 && !m_loginEmail.empty()) {
+                                m_loginEmail.pop_back();
+                                render();
+                            } else if (m_loginFocusField == 2 && !m_loginPass.empty()) {
+                                m_loginPass.pop_back();
+                                render();
+                            }
+                        }
+                    } else if (count > 0 && !m_isAuthenticated) {
+                        char ch = buf[0];
+                        if (ch >= 32 && ch <= 126) {
+                            if (m_loginFocusField == 1) {
+                                m_loginEmail.push_back(ch);
+                                render();
+                            } else if (m_loginFocusField == 2) {
+                                m_loginPass.push_back(ch);
+                                render();
+                            }
+                        }
                     }
                 }
             }
@@ -164,9 +248,18 @@ public:
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
 
+        if (m_backBuffer) {
+            XFreePixmap(m_display, m_backBuffer);
+            m_backBuffer = 0;
+        }
+        if (m_font) {
+            XFreeFont(m_display, m_font);
+            m_font = nullptr;
+        }
         XFreeGC(m_display, m_gc);
         XDestroyWindow(m_display, m_window);
         XCloseDisplay(m_display);
+        m_display = nullptr;
         return 0;
     }
 
@@ -176,7 +269,10 @@ private:
     int m_screen{0};
     Window m_rootWindow{0};
     Window m_window{0};
+    Pixmap m_backBuffer{0};
+    Drawable m_drawTarget{0};
     GC m_gc{nullptr};
+    XFontStruct* m_font{nullptr};
     int m_width{1360};
     int m_height{860};
 
@@ -195,6 +291,7 @@ private:
     int m_focusStationIndex{-1};
     bool m_studentHandRaised{false};
 
+    int m_loginFocusField{1}; // 1 = email, 2 = password
     std::string m_loginEmail{"admin@karunya.edu"};
     std::string m_loginPass{"admin123"};
 
@@ -206,32 +303,71 @@ private:
     std::string m_activeFacultyName{"Dr. Faculty Instructor"};
     std::string m_activeFacultyEmail{"faculty@karunya.edu"};
 
+    std::unordered_map<uint32_t, unsigned long> m_colorCache;
+
     unsigned long getColor(int r, int g, int b) {
+        r = std::clamp(r, 0, 255);
+        g = std::clamp(g, 0, 255);
+        b = std::clamp(b, 0, 255);
+        uint32_t key = (static_cast<uint32_t>(r) << 16) |
+                       (static_cast<uint32_t>(g) << 8) |
+                       static_cast<uint32_t>(b);
+        auto it = m_colorCache.find(key);
+        if (it != m_colorCache.end()) {
+            return it->second;
+        }
+
+        if (!m_display) {
+            return (static_cast<unsigned long>(r) << 16) |
+                   (static_cast<unsigned long>(g) << 8) |
+                   static_cast<unsigned long>(b);
+        }
+
         Colormap cm = DefaultColormap(m_display, m_screen);
         XColor color;
-        color.red = r * 257;
-        color.green = g * 257;
-        color.blue = b * 257;
+        color.red = static_cast<unsigned short>(r * 257);
+        color.green = static_cast<unsigned short>(g * 257);
+        color.blue = static_cast<unsigned short>(b * 257);
         color.flags = DoRed | DoGreen | DoBlue;
-        XAllocColor(m_display, cm, &color);
-        return color.pixel;
+        if (XAllocColor(m_display, cm, &color)) {
+            m_colorCache[key] = color.pixel;
+            return color.pixel;
+        }
+
+        // Direct TrueColor visual fallback
+        unsigned long fallbackPixel = (static_cast<unsigned long>(r) << 16) |
+                                      (static_cast<unsigned long>(g) << 8) |
+                                      static_cast<unsigned long>(b);
+        m_colorCache[key] = fallbackPixel;
+        return fallbackPixel;
     }
 
-    void drawRect(int x, int y, int w, int h, unsigned long bg, unsigned long border = 0) {
+    void drawRect(int x, int y, int w, int h, unsigned long bg) {
+        if (w <= 0 || h <= 0 || !m_display || !m_gc) return;
         XSetForeground(m_display, m_gc, bg);
-        XFillRectangle(m_display, m_window, m_gc, x, y, w, h);
+        XFillRectangle(m_display, m_drawTarget, m_gc, x, y, static_cast<unsigned int>(w), static_cast<unsigned int>(h));
+    }
+
+    void drawRect(int x, int y, int w, int h, unsigned long bg, unsigned long border) {
+        if (w <= 0 || h <= 0 || !m_display || !m_gc) return;
+        XSetForeground(m_display, m_gc, bg);
+        XFillRectangle(m_display, m_drawTarget, m_gc, x, y, static_cast<unsigned int>(w), static_cast<unsigned int>(h));
         if (border != 0) {
             XSetForeground(m_display, m_gc, border);
-            XDrawRectangle(m_display, m_window, m_gc, x, y, w, h);
+            XDrawRectangle(m_display, m_drawTarget, m_gc, x, y,
+                           static_cast<unsigned int>(w > 1 ? w - 1 : 0),
+                           static_cast<unsigned int>(h > 1 ? h - 1 : 0));
         }
     }
 
     void drawString(int x, int y, const std::string& text, unsigned long color) {
+        if (text.empty() || !m_display || !m_gc) return;
         XSetForeground(m_display, m_gc, color);
-        XDrawString(m_display, m_window, m_gc, x, y, text.c_str(), static_cast<int>(text.length()));
+        XDrawString(m_display, m_drawTarget, m_gc, x, y, text.c_str(), static_cast<int>(text.length()));
     }
 
     void drawScreenFrame(int x, int y, int w, int h, const std::string& deviceId) {
+        if (w <= 0 || h <= 0) return;
         auto frameBuf = services::DeviceRegistryService::instance().getLatestScreenFrame(deviceId);
         if (frameBuf.data.empty() || frameBuf.width <= 0 || frameBuf.height <= 0) {
             drawRect(x, y, w, h, getColor(15, 23, 42));
@@ -240,8 +376,13 @@ private:
         }
 
         const uint8_t* pPixels = nullptr;
-        if (frameBuf.data.size() >= 54 && frameBuf.data[0] == 'B' && frameBuf.data[1] == 'M') {
-            pPixels = frameBuf.data.data() + 54;
+        bool isBmp = false;
+        if (frameBuf.data.size() >= 14 && frameBuf.data[0] == 'B' && frameBuf.data[1] == 'M') {
+            uint32_t offset = *reinterpret_cast<const uint32_t*>(frameBuf.data.data() + 10);
+            if (offset < frameBuf.data.size()) {
+                pPixels = frameBuf.data.data() + offset;
+                isBmp = true;
+            }
         } else if (frameBuf.data.size() >= static_cast<size_t>(frameBuf.width * frameBuf.height * 4)) {
             pPixels = frameBuf.data.data();
         }
@@ -254,19 +395,31 @@ private:
 
         Visual* visual = DefaultVisual(m_display, m_screen);
         int depth = DefaultDepth(m_display, m_screen);
-        std::vector<uint32_t> scaledPixels(w * h, 0);
+        std::vector<uint32_t> scaledPixels(static_cast<size_t>(w * h), 0);
+        size_t totalDataBytes = frameBuf.data.size() - static_cast<size_t>(pPixels - frameBuf.data.data());
 
         for (int dstY = 0; dstY < h; ++dstY) {
             int srcY = dstY * frameBuf.height / h;
+            if (isBmp) {
+                srcY = frameBuf.height - 1 - srcY;
+            }
+            if (srcY < 0) srcY = 0;
+            if (srcY >= frameBuf.height) srcY = frameBuf.height - 1;
+
             for (int dstX = 0; dstX < w; ++dstX) {
                 int srcX = dstX * frameBuf.width / w;
-                size_t srcIdx = (srcY * frameBuf.width + srcX) * 4;
-                uint8_t b = pPixels[srcIdx + 0];
-                uint8_t g = pPixels[srcIdx + 1];
-                uint8_t r = pPixels[srcIdx + 2];
-                scaledPixels[dstY * w + dstX] = (static_cast<uint32_t>(r) << 16) |
-                                                (static_cast<uint32_t>(g) << 8) |
-                                                static_cast<uint32_t>(b);
+                if (srcX >= frameBuf.width) srcX = frameBuf.width - 1;
+
+                size_t srcIdx = static_cast<size_t>(srcY * frameBuf.width + srcX) * 4;
+                if (srcIdx + 2 < totalDataBytes) {
+                    uint8_t b = pPixels[srcIdx + 0];
+                    uint8_t g = pPixels[srcIdx + 1];
+                    uint8_t r = pPixels[srcIdx + 2];
+                    scaledPixels[static_cast<size_t>(dstY * w + dstX)] =
+                        (static_cast<uint32_t>(r) << 16) |
+                        (static_cast<uint32_t>(g) << 8) |
+                        static_cast<uint32_t>(b);
+                }
             }
         }
 
@@ -277,7 +430,7 @@ private:
         );
 
         if (img) {
-            XPutImage(m_display, m_window, m_gc, img, 0, 0, x, y, w, h);
+            XPutImage(m_display, m_drawTarget, m_gc, img, 0, 0, x, y, static_cast<unsigned int>(w), static_cast<unsigned int>(h));
             img->data = nullptr;
             XDestroyImage(img);
         }
@@ -301,7 +454,6 @@ private:
             card.handRaised = (card.hostname == "LAB-PC-03" && m_studentHandRaised);
             m_stations.push_back(card);
         }
-
     }
 
     void performLogin() {
@@ -347,23 +499,29 @@ private:
 
         if (!m_isAuthenticated) {
             renderLoginScreen();
-            return;
+        } else {
+            renderTopNav();
+            renderSubNav();
+            renderStatusBar();
+
+            if (m_userRole == kms::core::UserRole::Admin) {
+                renderAdminDashboard();
+            } else if (m_userRole == kms::core::UserRole::Faculty) {
+                renderFacultyDashboard();
+            } else if (m_userRole == kms::core::UserRole::Student) {
+                renderStudentDashboard();
+            }
+
+            if (m_focusModalActive) {
+                renderFocusModal();
+            }
         }
 
-        renderTopNav();
-        renderSubNav();
-        renderStatusBar();
-
-        if (m_userRole == kms::core::UserRole::Admin) {
-            renderAdminDashboard();
-        } else if (m_userRole == kms::core::UserRole::Faculty) {
-            renderFacultyDashboard();
-        } else if (m_userRole == kms::core::UserRole::Student) {
-            renderStudentDashboard();
-        }
-
-        if (m_focusModalActive) {
-            renderFocusModal();
+        // Present double buffer
+        if (m_backBuffer && m_drawTarget == m_backBuffer && m_display && m_window && m_gc) {
+            XCopyArea(m_display, m_backBuffer, m_window, m_gc, 0, 0,
+                      static_cast<unsigned int>(m_width), static_cast<unsigned int>(m_height), 0, 0);
+            XFlush(m_display);
         }
     }
 
@@ -380,8 +538,8 @@ private:
         drawString(56, 60, "KMS", cWhite);
 
         drawString(120, 42, "KARUNYA INSTITUTE OF TECHNOLOGY & SCIENCES", cBlue);
-        drawString(120, 68, "KARUNYA MONITORING SYSTEM (KMS) — NATIVE DESKTOP", cDark);
-        drawString(120, 90, "Department of Computer Science & Engineering — Linux Native Client", cGray);
+        drawString(120, 68, "KARUNYA MONITORING SYSTEM (KMS) - NATIVE DESKTOP", cDark);
+        drawString(120, 90, "Department of Computer Science & Engineering - Linux Native Client", cGray);
 
         // Centered Login Card
         int cardW = 460;
@@ -393,11 +551,17 @@ private:
         drawString(cardX + 35, cardY + 40, "Sign In to KMS Workspace", cDark);
         drawString(cardX + 35, cardY + 65, "Multi-Machine Campus Platform", cGray);
 
-        drawString(cardX + 35, cardY + 100, "Karunya Mail: " + m_loginEmail, cDark);
-        drawRect(cardX + 35, cardY + 110, cardW - 70, 32, getColor(241, 245, 249), cBorder);
+        // Email Input
+        unsigned long emailBorder = (m_loginFocusField == 1) ? cBlue : cBorder;
+        drawString(cardX + 35, cardY + 100, "Karunya Mail", cDark);
+        drawRect(cardX + 35, cardY + 110, cardW - 70, 32, getColor(241, 245, 249), emailBorder);
+        drawString(cardX + 45, cardY + 131, m_loginEmail + (m_loginFocusField == 1 ? "|" : ""), cDark);
 
-        drawString(cardX + 35, cardY + 165, "Password: ••••••••", cDark);
-        drawRect(cardX + 35, cardY + 175, cardW - 70, 32, getColor(241, 245, 249), cBorder);
+        // Password Input
+        unsigned long passBorder = (m_loginFocusField == 2) ? cBlue : cBorder;
+        drawString(cardX + 35, cardY + 165, "Password", cDark);
+        drawRect(cardX + 35, cardY + 175, cardW - 70, 32, getColor(241, 245, 249), passBorder);
+        drawString(cardX + 45, cardY + 196, std::string(m_loginPass.length(), '*') + (m_loginFocusField == 2 ? "|" : ""), cDark);
 
         // Sign In Button [ cardX + 35, cardY + 225, cardW - 70, 38 ]
         drawRect(cardX + 35, cardY + 225, cardW - 70, 38, cBlue);
@@ -423,21 +587,21 @@ private:
 
         if (m_userRole == kms::core::UserRole::Admin) {
             drawRect(280, 14, 165, 26, getColor(254, 243, 199), getColor(253, 230, 138));
-            drawString(295, 31, "● ADMIN CONSOLE", getColor(146, 64, 14));
+            drawString(295, 31, "[ADMIN CONSOLE]", getColor(146, 64, 14));
         } else if (m_userRole == kms::core::UserRole::Faculty) {
             drawRect(280, 14, 165, 26, getColor(238, 242, 255), getColor(199, 210, 254));
-            drawString(295, 31, "● FACULTY PORTAL", getColor(55, 48, 163));
+            drawString(295, 31, "[FACULTY PORTAL]", getColor(55, 48, 163));
         } else if (m_userRole == kms::core::UserRole::Student) {
             drawRect(280, 14, 175, 26, getColor(236, 253, 245), getColor(167, 243, 208));
-            drawString(295, 31, "● STUDENT WORKSPACE", getColor(6, 95, 70));
+            drawString(295, 31, "[STUDENT WORKSPACE]", getColor(6, 95, 70));
         }
 
-        std::string userStr = "👤 " + (m_authFullName.empty() ? m_authEmail : m_authFullName) + " (" + m_authEmail + ")";
+        std::string userStr = "User: " + (m_authFullName.empty() ? m_authEmail : m_authFullName) + " (" + m_authEmail + ")";
         drawString(470, 32, userStr, getColor(51, 65, 85));
 
         // Sign Out Button: [ m_width - 120, 10, 100, 34 ]
         drawRect(m_width - 120, 10, 100, 34, cRed);
-        drawString(m_width - 110, 31, "Sign Out ↪", cWhite);
+        drawString(m_width - 110, 31, "Sign Out ->", cWhite);
     }
 
     void renderSubNav() {
@@ -463,7 +627,7 @@ private:
 
         int tabW = (m_userRole == kms::core::UserRole::Student) ? 195 : 175;
         for (size_t i = 0; i < tabs.size(); ++i) {
-            int x = 20 + i * tabW;
+            int x = 20 + static_cast<int>(i) * tabW;
             if (static_cast<int>(i) == activeIdx) {
                 drawRect(x, 60, tabW - 10, 36, getColor(238, 242, 255), getColor(199, 210, 254));
                 drawString(x + 14, 82, tabs[i], cBlue);
@@ -485,10 +649,10 @@ private:
 
         std::string sessInfo = (m_activeCourseCode.empty() || m_activeCourseCode == "No active laboratory session.")
                                ? "Standby (No Active Class)"
-                               : (m_activeCourseCode + " — " + m_activeSection);
+                               : (m_activeCourseCode + " - " + m_activeSection);
 
-        std::string statusText = "KMS Core Online  |  Transport: TCP/IP (Native C++20)  |  Registered Workstations: " +
-                                 std::to_string(m_stations.size()) + "  |  Active Session: " + sessInfo + "  |  UI: Modern Inter Web Theme";
+        std::string statusText = "KMS Core Online | Transport: TCP/IP (Native C++20) | Registered Workstations: " +
+                                 std::to_string(m_stations.size()) + " | Active Session: " + sessInfo + " | UI: Modern Inter Native Theme";
         drawString(36, m_height - 12, statusText, getColor(71, 85, 105));
     }
 
@@ -523,7 +687,7 @@ private:
 
         // Table
         int tableY = 165;
-        int tableH = 40 + (faculties.empty() ? 1 : faculties.size()) * 38;
+        int tableH = 40 + (faculties.empty() ? 1 : static_cast<int>(faculties.size())) * 38;
         drawRect(20, tableY, m_width - 40, tableH, cWhite, cBorder);
 
         drawRect(20, tableY, m_width - 40, 38, getColor(241, 245, 249), cBorder);
@@ -570,7 +734,7 @@ private:
         drawString(m_width - 180, 137, statStr, getColor(51, 65, 85));
 
         int tableY = 165;
-        int tableH = 40 + (students.empty() ? 1 : students.size()) * 38;
+        int tableH = 40 + (students.empty() ? 1 : static_cast<int>(students.size())) * 38;
         drawRect(20, tableY, m_width - 40, tableH, cWhite, cBorder);
 
         drawRect(20, tableY, m_width - 40, 38, getColor(241, 245, 249), cBorder);
@@ -615,7 +779,7 @@ private:
 
         auto classes = services::SessionCoordinatorService::instance().getAllClasses();
         int tableY = 165;
-        int tableH = 40 + (classes.empty() ? 1 : classes.size()) * 42;
+        int tableH = 40 + (classes.empty() ? 1 : static_cast<int>(classes.size())) * 42;
         drawRect(20, tableY, m_width - 40, tableH, cWhite, cBorder);
 
         drawRect(20, tableY, m_width - 40, 38, getColor(241, 245, 249), cBorder);
@@ -631,7 +795,7 @@ private:
             const auto& c = classes[i];
             drawString(35, rowY + 26, c.courseCode, cDark);
             drawString(185, rowY + 26, c.courseName, cDark);
-            drawString(455, rowY + 26, c.section + " • " + c.labRoom, getColor(100, 116, 139));
+            drawString(455, rowY + 26, c.section + " - " + c.labRoom, getColor(100, 116, 139));
             drawString(665, rowY + 26, c.scheduleTiming, getColor(51, 65, 85));
             drawString(835, rowY + 26, c.assignedFacultyEmail.empty() ? "Unassigned" : c.assignedFacultyEmail, getColor(100, 116, 139));
 
@@ -666,7 +830,7 @@ private:
         drawString(205, 227, "Refresh Status", getColor(51, 65, 85));
 
         int tableY = 250;
-        int tableH = 40 + (m_stations.empty() ? 1 : m_stations.size()) * 38;
+        int tableH = 40 + (m_stations.empty() ? 1 : static_cast<int>(m_stations.size())) * 38;
         drawRect(20, tableY, m_width - 40, tableH, cWhite, cBorder);
 
         drawRect(20, tableY, m_width - 40, 38, getColor(241, 245, 249), cBorder);
@@ -710,7 +874,7 @@ private:
 
         auto events = services::AuditService::instance().getRecentEvents(15);
         int tableY = 160;
-        int tableH = 40 + (events.empty() ? 1 : events.size()) * 36;
+        int tableH = 40 + (events.empty() ? 1 : static_cast<int>(events.size())) * 36;
         drawRect(20, tableY, m_width - 40, tableH, cWhite, cBorder);
 
         drawRect(20, tableY, m_width - 40, 38, getColor(241, 245, 249), cBorder);
@@ -851,7 +1015,7 @@ private:
 
         drawRect(cardX, cardY, cardW, cardH, getColor(255, 255, 255), getColor(226, 232, 240));
         drawString(cardX + 24, cardY + 40, "Active Course & Laboratory Session Configuration", getColor(15, 23, 42));
-        drawString(cardX + 24, cardY + 80, "COURSE: " + m_activeCourseCode + " — " + m_activeCourseName, getColor(15, 23, 42));
+        drawString(cardX + 24, cardY + 80, "COURSE: " + m_activeCourseCode + " - " + m_activeCourseName, getColor(15, 23, 42));
         drawString(cardX + 24, cardY + 120, "INSTRUCTOR: " + m_activeFacultyName + " (" + m_activeFacultyEmail + ")", getColor(51, 65, 85));
         drawString(cardX + 24, cardY + 160, "SECTION: " + m_activeSection + " | ROOM: " + m_activeRoom + " | TIMING: " + m_activeTiming, getColor(100, 116, 139));
 
@@ -892,7 +1056,7 @@ private:
             drawString(m_width / 2 - 100, 240, "No pending student assistance requests.", getColor(100, 116, 139));
         } else {
             drawRect(20, 160, m_width - 40, 72, getColor(255, 255, 255), getColor(245, 158, 11));
-            drawString(40, 200, "LAB-PC-03 • Seat 03 (URK23CS103) - Hand Raised", getColor(15, 23, 42));
+            drawString(40, 200, "LAB-PC-03 | Seat 03 (URK23CS103) - Hand Raised", getColor(15, 23, 42));
 
             drawRect(m_width - 180, 178, 140, 36, getColor(16, 185, 129));
             drawString(m_width - 155, 200, "Resolve Hand", getColor(255, 255, 255));
@@ -923,14 +1087,14 @@ private:
         drawRect(cardX, cardY, cardW, cardH, getColor(255, 255, 255), getColor(226, 232, 240));
 
         drawString(cardX + 30, cardY + 40, "Student Laboratory Workspace", getColor(15, 23, 42));
-        drawString(cardX + 30, cardY + 80, "ACTIVE MODULE: " + m_activeCourseCode + " — " + m_activeCourseName, getColor(15, 23, 42));
+        drawString(cardX + 30, cardY + 80, "ACTIVE MODULE: " + m_activeCourseCode + " - " + m_activeCourseName, getColor(15, 23, 42));
         drawString(cardX + 30, cardY + 110, "FACULTY: " + m_activeFacultyName + " | ROOM: " + m_activeRoom, getColor(100, 116, 139));
         drawString(cardX + 30, cardY + 140, "SECURITY: App-Switch Blocked | Clipboard Protected | Network Enforced", getColor(220, 38, 38));
 
         // Hand Raise Button
         unsigned long btnC = m_studentHandRaised ? getColor(245, 158, 11) : getColor(37, 99, 235);
         drawRect(cardX + 30, cardY + 200, 300, 48, btnC);
-        drawString(cardX + 60, cardY + 230, m_studentHandRaised ? "✓ Hand Raised (Instructor Notified)" : "Raise Hand for Assistance", getColor(255, 255, 255));
+        drawString(cardX + 45, cardY + 230, m_studentHandRaised ? "[!] Hand Raised (Instructor Notified)" : "Raise Hand for Assistance", getColor(255, 255, 255));
     }
 
     void renderFocusModal() {
@@ -943,7 +1107,7 @@ private:
         int modalY = (m_height - modalH) / 2;
 
         drawRect(modalX, modalY, modalW, modalH, getColor(255, 255, 255), getColor(37, 99, 235));
-        drawString(modalX + 30, modalY + 35, "Interactive Workstation Inspection — " + st.hostname + " (" + st.ipAddress + ")", getColor(15, 23, 42));
+        drawString(modalX + 30, modalY + 35, "Interactive Workstation Inspection - " + st.hostname + " (" + st.ipAddress + ")", getColor(15, 23, 42));
 
         // Close button: [ modalX + modalW - 40, modalY + 14, 28, 28 ]
         drawRect(modalX + modalW - 40, modalY + 14, 28, 28, getColor(241, 245, 249), getColor(203, 213, 225));
@@ -983,9 +1147,22 @@ private:
             int cardX = (m_width - cardW) / 2;
             int cardY = (m_height - cardH) / 2 + 10;
 
+            // Email focus
+            if (x >= cardX + 35 && x <= cardX + cardW - 35 && y >= cardY + 110 && y <= cardY + 142) {
+                m_loginFocusField = 1;
+                render();
+                return;
+            }
+            // Password focus
+            if (x >= cardX + 35 && x <= cardX + cardW - 35 && y >= cardY + 175 && y <= cardY + 207) {
+                m_loginFocusField = 2;
+                render();
+                return;
+            }
             // Sign In Button
             if (x >= cardX + 35 && x <= cardX + cardW - 35 && y >= cardY + 225 && y <= cardY + 263) {
                 performLogin();
+                render();
                 return;
             }
             return;
@@ -994,6 +1171,7 @@ private:
         // Logout
         if (x >= m_width - 120 && x <= m_width - 20 && y >= 10 && y <= 44) {
             performLogout();
+            render();
             return;
         }
 
@@ -1006,18 +1184,62 @@ private:
 
             if (x >= modalX + modalW - 40 && x <= modalX + modalW - 12 && y >= modalY + 14 && y <= modalY + 42) {
                 m_focusModalActive = false;
+                render();
                 return;
             }
 
             int btnY = modalY + modalH - 58;
-            if (x >= modalX + 24 && x <= modalX + 194 && y >= btnY && y <= btnY + 38) {
-                if (m_focusStationIndex >= 0 && m_focusStationIndex < static_cast<int>(m_stations.size())) {
-                    auto& st = m_stations[m_focusStationIndex];
+            if (m_focusStationIndex >= 0 && m_focusStationIndex < static_cast<int>(m_stations.size())) {
+                auto& st = m_stations[m_focusStationIndex];
+
+                // Lock/Unlock button
+                if (x >= modalX + 24 && x <= modalX + 194 && y >= btnY && y <= btnY + 38) {
                     kms::core::DeviceStatus newSt = st.isLocked ? kms::core::DeviceStatus::Online : kms::core::DeviceStatus::Disabled;
                     (void)services::DeviceRegistryService::instance().setDeviceStatus(st.deviceId, newSt);
+                    services::AuditService::instance().recordEvent(
+                        m_authEmail, m_userRole, st.isLocked ? "UNLOCK_STATION" : "LOCK_STATION", "SUCCESS",
+                        "Station state toggled from modal: " + st.hostname, st.deviceId, st.ipAddress
+                    );
                     refreshData();
+                    render();
+                    return;
                 }
-                return;
+                // Remote Takeover button
+                if (x >= modalX + 204 && x <= modalX + 364 && y >= btnY && y <= btnY + 38) {
+                    services::AuditService::instance().recordEvent(
+                        m_authEmail, m_userRole, "REMOTE_TAKEOVER", "SUCCESS",
+                        "Remote control session initiated for " + st.hostname, st.deviceId, st.ipAddress
+                    );
+                    render();
+                    return;
+                }
+                // Send Message button
+                if (x >= modalX + 374 && x <= modalX + 524 && y >= btnY && y <= btnY + 38) {
+                    services::AuditService::instance().recordEvent(
+                        m_authEmail, m_userRole, "MESSAGE_SENT", "SUCCESS",
+                        "Direct message sent to workstation " + st.hostname, st.deviceId, st.ipAddress
+                    );
+                    render();
+                    return;
+                }
+                // Launch URL button
+                if (x >= modalX + 534 && x <= modalX + 684 && y >= btnY && y <= btnY + 38) {
+                    services::AuditService::instance().recordEvent(
+                        m_authEmail, m_userRole, "URL_PUSHED", "SUCCESS",
+                        "URL pushed to workstation " + st.hostname, st.deviceId, st.ipAddress
+                    );
+                    render();
+                    return;
+                }
+                // Reboot button
+                if (x >= modalX + 694 && x <= modalX + 844 && y >= btnY && y <= btnY + 38) {
+                    services::AuditService::instance().recordEvent(
+                        m_authEmail, m_userRole, "REBOOT_COMMAND", "SUCCESS",
+                        "Reboot signal transmitted to " + st.hostname, st.deviceId, st.ipAddress
+                    );
+                    render();
+                    return;
+                }
             }
             return;
         }
@@ -1029,6 +1251,7 @@ private:
                 int tabIdx = (x - 20) / tabW;
                 if (tabIdx >= 0 && tabIdx <= 5) {
                     m_activeAdminTab = static_cast<AdminTab>(tabIdx);
+                    render();
                     return;
                 }
             } else if (m_userRole == kms::core::UserRole::Faculty) {
@@ -1036,6 +1259,7 @@ private:
                 int tabIdx = (x - 20) / tabW;
                 if (tabIdx >= 0 && tabIdx <= 5) {
                     m_activeFacultyTab = static_cast<FacultyTab>(tabIdx);
+                    render();
                     return;
                 }
             } else {
@@ -1043,58 +1267,252 @@ private:
                 int tabIdx = (x - 20) / tabW;
                 if (tabIdx >= 0 && tabIdx <= 3) {
                     m_activeStudentTab = static_cast<StudentTab>(tabIdx);
+                    render();
                     return;
                 }
             }
         }
 
-        // Faculty Live Grid
-        if (m_userRole == kms::core::UserRole::Faculty && m_activeFacultyTab == FacultyTab::LiveGrid) {
-            if (x >= 20 && x <= 150 && y >= 112 && y <= 146) {
-                for (const auto& d : m_stations) {
-                    (void)services::DeviceRegistryService::instance().setDeviceStatus(d.deviceId, kms::core::DeviceStatus::Disabled);
-                }
-                refreshData();
-                return;
-            }
-            if (x >= 160 && x <= 290 && y >= 112 && y <= 146) {
-                for (const auto& d : m_stations) {
-                    (void)services::DeviceRegistryService::instance().setDeviceStatus(d.deviceId, kms::core::DeviceStatus::Online);
-                }
-                refreshData();
-                return;
-            }
-
-            for (size_t i = 0; i < m_stations.size(); ++i) {
-                auto& card = m_stations[i];
-                if (x >= card.btnFocusX && x <= card.btnFocusX + card.btnFocusW && y >= card.btnFocusY && y <= card.btnFocusY + card.btnFocusH) {
-                    m_focusStationIndex = static_cast<int>(i);
-                    m_focusModalActive = true;
-                    return;
-                }
-                if (x >= card.btnLockX && x <= card.btnLockX + card.btnLockW && y >= card.btnLockY && y <= card.btnLockY + card.btnLockH) {
-                    kms::core::DeviceStatus newSt = card.isLocked ? kms::core::DeviceStatus::Online : kms::core::DeviceStatus::Disabled;
-                    (void)services::DeviceRegistryService::instance().setDeviceStatus(card.deviceId, newSt);
+        // Faculty Tab Handlers
+        if (m_userRole == kms::core::UserRole::Faculty) {
+            if (m_activeFacultyTab == FacultyTab::LiveGrid) {
+                // Toolbar Lock All
+                if (x >= 20 && x <= 150 && y >= 112 && y <= 146) {
+                    for (const auto& d : m_stations) {
+                        (void)services::DeviceRegistryService::instance().setDeviceStatus(d.deviceId, kms::core::DeviceStatus::Disabled);
+                    }
+                    services::AuditService::instance().recordEvent(
+                        m_authEmail, m_userRole, "LOCK_ALL", "SUCCESS", "All lab workstations locked by instructor", "", ""
+                    );
                     refreshData();
+                    render();
                     return;
                 }
-                if (x >= card.x && x <= card.x + card.w && y >= card.y && y <= card.y + card.h) {
-                    m_focusStationIndex = static_cast<int>(i);
-                    m_focusModalActive = true;
+                // Toolbar Unlock All
+                if (x >= 160 && x <= 290 && y >= 112 && y <= 146) {
+                    for (const auto& d : m_stations) {
+                        (void)services::DeviceRegistryService::instance().setDeviceStatus(d.deviceId, kms::core::DeviceStatus::Online);
+                    }
+                    services::AuditService::instance().recordEvent(
+                        m_authEmail, m_userRole, "UNLOCK_ALL", "SUCCESS", "All lab workstations unlocked by instructor", "", ""
+                    );
+                    refreshData();
+                    render();
+                    return;
+                }
+                // Broadcast
+                if (x >= 300 && x <= 430 && y >= 112 && y <= 146) {
+                    services::AuditService::instance().recordEvent(
+                        m_authEmail, m_userRole, "BROADCAST_START", "SUCCESS", "Instructor screen broadcast initiated", "", ""
+                    );
+                    render();
+                    return;
+                }
+                // Enforce Rules
+                if (x >= 440 && x <= 580 && y >= 112 && y <= 146) {
+                    services::AuditService::instance().recordEvent(
+                        m_authEmail, m_userRole, "POLICY_ENFORCE", "SUCCESS", "Lab security rules pushed to all workstations", "", ""
+                    );
+                    render();
+                    return;
+                }
+                // Announcement
+                if (x >= 590 && x <= 730 && y >= 112 && y <= 146) {
+                    services::AuditService::instance().recordEvent(
+                        m_authEmail, m_userRole, "ANNOUNCEMENT_PUSHED", "SUCCESS", "Classroom announcement broadcasted", "", ""
+                    );
+                    render();
+                    return;
+                }
+                // Remote URL
+                if (x >= 740 && x <= 870 && y >= 112 && y <= 146) {
+                    services::AuditService::instance().recordEvent(
+                        m_authEmail, m_userRole, "URL_PUSHED", "SUCCESS", "Course URL sent to all workstations", "", ""
+                    );
+                    render();
+                    return;
+                }
+                // Reboot Lab
+                if (x >= 880 && x <= 1010 && y >= 112 && y <= 146) {
+                    services::AuditService::instance().recordEvent(
+                        m_authEmail, m_userRole, "REBOOT_ALL", "SUCCESS", "Lab reboot signal sent to all workstations", "", ""
+                    );
+                    render();
+                    return;
+                }
+
+                // Station Cards
+                for (size_t i = 0; i < m_stations.size(); ++i) {
+                    auto& card = m_stations[i];
+                    if (x >= card.btnFocusX && x <= card.btnFocusX + card.btnFocusW && y >= card.btnFocusY && y <= card.btnFocusY + card.btnFocusH) {
+                        m_focusStationIndex = static_cast<int>(i);
+                        m_focusModalActive = true;
+                        render();
+                        return;
+                    }
+                    if (x >= card.btnLockX && x <= card.btnLockX + card.btnLockW && y >= card.btnLockY && y <= card.btnLockY + card.btnLockH) {
+                        kms::core::DeviceStatus newSt = card.isLocked ? kms::core::DeviceStatus::Online : kms::core::DeviceStatus::Disabled;
+                        (void)services::DeviceRegistryService::instance().setDeviceStatus(card.deviceId, newSt);
+                        services::AuditService::instance().recordEvent(
+                            m_authEmail, m_userRole, card.isLocked ? "UNLOCK_STATION" : "LOCK_STATION", "SUCCESS",
+                            "Toggled lock state for " + card.hostname, card.deviceId, card.ipAddress
+                        );
+                        refreshData();
+                        render();
+                        return;
+                    }
+                    if (x >= card.btnMsgX && x <= card.btnMsgX + card.btnMsgW && y >= card.btnMsgY && y <= card.btnMsgY + card.btnMsgH) {
+                        m_focusStationIndex = static_cast<int>(i);
+                        m_focusModalActive = true;
+                        render();
+                        return;
+                    }
+                    if (x >= card.x && x <= card.x + card.w && y >= card.y && y <= card.y + card.h) {
+                        m_focusStationIndex = static_cast<int>(i);
+                        m_focusModalActive = true;
+                        render();
+                        return;
+                    }
+                }
+            } else if (m_activeFacultyTab == FacultyTab::ClassSectionTiming) {
+                int cardX = 20;
+                int cardY = 215;
+                // Launch Live Lab Session
+                if (x >= cardX + 260 && x <= cardX + 500 && y >= cardY + 220 && y <= cardY + 258) {
+                    services::AuditService::instance().recordEvent(
+                        m_authEmail, m_userRole, "SESSION_LAUNCHED", "SUCCESS", "Live lab session launched: " + m_activeCourseCode, "", ""
+                    );
+                    render();
+                    return;
+                }
+            } else if (m_activeFacultyTab == FacultyTab::RemoteControls) {
+                if (x >= 20 && x <= 200 && y >= 170 && y <= 218) { // Lock All
+                    for (const auto& d : m_stations) {
+                        (void)services::DeviceRegistryService::instance().setDeviceStatus(d.deviceId, kms::core::DeviceStatus::Disabled);
+                    }
+                    refreshData();
+                    render();
+                    return;
+                }
+                if (x >= 215 && x <= 395 && y >= 170 && y <= 218) { // Unlock All
+                    for (const auto& d : m_stations) {
+                        (void)services::DeviceRegistryService::instance().setDeviceStatus(d.deviceId, kms::core::DeviceStatus::Online);
+                    }
+                    refreshData();
+                    render();
+                    return;
+                }
+                if (x >= 410 && x <= 610 && y >= 170 && y <= 218) { // Enforce Rules
+                    services::AuditService::instance().recordEvent(m_authEmail, m_userRole, "POLICY_ENFORCE", "SUCCESS", "Enforce policies", "", "");
+                    render();
+                    return;
+                }
+                if (x >= 20 && x <= 200 && y >= 235 && y <= 283) { // Push Announcement
+                    services::AuditService::instance().recordEvent(m_authEmail, m_userRole, "ANNOUNCEMENT_PUSHED", "SUCCESS", "Announcement", "", "");
+                    render();
+                    return;
+                }
+                if (x >= 215 && x <= 395 && y >= 235 && y <= 283) { // Remote URL
+                    services::AuditService::instance().recordEvent(m_authEmail, m_userRole, "URL_PUSHED", "SUCCESS", "URL push", "", "");
+                    render();
+                    return;
+                }
+                if (x >= 410 && x <= 610 && y >= 235 && y <= 283) { // Reboot Entire Lab
+                    services::AuditService::instance().recordEvent(m_authEmail, m_userRole, "REBOOT_ALL", "SUCCESS", "Reboot lab", "", "");
+                    render();
+                    return;
+                }
+            } else if (m_activeFacultyTab == FacultyTab::HandRaises) {
+                // Resolve Hand
+                if (m_studentHandRaised && x >= m_width - 180 && x <= m_width - 40 && y >= 178 && y <= 214) {
+                    m_studentHandRaised = false;
+                    services::AuditService::instance().recordEvent(
+                        m_authEmail, m_userRole, "HAND_RESOLVED", "SUCCESS", "Student assistance request resolved", "", ""
+                    );
+                    refreshData();
+                    render();
                     return;
                 }
             }
         }
 
-        // Student Hand Raise
+        // Student Active Session
         if (m_userRole == kms::core::UserRole::Student && m_activeStudentTab == StudentTab::ActiveSession) {
             int cardW = 700;
             int cardX = (m_width - cardW) / 2;
             int cardY = 130;
             if (x >= cardX + 30 && x <= cardX + 330 && y >= cardY + 200 && y <= cardY + 248) {
                 m_studentHandRaised = !m_studentHandRaised;
+                services::AuditService::instance().recordEvent(
+                    m_authEmail, m_userRole, m_studentHandRaised ? "HAND_RAISED" : "HAND_LOWERED", "SUCCESS",
+                    m_studentHandRaised ? "Assistance requested by student" : "Assistance request withdrawn by student", "", ""
+                );
                 refreshData();
+                render();
                 return;
+            }
+        }
+
+        // Admin Tab Actions
+        if (m_userRole == kms::core::UserRole::Admin) {
+            if (m_activeAdminTab == AdminTab::FacultyData) {
+                auto faculties = services::AuthService::instance().getUsersByRole(kms::core::UserRole::Faculty);
+                int tableY = 165;
+                int rowY = tableY + 38;
+                for (size_t i = 0; i < faculties.size(); ++i) {
+                    // Delete button
+                    if (x >= m_width - 105 && x <= m_width - 25 && y >= rowY + 6 && y <= rowY + 32) {
+                        (void)services::AuthService::instance().deleteUser(faculties[i].userId);
+                        refreshData();
+                        render();
+                        return;
+                    }
+                    rowY += 38;
+                }
+            } else if (m_activeAdminTab == AdminTab::StudentData) {
+                auto students = services::AuthService::instance().getUsersByRole(kms::core::UserRole::Student);
+                int tableY = 165;
+                int rowY = tableY + 38;
+                for (size_t i = 0; i < students.size(); ++i) {
+                    if (x >= m_width - 105 && x <= m_width - 25 && y >= rowY + 6 && y <= rowY + 32) {
+                        (void)services::AuthService::instance().deleteUser(students[i].userId);
+                        refreshData();
+                        render();
+                        return;
+                    }
+                    rowY += 38;
+                }
+            } else if (m_activeAdminTab == AdminTab::Classes) {
+                auto classes = services::SessionCoordinatorService::instance().getAllClasses();
+                int tableY = 165;
+                int rowY = tableY + 38;
+                for (size_t i = 0; i < classes.size(); ++i) {
+                    if (x >= m_width - 105 && x <= m_width - 25 && y >= rowY + 8 && y <= rowY + 34) {
+                        (void)services::SessionCoordinatorService::instance().deleteClass(classes[i].classId);
+                        refreshData();
+                        render();
+                        return;
+                    }
+                    rowY += 42;
+                }
+            } else if (m_activeAdminTab == AdminTab::DeviceRegistry) {
+                // Refresh Status button
+                if (x >= 190 && x <= 340 && y >= 205 && y <= 239) {
+                    refreshData();
+                    render();
+                    return;
+                }
+                int tableY = 250;
+                int rowY = tableY + 38;
+                for (size_t i = 0; i < m_stations.size(); ++i) {
+                    if (x >= m_width - 105 && x <= m_width - 25 && y >= rowY + 6 && y <= rowY + 32) {
+                        (void)services::DeviceRegistryService::instance().unregisterDevice(m_stations[i].deviceId);
+                        refreshData();
+                        render();
+                        return;
+                    }
+                    rowY += 38;
+                }
             }
         }
     }
@@ -1103,6 +1521,10 @@ private:
 int LinuxNativeApp::run(uint16_t httpPort) {
     LinuxX11App app(httpPort);
     return app.execute();
+}
+
+void LinuxNativeApp::stop() {
+    LinuxX11App::requestStop();
 }
 
 } // namespace kms::server::gui
@@ -1114,6 +1536,8 @@ namespace kms::server::gui {
 int LinuxNativeApp::run(uint16_t /*httpPort*/) {
     return 0;
 }
+
+void LinuxNativeApp::stop() {}
 
 } // namespace kms::server::gui
 

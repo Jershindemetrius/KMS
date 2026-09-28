@@ -240,15 +240,12 @@ void HttpServer::handleClient(uintptr_t clientSocket, std::string clientIp) {
             size_t bodyStart = headerEnd + headerDelimiterLen;
             size_t initialBodyBytes = rawHttp.size() - bodyStart;
 
-            size_t clPos = std::string::npos;
-            size_t targetLen = 0;
-            for (std::string_view target : {"content-length:", "Content-Length:", "CONTENT-LENGTH:"}) {
-                clPos = headersPart.find(target);
-                if (clPos != std::string::npos) {
-                    targetLen = target.size();
-                    break;
-                }
+            std::string headersLower = headersPart;
+            for (char& c : headersLower) {
+                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             }
+            size_t clPos = headersLower.find("content-length:");
+            size_t targetLen = (clPos != std::string::npos) ? 15 : 0;
 
             if (clPos != std::string::npos) {
                 size_t valStart = headersPart.find_first_not_of(" \t", clPos + targetLen);
