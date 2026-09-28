@@ -76,7 +76,6 @@ if [ ! -f "${DB_FILE}" ]; then
       "assignedClassName": "",
       "courseCoordinator": "",
       "department": "IT Infrastructure & Security",
-      "dobPassword": "",
       "email": "admin@karunya.edu",
       "employeeId": "",
       "fullName": "System Administrator",

@@ -1,7 +1,7 @@
 #include "HttpServer.hpp"
 #include "core/logging/Logger.hpp"
-
 #include "core/networking/WinsockGuard.hpp"
+#include <cstring>
 
 namespace kms::server::http {
 

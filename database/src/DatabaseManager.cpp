@@ -291,7 +291,7 @@ core::Result<void> DatabaseManager::loadFromDisk_locked() {
             u.courseCoordinator = uVal["courseCoordinator"].asString();
             u.assignedClassId = uVal["assignedClassId"].asString();
             u.assignedClassName = uVal["assignedClassName"].asString();
-            u.dobPassword = uVal["dobPassword"].asString();
+            u.dobPassword.clear();
             u.mustChangePassword = uVal["mustChangePassword"].asBool(false);
             u.revision = static_cast<uint64_t>(uVal["revision"].asInt64(1));
             u.updatedAtMs = uVal["updatedAtMs"].asInt64(0);
@@ -483,7 +483,6 @@ core::Result<void> DatabaseManager::commitCandidateState_locked(
         uObj["courseCoordinator"] = u.courseCoordinator;
         uObj["assignedClassId"] = u.assignedClassId;
         uObj["assignedClassName"] = u.assignedClassName;
-        uObj["dobPassword"] = u.dobPassword;
         uObj["mustChangePassword"] = u.mustChangePassword;
         uObj["revision"] = static_cast<int64_t>(u.revision);
         uObj["updatedAtMs"] = u.updatedAtMs;
@@ -974,8 +973,11 @@ std::string DatabaseManager::exportFullDatabaseJson() const {
         uObj["courseCoordinator"] = u.courseCoordinator;
         uObj["assignedClassId"] = u.assignedClassId;
         uObj["assignedClassName"] = u.assignedClassName;
-        // dobPassword is excluded from the regular export to prevent accidental leakage
-        // unless specifically handled by a secure synchronization mechanism.
+        // Multi-server campus auth requires replicating salted Argon2id passwordHash strictly across
+        // authenticated peer KMS nodes (authorized via X-KMS-Sync-Token) so users can authenticate locally
+        // across any campus lab node offline.
+        // It is NEVER logged, NEVER sent to client browsers, and NEVER exposed via client REST APIs.
+        // Plaintext dobPassword is completely excluded and never exported.
         uObj["revision"] = static_cast<int64_t>(u.revision);
         uObj["updatedAtMs"] = u.updatedAtMs;
         uObj["deleted"] = u.deleted;

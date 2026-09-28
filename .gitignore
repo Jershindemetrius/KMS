@@ -63,3 +63,7 @@ desktop.ini
 # ── Test / runtime data ───────────────────────────────────────────
 test_device_identity.json
 data/test_*.json
+data/sync_token.txt
+data/kms_database.json
+data/*.lock
+data/kms-server.authority.lock/

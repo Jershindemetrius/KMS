@@ -220,7 +220,6 @@ static void writeCleanDatabaseIfMissing(const std::wstring& dbPath) {
               << "      \"assignedClassName\": \"\",\n"
               << "      \"courseCoordinator\": \"\",\n"
               << "      \"department\": \"IT Infrastructure & Security\",\n"
-              << "      \"dobPassword\": \"\",\n"
               << "      \"email\": \"admin@karunya.edu\",\n"
               << "      \"employeeId\": \"\",\n"
               << "      \"fullName\": \"System Administrator\",\n"

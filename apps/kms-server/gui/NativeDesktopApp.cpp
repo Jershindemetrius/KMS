@@ -663,7 +663,6 @@ void NativeDesktopApp::performLogin() {
         u.role = m_userRole;
         u.isActive = true;
         u.passwordHash = core::security::CryptoUtils::hashPassword(pass);
-        u.dobPassword = pass;
         (void)services::AuthService::instance().createUser(u);
 
         m_isAuthenticated = true;
@@ -2887,7 +2886,6 @@ void NativeDesktopApp::promptAddFacultyModal() {
         u.email = sMail;
         u.username = sMail;
         u.passwordHash = core::security::CryptoUtils::hashPassword(sP);
-        u.dobPassword = sP;
         u.fullName = bufC[0] ? bufC : sMail;
         u.courseCoordinator = bufC;
         u.department = bufD[0] ? bufD : "Computer Science & Engineering";
@@ -3070,7 +3068,6 @@ void NativeDesktopApp::promptAddStudentModal() {
         u.registrationNumber = sR;
         u.fullName = sR + " (" + sMail.substr(0, sMail.find('@')) + ")";
         u.passwordHash = core::security::CryptoUtils::hashPassword(sP);
-        u.dobPassword = sP;
         u.macAddress = bufM;
         u.ipOrHostname = bufIp;
         u.role = core::UserRole::Student;
@@ -3472,7 +3469,6 @@ void NativeDesktopApp::promptEditFacultyModal(const std::string& userId) {
         if (bufD[0]) u.department = bufD;
         if (bufCl[0]) u.assignedClassName = bufCl;
         if (bufP[0]) {
-            u.dobPassword = bufP;
             u.passwordHash = core::security::CryptoUtils::hashPassword(bufP);
         }
 
@@ -3593,7 +3589,6 @@ void NativeDesktopApp::promptEditStudentModal(const std::string& userId) {
         if (bufM[0]) u.macAddress = bufM;
         if (bufIp[0]) u.ipOrHostname = bufIp;
         if (bufP[0]) {
-            u.dobPassword = bufP;
             u.passwordHash = core::security::CryptoUtils::hashPassword(bufP);
         }
 

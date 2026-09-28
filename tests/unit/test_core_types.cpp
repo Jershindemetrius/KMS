@@ -206,7 +206,6 @@ void testDatabasePersistence() {
     stu.fullName = "Alice Student";
     stu.role = core::UserRole::Student;
     stu.department = "CSE";
-    stu.dobPassword = "01-01-2005";
     stu.passwordHash = core::security::CryptoUtils::hashPassword("alice123");
     auto stuRes = dbManager.saveUser(stu);
     KMS_TEST_CHECK(stuRes.isOk(), "stu saveUser");
@@ -262,7 +261,8 @@ void testDatabasePersistence() {
     auto reloadedStu = dbManagerReloaded.getUserByRegistrationNumber("URK19CS001");
     KMS_TEST_CHECK(reloadedStu.has_value(), "reloadedStu exists");
     KMS_TEST_CHECK(reloadedStu->email == "ur19cs001@karunya.edu", "reloadedStu email");
-    KMS_TEST_CHECK(reloadedStu->dobPassword == "01-01-2005", "reloadedStu dobPassword persisted");
+    KMS_TEST_CHECK(core::security::CryptoUtils::verifyPassword("alice123", reloadedStu->passwordHash), "reloadedStu password hash verification");
+    KMS_TEST_CHECK(reloadedStu->dobPassword.empty(), "reloadedStu plaintext dobPassword is never persisted to disk");
 
     auto reloadedCls = dbManagerReloaded.getClassById("class-101");
     KMS_TEST_CHECK(reloadedCls.has_value(), "reloadedCls exists");

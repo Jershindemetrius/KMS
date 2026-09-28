@@ -14,6 +14,7 @@
 #include <fstream>
 #include <cstdlib>
 #include <cerrno>
+#include <cstring>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
