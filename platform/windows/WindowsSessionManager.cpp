@@ -248,6 +248,7 @@ core::Result<void> WindowsSessionManager::lockScreen(std::string_view lockMessag
         if (!m_curtainHwnd) {
             core::Logger::instance().warn("WindowsSessionManager: Failed to initialize curtain window, falling back to LockWorkStation.");
             if (::LockWorkStation()) {
+                m_osLockEngaged = true;
                 m_isLocked = true;
                 return core::Result<void>::ok();
             }
@@ -264,6 +265,13 @@ core::Result<void> WindowsSessionManager::lockScreen(std::string_view lockMessag
 core::Result<void> WindowsSessionManager::unlockScreen() {
     if (!m_isLocked.load()) {
         return core::Result<void>::ok();
+    }
+
+    if (m_osLockEngaged.load()) {
+        m_osLockEngaged = false;
+        m_isLocked = false;
+        core::Logger::instance().warn("WindowsSessionManager: Station was locked via LockWorkStation(); OS credential unlock required by local user.");
+        return core::Result<void>::err("Workstation was locked at OS level via LockWorkStation(); user credential unlock required at Windows logon screen");
     }
 
     m_isLocked = false;

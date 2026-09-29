@@ -18,17 +18,13 @@ namespace kms::platform::windows {
 class WindowsPermissions : public IPermissions {
 public:
     bool hasScreenRecordingPermission() override {
-        // Probe whether the interactive desktop is accessible
+        // Probe whether the interactive desktop is accessible for reading
         HDESK hDesk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
         if (hDesk) {
             CloseDesktop(hDesk);
             return true;
         }
-        HDC hdc = ::GetDC(nullptr);
-        if (!hdc) return false;
-        int bpp = ::GetDeviceCaps(hdc, BITSPIXEL);
-        ::ReleaseDC(nullptr, hdc);
-        return bpp > 0;
+        return false;
     }
 
     bool hasAccessibilityPermission() override {
@@ -38,7 +34,7 @@ public:
             CloseDesktop(hDesk);
             return true;
         }
-        return isRunningAsAdministrator();
+        return false;
     }
 
     bool isRunningAsAdministrator() override {
@@ -54,10 +50,13 @@ public:
     }
 
     core::Result<void> requestPermissions() override {
-        if (isRunningAsAdministrator()) {
-            return core::Result<void>::ok();
+        if (!isRunningAsAdministrator()) {
+            return core::Result<void>::err("Administrator elevation (UAC) required to enforce full lab security policies");
         }
-        return core::Result<void>::err("Administrator elevation (UAC) required to enforce full lab security policies");
+        if (!hasScreenRecordingPermission() || !hasAccessibilityPermission()) {
+            return core::Result<void>::err("Active input desktop is inaccessible (process running in non-interactive session or service without desktop access)");
+        }
+        return core::Result<void>::ok();
     }
 };
 

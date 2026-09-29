@@ -614,6 +614,22 @@ core::Result<void> MacOSSessionManager::lockScreen(std::string_view lockMessage)
     m_lockMessage = lockMessage.empty() ? "Workstation locked by instructor" : std::string(lockMessage);
     m_isLocked = true;
     core::Logger::instance().info("macOS Session locked: " + m_lockMessage);
+#ifdef __APPLE__
+    // Invoke macOS display sleep / lock screen immediately
+    pid_t pid = fork();
+    if (pid == 0) {
+        int devNull = open("/dev/null", O_RDWR);
+        if (devNull >= 0) {
+            dup2(devNull, STDOUT_FILENO);
+            dup2(devNull, STDERR_FILENO);
+            close(devNull);
+        }
+        execlp("/usr/bin/pmset", "pmset", "displaysleepnow", (char*)nullptr);
+        _exit(1);
+    } else if (pid > 0) {
+        waitpid(pid, nullptr, 0);
+    }
+#endif
     return core::Result<void>::ok();
 }
 

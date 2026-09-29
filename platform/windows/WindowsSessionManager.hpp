@@ -47,6 +47,7 @@ private:
 #endif
 
     std::atomic<bool> m_isLocked{false};
+    std::atomic<bool> m_osLockEngaged{false};
     std::string m_lockMessage;
     mutable std::mutex m_mutex;
 };
