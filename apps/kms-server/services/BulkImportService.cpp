@@ -24,7 +24,12 @@ static std::vector<std::string> parseCsvLine(const std::string& line) {
     for (size_t i = 0; i < line.size(); ++i) {
         char c = line[i];
         if (c == '"') {
-            inQuotes = !inQuotes;
+            if (inQuotes && i + 1 < line.size() && line[i + 1] == '"') {
+                field += '"';
+                ++i; // skip escaped quote
+            } else {
+                inQuotes = !inQuotes;
+            }
         } else if (c == ',' && !inQuotes) {
             fields.push_back(field);
             field.clear();
@@ -137,8 +142,7 @@ core::Result<ImportSummary> BulkImportService::importFacultyCsv(const std::strin
             }
             if (existingOpt.has_value()) {
                 UserRecord existing = existingOpt.value();
-                existing.passwordHash = u.passwordHash;
-                existing.dobPassword.clear();
+                // Security: Do NOT overwrite existing password hash (prevents account takeover via CSV)
                 existing.courseCoordinator = row.coordinator;
                 existing.fullName = u.fullName;
                 auto updateRes = AuthService::instance().updateUser(existing);
@@ -278,8 +282,7 @@ core::Result<ImportSummary> BulkImportService::importStudentCsv(const std::strin
             }
             if (existingOpt.has_value()) {
                 UserRecord existing = existingOpt.value();
-                existing.passwordHash = u.passwordHash;
-                existing.dobPassword.clear();
+                // Security: Do NOT overwrite existing password hash (prevents account takeover via CSV)
                 existing.registrationNumber = row.regNo;
                 if (!row.mac.empty()) existing.macAddress = row.mac;
                 if (!row.ipOrHost.empty()) existing.ipOrHostname = row.ipOrHost;
@@ -303,14 +306,16 @@ core::Result<ImportSummary> BulkImportService::importStudentCsv(const std::strin
 
         summary.importedCount++;
 
-        if (!row.ipOrHost.empty()) {
+        // Only register a device if a valid MAC address is explicitly provided in the CSV.
+        // Never auto-create phantom devices with fabricated fake IP addresses or fake MAC addresses.
+        if (!row.mac.empty() && row.mac.find(':') != std::string::npos) {
             core::DeviceInfo dev;
             dev.deviceId = core::Uuid::generateV4();
-            dev.hostname = row.ipOrHost.find('.') == std::string::npos ? row.ipOrHost : ("LAB-" + row.regNo);
-            dev.currentIpAddress = row.ipOrHost.find('.') != std::string::npos ? row.ipOrHost : "192.168.10." + std::to_string(100 + (summary.importedCount % 100));
-            dev.macAddresses = {row.mac.empty() ? "00:1A:2B:3C:4D:5E" : row.mac};
+            dev.hostname = !row.ipOrHost.empty() ? row.ipOrHost : ("LAB-" + row.regNo);
+            dev.currentIpAddress = (row.ipOrHost.find('.') != std::string::npos) ? row.ipOrHost : "";
+            dev.macAddresses = {row.mac};
             dev.osType = core::OperatingSystemType::Windows;
-            dev.status = core::DeviceStatus::Approved;
+            dev.status = core::DeviceStatus::PendingApproval;
             dev.assignedSeat = row.regNo;
             auto devRes = DeviceRegistryService::instance().registerOrUpdateDevice(dev);
             if (devRes.isOk()) {

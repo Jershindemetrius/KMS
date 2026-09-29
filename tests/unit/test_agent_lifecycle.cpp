@@ -36,7 +36,7 @@ void testAgentLifecycleAndServices() {
     KMS_TEST_CHECK(!discovery.isDiscovering(), "AgentDiscoveryService should not be discovering after stop");
 
     // 2. Test Agent Registration & Identity
-    std::string testIdentityFile = "test_device_identity.json";
+    std::string testIdentityFile = (std::filesystem::temp_directory_path() / "test_device_identity.json").string();
     std::error_code ecId;
     std::filesystem::remove(testIdentityFile, ecId);
 

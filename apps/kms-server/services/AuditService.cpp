@@ -22,7 +22,7 @@ void AuditService::reloadFromDatabase() {
         KMS_LOG_WARN("AuditService failed to initialize DatabaseManager: " + initRes.error());
         return;
     }
-    m_events = db::DatabaseManager::instance().getRecentAuditEvents(500);
+    m_events = db::DatabaseManager::instance().getRecentAuditEvents(5000);
     KMS_LOG_INFO("Loaded " + std::to_string(m_events.size()) + " audit events from persistent database");
 }
 
@@ -49,8 +49,8 @@ void AuditService::recordEvent(
     evt.ipAddress = ipAddress;
 
     m_events.push_back(evt);
-    if (m_events.size() > 500) {
-        m_events.erase(m_events.begin(), m_events.begin() + (m_events.size() - 500));
+    if (m_events.size() > 5000) {
+        m_events.erase(m_events.begin(), m_events.begin() + (m_events.size() - 5000));
     }
     db::DatabaseManager::instance().saveAuditEvent(evt);
 
@@ -68,6 +68,9 @@ std::vector<core::AuditEvent> AuditService::getRecentEvents(size_t limit) const 
 }
 
 std::vector<core::AuditEvent> AuditService::searchEvents(const std::string& query) const {
+    auto dbResults = db::DatabaseManager::instance().searchAuditEvents(query);
+    if (!dbResults.empty()) return dbResults;
+
     std::lock_guard<std::mutex> lock(m_mutex);
     std::vector<core::AuditEvent> results;
     for (const auto& evt : m_events) {

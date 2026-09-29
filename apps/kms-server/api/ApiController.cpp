@@ -633,7 +633,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         auto body = req.json();
-        bool raised = body["raised"].asBool(true);
+        bool raised = body.hasKey("raised") ? body["raised"].asBool(true) :
+                      body.hasKey("handRaised") ? body["handRaised"].asBool(true) : true;
 
         AuditService::instance().recordEvent(
             sess->userId, sess->role,
@@ -1402,6 +1403,43 @@ void ApiController::registerRoutes(HttpRouter& router) {
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         return HttpResponse::ok(resp);
+    });
+
+    // 40. Aliases for GUI Client Compatibility: /api/v1/commands/* and /api/v1/sessions/timing
+    router.post("/api/v1/sessions/timing", [&router](const HttpRequest& req) {
+        HttpRequest r = req;
+        r.path = "/api/v1/sessions/configure-timing";
+        return router.route(r);
+    });
+    router.post("/api/v1/commands/lock-all", [&router](const HttpRequest& req) {
+        HttpRequest r = req;
+        r.path = "/api/v1/remote/lock-all";
+        return router.route(r);
+    });
+    router.post("/api/v1/commands/unlock-all", [&router](const HttpRequest& req) {
+        HttpRequest r = req;
+        r.path = "/api/v1/remote/unlock-all";
+        return router.route(r);
+    });
+    router.post("/api/v1/commands/send-message", [&router](const HttpRequest& req) {
+        HttpRequest r = req;
+        r.path = "/api/v1/remote/message";
+        return router.route(r);
+    });
+    router.post("/api/v1/commands/open-url", [&router](const HttpRequest& req) {
+        HttpRequest r = req;
+        r.path = "/api/v1/remote/open-url";
+        return router.route(r);
+    });
+    router.post("/api/v1/commands/power", [&router](const HttpRequest& req) {
+        HttpRequest r = req;
+        r.path = "/api/v1/remote/power";
+        return router.route(r);
+    });
+    router.post("/api/v1/commands/enforce-rules", [&router](const HttpRequest& req) {
+        HttpRequest r = req;
+        r.path = "/api/v1/remote/enforce-rules";
+        return router.route(r);
     });
 }
 

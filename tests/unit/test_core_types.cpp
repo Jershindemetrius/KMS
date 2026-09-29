@@ -169,11 +169,12 @@ void testCommandsAndDiscovery() {
 }
 
 void testDatabasePersistence() {
-    std::string testDbPath = "data/test_persistence_db.json";
+    std::string testDbPath = (std::filesystem::temp_directory_path() / "test_persistence_db.json").string();
     std::error_code ecClean;
     std::filesystem::remove(testDbPath, ecClean);
     std::filesystem::remove(testDbPath + ".bak", ecClean);
     std::filesystem::remove(testDbPath + ".tmp", ecClean);
+    std::filesystem::remove(testDbPath + ".audit.log", ecClean);
 
     db::DatabaseConfig cfg;
     cfg.filePath = testDbPath;
@@ -296,6 +297,7 @@ void testDatabasePersistence() {
     std::filesystem::remove(testDbPath, ecClean);
     std::filesystem::remove(testDbPath + ".bak", ecClean);
     std::filesystem::remove(testDbPath + ".tmp", ecClean);
+    std::filesystem::remove(testDbPath + ".audit.log", ecClean);
 
     std::cout << "[PASS] testDatabasePersistence (100% disk persistence verified)" << std::endl;
 }

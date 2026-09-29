@@ -70,14 +70,22 @@ struct DeviceCommand {
 
     void reloadFromDatabase();
 
-private:
+    struct BroadcastItem {
+        uint64_t seq{0};
+        int64_t timestampMs{0};
+        DeviceCommand cmd;
+    };
+
     DeviceRegistryService();
     mutable std::mutex m_mutex;
     std::map<core::DeviceId, core::DeviceInfo> m_devices;
     std::map<core::DeviceId, ScreenFrameBuffer> m_screenFrames; // Canonical deviceId -> Frame
     std::map<std::string, core::DeviceId> m_frameAliasMap;     // Alias (IP, hostname, etc.) -> Canonical deviceId
     std::map<core::DeviceId, std::vector<DeviceCommand>> m_pendingCommands;
-    std::vector<DeviceCommand> m_broadcastCommands;
+    std::vector<BroadcastItem> m_broadcastHistory;
+    uint64_t m_nextBroadcastSeq{1};
+    std::map<core::DeviceId, uint64_t> m_deviceLastBroadcastSeq;
+    std::map<core::DeviceId, int64_t> m_lastHeartbeatPersistedMs;
 };
 
 } // namespace kms::server::services

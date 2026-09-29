@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include "core/logging/Logger.hpp"
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -224,7 +225,11 @@ void PathManager::initializeEnvironment() {
 
         seedDefaultConfigIfMissing();
         seedSampleImportTemplates();
-    } catch (...) {}
+    } catch (const std::exception& e) {
+        KMS_LOG_ERROR("Failed to initialize environment directories or seed files: " + std::string(e.what()));
+    } catch (...) {
+        KMS_LOG_ERROR("Unknown error occurred while initializing environment directories.");
+    }
 }
 
 void PathManager::seedDefaultConfigIfMissing() {

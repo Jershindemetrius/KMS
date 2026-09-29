@@ -328,11 +328,21 @@ public:
         return false;
     }
 
-    // Generate Bearer / JWT Session Token
+    // Server-side secret for signing session tokens
+    [[nodiscard]] static std::string& getServerSecret() {
+        static std::string s_secret = generateSalt(32);
+        return s_secret;
+    }
+
+    static void setServerSecret(std::string secret) {
+        if (!secret.empty()) getServerSecret() = std::move(secret);
+    }
+
+    // Generate Bearer Session Token cryptographically signed with server secret
     [[nodiscard]] static std::string generateSessionToken(std::string_view userId, std::string_view role) {
         auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         std::string payload = std::string(userId) + "|" + std::string(role) + "|" + std::to_string(now) + "|" + generateSalt(16);
-        return sha256(payload);
+        return hmacSha256(getServerSecret(), payload);
     }
 };
 

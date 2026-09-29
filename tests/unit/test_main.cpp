@@ -18,11 +18,12 @@ int main(int argc, char* argv[]) {
     (void)argc;
     (void)argv;
     
-    std::string testDbPath = "data/kms_unit_test_db.json";
+    std::string testDbPath = (std::filesystem::temp_directory_path() / "kms_unit_test_db.json").string();
     std::error_code cleanEc;
     std::filesystem::remove(testDbPath, cleanEc);
     std::filesystem::remove(testDbPath + ".bak", cleanEc);
     std::filesystem::remove(testDbPath + ".tmp", cleanEc);
+    std::filesystem::remove(testDbPath + ".audit.log", cleanEc);
     kms::db::DatabaseManager::instance().setDatabaseFilePath(testDbPath);
     (void)kms::db::DatabaseManager::instance().initialize(testDbPath);
 
@@ -44,6 +45,7 @@ int main(int argc, char* argv[]) {
     std::filesystem::remove(testDbPath, ec);
     std::filesystem::remove(testDbPath + ".bak", ec);
     std::filesystem::remove(testDbPath + ".tmp", ec);
+    std::filesystem::remove(testDbPath + ".audit.log", ec);
 
     return 0;
 }

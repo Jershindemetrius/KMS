@@ -166,9 +166,15 @@ core::Result<void> DatabaseManager::initialize(const std::string& dbFilePath) {
 
     auto loadRes = loadFromDisk_locked();
     if (!loadRes.isOk()) {
-        KMS_LOG_WARN("Could not load database from disk (" + loadRes.error() + "). Creating fresh database file.");
-        (void)seedInitialDataIfEmpty_locked();
-        (void)saveToDisk_locked();
+        std::error_code ec;
+        if (!fs::exists(m_config.filePath, ec)) {
+            KMS_LOG_INFO("Database file does not exist (" + loadRes.error() + "). Creating fresh database file.");
+            (void)seedInitialDataIfEmpty_locked();
+            (void)saveToDisk_locked();
+        } else {
+            KMS_LOG_ERROR("Database file exists but could not be loaded or recovered: " + loadRes.error());
+            return loadRes;
+        }
     } else if (m_users.empty()) {
         (void)seedInitialDataIfEmpty_locked();
         (void)saveToDisk_locked();
@@ -214,6 +220,9 @@ const std::string& DatabaseManager::getDatabaseFilePath() const {
 void DatabaseManager::clearAllData() {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_users.clear();
+    m_userByEmailIndex.clear();
+    m_userByUsernameIndex.clear();
+    m_userByRegNoIndex.clear();
     m_classes.clear();
     m_devices.clear();
     m_auditEvents.clear();
@@ -455,6 +464,45 @@ core::Result<void> DatabaseManager::loadFromDisk_locked() {
         }
     }
 
+    // 4b. Replay any uncommitted journal entries from append-only audit log
+    std::string auditLogPath = path + ".audit.log";
+    if (fs::exists(auditLogPath)) {
+        std::ifstream auditFile(auditLogPath);
+        std::string line;
+        while (std::getline(auditFile, line)) {
+            if (line.empty()) continue;
+            auto aVal = core::json::Value::parse(line);
+            if (!aVal.isObject()) continue;
+            std::string eid = aVal["eventId"].asString();
+            if (eid.empty()) continue;
+            bool exists = false;
+            for (const auto& existing : m_auditEvents) {
+                if (existing.eventId == eid) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (exists) continue;
+
+            core::AuditEvent a;
+            a.eventId = eid;
+            a.actorId = aVal["actorId"].asString();
+            a.actorRole = stringToRole(aVal["actorRole"].asString());
+            a.action = aVal["action"].asString();
+            a.outcome = aVal["outcome"].asString();
+            a.detailsJson = aVal["detailsJson"].asStringOr("{}");
+            a.targetDeviceId = aVal["targetDeviceId"].asString();
+            a.ipAddress = aVal["ipAddress"].asStringOr("127.0.0.1");
+            int64_t epochMs = aVal["timestampMs"].asInt64(0);
+            if (epochMs > 0) {
+                a.timestamp = std::chrono::system_clock::time_point(std::chrono::milliseconds(epochMs));
+            } else {
+                a.timestamp = std::chrono::system_clock::now();
+            }
+            m_auditEvents.push_back(a);
+        }
+    }
+
     // 5. Parse Sessions (BUG-09)
     if (root.hasKey("sessions") && root["sessions"].isArray()) {
         for (const auto& sVal : root["sessions"].asArray()) {
@@ -498,8 +546,34 @@ core::Result<void> DatabaseManager::loadFromDisk_locked() {
         }
     }
 
+    rebuildUserIndices_locked();
     KMS_LOG_INFO("Successfully loaded database from: " + path);
     return core::Result<void>::ok();
+}
+
+void DatabaseManager::rebuildUserIndices_locked() {
+    m_userByEmailIndex.clear();
+    m_userByUsernameIndex.clear();
+    m_userByRegNoIndex.clear();
+    for (const auto& [id, u] : m_users) {
+        if (!u.deleted) {
+            if (!u.email.empty()) {
+                std::string lowerEmail = u.email;
+                std::transform(lowerEmail.begin(), lowerEmail.end(), lowerEmail.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                m_userByEmailIndex[lowerEmail] = id;
+            }
+            if (!u.username.empty()) {
+                std::string lowerUser = u.username;
+                std::transform(lowerUser.begin(), lowerUser.end(), lowerUser.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                m_userByUsernameIndex[lowerUser] = id;
+            }
+            if (!u.registrationNumber.empty()) {
+                std::string lowerReg = u.registrationNumber;
+                std::transform(lowerReg.begin(), lowerReg.end(), lowerReg.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                m_userByRegNoIndex[lowerReg] = id;
+            }
+        }
+    }
 }
 
 core::Result<void> DatabaseManager::commitCandidateState_locked(
@@ -665,6 +739,11 @@ core::Result<void> DatabaseManager::commitCandidateState_locked(
     m_classes = std::move(classes);
     m_devices = std::move(devices);
     m_dbVersion = candidateVersion;
+    rebuildUserIndices_locked();
+
+    // Clean up journaled audit log since all events are now in the primary DB file
+    std::error_code ecAudit;
+    fs::remove(path + ".audit.log", ecAudit);
 
     return core::Result<void>::ok();
 }
@@ -744,6 +823,8 @@ core::Result<void> DatabaseManager::deleteUser(const core::UserId& userId) {
 
     core::UserRecord& u = itCandidate->second;
     u.deleted = true;
+    u.passwordHash.clear();
+    u.dobPassword.clear();
     u.revision += 1;
     u.updatedAtMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count());
@@ -785,24 +866,41 @@ std::optional<core::UserRecord> DatabaseManager::getUserById(const core::UserId&
 
 std::optional<core::UserRecord> DatabaseManager::getUserByEmail(const std::string& email) const {
     std::lock_guard<std::mutex> lock(m_mutex);
-    for (const auto& [_, u] : m_users) {
-        if (!u.deleted && core::iequals(u.email, email)) return u;
+    std::string lower = email;
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    auto it = m_userByEmailIndex.find(lower);
+    if (it != m_userByEmailIndex.end()) {
+        auto uIt = m_users.find(it->second);
+        if (uIt != m_users.end() && !uIt->second.deleted) return uIt->second;
     }
     return std::nullopt;
 }
 
 std::optional<core::UserRecord> DatabaseManager::getUserByUsername(const std::string& username) const {
     std::lock_guard<std::mutex> lock(m_mutex);
-    for (const auto& [_, u] : m_users) {
-        if (!u.deleted && (core::iequals(u.username, username) || core::iequals(u.email, username))) return u;
+    std::string lower = username;
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    auto it = m_userByUsernameIndex.find(lower);
+    if (it != m_userByUsernameIndex.end()) {
+        auto uIt = m_users.find(it->second);
+        if (uIt != m_users.end() && !uIt->second.deleted) return uIt->second;
+    }
+    auto itEmail = m_userByEmailIndex.find(lower);
+    if (itEmail != m_userByEmailIndex.end()) {
+        auto uIt = m_users.find(itEmail->second);
+        if (uIt != m_users.end() && !uIt->second.deleted) return uIt->second;
     }
     return std::nullopt;
 }
 
 std::optional<core::UserRecord> DatabaseManager::getUserByRegistrationNumber(const std::string& regNo) const {
     std::lock_guard<std::mutex> lock(m_mutex);
-    for (const auto& [_, u] : m_users) {
-        if (!u.deleted && !u.registrationNumber.empty() && core::iequals(u.registrationNumber, regNo)) return u;
+    std::string lower = regNo;
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    auto it = m_userByRegNoIndex.find(lower);
+    if (it != m_userByRegNoIndex.end()) {
+        auto uIt = m_users.find(it->second);
+        if (uIt != m_users.end() && !uIt->second.deleted) return uIt->second;
     }
     return std::nullopt;
 }
@@ -967,7 +1065,30 @@ void DatabaseManager::saveAuditEvent(const core::AuditEvent& event) {
     if (m_auditEvents.size() > 5000) {
         m_auditEvents.erase(m_auditEvents.begin(), m_auditEvents.begin() + 1000);
     }
-    (void)saveToDisk_locked();
+
+    // Append to audit journal file immediately without rewriting entire database file
+    std::string auditLogPath = m_config.filePath + ".audit.log";
+    std::ofstream auditFile(auditLogPath, std::ios::app);
+    if (auditFile.is_open()) {
+        core::json::Value evObj(core::json::Object{});
+        evObj["eventId"] = event.eventId;
+        evObj["timestamp"] = core::DateTime::toIso8601(event.timestamp);
+        evObj["timestampMs"] = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(event.timestamp.time_since_epoch()).count());
+        evObj["actorId"] = event.actorId;
+        evObj["actorRole"] = std::string(core::roleToString(event.actorRole));
+        evObj["action"] = event.action;
+        evObj["outcome"] = event.outcome;
+        evObj["detailsJson"] = event.detailsJson;
+        evObj["targetDeviceId"] = event.targetDeviceId;
+        evObj["ipAddress"] = event.ipAddress;
+        auditFile << evObj.serialize() << "\n";
+    }
+
+    static uint32_t auditCounter = 0;
+    if (++auditCounter >= 50) {
+        auditCounter = 0;
+        (void)saveToDisk_locked();
+    }
 }
 
 std::vector<core::AuditEvent> DatabaseManager::getRecentAuditEvents(size_t limit) const {

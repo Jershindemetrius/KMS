@@ -55,15 +55,39 @@ bool ServerApplication::acquireAuthorityLock() {
 #ifdef _WIN32
             HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(ownerPid));
             if (process) {
-                ownerAlive = true;
+                DWORD exitCode = 0;
+                if (GetExitCodeProcess(process, &exitCode) && exitCode == STILL_ACTIVE) {
+                    char procPath[MAX_PATH] = {0};
+                    DWORD size = MAX_PATH;
+                    if (QueryFullProcessImageNameA(process, 0, procPath, &size)) {
+                        std::string name(procPath);
+                        if (name.find("kms-server") != std::string::npos) {
+                            ownerAlive = true;
+                        }
+                    } else {
+                        ownerAlive = true;
+                    }
+                }
                 CloseHandle(process);
             }
 #else
-            ownerAlive = (kill(static_cast<pid_t>(ownerPid), 0) == 0 || errno == EPERM);
+            if (kill(static_cast<pid_t>(ownerPid), 0) == 0 || errno == EPERM) {
+                std::string cmdlinePath = "/proc/" + std::to_string(ownerPid) + "/cmdline";
+                std::ifstream cmdline(cmdlinePath);
+                if (cmdline.is_open()) {
+                    std::string line;
+                    std::getline(cmdline, line);
+                    if (line.find("kms-server") != std::string::npos) {
+                        ownerAlive = true;
+                    }
+                } else {
+                    ownerAlive = true;
+                }
+            }
 #endif
         }
         if (ownerAlive) {
-            KMS_LOG_ERROR("Another KMS server authority is already registered at " + m_authorityLockPath);
+            KMS_LOG_ERROR("Another active KMS server authority is running at " + m_authorityLockPath + " (PID " + std::to_string(ownerPid) + ")");
             return false;
         }
         fs::remove_all(m_authorityLockPath, error);
@@ -164,7 +188,9 @@ bool ServerApplication::start(const config::ServerConfig* customConfig, bool lau
     std::string agentExe = core::PathManager::instance().getAgentExecutablePath();
     if (fs::exists(agentExe)) {
 #ifdef _WIN32
-        ShellExecuteA(nullptr, "open", agentExe.c_str(), "--background", core::PathManager::instance().getBinDirectory().c_str(), SW_HIDE);
+        std::string quotedExe = "\"" + agentExe + "\"";
+        std::string binDir = core::PathManager::instance().getBinDirectory();
+        ShellExecuteA(nullptr, "open", quotedExe.c_str(), "--background", binDir.c_str(), SW_HIDE);
         KMS_LOG_INFO("Auto-started background Workstation Agent: " + agentExe);
 #endif
     }

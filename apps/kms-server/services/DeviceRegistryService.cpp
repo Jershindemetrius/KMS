@@ -70,6 +70,9 @@ core::Result<void> DeviceRegistryService::deleteDevice(const core::DeviceId& dev
     m_devices.erase(deviceId);
     m_screenFrames.erase(deviceId);
     m_frameAliasMap.erase(deviceId);
+    m_pendingCommands.erase(deviceId);
+    m_deviceLastBroadcastSeq.erase(deviceId);
+    m_lastHeartbeatPersistedMs.erase(deviceId);
     if (!oldDev.hostname.empty()) m_frameAliasMap.erase(oldDev.hostname);
     if (!oldDev.currentIpAddress.empty()) m_frameAliasMap.erase(oldDev.currentIpAddress);
 
@@ -91,6 +94,16 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
     auto it = m_devices.find(device.deviceId);
 
     if (it != m_devices.end()) {
+        // Security check: verify device token if existing device is active
+        if (!it->second.authToken.empty()) {
+            if (!device.authToken.empty() && device.authToken != it->second.authToken) {
+                return core::Result<void>::err("Device token mismatch: unauthorized device update attempt");
+            }
+            if (device.authToken.empty() && (it->second.status == core::DeviceStatus::Online || it->second.status == core::DeviceStatus::InSession)) {
+                return core::Result<void>::err("Forbidden: Valid device token required to update active online device");
+            }
+        }
+
         // Update existing
         core::DeviceInfo updatedDev = it->second;
         updatedDev.hostname = device.hostname;
@@ -103,9 +116,8 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
         updatedDev.lastSeen = std::chrono::system_clock::now();
         if (!device.authToken.empty()) {
             updatedDev.authToken = device.authToken;
-        } else if (updatedDev.authToken.empty()) {
-            updatedDev.authToken = core::Uuid::generateV4();
         }
+
         if (updatedDev.status == core::DeviceStatus::Approved || updatedDev.status == core::DeviceStatus::Offline) {
             updatedDev.status = core::DeviceStatus::Online;
         }
@@ -117,7 +129,7 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
         }
 
         it->second = updatedDev;
-            KMS_LOG_INFO("Device updated in registry & database: " + updatedDev.hostname + " (" + updatedDev.deviceId + ")");
+        KMS_LOG_INFO("Device updated in registry & database: " + updatedDev.hostname + " (" + updatedDev.deviceId + ")");
     } else {
         // New registration
         core::DeviceInfo newDev = device;
@@ -193,8 +205,16 @@ core::Result<void> DeviceRegistryService::updateHeartbeat(const core::DeviceId& 
     if (!currentIp.empty()) {
         it->second.currentIpAddress = currentIp;
     }
+    bool statusChanged = false;
     if (it->second.status == core::DeviceStatus::Offline || it->second.status == core::DeviceStatus::Approved) {
         it->second.status = core::DeviceStatus::Online;
+        statusChanged = true;
+    }
+    int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    auto& lastPersist = m_lastHeartbeatPersistedMs[deviceId];
+    if (statusChanged || (nowMs - lastPersist > 15000)) {
+        lastPersist = nowMs;
+        (void)db::DatabaseManager::instance().saveDevice(it->second);
     }
     return core::Result<void>::ok();
 }
@@ -321,15 +341,30 @@ core::Result<void> DeviceRegistryService::updateScreenFrame(const core::DeviceId
         if (!matchedDev->currentIpAddress.empty()) m_frameAliasMap[matchedDev->currentIpAddress] = canonicalId;
     }
 
-    // Frame buffer memory bounds: if > 100 frames, evict frames older than 60s
-    if (m_screenFrames.size() > 100) {
-        for (auto it = m_screenFrames.begin(); it != m_screenFrames.end(); ) {
-            if (nowMs - it->second.timestampMs > 60000) {
-                it = m_screenFrames.erase(it);
-            } else {
-                ++it;
+    // Frame buffer memory bounds: if >= 100 frames, evict oldest frame (LRU)
+    if (m_screenFrames.size() >= 100) {
+        auto oldestIt = m_screenFrames.begin();
+        for (auto it = m_screenFrames.begin(); it != m_screenFrames.end(); ++it) {
+            if (it->second.timestampMs < oldestIt->second.timestampMs) {
+                oldestIt = it;
             }
         }
+        if (oldestIt != m_screenFrames.end()) {
+            std::string evictedId = oldestIt->first;
+            m_screenFrames.erase(oldestIt);
+            // Prune dangling alias mappings pointing to evicted frame
+            for (auto aliasIt = m_frameAliasMap.begin(); aliasIt != m_frameAliasMap.end(); ) {
+                if (aliasIt->second == evictedId) {
+                    aliasIt = m_frameAliasMap.erase(aliasIt);
+                } else {
+                    ++aliasIt;
+                }
+            }
+        }
+    }
+    // Limit alias map size to prevent unbounded growth
+    if (m_frameAliasMap.size() > 300) {
+        m_frameAliasMap.clear();
     }
 
     return core::Result<void>::ok();
@@ -395,17 +430,37 @@ void DeviceRegistryService::queueCommand(const core::DeviceId& deviceId, const D
 
 void DeviceRegistryService::queueBroadcastCommand(const DeviceCommand& cmd) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_broadcastCommands.push_back(cmd);
+    int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+
+    // Prune broadcasts older than 60 seconds
+    for (auto it = m_broadcastHistory.begin(); it != m_broadcastHistory.end(); ) {
+        if (nowMs - it->timestampMs > 60000) {
+            it = m_broadcastHistory.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    m_broadcastHistory.push_back(BroadcastItem{m_nextBroadcastSeq++, nowMs, cmd});
 }
 
 std::vector<DeviceRegistryService::DeviceCommand> DeviceRegistryService::popPendingCommands(const core::DeviceId& deviceId) {
     std::lock_guard<std::mutex> lock(m_mutex);
     std::vector<DeviceCommand> cmds;
 
-    // 1. Add broadcast commands
-    for (const auto& bc : m_broadcastCommands) {
-        cmds.push_back(bc);
+    // 1. Deliver un-consumed broadcast commands exactly once per device
+    uint64_t lastSeq = m_deviceLastBroadcastSeq[deviceId];
+    uint64_t maxSeq = lastSeq;
+    for (const auto& item : m_broadcastHistory) {
+        if (item.seq > lastSeq) {
+            cmds.push_back(item.cmd);
+            if (item.seq > maxSeq) {
+                maxSeq = item.seq;
+            }
+        }
     }
+    m_deviceLastBroadcastSeq[deviceId] = maxSeq;
 
     // 2. Add targeted commands for this device
     auto it = m_pendingCommands.find(deviceId);

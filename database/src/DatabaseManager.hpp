@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <unordered_map>
 #include <optional>
 #include <mutex>
 #include <memory>
@@ -103,6 +104,7 @@ private:
         std::map<core::DeviceId, core::DeviceInfo> devices,
         uint64_t candidateVersion
     );
+    void rebuildUserIndices_locked();
 
     DatabaseConfig m_config;
     bool m_connected{false};
@@ -111,6 +113,9 @@ private:
     mutable std::mutex m_mutex;
 
     std::map<core::UserId, core::UserRecord> m_users;
+    std::unordered_map<std::string, core::UserId> m_userByEmailIndex;
+    std::unordered_map<std::string, core::UserId> m_userByUsernameIndex;
+    std::unordered_map<std::string, core::UserId> m_userByRegNoIndex;
     std::map<core::ClassId, core::ClassRecord> m_classes;
     std::map<core::DeviceId, core::DeviceInfo> m_devices;
     std::vector<core::AuditEvent> m_auditEvents;

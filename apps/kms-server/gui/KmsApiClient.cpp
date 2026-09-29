@@ -91,6 +91,22 @@ void KmsApiClient::clearAuth() {
     m_currentUser = AuthModel{};
 }
 
+static std::string extractErrorMessage(const KmsApiClient::HttpResponseRaw& r) {
+    auto errJson = core::json::Value::parse(r.body);
+    if (errJson.isObject()) {
+        if (errJson.hasKey("message") && errJson["message"].isString()) {
+            return errJson["message"].asString();
+        }
+        if (errJson.hasKey("error") && errJson["error"].isString()) {
+            return errJson["error"].asString();
+        }
+    }
+    if (!r.body.empty() && r.body.size() < 256) {
+        return r.body;
+    }
+    return "HTTP " + std::to_string(r.statusCode);
+}
+
 KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, const std::string& path, const std::string& jsonBody) const {
     HttpResponseRaw res;
     core::networking::WinsockGuard::ensureInitialized();
@@ -105,44 +121,49 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
         token = m_authToken;
     }
 
-    socket_t sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (sock == INVALID_SOCK) {
+    std::string resolveHost = host.empty() ? "127.0.0.1" : host;
+    std::string portStr = std::to_string(port);
+
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+
+    addrinfo* addrResult = nullptr;
+    int gaiRes = getaddrinfo(resolveHost.c_str(), portStr.c_str(), &hints, &addrResult);
+    if (gaiRes != 0 || !addrResult) {
         res.statusCode = 0;
-        res.body = "Failed to create socket";
+        res.body = "Unable to resolve server host: " + resolveHost;
         return res;
     }
 
+    socket_t sock = INVALID_SOCK;
+    for (addrinfo* ptr = addrResult; ptr != nullptr; ptr = ptr->ai_next) {
+        sock = socket(ptr->ai_family, ptr->ai_socktype, ptr->ai_protocol);
+        if (sock == INVALID_SOCK) continue;
+
 #ifdef _WIN32
-    DWORD timeout = 4000;
-    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+        DWORD timeout = 4000;
+        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
 #else
-    struct timeval tv;
-    tv.tv_sec = 4;
-    tv.tv_usec = 0;
-    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        struct timeval tv;
+        tv.tv_sec = 4;
+        tv.tv_usec = 0;
+        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 #endif
 
-    sockaddr_in srvAddr{};
-    srvAddr.sin_family = AF_INET;
-    srvAddr.sin_port = htons(port);
-    if (host == "localhost" || host.empty()) {
-        srvAddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    } else if (inet_pton(AF_INET, host.c_str(), &srvAddr.sin_addr) <= 0) {
-        struct hostent* he = gethostbyname(host.c_str());
-        if (he && he->h_addr_list && he->h_addr_list[0]) {
-            std::memcpy(&srvAddr.sin_addr, he->h_addr_list[0], sizeof(srvAddr.sin_addr));
-        } else {
-            CLOSE_SOCK(sock);
-            res.statusCode = 0;
-            res.body = "Unable to resolve server host: " + host;
-            return res;
+        if (connect(sock, ptr->ai_addr, static_cast<int>(ptr->ai_addrlen)) != SOCK_ERR) {
+            break;
         }
-    }
 
-    if (connect(sock, reinterpret_cast<sockaddr*>(&srvAddr), sizeof(srvAddr)) == SOCK_ERR) {
         CLOSE_SOCK(sock);
+        sock = INVALID_SOCK;
+    }
+    freeaddrinfo(addrResult);
+
+    if (sock == INVALID_SOCK) {
         res.statusCode = 0;
         res.body = "Failed to connect to server at " + host + ":" + std::to_string(port);
         return res;
@@ -167,8 +188,20 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
     }
 
     std::string reqStr = reqStream.str();
-    int sent = send(sock, reqStr.c_str(), static_cast<int>(reqStr.size()), 0);
-    if (sent <= 0) {
+    const char* sendPtr = reqStr.c_str();
+    size_t remaining = reqStr.size();
+    bool sendOk = true;
+    while (remaining > 0) {
+        int sent = send(sock, sendPtr, static_cast<int>(remaining), 0);
+        if (sent <= 0) {
+            sendOk = false;
+            break;
+        }
+        sendPtr += sent;
+        remaining -= static_cast<size_t>(sent);
+    }
+
+    if (!sendOk) {
         CLOSE_SOCK(sock);
         res.statusCode = 0;
         res.body = "Failed to send request";
@@ -245,9 +278,7 @@ core::Result<void> KmsApiClient::setupAdmin(const std::string& email, const std:
     if (r.statusCode == 200) {
         return core::Result<void>::ok();
     }
-    auto errJson = core::json::Value::parse(r.body);
-    std::string msg = errJson.isObject() && errJson.hasKey("error") ? errJson["error"].asString() : r.body;
-    return core::Result<void>::err(msg.empty() ? ("HTTP " + std::to_string(r.statusCode)) : msg);
+    return core::Result<void>::err(extractErrorMessage(r));
 }
 
 core::Result<AuthModel> KmsApiClient::login(const std::string& emailOrUser, const std::string& password) {
@@ -257,9 +288,7 @@ core::Result<AuthModel> KmsApiClient::login(const std::string& emailOrUser, cons
 
     auto r = request("POST", "/api/v1/auth/login", body.serialize());
     if (r.statusCode != 200) {
-        auto errJson = core::json::Value::parse(r.body);
-        std::string msg = errJson.isObject() && errJson.hasKey("error") ? errJson["error"].asString() : r.body;
-        return core::Result<AuthModel>::err(msg.empty() ? ("Login failed (HTTP " + std::to_string(r.statusCode) + ")") : msg);
+        return core::Result<AuthModel>::err(extractErrorMessage(r));
     }
 
     auto json = core::json::Value::parse(r.body);
@@ -321,9 +350,7 @@ core::Result<void> KmsApiClient::changePassword(const std::string& oldPass, cons
     if (r.statusCode == 200) {
         return core::Result<void>::ok();
     }
-    auto errJson = core::json::Value::parse(r.body);
-    std::string msg = errJson.isObject() && errJson.hasKey("error") ? errJson["error"].asString() : r.body;
-    return core::Result<void>::err(msg.empty() ? "Password change failed" : msg);
+    return core::Result<void>::err(extractErrorMessage(r));
 }
 
 core::Result<std::vector<DeviceModel>> KmsApiClient::fetchDevices() {
@@ -439,9 +466,7 @@ core::Result<UserModel> KmsApiClient::createUser(const UserModel& user, const st
 
     auto r = request("POST", "/api/v1/users", body.serialize());
     if (r.statusCode != 200 && r.statusCode != 201) {
-        auto errJson = core::json::Value::parse(r.body);
-        std::string msg = errJson.isObject() && errJson.hasKey("error") ? errJson["error"].asString() : r.body;
-        return core::Result<UserModel>::err(msg.empty() ? ("Failed to create user (HTTP " + std::to_string(r.statusCode) + ")") : msg);
+        return core::Result<UserModel>::err(extractErrorMessage(r));
     }
     auto json = core::json::Value::parse(r.body);
     UserModel res = user;
@@ -618,17 +643,26 @@ core::Result<void> KmsApiClient::configureActiveTiming(const std::string& course
     body["courseName"] = courseName;
     body["section"] = section;
     body["timing"] = timing;
+    body["scheduleTiming"] = timing;
     body["room"] = room;
+    body["labRoom"] = room;
     body["facultyEmail"] = facultyEmail;
     body["facultyName"] = facultyName;
-    auto r = request("POST", "/api/v1/sessions/timing", body.serialize());
-    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to configure timing");
+    std::string classId = "CLS-" + courseCode + "-" + section;
+    body["classId"] = classId;
+
+    auto r = request("POST", "/api/v1/sessions/configure-timing", body.serialize());
+    if (r.statusCode != 200) {
+        // Fallback to legacy path if server only supports that
+        r = request("POST", "/api/v1/sessions/timing", body.serialize());
+    }
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to configure timing: " + extractErrorMessage(r));
 }
 
 core::Result<std::vector<AuditModel>> KmsApiClient::fetchAuditLogs(size_t limit) {
     auto r = request("GET", "/api/v1/audit?limit=" + std::to_string(limit));
     if (r.statusCode != 200) {
-        return core::Result<std::vector<AuditModel>>::err("Failed to fetch audit logs");
+        return core::Result<std::vector<AuditModel>>::err("Failed to fetch audit logs: " + extractErrorMessage(r));
     }
     auto json = core::json::Value::parse(r.body);
     std::vector<AuditModel> list;
@@ -658,37 +692,52 @@ core::Result<std::vector<AuditModel>> KmsApiClient::fetchAuditLogs(size_t limit)
 }
 
 core::Result<void> KmsApiClient::remoteLockAll() {
-    auto r = request("POST", "/api/v1/commands/lock-all");
-    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to lock all workstations");
+    auto r = request("POST", "/api/v1/remote/lock-all");
+    if (r.statusCode != 200) {
+        r = request("POST", "/api/v1/commands/lock-all");
+    }
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to lock all workstations: " + extractErrorMessage(r));
 }
 
 core::Result<void> KmsApiClient::remoteUnlockAll() {
-    auto r = request("POST", "/api/v1/commands/unlock-all");
-    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to unlock all workstations");
+    auto r = request("POST", "/api/v1/remote/unlock-all");
+    if (r.statusCode != 200) {
+        r = request("POST", "/api/v1/commands/unlock-all");
+    }
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to unlock all workstations: " + extractErrorMessage(r));
 }
 
 core::Result<void> KmsApiClient::remoteSendMessage(const std::string& message, const std::string& target) {
     core::json::Value body(core::json::Object{});
     body["message"] = message;
     body["target"] = target;
-    auto r = request("POST", "/api/v1/commands/send-message", body.serialize());
-    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to send remote message");
+    auto r = request("POST", "/api/v1/remote/message", body.serialize());
+    if (r.statusCode != 200) {
+        r = request("POST", "/api/v1/commands/send-message", body.serialize());
+    }
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to send remote message: " + extractErrorMessage(r));
 }
 
 core::Result<void> KmsApiClient::remoteOpenUrl(const std::string& url, const std::string& target) {
     core::json::Value body(core::json::Object{});
     body["url"] = url;
     body["target"] = target;
-    auto r = request("POST", "/api/v1/commands/open-url", body.serialize());
-    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to open remote URL");
+    auto r = request("POST", "/api/v1/remote/open-url", body.serialize());
+    if (r.statusCode != 200) {
+        r = request("POST", "/api/v1/commands/open-url", body.serialize());
+    }
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to open remote URL: " + extractErrorMessage(r));
 }
 
 core::Result<void> KmsApiClient::remotePowerAction(const std::string& action, const std::string& target) {
     core::json::Value body(core::json::Object{});
     body["action"] = action;
     body["target"] = target;
-    auto r = request("POST", "/api/v1/commands/power", body.serialize());
-    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to dispatch power command");
+    auto r = request("POST", "/api/v1/remote/power", body.serialize());
+    if (r.statusCode != 200) {
+        r = request("POST", "/api/v1/commands/power", body.serialize());
+    }
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to dispatch power command: " + extractErrorMessage(r));
 }
 
 core::Result<void> KmsApiClient::remoteEnforceRules(const PolicyModel& rules) {
@@ -703,15 +752,19 @@ core::Result<void> KmsApiClient::remoteEnforceRules(const PolicyModel& rules) {
     for (const auto& a : rules.blockedApps) appArr.push_back(core::json::Value(a));
     body["blockedApps"] = appArr;
 
-    auto r = request("POST", "/api/v1/commands/enforce-rules", body.serialize());
-    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to enforce policies");
+    auto r = request("POST", "/api/v1/remote/enforce-rules", body.serialize());
+    if (r.statusCode != 200) {
+        r = request("POST", "/api/v1/commands/enforce-rules", body.serialize());
+    }
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to enforce policies: " + extractErrorMessage(r));
 }
 
 core::Result<void> KmsApiClient::setStudentHandRaised(bool raised) {
     core::json::Value body(core::json::Object{});
+    body["raised"] = raised;
     body["handRaised"] = raised;
     auto r = request("POST", "/api/v1/student/hand-raise", body.serialize());
-    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to set hand raise status");
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to set hand raise status: " + extractErrorMessage(r));
 }
 
 } // namespace kms::server::gui

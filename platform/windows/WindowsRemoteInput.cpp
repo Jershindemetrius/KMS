@@ -47,9 +47,11 @@ core::Result<void> WindowsRemoteInput::injectMouseMove(int x, int y) {
 }
 
 core::Result<void> WindowsRemoteInput::injectMouseButton(MouseButton button, KeyState state, int x, int y) {
-    auto moveRes = injectMouseMove(x, y);
-    if (!moveRes.isOk()) {
-        return moveRes;
+    if (x >= 0 && y >= 0) {
+        auto moveRes = injectMouseMove(x, y);
+        if (!moveRes.isOk()) {
+            return moveRes;
+        }
     }
 
     INPUT input{};
@@ -117,7 +119,10 @@ core::Result<void> WindowsRemoteInput::injectText(std::string_view text) {
         inputs[1].ki.wScan = ch;
         inputs[1].ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
 
-        SendInput(2, inputs, sizeof(INPUT));
+        UINT sent = SendInput(2, inputs, sizeof(INPUT));
+        if (sent == 0) {
+            return core::Result<void>::error("SendInput unicode text failed");
+        }
     }
 
     return core::Result<void>::ok();

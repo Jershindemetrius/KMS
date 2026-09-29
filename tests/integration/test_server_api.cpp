@@ -350,12 +350,19 @@ void testClientDataConsistencyWindowsMac() {
 
     std::cout << "[INFO] Starting testClientDataConsistencyWindowsMac (Rule 18 Shared Authoritative API)..." << std::endl;
 
-    const uint16_t serverPort = 19184;
-    HttpServer server("127.0.0.1", serverPort);
-    server::api::ApiController::registerRoutes(server.router());
-
-    auto startRes = server.start();
-    KMS_TEST_CHECK(startRes.isOk(), "HttpServer must start on port 19184");
+    uint16_t serverPort = 19184;
+    std::unique_ptr<HttpServer> serverPtr;
+    for (uint16_t port = 19184; port <= 19200; ++port) {
+        auto s = std::make_unique<HttpServer>("127.0.0.1", port);
+        server::api::ApiController::registerRoutes(s->router());
+        if (s->start().isOk()) {
+            serverPort = port;
+            serverPtr = std::move(s);
+            break;
+        }
+    }
+    KMS_TEST_CHECK(serverPtr != nullptr, "HttpServer must start on an available port in range 19184-19200");
+    auto& server = *serverPtr;
 
     std::string baseUrl = "http://127.0.0.1:" + std::to_string(serverPort);
 

@@ -183,13 +183,13 @@ public:
     [[nodiscard]] core::Result<void> remoteEnforceRules(const PolicyModel& rules);
     [[nodiscard]] core::Result<void> setStudentHandRaised(bool raised);
 
-private:
     struct HttpResponseRaw {
         int statusCode{0};
         std::string body;
         std::map<std::string, std::string> headers;
     };
 
+private:
     [[nodiscard]] HttpResponseRaw request(const std::string& method, const std::string& path, const std::string& jsonBody = "") const;
 
     mutable std::mutex m_mutex;

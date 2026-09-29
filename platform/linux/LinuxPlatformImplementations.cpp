@@ -603,7 +603,20 @@ bool LinuxPermissions::hasScreenRecordingPermission() {
 #endif
 }
 
-bool LinuxPermissions::hasAccessibilityPermission() { return true; }
+bool LinuxPermissions::hasAccessibilityPermission() {
+#if defined(__linux__) && !defined(__APPLE__)
+    const char* disp = std::getenv("DISPLAY");
+    const char* wayland = std::getenv("WAYLAND_DISPLAY");
+    if (!disp && !wayland) return false;
+#ifdef HAVE_X11_XTEST
+    return true;
+#else
+    return (access("/dev/uinput", W_OK) == 0);
+#endif
+#else
+    return true;
+#endif
+}
 
 bool LinuxPermissions::isRunningAsAdministrator() {
 #if defined(__linux__) && !defined(__APPLE__)

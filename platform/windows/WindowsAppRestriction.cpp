@@ -104,7 +104,7 @@ void WindowsAppRestriction::monitorWorker() {
                             std::transform(bLower.begin(), bLower.end(), bLower.begin(), [](unsigned char c) {
                                 return static_cast<char>(std::tolower(c));
                             });
-                            if (exeName.find(bLower) != std::string::npos) {
+                            if (exeName == bLower || exeName == (bLower + ".exe") || (!bLower.empty() && exeName.find(bLower) == 0)) {
                                 isExplicitlyBlocked = true;
                                 break;
                             }
@@ -119,7 +119,7 @@ void WindowsAppRestriction::monitorWorker() {
                                 std::transform(aLower.begin(), aLower.end(), aLower.begin(), [](unsigned char c) {
                                     return static_cast<char>(std::tolower(c));
                                 });
-                                if (exeName.find(aLower) != std::string::npos) {
+                                if (exeName == aLower || exeName == (aLower + ".exe")) {
                                     isAllowed = true;
                                     break;
                                 }
@@ -130,8 +130,16 @@ void WindowsAppRestriction::monitorWorker() {
                         }
 
                         if (isUnauthorized) {
-                            core::Logger::instance().warn("Restricted application window detected: " + exeName + " - enforcing lab boundary.");
-                            ShowWindow(fgWnd, SW_MINIMIZE);
+                            core::Logger::instance().warn("Restricted application window detected: " + exeName + " (PID " + std::to_string(pid) + ") - enforcing lab boundary.");
+                            ShowWindow(fgWnd, SW_HIDE);
+                            PostMessage(fgWnd, WM_CLOSE, 0, 0);
+
+                            // Terminate process to eliminate Alt-Tab bypass
+                            HANDLE killHandle = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
+                            if (killHandle) {
+                                TerminateProcess(killHandle, 1);
+                                CloseHandle(killHandle);
+                            }
                         }
                     }
                     CloseHandle(hProcess);
