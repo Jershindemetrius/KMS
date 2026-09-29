@@ -1766,6 +1766,23 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
 
         // Render Ultra-Clear Live Screen Feed
         auto frameBuf = services::DeviceRegistryService::instance().getLatestScreenFrame(st.deviceId);
+        if (frameBuf.data.empty()) {
+            static std::unordered_map<std::string, std::pair<std::vector<uint8_t>, int64_t>> s_thumbCache;
+            std::string fetchKey = !st.macAddress.empty() ? st.macAddress : st.deviceId;
+            if (!fetchKey.empty()) {
+                auto& entry = s_thumbCache[fetchKey];
+                auto res = KmsApiClient::instance().fetchScreenFrame(fetchKey, true, entry.second);
+                if (res.statusCode == 200 && !res.data.empty()) {
+                    entry.first = std::move(res.data);
+                    entry.second = res.timestampMs;
+                }
+                if (!entry.first.empty()) {
+                    frameBuf.data = entry.first;
+                    frameBuf.width = 320;
+                    frameBuf.height = 180;
+                }
+            }
+        }
         bool frameRendered = false;
 
         const uint8_t* pPixels = nullptr;
@@ -2155,6 +2172,36 @@ void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
                                  ? m_stations[m_focusStationIndex].deviceId
                                  : "";
     auto frameBuf = services::DeviceRegistryService::instance().getLatestScreenFrame(focusDevId);
+    if (frameBuf.data.empty() && !focusDevId.empty()) {
+        static std::string s_lastFocusKey;
+        static int64_t s_lastFocusTs = 0;
+        static std::vector<uint8_t> s_focusCache;
+        static int s_focusW = 1280;
+        static int s_focusH = 720;
+
+        std::string focusMac;
+        if (m_focusStationIndex >= 0 && m_focusStationIndex < (int)m_stations.size()) {
+            focusMac = m_stations[m_focusStationIndex].macAddress;
+        }
+        std::string fetchKey = !focusMac.empty() ? focusMac : focusDevId;
+        if (s_lastFocusKey != fetchKey) {
+            s_lastFocusKey = fetchKey;
+            s_lastFocusTs = 0;
+            s_focusCache.clear();
+        }
+        auto res = KmsApiClient::instance().fetchScreenFrame(fetchKey, false, s_lastFocusTs);
+        if (res.statusCode == 200 && !res.data.empty()) {
+            s_focusCache = std::move(res.data);
+            s_lastFocusTs = res.timestampMs;
+            s_focusW = res.width > 0 ? res.width : 1280;
+            s_focusH = res.height > 0 ? res.height : 720;
+        }
+        if (!s_focusCache.empty()) {
+            frameBuf.data = s_focusCache;
+            frameBuf.width = s_focusW;
+            frameBuf.height = s_focusH;
+        }
+    }
 
     bool rendered = false;
     const uint8_t* pModalPixels = nullptr;

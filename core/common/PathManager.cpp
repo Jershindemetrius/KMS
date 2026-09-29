@@ -3,7 +3,6 @@
 #include <fstream>
 #include <cstdlib>
 #include <cstring>
-#include <iostream>
 #include "core/logging/Logger.hpp"
 
 #if defined(_WIN32)

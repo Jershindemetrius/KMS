@@ -183,6 +183,15 @@ public:
     [[nodiscard]] core::Result<void> remoteEnforceRules(const PolicyModel& rules);
     [[nodiscard]] core::Result<void> setStudentHandRaised(bool raised);
 
+    struct ScreenFrameResult {
+        int statusCode{0};
+        std::vector<uint8_t> data;
+        int64_t timestampMs{0};
+        int width{0};
+        int height{0};
+    };
+    [[nodiscard]] ScreenFrameResult fetchScreenFrame(const std::string& macOrId, bool thumb = false, int64_t sinceMs = 0);
+
     struct HttpResponseRaw {
         int statusCode{0};
         std::string body;

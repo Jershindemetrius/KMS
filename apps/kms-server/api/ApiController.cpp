@@ -1,5 +1,4 @@
 #include "ApiController.hpp"
-#include "apps/kms-server/config/ServerConfig.hpp"
 #include "apps/kms-server/services/AuthService.hpp"
 #include "apps/kms-server/services/DeviceRegistryService.hpp"
 #include "apps/kms-server/services/SessionCoordinatorService.hpp"

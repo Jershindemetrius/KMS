@@ -245,6 +245,19 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
         res.statusCode = code;
     }
 
+    std::string hLine;
+    while (std::getline(hs, hLine)) {
+        if (!hLine.empty() && hLine.back() == '\r') hLine.pop_back();
+        size_t colon = hLine.find(':');
+        if (colon != std::string::npos) {
+            std::string k = hLine.substr(0, colon);
+            std::string v = hLine.substr(colon + 1);
+            while (!v.empty() && (v.front() == ' ' || v.front() == '\t')) v.erase(v.begin());
+            std::transform(k.begin(), k.end(), k.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            res.headers[k] = v;
+        }
+    }
+
     return res;
 }
 
@@ -765,6 +778,51 @@ core::Result<void> KmsApiClient::setStudentHandRaised(bool raised) {
     body["handRaised"] = raised;
     auto r = request("POST", "/api/v1/student/hand-raise", body.serialize());
     return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to set hand raise status: " + extractErrorMessage(r));
+}
+
+KmsApiClient::ScreenFrameResult KmsApiClient::fetchScreenFrame(const std::string& macOrId, bool thumb, int64_t sinceMs) {
+    ScreenFrameResult result;
+    if (macOrId.empty()) return result;
+
+    std::string path;
+    std::string normMac = core::normalizeMac(macOrId);
+    if (!normMac.empty()) {
+        path = "/api/v1/devices/by-mac/" + normMac + "/screen";
+    } else {
+        path = "/api/v1/devices/" + macOrId + "/screen";
+    }
+
+    if (thumb) {
+        path += "?thumb=320x180";
+        if (sinceMs > 0) path += "&sinceMs=" + std::to_string(sinceMs);
+    } else {
+        if (sinceMs > 0) path += "?sinceMs=" + std::to_string(sinceMs);
+    }
+
+    auto r = request("GET", path);
+    result.statusCode = r.statusCode;
+    if (r.statusCode == 304) {
+        result.timestampMs = sinceMs;
+        return result;
+    }
+    if (r.statusCode == 200) {
+        result.data.assign(r.body.begin(), r.body.end());
+        if (r.headers.count("x-timestamp-ms")) {
+            try {
+                result.timestampMs = std::stoll(r.headers.at("x-timestamp-ms"));
+            } catch (...) {}
+        }
+        if (result.data.size() >= 54 && result.data[0] == 'B' && result.data[1] == 'M') {
+            int32_t w = *reinterpret_cast<const int32_t*>(result.data.data() + 18);
+            int32_t h = *reinterpret_cast<const int32_t*>(result.data.data() + 22);
+            result.width = w > 0 ? w : -w;
+            result.height = h > 0 ? h : -h;
+        } else {
+            result.width = thumb ? 320 : 1280;
+            result.height = thumb ? 180 : 720;
+        }
+    }
+    return result;
 }
 
 } // namespace kms::server::gui

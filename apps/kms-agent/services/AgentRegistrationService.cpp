@@ -7,6 +7,10 @@
 #include <sstream>
 #include <filesystem>
 
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
+
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -102,7 +106,7 @@ core::DeviceInfo AgentRegistrationService::collectDeviceInfo() {
 }
 
 core::json::Value AgentRegistrationService::createRegistrationPayload() {
-    collectDeviceInfo();
+    (void)collectDeviceInfo();
     core::json::Value obj(core::json::Object{});
     obj["deviceId"] = m_deviceInfo.deviceId;
     obj["hostname"] = m_deviceInfo.hostname;

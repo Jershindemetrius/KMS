@@ -4,18 +4,15 @@
 #include "apps/kms-server/services/AuthService.hpp"
 #include "apps/kms-server/services/DeviceRegistryService.hpp"
 #include "apps/kms-server/services/SessionCoordinatorService.hpp"
-#include "apps/kms-server/services/AuditService.hpp"
 #include "apps/kms-server/config/ServerConfig.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "apps/kms-server/api/ApiController.hpp"
 #include "apps/kms-server/gui/KmsApiClient.hpp"
 #include "core/common/Uuid.hpp"
 #include "core/common/PathManager.hpp"
-#include "core/security/CryptoUtils.hpp"
 #include <iostream>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
 
 #ifndef KMS_TEST_CHECK
 #define KMS_TEST_CHECK(cond, msg) \
@@ -73,7 +70,6 @@ void testServerAuthorityLockAndRefusal() {
 void testHttpRouterAndApi() {
     using namespace server::http;
     using namespace server::services;
-    namespace fs = std::filesystem;
 
     std::cout << "[INFO] Starting testHttpRouterAndApi (Phase 1B-A Single Server & API)..." << std::endl;
 

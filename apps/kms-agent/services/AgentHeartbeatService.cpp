@@ -61,6 +61,12 @@ void AgentHeartbeatService::heartbeatLoop() {
         ping["deviceId"] = m_deviceInfo.deviceId;
         ping["hostname"] = m_deviceInfo.hostname;
         ping["currentIp"] = m_deviceInfo.currentIpAddress;
+        core::json::Value macs(core::json::Array{});
+        for (const auto& mac : m_deviceInfo.macAddresses) {
+            std::string norm = core::normalizeMac(mac);
+            if (!norm.empty()) macs.push_back(norm);
+        }
+        ping["macAddresses"] = macs;
         ping["status"] = std::string(core::deviceStatusToString(m_deviceInfo.status));
         ping["timestamp"] = core::DateTime::nowIso8601();
 

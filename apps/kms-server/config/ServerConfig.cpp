@@ -1,5 +1,6 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include "ServerConfig.hpp"
+#include "core/serialization/JsonSerializer.hpp"
 #include <fstream>
 #include <sstream>
 #include <cstring>
