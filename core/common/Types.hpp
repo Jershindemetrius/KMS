@@ -18,6 +18,30 @@ namespace kms::core {
     });
 }
 
+[[nodiscard]] inline std::string normalizeMac(std::string_view mac) {
+    std::string hex;
+    hex.reserve(12);
+    for (char c : mac) {
+        if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+            hex.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        }
+    }
+    if (hex.size() != 12) {
+        return "";
+    }
+    if (hex == "000000000000" || hex == "ffffffffffff") {
+        return "";
+    }
+    std::string result;
+    result.reserve(17);
+    for (size_t i = 0; i < 12; i += 2) {
+        if (i > 0) result.push_back(':');
+        result.push_back(hex[i]);
+        result.push_back(hex[i + 1]);
+    }
+    return result;
+}
+
 using DeviceId = std::string;
 using UserId = std::string;
 using SessionId = std::string;

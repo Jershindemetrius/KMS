@@ -14,6 +14,10 @@ namespace fs = std::filesystem;
 std::string ServerConfig::serialize() const {
     core::json::Value root(core::json::Object{});
 
+    root["role"] = role;
+    root["primaryHost"] = primaryHost;
+    root["primaryPort"] = static_cast<int>(primaryPort);
+
     core::json::Value dbObj(core::json::Object{});
     dbObj["host"] = database.host;
     dbObj["port"] = static_cast<int>(database.port);
@@ -46,6 +50,26 @@ ServerConfig ServerConfig::deserialize(std::string_view jsonStr) {
     ServerConfig cfg;
     auto root = core::json::Value::parse(jsonStr);
     if (!root.isObject()) return cfg;
+
+    cfg.role = root["role"].asStringOr("primary");
+    cfg.primaryHost = root["primaryHost"].asStringOr("127.0.0.1");
+    cfg.primaryPort = static_cast<uint16_t>(root["primaryPort"].asInt(core::constants::DEFAULT_HTTP_PORT));
+
+    if (const char* envRole = std::getenv("KMS_SERVER_ROLE")) {
+        if (envRole && std::strlen(envRole) > 0) {
+            cfg.role = std::string(envRole);
+        }
+    }
+    if (const char* envPrimaryHost = std::getenv("KMS_PRIMARY_HOST")) {
+        if (envPrimaryHost && std::strlen(envPrimaryHost) > 0) {
+            cfg.primaryHost = std::string(envPrimaryHost);
+        }
+    }
+    if (const char* envPrimaryPort = std::getenv("KMS_PRIMARY_PORT")) {
+        if (envPrimaryPort && std::strlen(envPrimaryPort) > 0) {
+            try { cfg.primaryPort = static_cast<uint16_t>(std::stoi(envPrimaryPort)); } catch (...) {}
+        }
+    }
 
     if (root.hasKey("database")) {
         const auto& db = root["database"];

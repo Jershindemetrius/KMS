@@ -21,12 +21,16 @@ public:
 private:
     bool acquireAuthorityLock();
     void releaseAuthorityLock();
+    void startBeacon();
+    void stopBeacon();
 
     std::atomic<bool> m_running{false};
     bool m_authorityLockHeld{false};
     std::string m_authorityLockPath;
     config::ServerConfig m_config;
     std::unique_ptr<http::HttpServer> m_httpServer;
+    std::unique_ptr<std::thread> m_beaconThread;
+    std::atomic<bool> m_beaconRunning{false};
 };
 
 } // namespace kms::server

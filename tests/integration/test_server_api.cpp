@@ -331,6 +331,29 @@ void testHttpRouterAndApi() {
         KMS_TEST_CHECK(syncResp.statusCode == 404, "Peer sync endpoint " + path + " must return 404 (REMOVED)");
     }
 
+    // 12b. Phase 1: POST /api/v1/sync/snapshot (Admin authority snapshot export/import)
+    HttpRequest unauthSnapReq;
+    unauthSnapReq.method = HttpMethod::Post;
+    unauthSnapReq.path = "/api/v1/sync/snapshot";
+    auto unauthSnapResp = router.route(unauthSnapReq);
+    KMS_TEST_CHECK(unauthSnapResp.statusCode == 401, "Sync snapshot without token must return 401");
+
+    HttpRequest authSnapReq;
+    authSnapReq.method = HttpMethod::Post;
+    authSnapReq.path = "/api/v1/sync/snapshot";
+    authSnapReq.headers["Authorization"] = "Bearer " + token;
+    core::json::Value snapBody(core::json::Object{});
+    snapBody["dbVersion"] = static_cast<int64_t>(1);
+    authSnapReq.body = snapBody.serialize();
+    auto authSnapResp = router.route(authSnapReq);
+    KMS_TEST_CHECK(authSnapResp.statusCode == 200, "Sync snapshot with admin token must return 200");
+    auto snapJson = core::json::Value::parse(authSnapResp.body);
+    KMS_TEST_CHECK(snapJson.isObject(), "Sync snapshot body must be a valid JSON object");
+    KMS_TEST_CHECK(snapJson["dbVersion"].isInteger(), "Sync snapshot must contain dbVersion");
+    KMS_TEST_CHECK(snapJson["users"].isArray(), "Sync snapshot must contain users array");
+    KMS_TEST_CHECK(snapJson["classes"].isArray(), "Sync snapshot must contain classes array");
+    KMS_TEST_CHECK(snapJson["devices"].isArray(), "Sync snapshot must contain devices array");
+
     // 13. Rule 9 & 10: VERIFY ALL WEB PORTAL ROUTES RETURN 404 (REMOVED)
     for (const std::string& portalPath : {"/", "/portal", "/portals", "/student", "/student/dashboard", "/faculty", "/faculty/dashboard", "/faculty/monitoring", "/admin", "/admin/dashboard", "/dashboard"}) {
         HttpRequest portalReq;

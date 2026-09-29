@@ -154,8 +154,36 @@ std::string PathManager::getCertGenExecutablePath() const {
 
 std::string PathManager::getDataDirectory() const { return m_dataDir; }
 
+void PathManager::setViewerMode(bool isViewer, const std::string& primaryUrl) {
+    m_isViewerMode = isViewer;
+    if (!primaryUrl.empty()) {
+        m_primaryServerUrl = (primaryUrl.rfind("primary:", 0) == 0) ? primaryUrl : ("primary:" + primaryUrl);
+    }
+}
+
+bool PathManager::isViewerMode() const noexcept {
+    return m_isViewerMode;
+}
+
+std::string PathManager::getPrimaryServerUrl() const {
+    return m_primaryServerUrl;
+}
+
 std::string PathManager::getDatabaseFilePath() const {
+    if (m_isViewerMode) {
+        return m_primaryServerUrl;
+    }
+
 #if defined(_WIN32)
+    char* roleBuf = nullptr;
+    size_t rsz = 0;
+    if (_dupenv_s(&roleBuf, &rsz, "KMS_SERVER_ROLE") == 0 && roleBuf != nullptr) {
+        std::string role(roleBuf);
+        free(roleBuf);
+        if (role == "viewer") {
+            return m_primaryServerUrl;
+        }
+    }
     char* buf = nullptr;
     size_t sz = 0;
     if (_dupenv_s(&buf, &sz, "KMS_DATABASE_PATH") == 0 && buf != nullptr) {
@@ -174,6 +202,10 @@ std::string PathManager::getDatabaseFilePath() const {
         }
     }
 #else
+    const char* envRole = std::getenv("KMS_SERVER_ROLE");
+    if (envRole && std::strcmp(envRole, "viewer") == 0) {
+        return m_primaryServerUrl;
+    }
     const char* env = std::getenv("KMS_DATABASE_PATH");
     if (env && strlen(env) > 0) {
         return std::string(env);

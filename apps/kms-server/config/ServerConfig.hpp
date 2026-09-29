@@ -35,10 +35,15 @@ struct MonitoringSettings {
 };
 
 struct ServerConfig {
+    std::string role{"primary"}; // "primary" or "viewer"
+    std::string primaryHost{"127.0.0.1"};
+    uint16_t primaryPort{core::constants::DEFAULT_HTTP_PORT};
+
     DatabaseSettings database;
     NetworkSettings network;
     MonitoringSettings monitoring;
 
+    [[nodiscard]] bool isViewer() const noexcept { return role == "viewer"; }
     [[nodiscard]] std::string serialize() const;
     [[nodiscard]] static ServerConfig deserialize(std::string_view jsonStr);
     [[nodiscard]] static ServerConfig loadFromFileOrDefault(const std::string& filePath = "configs/server_config.json");

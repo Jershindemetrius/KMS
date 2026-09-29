@@ -437,21 +437,41 @@ private:
     void refreshData() {
         auto devices = services::DeviceRegistryService::instance().getAllDevices();
         m_stations.clear();
+        auto now = std::chrono::system_clock::now();
 
         for (const auto& d : devices) {
             UiStationCard card;
             card.deviceId = d.deviceId;
             card.hostname = d.hostname;
             card.ipAddress = d.currentIpAddress;
-            card.macAddress = d.macAddresses.empty() ? "" : d.macAddresses[0];
+            card.macAddress = d.macAddresses.empty() ? "" : core::normalizeMac(d.macAddresses[0]);
             card.osInfo = std::string(kms::core::osTypeToString(d.osType));
-            card.studentName = d.currentUserId.empty() ? "Unassigned" : d.currentUserId;
+            card.studentName = d.assignedSeat.empty() ? (d.currentUserId.empty() ? "Unassigned" : d.currentUserId) : d.assignedSeat;
             card.studentReg = d.assignedSeat.empty() ? "Unassigned" : d.assignedSeat;
-            card.isOnline = (d.status == kms::core::DeviceStatus::Online || d.status == kms::core::DeviceStatus::InSession || d.status == kms::core::DeviceStatus::Approved);
+
+            auto elapsedSec = std::chrono::duration_cast<std::chrono::seconds>(now - d.lastSeen).count();
+            bool isOffline = (elapsedSec > core::constants::HEARTBEAT_TIMEOUT_SECONDS && d.status != kms::core::DeviceStatus::Disabled && d.status != kms::core::DeviceStatus::Unregistered);
+
+            card.isOnline = !isOffline && (d.status == kms::core::DeviceStatus::Online || d.status == kms::core::DeviceStatus::InSession || d.status == kms::core::DeviceStatus::Approved);
             card.isLocked = (d.status == kms::core::DeviceStatus::Disabled);
             card.handRaised = m_studentHandRaised;
             m_stations.push_back(card);
         }
+
+        std::sort(m_stations.begin(), m_stations.end(), [](const UiStationCard& a, const UiStationCard& b) {
+            bool aHasSeat = !a.studentName.empty() && a.studentName != "Unassigned";
+            bool bHasSeat = !b.studentName.empty() && b.studentName != "Unassigned";
+            if (aHasSeat && bHasSeat) {
+                if (a.studentName != b.studentName) return a.studentName < b.studentName;
+            } else if (aHasSeat) return true;
+            else if (bHasSeat) return false;
+            std::string macA = core::normalizeMac(a.macAddress);
+            std::string macB = core::normalizeMac(b.macAddress);
+            if (!macA.empty() && !macB.empty()) return macA < macB;
+            if (!macA.empty()) return true;
+            if (!macB.empty()) return false;
+            return a.hostname < b.hostname;
+        });
     }
 
     void performLogin() {

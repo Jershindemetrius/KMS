@@ -24,7 +24,7 @@ void AgentDiscoveryService::startDiscovery() {
         m_servers.clear();
     }
 
-    // Attempt UDP broadcast probe
+    // Attempt UDP broadcast probe on port 5353 (UDP beacon) and 8081
     core::networking::WinsockGuard::ensureInitialized();
     socket_t udpSock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (udpSock != INVALID_SOCK) {
@@ -38,41 +38,56 @@ void AgentDiscoveryService::startDiscovery() {
         struct timeval tv{0, 300000};
         setsockopt(udpSock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 #endif
-        sockaddr_in broadcastAddr{};
-        broadcastAddr.sin_family = AF_INET;
-        broadcastAddr.sin_port = htons(8081);
-        broadcastAddr.sin_addr.s_addr = INADDR_BROADCAST;
+        // Probe ports: 5353 first, then 8081
+        for (uint16_t probePort : {core::constants::UDP_BEACON_PORT, static_cast<uint16_t>(8081)}) {
+            sockaddr_in broadcastAddr{};
+            broadcastAddr.sin_family = AF_INET;
+            broadcastAddr.sin_port = htons(probePort);
+            broadcastAddr.sin_addr.s_addr = INADDR_BROADCAST;
 
-        std::string req = "{\"type\":\"DISCOVERY_REQUEST\",\"version\":\"1.0.0\"}";
-        sendto(udpSock, req.data(), static_cast<int>(req.size()), 0, reinterpret_cast<sockaddr*>(&broadcastAddr), sizeof(broadcastAddr));
+            std::string req = "{\"type\":\"DISCOVERY_REQUEST\",\"version\":\"1.0.0\"}";
+            sendto(udpSock, req.data(), static_cast<int>(req.size()), 0, reinterpret_cast<sockaddr*>(&broadcastAddr), sizeof(broadcastAddr));
 
-        char buf[2048];
-        sockaddr_in senderAddr{};
+            char buf[2048];
+            sockaddr_in senderAddr{};
 #ifdef _WIN32
-        int senderLen = sizeof(senderAddr);
+            int senderLen = sizeof(senderAddr);
 #else
-        socklen_t senderLen = sizeof(senderAddr);
+            socklen_t senderLen = sizeof(senderAddr);
 #endif
-        int r = recvfrom(udpSock, buf, sizeof(buf) - 1, 0, reinterpret_cast<sockaddr*>(&senderAddr), &senderLen);
-        if (r > 0) {
-            buf[r] = '\0';
-            try {
-                auto parsed = core::json::Value::parse(buf);
-                if (parsed.isObject() && parsed.hasKey("port")) {
-                    char senderIp[INET_ADDRSTRLEN] = {0};
-                    inet_ntop(AF_INET, &(senderAddr.sin_addr), senderIp, INET_ADDRSTRLEN);
-                    core::DiscoveredServer ds;
-                    ds.ipAddress = senderIp;
-                    ds.port = static_cast<uint16_t>(parsed["port"].asInt(8443));
-                    ds.hostname = parsed["hostname"].isString() ? parsed["hostname"].asString() : senderIp;
-                    ds.serverVersion = parsed["version"].isString() ? parsed["version"].asString() : "1.0.0";
-                    ds.isSecure = parsed["enableTls"].asBool(false);
+            int r = recvfrom(udpSock, buf, sizeof(buf) - 1, 0, reinterpret_cast<sockaddr*>(&senderAddr), &senderLen);
+            if (r > 0) {
+                buf[r] = '\0';
+                try {
+                    auto parsed = core::json::Value::parse(buf);
+                    if (parsed.isObject() && (parsed.hasKey("httpPort") || parsed.hasKey("port") || parsed.hasKey("service"))) {
+                        char senderIp[INET_ADDRSTRLEN] = {0};
+                        inet_ntop(AF_INET, &(senderAddr.sin_addr), senderIp, INET_ADDRSTRLEN);
+                        std::string ip = senderIp;
+                        if (parsed.hasKey("ip") && !parsed["ip"].asString().empty() && parsed["ip"].asString() != "0.0.0.0") {
+                            ip = parsed["ip"].asString();
+                        }
+                        uint16_t port = core::constants::DEFAULT_HTTP_PORT;
+                        if (parsed.hasKey("httpPort")) {
+                            port = static_cast<uint16_t>(parsed["httpPort"].asInt(core::constants::DEFAULT_HTTP_PORT));
+                        } else if (parsed.hasKey("port")) {
+                            port = static_cast<uint16_t>(parsed["port"].asInt(core::constants::DEFAULT_HTTP_PORT));
+                        }
 
-                    std::lock_guard<std::mutex> lock(m_mutex);
-                    m_servers.push_back(ds);
-                    if (m_callback) m_callback(ds);
-                }
-            } catch (...) {}
+                        core::DiscoveredServer ds;
+                        ds.ipAddress = ip;
+                        ds.port = port;
+                        ds.hostname = parsed["hostname"].isString() ? parsed["hostname"].asString() : ip;
+                        ds.serverVersion = parsed["version"].isString() ? parsed["version"].asString() : "1.0.0";
+                        ds.isSecure = parsed["enableTls"].asBool(false);
+
+                        std::lock_guard<std::mutex> lock(m_mutex);
+                        m_servers.push_back(ds);
+                        if (m_callback) m_callback(ds);
+                        break;
+                    }
+                } catch (...) {}
+            }
         }
         CLOSE_SOCK(udpSock);
     }
@@ -100,9 +115,24 @@ void AgentDiscoveryService::startDiscovery() {
                     fallbackHost = envIp;
                 }
 
+                // Resolve hostname to IP using getaddrinfo
+                std::string resolvedIp = fallbackHost;
+                addrinfo hints{};
+                hints.ai_family = AF_INET;
+                hints.ai_socktype = SOCK_STREAM;
+                addrinfo* res = nullptr;
+                if (getaddrinfo(fallbackHost.c_str(), nullptr, &hints, &res) == 0 && res != nullptr) {
+                    char ipBuf[INET_ADDRSTRLEN] = {0};
+                    auto* sin = reinterpret_cast<sockaddr_in*>(res->ai_addr);
+                    if (inet_ntop(AF_INET, &sin->sin_addr, ipBuf, sizeof(ipBuf))) {
+                        resolvedIp = ipBuf;
+                    }
+                    freeaddrinfo(res);
+                }
+
                 core::DiscoveredServer localFallback;
                 localFallback.hostname = fallbackHost;
-                localFallback.ipAddress = fallbackHost;
+                localFallback.ipAddress = resolvedIp;
                 localFallback.port = fallbackPort;
                 localFallback.serverVersion = "1.0.0";
                 localFallback.isSecure = false;

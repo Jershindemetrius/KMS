@@ -54,14 +54,14 @@ std::vector<std::string> WindowsSystemInfo::getMacAddresses() {
                     if (i > 0) ss << ":";
                     ss << std::hex << std::setfill('0') << std::setw(2) << static_cast<int>(curr->PhysicalAddress[i]);
                 }
-                macs.push_back(ss.str());
+                std::string norm = core::normalizeMac(ss.str());
+                if (!norm.empty() && std::find(macs.begin(), macs.end(), norm) == macs.end()) {
+                    macs.push_back(norm);
+                }
             }
         }
     }
 
-    if (macs.empty()) {
-        macs.push_back("00:00:00:00:00:00");
-    }
     return macs;
 }
 

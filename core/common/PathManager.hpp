@@ -41,6 +41,11 @@ public:
     // Provisions all multi-location directories and default templates
     void initializeEnvironment();
 
+    // Viewer Mode (Rule: Viewers have no local DB, queries redirect to Primary IP)
+    void setViewerMode(bool isViewer, const std::string& primaryUrl = "");
+    [[nodiscard]] bool isViewerMode() const noexcept;
+    [[nodiscard]] std::string getPrimaryServerUrl() const;
+
 private:
     PathManager();
     ~PathManager() = default;
@@ -51,6 +56,8 @@ private:
     std::string m_logsDir;
     std::string m_certsDir;
     std::string m_userDocsDir;
+    bool m_isViewerMode{false};
+    std::string m_primaryServerUrl{"primary:http://127.0.0.1:8080"};
 
     void discoverPlatformPaths();
     void seedSampleImportTemplates();

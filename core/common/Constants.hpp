@@ -14,6 +14,7 @@ inline constexpr uint16_t DEFAULT_HTTP_PORT = 8080;
 inline constexpr uint16_t DEFAULT_HTTPS_PORT = 8443;
 inline constexpr uint16_t DEFAULT_WSS_PORT = 8444;
 inline constexpr uint16_t MDNS_DISCOVERY_PORT = 5353;
+inline constexpr uint16_t UDP_BEACON_PORT = 5353;
 inline constexpr std::string_view MDNS_SERVICE_TYPE = "_kms._tcp.local";
 
 // Timeouts and Intervals (seconds)

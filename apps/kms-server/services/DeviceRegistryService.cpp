@@ -27,8 +27,15 @@ void DeviceRegistryService::reloadFromDatabase() {
     (void)db::DatabaseManager::instance().initialize();
     auto devices = db::DatabaseManager::instance().getAllDevices();
     m_devices.clear();
+    m_macIndex.clear();
     for (const auto& d : devices) {
         m_devices[d.deviceId] = d;
+        for (const auto& mac : d.macAddresses) {
+            std::string norm = core::normalizeMac(mac);
+            if (!norm.empty()) {
+                m_macIndex[norm] = d.deviceId;
+            }
+        }
     }
     KMS_LOG_INFO("Loaded " + std::to_string(m_devices.size()) + " devices from persistent database");
 }
@@ -53,6 +60,12 @@ core::Result<void> DeviceRegistryService::updateDevice(const core::DeviceInfo& d
 
     // 3. Only update memory cache on successful persistence
     it->second = updatedDev;
+    for (const auto& mac : updatedDev.macAddresses) {
+        std::string norm = core::normalizeMac(mac);
+        if (!norm.empty()) {
+            m_macIndex[norm] = updatedDev.deviceId;
+        }
+    }
     return core::Result<void>::ok();
 }
 
@@ -75,6 +88,13 @@ core::Result<void> DeviceRegistryService::deleteDevice(const core::DeviceId& dev
     m_lastHeartbeatPersistedMs.erase(deviceId);
     if (!oldDev.hostname.empty()) m_frameAliasMap.erase(oldDev.hostname);
     if (!oldDev.currentIpAddress.empty()) m_frameAliasMap.erase(oldDev.currentIpAddress);
+    for (const auto& mac : oldDev.macAddresses) {
+        std::string norm = core::normalizeMac(mac);
+        if (!norm.empty()) {
+            m_macIndex.erase(norm);
+            m_frameAliasMap.erase(norm);
+        }
+    }
 
     // 3. Persist deletion to Database on disk
     auto dbRes = db::DatabaseManager::instance().deleteDevice(deviceId);
@@ -82,6 +102,12 @@ core::Result<void> DeviceRegistryService::deleteDevice(const core::DeviceId& dev
         KMS_LOG_WARN("Failed to delete device from database: " + dbRes.error());
         // Rollback memory
         m_devices[deviceId] = oldDev;
+        for (const auto& mac : oldDev.macAddresses) {
+            std::string norm = core::normalizeMac(mac);
+            if (!norm.empty()) {
+                m_macIndex[norm] = oldDev.deviceId;
+            }
+        }
         return dbRes;
     }
 
@@ -91,7 +117,28 @@ core::Result<void> DeviceRegistryService::deleteDevice(const core::DeviceId& dev
 
 core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::DeviceInfo& device) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    auto it = m_devices.find(device.deviceId);
+    auto it = m_devices.end();
+
+    // 1. Deduplicate by MAC address first
+    for (const auto& mac : device.macAddresses) {
+        std::string norm = core::normalizeMac(mac);
+        if (!norm.empty()) {
+            auto macIt = m_macIndex.find(norm);
+            if (macIt != m_macIndex.end()) {
+                it = m_devices.find(macIt->second);
+                if (it != m_devices.end()) {
+                    break;
+                }
+            }
+        }
+    }
+
+    // 2. Fall back to UUID
+    if (it == m_devices.end()) {
+        it = m_devices.find(device.deviceId);
+    }
+
+    // 3. Fall back to Hostname
     if (it == m_devices.end() && !device.hostname.empty()) {
         for (auto devIt = m_devices.begin(); devIt != m_devices.end(); ++devIt) {
             if (!devIt->second.hostname.empty() && devIt->second.hostname == device.hostname) {
@@ -122,6 +169,9 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
         updatedDev.agentVersion = device.agentVersion;
         updatedDev.capabilities = device.capabilities;
         updatedDev.lastSeen = std::chrono::system_clock::now();
+        if (!device.macAddresses.empty()) {
+            updatedDev.macAddresses = device.macAddresses;
+        }
         if (!device.authToken.empty()) {
             updatedDev.authToken = device.authToken;
         }
@@ -137,6 +187,12 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
         }
 
         it->second = updatedDev;
+        for (const auto& mac : updatedDev.macAddresses) {
+            std::string norm = core::normalizeMac(mac);
+            if (!norm.empty()) {
+                m_macIndex[norm] = updatedDev.deviceId;
+            }
+        }
         KMS_LOG_INFO("Device updated in registry & database: " + updatedDev.hostname + " (" + updatedDev.deviceId + ")");
     } else {
         // New registration
@@ -155,8 +211,14 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
             return dbRes;
         }
 
-        m_devices[device.deviceId] = newDev;
-            KMS_LOG_INFO("New device registered in database: " + newDev.hostname + " (" + newDev.deviceId + ")");
+        m_devices[newDev.deviceId] = newDev;
+        for (const auto& mac : newDev.macAddresses) {
+            std::string norm = core::normalizeMac(mac);
+            if (!norm.empty()) {
+                m_macIndex[norm] = newDev.deviceId;
+            }
+        }
+        KMS_LOG_INFO("New device registered in database: " + newDev.hostname + " (" + newDev.deviceId + ")");
     }
     return core::Result<void>::ok();
 }
@@ -247,11 +309,45 @@ core::Result<void> DeviceRegistryService::setDeviceStatus(const core::DeviceId& 
     return core::Result<void>::ok();
 }
 
+std::optional<core::DeviceInfo> DeviceRegistryService::getByMac(const std::string& mac) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::string norm = core::normalizeMac(mac);
+    if (norm.empty()) {
+        return std::nullopt;
+    }
+    auto it = m_macIndex.find(norm);
+    if (it != m_macIndex.end()) {
+        auto devIt = m_devices.find(it->second);
+        if (devIt != m_devices.end()) {
+            return devIt->second;
+        }
+    }
+    for (const auto& [id, dev] : m_devices) {
+        for (const auto& m : dev.macAddresses) {
+            if (core::normalizeMac(m) == norm) {
+                return dev;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 std::optional<core::DeviceInfo> DeviceRegistryService::getDevice(const core::DeviceId& deviceId) const {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_devices.find(deviceId);
     if (it != m_devices.end()) {
         return it->second;
+    }
+    // Check normalized MAC
+    std::string norm = core::normalizeMac(deviceId);
+    if (!norm.empty()) {
+        auto macIt = m_macIndex.find(norm);
+        if (macIt != m_macIndex.end()) {
+            auto devIt = m_devices.find(macIt->second);
+            if (devIt != m_devices.end()) {
+                return devIt->second;
+            }
+        }
     }
     // Also check aliases / hostname / IP
     for (const auto& [id, dev] : m_devices) {
@@ -356,6 +452,10 @@ core::Result<void> DeviceRegistryService::updateScreenFrame(const core::DeviceId
         if (!matchedDev->deviceId.empty()) m_frameAliasMap[matchedDev->deviceId] = canonicalId;
         if (!matchedDev->hostname.empty()) m_frameAliasMap[matchedDev->hostname] = canonicalId;
         if (!matchedDev->currentIpAddress.empty()) m_frameAliasMap[matchedDev->currentIpAddress] = canonicalId;
+        for (const auto& mac : matchedDev->macAddresses) {
+            std::string norm = core::normalizeMac(mac);
+            if (!norm.empty()) m_frameAliasMap[norm] = canonicalId;
+        }
     }
 
     // Frame buffer memory bounds: if >= 100 frames, evict oldest frame (LRU)
@@ -406,6 +506,16 @@ DeviceRegistryService::ScreenFrameBuffer DeviceRegistryService::getLatestScreenF
         return nullptr;
     };
 
+    // Check normalized MAC address first
+    std::string normMac = core::normalizeMac(deviceId);
+    if (!normMac.empty()) {
+        auto itMac = m_macIndex.find(normMac);
+        if (itMac != m_macIndex.end()) {
+            const auto* frame = findFrame(itMac->second);
+            if (frame) return *frame;
+        }
+    }
+
     // 1. Direct match or alias lookup
     if (const auto* frame = findFrame(deviceId)) {
         return *frame;
@@ -450,7 +560,7 @@ void DeviceRegistryService::queueBroadcastCommand(const DeviceCommand& cmd) {
     int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
 
-    // Prune broadcasts older than 60 seconds
+    // 1. Prune broadcasts older than TTL (60 seconds)
     for (auto it = m_broadcastHistory.begin(); it != m_broadcastHistory.end(); ) {
         if (nowMs - it->timestampMs > 60000) {
             it = m_broadcastHistory.erase(it);
@@ -459,14 +569,30 @@ void DeviceRegistryService::queueBroadcastCommand(const DeviceCommand& cmd) {
         }
     }
 
+    // 2. Cap broadcast queue size (max 50)
+    while (m_broadcastHistory.size() >= 50) {
+        m_broadcastHistory.erase(m_broadcastHistory.begin());
+    }
+
     m_broadcastHistory.push_back(BroadcastItem{m_nextBroadcastSeq++, nowMs, cmd});
 }
 
 std::vector<DeviceRegistryService::DeviceCommand> DeviceRegistryService::popPendingCommands(const core::DeviceId& deviceId) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    std::vector<DeviceCommand> cmds;
+    int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
 
-    // 1. Deliver un-consumed broadcast commands exactly once per device
+    // 1. Prune expired broadcasts (TTL 60 seconds)
+    for (auto it = m_broadcastHistory.begin(); it != m_broadcastHistory.end(); ) {
+        if (nowMs - it->timestampMs > 60000) {
+            it = m_broadcastHistory.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    // 2. Deliver un-consumed broadcast commands exactly once per device
+    std::vector<DeviceCommand> cmds;
     uint64_t lastSeq = m_deviceLastBroadcastSeq[deviceId];
     uint64_t maxSeq = lastSeq;
     for (const auto& item : m_broadcastHistory) {
@@ -479,7 +605,33 @@ std::vector<DeviceRegistryService::DeviceCommand> DeviceRegistryService::popPend
     }
     m_deviceLastBroadcastSeq[deviceId] = maxSeq;
 
-    // 2. Add targeted commands for this device
+    // 3. Clear consumed broadcasts if all registered devices have seen them
+    if (!m_devices.empty()) {
+        uint64_t minSeenSeq = UINT64_MAX;
+        for (const auto& [id, dev] : m_devices) {
+            auto itSeq = m_deviceLastBroadcastSeq.find(id);
+            uint64_t seq = (itSeq != m_deviceLastBroadcastSeq.end()) ? itSeq->second : 0;
+            if (seq < minSeenSeq) {
+                minSeenSeq = seq;
+            }
+        }
+        if (minSeenSeq > 0 && minSeenSeq != UINT64_MAX) {
+            for (auto it = m_broadcastHistory.begin(); it != m_broadcastHistory.end(); ) {
+                if (it->seq <= minSeenSeq) {
+                    it = m_broadcastHistory.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+    }
+
+    // 4. Cap broadcast queue size
+    while (m_broadcastHistory.size() > 50) {
+        m_broadcastHistory.erase(m_broadcastHistory.begin());
+    }
+
+    // 5. Add targeted commands for this device and clear them
     auto it = m_pendingCommands.find(deviceId);
     if (it != m_pendingCommands.end()) {
         cmds.insert(cmds.end(), it->second.begin(), it->second.end());

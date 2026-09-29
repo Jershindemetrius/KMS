@@ -2,6 +2,9 @@
 #include "core/logging/Logger.hpp"
 #include "core/networking/WinsockGuard.hpp"
 #include <cstring>
+#ifndef _WIN32
+#include <fcntl.h>
+#endif
 
 namespace kms::server::http {
 
@@ -53,6 +56,14 @@ core::Result<void> HttpServer::start() {
         CLOSE_SOCK(listenSock);
         return core::Result<void>::err("Failed to listen on socket");
     }
+
+#ifdef _WIN32
+    u_long nonblockMode = 1;
+    ioctlsocket(listenSock, FIONBIO, &nonblockMode);
+#else
+    int flags = fcntl(listenSock, F_GETFL, 0);
+    fcntl(listenSock, F_SETFL, flags | O_NONBLOCK);
+#endif
 
     m_listenSocket = static_cast<uintptr_t>(listenSock);
     m_running = true;
@@ -143,73 +154,84 @@ void HttpServer::serverLoop() {
             continue;
         }
 
-        sockaddr_in clientAddr{};
+        while (m_running) {
+            sockaddr_in clientAddr{};
 #ifdef _WIN32
-        int clientLen = sizeof(clientAddr);
+            int clientLen = sizeof(clientAddr);
 #else
-        socklen_t clientLen = sizeof(clientAddr);
+            socklen_t clientLen = sizeof(clientAddr);
 #endif
-        socket_t clientSock = accept(listenSock, reinterpret_cast<sockaddr*>(&clientAddr), &clientLen);
-        if (clientSock == INVALID_SOCK) {
-            if (!m_running) break;
-            continue;
-        }
-
-        char clientIp[INET_ADDRSTRLEN] = {0};
-        inet_ntop(AF_INET, &(clientAddr.sin_addr), clientIp, INET_ADDRSTRLEN);
-
-        // Socket timeout (5 seconds) so dropped/laggy clients don't wedge server threads
-#ifdef _WIN32
-        DWORD timeoutMs = 5000;
-        setsockopt(clientSock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
-        setsockopt(clientSock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
-#else
-        struct timeval ctv;
-        ctv.tv_sec = 5;
-        ctv.tv_usec = 0;
-        setsockopt(clientSock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ctv), sizeof(ctv));
-        setsockopt(clientSock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&ctv), sizeof(ctv));
-#endif
-
-        // Bound concurrent client workers without TOCTOU race condition
-        constexpr size_t MAX_CONCURRENT_CLIENT_WORKERS = 128;
-        size_t current = m_activeClients.load();
-        bool capacityAcquired = false;
-        while (current < MAX_CONCURRENT_CLIENT_WORKERS) {
-            if (m_activeClients.compare_exchange_weak(current, current + 1)) {
-                capacityAcquired = true;
+            socket_t clientSock = accept(listenSock, reinterpret_cast<sockaddr*>(&clientAddr), &clientLen);
+            if (clientSock == INVALID_SOCK) {
                 break;
             }
-        }
 
-        if (!capacityAcquired) {
-            const char* busyResp = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 28\r\n\r\nServer Busy: Max Load Exceeded";
-            send(clientSock, busyResp, static_cast<int>(strlen(busyResp)), 0);
-            CLOSE_SOCK(clientSock);
-            continue;
-        }
+            // In Winsock, accepted sockets inherit non-blocking mode from listening socket.
+            // Reset client socket to blocking mode so recv/send honors SO_RCVTIMEO/SO_SNDTIMEO.
+#ifdef _WIN32
+            u_long blockMode = 0;
+            ioctlsocket(clientSock, FIONBIO, &blockMode);
+#else
+            int clientFlags = fcntl(clientSock, F_GETFL, 0);
+            fcntl(clientSock, F_SETFL, clientFlags & ~O_NONBLOCK);
+#endif
 
-        auto finishedFlag = std::make_shared<std::atomic<bool>>(false);
-        uintptr_t sockHandle = static_cast<uintptr_t>(clientSock);
+            char clientIp[INET_ADDRSTRLEN] = {0};
+            inet_ntop(AF_INET, &(clientAddr.sin_addr), clientIp, INET_ADDRSTRLEN);
 
-        {
-            std::lock_guard<std::mutex> lock(m_clientMutex);
-            m_activeSockets.push_back(sockHandle);
-            m_clientWorkers.push_back(ClientWorker{
-                std::thread([this, sockHandle, ipStr = std::string(clientIp), finishedFlag]() {
-                    handleClient(sockHandle, std::move(ipStr));
-                    {
-                        std::lock_guard<std::mutex> lock(m_clientMutex);
-                        auto it = std::find(m_activeSockets.begin(), m_activeSockets.end(), sockHandle);
-                        if (it != m_activeSockets.end()) {
-                            m_activeSockets.erase(it);
+            // Socket timeout (10 seconds) so dropped/laggy clients don't wedge server threads
+#ifdef _WIN32
+            DWORD timeoutMs = 10000;
+            setsockopt(clientSock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
+            setsockopt(clientSock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
+#else
+            struct timeval ctv;
+            ctv.tv_sec = 10;
+            ctv.tv_usec = 0;
+            setsockopt(clientSock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ctv), sizeof(ctv));
+            setsockopt(clientSock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&ctv), sizeof(ctv));
+#endif
+
+            // Bound concurrent client workers without TOCTOU race condition
+            constexpr size_t MAX_CONCURRENT_CLIENT_WORKERS = 128;
+            size_t current = m_activeClients.load();
+            bool capacityAcquired = false;
+            while (current < MAX_CONCURRENT_CLIENT_WORKERS) {
+                if (m_activeClients.compare_exchange_weak(current, current + 1)) {
+                    capacityAcquired = true;
+                    break;
+                }
+            }
+
+            if (!capacityAcquired) {
+                const char* busyResp = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 28\r\n\r\nServer Busy: Max Load Exceeded";
+                send(clientSock, busyResp, static_cast<int>(strlen(busyResp)), 0);
+                CLOSE_SOCK(clientSock);
+                continue;
+            }
+
+            auto finishedFlag = std::make_shared<std::atomic<bool>>(false);
+            uintptr_t sockHandle = static_cast<uintptr_t>(clientSock);
+
+            {
+                std::lock_guard<std::mutex> lock(m_clientMutex);
+                m_activeSockets.push_back(sockHandle);
+                m_clientWorkers.push_back(ClientWorker{
+                    std::thread([this, sockHandle, ipStr = std::string(clientIp), finishedFlag]() {
+                        handleClient(sockHandle, std::move(ipStr));
+                        {
+                            std::lock_guard<std::mutex> lock(m_clientMutex);
+                            auto it = std::find(m_activeSockets.begin(), m_activeSockets.end(), sockHandle);
+                            if (it != m_activeSockets.end()) {
+                                m_activeSockets.erase(it);
+                            }
                         }
-                    }
-                    m_activeClients--;
-                    *finishedFlag = true;
-                }),
-                finishedFlag
-            });
+                        m_activeClients--;
+                        *finishedFlag = true;
+                    }),
+                    finishedFlag
+                });
+            }
         }
     }
 }

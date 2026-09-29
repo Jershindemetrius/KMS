@@ -1,10 +1,14 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include "ServerApplication.hpp"
 #include "apps/kms-server/api/ApiController.hpp"
+#include "apps/kms-server/gui/KmsApiClient.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "core/common/PathManager.hpp"
 #include "core/logging/Logger.hpp"
 #include "core/common/Constants.hpp"
+#include "core/discovery/DiscoveryPacket.hpp"
+#include "core/networking/WinsockGuard.hpp"
+#include "core/networking/SocketCompat.hpp"
 #include <iostream>
 #include <thread>
 #include <chrono>
@@ -123,6 +127,58 @@ void ServerApplication::releaseAuthorityLock() {
     m_authorityLockHeld = false;
 }
 
+void ServerApplication::startBeacon() {
+    if (m_beaconRunning) return;
+    m_beaconRunning = true;
+    m_beaconThread = std::make_unique<std::thread>([this]() {
+        core::networking::WinsockGuard::ensureInitialized();
+        socket_t sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (sock == INVALID_SOCK) return;
+
+        int opt = 1;
+#ifdef _WIN32
+        setsockopt(sock, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&opt), sizeof(opt));
+#else
+        setsockopt(sock, SOL_SOCKET, SO_BROADCAST, &opt, sizeof(opt));
+#endif
+        sockaddr_in broadcastAddr{};
+        broadcastAddr.sin_family = AF_INET;
+        broadcastAddr.sin_port = htons(core::constants::UDP_BEACON_PORT);
+        broadcastAddr.sin_addr.s_addr = INADDR_BROADCAST;
+
+        while (m_beaconRunning) {
+            core::discovery::DiscoveryBroadcastPayload payload;
+            payload.serverHostname = m_config.network.bindAddress == "0.0.0.0" ? "kms-primary" : m_config.network.bindAddress;
+            payload.ipAddress = m_config.network.bindAddress == "0.0.0.0" ? "127.0.0.1" : m_config.network.bindAddress;
+            payload.httpPort = m_config.network.httpPort;
+            payload.httpsPort = m_config.network.httpsPort;
+            payload.wssPort = m_config.network.wssPort;
+            payload.serverVersion = std::string(core::constants::APP_VERSION);
+            payload.dbVersion = db::DatabaseManager::instance().getDatabaseVersion();
+            payload.timestampEpochMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+
+            std::string serialized = payload.serialize();
+            sendto(sock, serialized.data(), static_cast<int>(serialized.size()), 0,
+                   reinterpret_cast<sockaddr*>(&broadcastAddr), sizeof(broadcastAddr));
+
+            for (int i = 0; i < 20 && m_beaconRunning; ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+        }
+        CLOSE_SOCK(sock);
+    });
+}
+
+void ServerApplication::stopBeacon() {
+    if (!m_beaconRunning) return;
+    m_beaconRunning = false;
+    if (m_beaconThread && m_beaconThread->joinable()) {
+        m_beaconThread->join();
+    }
+    m_beaconThread.reset();
+}
+
 bool ServerApplication::start(const config::ServerConfig* customConfig, bool launchGui) {
     if (m_running) return true;
 
@@ -137,27 +193,55 @@ bool ServerApplication::start(const config::ServerConfig* customConfig, bool lau
         m_config = config::ServerConfig::loadFromFileOrDefault(core::PathManager::instance().getServerConfigFilePath());
     }
 
+    // Handle Viewer mode: lab PC has no local DB, all via KmsApiClient -> Primary IP
+    if (m_config.isViewer()) {
+        std::string primaryUrl = "primary:http://" + m_config.primaryHost + ":" + std::to_string(m_config.primaryPort);
+        core::PathManager::instance().setViewerMode(true, primaryUrl);
+        gui::KmsApiClient::instance().setServerEndpoint(m_config.primaryHost, m_config.primaryPort);
+
+        KMS_LOG_INFO("=================================================");
+        KMS_LOG_INFO("KMS SERVER STARTING [VIEWER MODE]");
+        KMS_LOG_INFO("Authority:");
+        KMS_LOG_INFO("  PRIMARY INSTANCE @ " + m_config.primaryHost + ":" + std::to_string(m_config.primaryPort));
+        KMS_LOG_INFO("Database:");
+        KMS_LOG_INFO("  NONE (No local kms_database.json writes - all via KmsApiClient)");
+        KMS_LOG_INFO("=================================================");
+
+        m_running = true;
+
+        if (launchGui) {
+#ifndef KMS_TEST_NO_GUI
+#if defined(_WIN32) || defined(__APPLE__)
+            int exitCode = gui::NativeDesktopApp::run(m_config.primaryPort);
+            shutdown();
+            (void)exitCode;
+#elif defined(__linux__) || (defined(__unix__) && !defined(__APPLE__))
+            int exitCode = gui::LinuxNativeApp::run(m_config.primaryPort);
+            shutdown();
+            (void)exitCode;
+#endif
+#endif
+        }
+        return true;
+    }
+
     std::string dbPath = core::PathManager::instance().getDatabaseFilePath();
     std::string apiEndpoint = m_config.network.bindAddress + ":" + std::to_string(m_config.network.httpPort);
 
     // Rule 21 Mandatory Startup Logging
     KMS_LOG_INFO("=================================================");
-    KMS_LOG_INFO("KMS SERVER STARTING");
+    KMS_LOG_INFO("KMS SERVER STARTING [PRIMARY MODE]");
     KMS_LOG_INFO("Authority:");
     KMS_LOG_INFO("  THIS INSTANCE");
     KMS_LOG_INFO("Database:");
     KMS_LOG_INFO("  " + dbPath);
     KMS_LOG_INFO("API:");
     KMS_LOG_INFO("  " + apiEndpoint);
-    KMS_LOG_INFO("Peer Sync:");
-    KMS_LOG_INFO("  DISABLED / REMOVED");
-    KMS_LOG_INFO("Master Discovery:");
-    KMS_LOG_INFO("  DISABLED / REMOVED");
-    KMS_LOG_INFO("Web Dashboard:");
-    KMS_LOG_INFO("  DISABLED / REMOVED");
+    KMS_LOG_INFO("UDP Beacon 5353:");
+    KMS_LOG_INFO("  ACTIVE");
     KMS_LOG_INFO("=================================================");
 
-    // 2. Server Authority Lock Acquisition
+    // 2. Server Authority Lock Acquisition (Primary only)
     if (!acquireAuthorityLock()) {
         KMS_LOG_ERROR("KMS Server Authority lock acquisition failed. Aborting startup.");
         return false;
@@ -184,7 +268,10 @@ bool ServerApplication::start(const config::ServerConfig* customConfig, bool lau
     }
     KMS_LOG_INFO("REST API Server successfully listening on configured port " + std::to_string(effectivePort) + (m_config.network.enableTls ? " (HTTPS/TLS)" : " (HTTP)"));
 
-    // 5. Auto-launch background workstation agent if present
+    // 5. Start UDP Beacon on port 5353 broadcasting server info and dbVersion
+    startBeacon();
+
+    // 6. Auto-launch background workstation agent if present
     std::string agentExe = core::PathManager::instance().getAgentExecutablePath();
     if (fs::exists(agentExe)) {
 #ifdef _WIN32
@@ -196,7 +283,7 @@ bool ServerApplication::start(const config::ServerConfig* customConfig, bool lau
 
     m_running = true;
 
-    // 6. Native GUI Client (Connects to configured API)
+    // 7. Native GUI Client (Connects to configured API)
     if (launchGui) {
 #ifndef KMS_TEST_NO_GUI
 #if defined(_WIN32) || defined(__APPLE__)
@@ -216,13 +303,27 @@ bool ServerApplication::start(const config::ServerConfig* customConfig, bool lau
 
 int ServerApplication::run(int argc, char* argv[]) {
     bool headless = false;
+    config::ServerConfig cfg = config::ServerConfig::loadFromFileOrDefault(core::PathManager::instance().getServerConfigFilePath());
+
     for (int i = 1; i < argc; ++i) {
-        if (std::string_view(argv[i]) == "--headless" || std::string_view(argv[i]) == "--no-gui") {
+        std::string_view arg(argv[i]);
+        if (arg == "--headless" || arg == "--no-gui") {
             headless = true;
+        } else if (arg == "--viewer" || arg == "--role=viewer" || arg == "-viewer") {
+            cfg.role = "viewer";
+        } else if (arg.rfind("--primary=", 0) == 0) {
+            std::string p(arg.substr(10));
+            auto col = p.find(':');
+            if (col != std::string::npos) {
+                cfg.primaryHost = p.substr(0, col);
+                try { cfg.primaryPort = static_cast<uint16_t>(std::stoi(p.substr(col + 1))); } catch (...) {}
+            } else {
+                cfg.primaryHost = p;
+            }
         }
     }
 
-    if (!start(nullptr, !headless)) {
+    if (!start(&cfg, !headless)) {
         return 1;
     }
 
@@ -237,6 +338,7 @@ int ServerApplication::run(int argc, char* argv[]) {
 }
 
 void ServerApplication::shutdown() {
+    stopBeacon();
     if (!m_running && !m_authorityLockHeld) return;
 
     m_running = false;

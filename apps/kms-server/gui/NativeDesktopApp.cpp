@@ -250,7 +250,7 @@ void NativeDesktopApp::drawMetricStatCard(HDC hdc, const RECT& rc, const std::ws
 bool NativeDesktopApp::initialize(int nCmdShow) {
     WNDCLASSEXW wcex = {};
     wcex.cbSize = sizeof(WNDCLASSEXW);
-    wcex.style = CS_HREDRAW | CS_VREDRAW;
+    wcex.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
     wcex.lpfnWndProc = NativeDesktopApp::WndProc;
     wcex.hInstance = m_hInstance;
     wcex.hIcon = m_hAppIconBig;
@@ -339,6 +339,9 @@ LRESULT NativeDesktopApp::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         onPaint(hwnd);
         return 0;
     case WM_LBUTTONDOWN:
+        onLButtonDown(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+        return 0;
+    case WM_LBUTTONDBLCLK:
         onLButtonDown(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
         return 0;
     case WM_MOUSEMOVE:
@@ -516,11 +519,28 @@ void NativeDesktopApp::refreshDataFromServices() {
             card.osInfo = d.os;
             card.studentName = d.assignedSeat.empty() ? "Unassigned" : d.assignedSeat;
             card.studentReg = d.assignedSeat.empty() ? "Unassigned" : d.assignedSeat;
-            card.isOnline = d.isOnline;
-            card.isLocked = d.isLocked;
+            card.isOnline = (d.status == "Online" || d.status == "InSession" || d.status == "Approved");
+            if (d.status == "Offline") card.isOnline = false;
+            card.isLocked = (d.status == "Disabled");
             card.handRaised = false;
             m_stations.push_back(card);
         }
+
+        // Sort viewer grid by assignedSeat, then MAC
+        std::sort(m_stations.begin(), m_stations.end(), [](const UiStationCard& a, const UiStationCard& b) {
+            bool aHasSeat = !a.studentName.empty() && a.studentName != "Unassigned";
+            bool bHasSeat = !b.studentName.empty() && b.studentName != "Unassigned";
+            if (aHasSeat && bHasSeat) {
+                if (a.studentName != b.studentName) return a.studentName < b.studentName;
+            } else if (aHasSeat) return true;
+            else if (bHasSeat) return false;
+            std::string macA = core::normalizeMac(a.macAddress);
+            std::string macB = core::normalizeMac(b.macAddress);
+            if (!macA.empty() && !macB.empty()) return macA < macB;
+            if (!macA.empty()) return true;
+            if (!macB.empty()) return false;
+            return a.hostname < b.hostname;
+        });
     }
 
     if (m_isAuthenticated) {

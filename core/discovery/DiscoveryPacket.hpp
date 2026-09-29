@@ -16,6 +16,7 @@ struct DiscoveryBroadcastPayload {
     uint16_t wssPort{constants::DEFAULT_WSS_PORT};
     std::string serverVersion{std::string(constants::APP_VERSION)};
     uint64_t timestampEpochMs{0};
+    uint64_t dbVersion{1};
 
     [[nodiscard]] std::string serialize() const {
         json::Value obj(json::Object{});
@@ -27,6 +28,7 @@ struct DiscoveryBroadcastPayload {
         obj["wssPort"] = static_cast<int>(wssPort);
         obj["version"] = serverVersion;
         obj["timestamp"] = static_cast<int64_t>(timestampEpochMs);
+        obj["dbVersion"] = static_cast<int64_t>(dbVersion);
         return obj.serialize();
     }
 
@@ -42,6 +44,7 @@ struct DiscoveryBroadcastPayload {
             p.wssPort = static_cast<uint16_t>(val["wssPort"].asInt(constants::DEFAULT_WSS_PORT));
             p.serverVersion = val["version"].asStringOr(std::string(constants::APP_VERSION));
             p.timestampEpochMs = static_cast<uint64_t>(val["timestamp"].asInt64(0));
+            p.dbVersion = static_cast<uint64_t>(val["dbVersion"].asInt64(1));
         }
         return p;
     }

@@ -24,6 +24,7 @@ public:
     [[nodiscard]] core::Result<void> setDeviceStatus(const core::DeviceId& deviceId, core::DeviceStatus status);
 
     [[nodiscard]] std::optional<core::DeviceInfo> getDevice(const core::DeviceId& deviceId) const;
+    [[nodiscard]] std::optional<core::DeviceInfo> getByMac(const std::string& mac) const;
     [[nodiscard]] std::vector<core::DeviceInfo> getAllDevices() const;
     [[nodiscard]] std::vector<core::DeviceInfo> getPendingDevices() const;
     [[nodiscard]] std::vector<core::DeviceInfo> getOnlineDevices() const;
@@ -79,6 +80,7 @@ struct DeviceCommand {
     DeviceRegistryService();
     mutable std::mutex m_mutex;
     std::map<core::DeviceId, core::DeviceInfo> m_devices;
+    std::map<std::string, core::DeviceId> m_macIndex;          // Normalized MAC -> Canonical deviceId
     std::map<core::DeviceId, ScreenFrameBuffer> m_screenFrames; // Canonical deviceId -> Frame
     std::map<std::string, core::DeviceId> m_frameAliasMap;     // Alias (IP, hostname, etc.) -> Canonical deviceId
     std::map<core::DeviceId, std::vector<DeviceCommand>> m_pendingCommands;

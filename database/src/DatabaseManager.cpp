@@ -25,6 +25,9 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <io.h>
+#else
+#include <unistd.h>
 #endif
 
 namespace kms::db {
@@ -85,14 +88,42 @@ static core::Result<void> writeJsonToDiskSafely(const std::string& path, const s
         fs::copy_file(path, bakPath, fs::copy_options::overwrite_existing, ec);
     }
 
-    // 2. Write full payload to temporary file
+    // 2. Write full payload to temporary file and fsync
     {
-        std::ofstream tempFile(tempPath, std::ios::out | std::ios::trunc | std::ios::binary);
-        if (!tempFile.is_open()) {
+#ifdef _WIN32
+        std::wstring tempW = fs::path(tempPath).wstring();
+        FILE* fp = _wfopen(tempW.c_str(), L"wb");
+        if (!fp) {
             return core::Result<void>::err("Failed to open temp database file for writing: " + tempPath);
         }
-        tempFile.write(jsonStr.data(), static_cast<std::streamsize>(jsonStr.size()));
-        tempFile.flush();
+        size_t written = fwrite(jsonStr.data(), 1, jsonStr.size(), fp);
+        fflush(fp);
+        int fd = _fileno(fp);
+        if (fd >= 0) {
+            _commit(fd);
+        }
+        fclose(fp);
+        if (written != jsonStr.size()) {
+            fs::remove(tempPath, ec);
+            return core::Result<void>::err("Incomplete write to temp database file: " + tempPath);
+        }
+#else
+        FILE* fp = fopen(tempPath.c_str(), "wb");
+        if (!fp) {
+            return core::Result<void>::err("Failed to open temp database file for writing: " + tempPath);
+        }
+        size_t written = fwrite(jsonStr.data(), 1, jsonStr.size(), fp);
+        fflush(fp);
+        int fd = fileno(fp);
+        if (fd >= 0) {
+            fsync(fd);
+        }
+        fclose(fp);
+        if (written != jsonStr.size()) {
+            fs::remove(tempPath, ec);
+            return core::Result<void>::err("Incomplete write to temp database file: " + tempPath);
+        }
+#endif
     }
 
     // 3. Atomically replace primary file using MoveFileExW / fs::rename with retry
@@ -116,24 +147,11 @@ static core::Result<void> writeJsonToDiskSafely(const std::string& path, const s
         std::this_thread::sleep_for(std::chrono::milliseconds(15));
     }
 
-    // 4. Fallback to copy_file if atomic rename failed due to cross-volume or transient lock
-    if (!committed) {
-        for (int attempt = 0; attempt < 5; ++attempt) {
-            ec.clear();
-            fs::copy_file(tempPath, path, fs::copy_options::overwrite_existing, ec);
-            if (!ec) {
-                committed = true;
-                break;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(15));
-        }
-    }
-
-    // 5. Clean up temporary file
+    // Clean up temporary file
     fs::remove(tempPath, ec);
 
     if (!committed) {
-        return core::Result<void>::err("Failed to commit database file to: " + path + " (" + ec.message() + ")");
+        return core::Result<void>::err("Failed to commit database file atomically to: " + path);
     }
 
     return core::Result<void>::ok();
@@ -227,6 +245,7 @@ void DatabaseManager::clearAllData() {
     m_devices.clear();
     m_auditEvents.clear();
     m_sessions.clear();
+    rebuildUserIndices_locked();
     (void)saveToDisk_locked();
 }
 
@@ -326,7 +345,7 @@ core::Result<void> DatabaseManager::loadFromDisk_locked() {
     if (root.hasKey("metadata") && root["metadata"].isObject()) {
         const auto& meta = root["metadata"];
         if (meta.hasKey("dbVersion")) {
-            m_dbVersion = static_cast<uint32_t>(meta["dbVersion"].asInt(static_cast<int>(m_dbVersion)));
+            m_dbVersion = static_cast<uint64_t>(meta["dbVersion"].asInt64(static_cast<int64_t>(m_dbVersion)));
         }
     }
 
@@ -765,6 +784,21 @@ core::Result<void> DatabaseManager::saveToDisk_locked() {
 core::Result<void> DatabaseManager::saveToDisk() {
     std::lock_guard<std::mutex> lock(m_mutex);
     return saveToDisk_locked();
+}
+
+std::map<core::UserId, core::UserRecord> DatabaseManager::getUsersMap() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_users;
+}
+
+std::map<core::ClassId, core::ClassRecord> DatabaseManager::getClassesMap() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_classes;
+}
+
+std::map<core::DeviceId, core::DeviceInfo> DatabaseManager::getDevicesMap() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_devices;
 }
 
 // ================= USER OPERATIONS =================

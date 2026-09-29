@@ -3,14 +3,23 @@
 #include "apps/kms-server/services/SessionCoordinatorService.hpp"
 #include "apps/kms-server/services/AuthService.hpp"
 #include "apps/kms-agent/services/AgentPolicyWatchdog.hpp"
+#include "apps/kms-server/http/HttpServer.hpp"
+#include "apps/kms-server/http/HttpRouter.hpp"
+#include "apps/kms-server/api/ApiController.hpp"
 #include "core/common/Uuid.hpp"
+#include "core/common/Constants.hpp"
 #include "core/logging/Logger.hpp"
+#include "core/networking/SocketCompat.hpp"
+#include "core/networking/WinsockGuard.hpp"
+#include "core/media/QoiCodec.hpp"
 #include <iostream>
 #include <cstdlib>
 #include <vector>
 #include <thread>
 #include <future>
 #include <chrono>
+#include <sstream>
+#include <iomanip>
 
 #ifndef KMS_TEST_CHECK
 #define KMS_TEST_CHECK(cond, msg) \
@@ -81,42 +90,203 @@ void testPolicyWatchdogFailSafe() {
     std::cout << "[PASS] testPolicyWatchdogFailSafe\n";
 }
 
+struct HttpTestResponse {
+    int statusCode{0};
+    std::string body;
+};
+
+static HttpTestResponse sendSocketHttp(const std::string& host, uint16_t port, const std::string& method, const std::string& path, const std::string& body, const std::string& token = "") {
+    HttpTestResponse resp;
+    struct addrinfo hints{}, *res = nullptr;
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+
+    std::string portStr = std::to_string(port);
+    if (getaddrinfo(host.c_str(), portStr.c_str(), &hints, &res) != 0 || !res) {
+        return resp;
+    }
+
+    socket_t s = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (s == INVALID_SOCK) {
+        freeaddrinfo(res);
+        return resp;
+    }
+
+#ifdef _WIN32
+    DWORD tv = 10000;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
+#else
+    struct timeval tv;
+    tv.tv_sec = 10;
+    tv.tv_usec = 0;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#endif
+
+    int connectRetries = 5;
+    while (connectRetries-- > 0) {
+        if (connect(s, res->ai_addr, static_cast<int>(res->ai_addrlen)) == 0) {
+            break;
+        }
+#ifdef _WIN32
+        int err = WSAGetLastError();
+#else
+        int err = errno;
+#endif
+        if (connectRetries > 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        } else {
+            std::cerr << "[TEST_SOCKET_ERROR] connect failed with error: " << err << "\n";
+            CLOSE_SOCK(s);
+            freeaddrinfo(res);
+            return resp;
+        }
+    }
+    freeaddrinfo(res);
+
+    std::ostringstream req;
+    req << method << " " << path << " HTTP/1.1\r\n";
+    req << "Host: " << host << ":" << port << "\r\n";
+    req << "User-Agent: KMS-TestLoad60/1.0\r\n";
+    req << "Content-Length: " << body.size() << "\r\n";
+    req << "Content-Type: application/json\r\n";
+    if (!token.empty()) {
+        req << "X-Device-Token: " << token << "\r\n";
+        req << "Authorization: Bearer " << token << "\r\n";
+    }
+    req << "Connection: close\r\n\r\n";
+    req << body;
+
+    std::string reqStr = req.str();
+    size_t totalSent = 0;
+    while (totalSent < reqStr.size()) {
+        int sent = send(s, reqStr.data() + totalSent, static_cast<int>(reqStr.size() - totalSent), 0);
+        if (sent <= 0) {
+            CLOSE_SOCK(s);
+            return resp;
+        }
+        totalSent += sent;
+    }
+
+    std::string raw;
+    char buf[4096];
+    while (true) {
+        int r = recv(s, buf, sizeof(buf), 0);
+        if (r <= 0) break;
+        raw.append(buf, r);
+    }
+    CLOSE_SOCK(s);
+
+    size_t pos = raw.find(' ');
+    if (pos != std::string::npos && pos + 3 < raw.size()) {
+        try {
+            resp.statusCode = std::stoi(raw.substr(pos + 1, 3));
+        } catch (...) {}
+    }
+    size_t bodyPos = raw.find("\r\n\r\n");
+    if (bodyPos != std::string::npos) {
+        resp.body = raw.substr(bodyPos + 4);
+    }
+    return resp;
+}
+
 void test60DeviceScaleConcurrency() {
-    std::cout << "Testing 60-PC Scale High-Concurrency Simulation...\n";
+    std::cout << "Testing 60-PC Scale High-Concurrency Simulation over HTTP Sockets...\n";
+
+    core::networking::WinsockGuard::ensureInitialized();
+    uint16_t testPort = 19189;
+    server::http::HttpServer testServer("127.0.0.1", testPort, false);
+    server::api::ApiController::registerRoutes(testServer.router());
+    auto startRes = testServer.start();
+    KMS_TEST_CHECK(startRes.isOk(), "Test HTTP server must start on port " + std::to_string(testPort));
+
+    // Admin token for grid telemetry check
+    std::string adminToken;
+    auto loginRes = AuthService::instance().login("admin@karunya.edu", "AdminPass#2026!");
+    if (!loginRes.isOk()) {
+        loginRes = AuthService::instance().login("admin@karunya.edu", "Admin Pass 123");
+    }
+    if (!loginRes.isOk()) {
+        auto adminUser = AuthService::instance().getUserByEmail("admin@karunya.edu");
+        if (adminUser) {
+            (void)AuthService::instance().adminResetPassword(adminUser->userId, "AdminPass#2026!");
+            loginRes = AuthService::instance().login("admin@karunya.edu", "AdminPass#2026!");
+        } else {
+            (void)AuthService::instance().setupInitialAdmin("admin@karunya.edu", "admin", "AdminPass#2026!", "Administrator");
+            loginRes = AuthService::instance().login("admin@karunya.edu", "AdminPass#2026!");
+        }
+    }
+    if (loginRes.isOk()) {
+        adminToken = loginRes.value().token;
+    }
+    KMS_TEST_CHECK(!adminToken.empty(), "Admin token must not be empty for grid telemetry");
 
     const int NUM_DEVICES = 60;
     std::vector<std::future<bool>> futures;
-
     auto startTime = std::chrono::high_resolution_clock::now();
 
     for (int i = 1; i <= NUM_DEVICES; ++i) {
-        futures.push_back(std::async(std::launch::async, [i]() {
-            core::DeviceInfo dev;
-            dev.deviceId = "dev-scale-" + std::to_string(i);
-            dev.hostname = "KMS-LAB3-PC" + std::to_string(i);
-            dev.currentIpAddress = "192.168.1." + std::to_string(100 + i);
-            dev.osType = core::OperatingSystemType::Windows;
-            dev.osVersion = "10.0.22631";
-            dev.cpuArchitecture = "x86_64";
-            dev.agentVersion = "1.0.0";
-            dev.status = core::DeviceStatus::Online;
-            dev.capabilities.canCaptureScreen = true;
-            dev.capabilities.canInjectKeyboard = true;
-            dev.capabilities.canInjectMouse = true;
-            dev.capabilities.canLockScreen = true;
+        futures.push_back(std::async(std::launch::async, [i, testPort]() {
+            std::string devId = "dev-scale-" + std::to_string(i);
+            std::string hostName = "KMS-LAB3-PC" + std::to_string(i);
+            std::string ip = "192.168.1." + std::to_string(100 + i);
 
-            // Register
-            auto regRes = DeviceRegistryService::instance().registerOrUpdateDevice(dev);
-            if (!regRes.isOk()) return false;
+            std::stringstream macSs;
+            macSs << "02:00:00:00:00:" << std::hex << std::setfill('0') << std::setw(2) << i;
+            std::string normMac = core::normalizeMac(macSs.str());
 
-            // Approve
-            auto appRes = DeviceRegistryService::instance().approveDevice(dev.deviceId);
-            if (!appRes.isOk()) return false;
+            // 1. Socket HTTP POST /api/v1/devices/register
+            core::json::Value regObj(core::json::Object{});
+            regObj["deviceId"] = devId;
+            regObj["hostname"] = hostName;
+            regObj["currentIp"] = ip;
+            core::json::Array macArr;
+            macArr.push_back(normMac);
+            regObj["macAddresses"] = core::json::Value(macArr);
+            regObj["macAddress"] = normMac;
+            regObj["agentVersion"] = "1.0.0";
+            regObj["os"] = "Windows";
 
-            // Heartbeat updates
-            for (int h = 0; h < 5; ++h) {
-                auto hbRes = DeviceRegistryService::instance().updateHeartbeat(dev.deviceId, dev.currentIpAddress);
-                if (!hbRes.isOk()) return false;
+            auto regResp = sendSocketHttp("127.0.0.1", testPort, "POST", "/api/v1/devices/register", regObj.serialize());
+            if (regResp.statusCode != 200) {
+                std::cerr << "[FAIL Dev " << i << "] register failed with " << regResp.statusCode << " body: " << regResp.body << "\n";
+                return false;
+            }
+
+            auto regJson = core::json::Value::parse(regResp.body);
+            std::string devToken = regJson["authToken"].asString();
+            if (devToken.empty()) {
+                std::cerr << "[FAIL Dev " << i << "] authToken empty in regResp\n";
+                return false;
+            }
+
+            // Approve device
+            auto appRes = DeviceRegistryService::instance().approveDevice(devId);
+            if (!appRes.isOk()) {
+                std::cerr << "[FAIL Dev " << i << "] approveDevice failed: " << appRes.error() << "\n";
+                return false;
+            }
+
+            // 2. Socket HTTP POST /api/v1/devices/heartbeat
+            core::json::Value hbObj(core::json::Object{});
+            hbObj["deviceId"] = devId;
+            hbObj["currentIp"] = ip;
+            auto hbResp = sendSocketHttp("127.0.0.1", testPort, "POST", "/api/v1/devices/heartbeat", hbObj.serialize(), devToken);
+            if (hbResp.statusCode != 200) {
+                std::cerr << "[FAIL Dev " << i << "] heartbeat failed with " << hbResp.statusCode << " body: " << hbResp.body << "\n";
+                return false;
+            }
+
+            // 3. Socket HTTP POST screen frame (QOI compressed thumbnail)
+            std::vector<uint8_t> mockBgra(320 * 180 * 4, static_cast<uint8_t>(i % 256));
+            auto qoiBuf = core::media::encodeQoi(mockBgra.data(), 320, 180, true);
+            std::string screenPayload(reinterpret_cast<const char*>(qoiBuf.data()), qoiBuf.size());
+            auto screenResp = sendSocketHttp("127.0.0.1", testPort, "POST", "/api/v1/devices/" + devId + "/screen?id=" + devId, screenPayload, devToken);
+            if (screenResp.statusCode != 200) {
+                std::cerr << "[FAIL Dev " << i << "] screen upload failed with " << screenResp.statusCode << " body: " << screenResp.body << "\n";
+                return false;
             }
 
             return true;
@@ -125,17 +295,23 @@ void test60DeviceScaleConcurrency() {
 
     for (auto& f : futures) {
         bool res = f.get();
-        KMS_TEST_CHECK(res == true, "Device thread simulation failed");
+        KMS_TEST_CHECK(res == true, "Device thread socket simulation failed");
     }
 
     auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::high_resolution_clock::now() - startTime
     ).count();
 
-    size_t onlineCount = DeviceRegistryService::instance().getOnlineDeviceCount();
-    KMS_TEST_CHECK(onlineCount >= NUM_DEVICES, "Online devices count must be at least 60");
+    // 4. Socket HTTP GET /api/v1/devices/grid?thumb=320x180
+    auto gridResp = sendSocketHttp("127.0.0.1", testPort, "GET", "/api/v1/devices/grid?thumb=320x180", "", adminToken);
+    KMS_TEST_CHECK(gridResp.statusCode == 200, "Device grid query over socket must return 200, got " + std::to_string(gridResp.statusCode) + " body: " + gridResp.body);
+    auto gridJson = core::json::Value::parse(gridResp.body);
+    KMS_TEST_CHECK(gridJson.isObject() && gridJson.hasKey("devices"), "Grid response must contain devices array");
+    KMS_TEST_CHECK(gridJson["count"].asInt64() >= NUM_DEVICES, "Grid count must be at least 60");
 
-    std::cout << "Successfully processed 60 concurrent lab workstations with heartbeats in "
+    testServer.stop();
+
+    std::cout << "Successfully processed 60 concurrent lab workstations over HTTP sockets in "
               << elapsed << " ms!\n";
     std::cout << "[PASS] test60DeviceScaleConcurrency\n";
 }

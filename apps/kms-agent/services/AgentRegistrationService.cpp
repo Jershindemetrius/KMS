@@ -83,7 +83,13 @@ core::DeviceInfo AgentRegistrationService::collectDeviceInfo() {
     auto sysInfo = platform::PlatformFactory::createSystemInfo();
     if (sysInfo) {
         m_deviceInfo.hostname = sysInfo->getHostname();
-        m_deviceInfo.macAddresses = sysInfo->getMacAddresses();
+        m_deviceInfo.macAddresses.clear();
+        for (const auto& rawMac : sysInfo->getMacAddresses()) {
+            std::string norm = core::normalizeMac(rawMac);
+            if (!norm.empty()) {
+                m_deviceInfo.macAddresses.push_back(norm);
+            }
+        }
         auto ips = sysInfo->getIpAddresses();
         m_deviceInfo.currentIpAddress = ips.empty() ? "" : ips.front();
         m_deviceInfo.osType = sysInfo->getOsType();
@@ -96,6 +102,7 @@ core::DeviceInfo AgentRegistrationService::collectDeviceInfo() {
 }
 
 core::json::Value AgentRegistrationService::createRegistrationPayload() {
+    collectDeviceInfo();
     core::json::Value obj(core::json::Object{});
     obj["deviceId"] = m_deviceInfo.deviceId;
     obj["hostname"] = m_deviceInfo.hostname;
@@ -107,9 +114,15 @@ core::json::Value AgentRegistrationService::createRegistrationPayload() {
 
     core::json::Value macs(core::json::Array{});
     for (const auto& mac : m_deviceInfo.macAddresses) {
-        macs.push_back(mac);
+        std::string norm = core::normalizeMac(mac);
+        if (!norm.empty()) {
+            macs.push_back(norm);
+        }
     }
     obj["macAddresses"] = macs;
+    if (!m_deviceInfo.macAddresses.empty()) {
+        obj["macAddress"] = m_deviceInfo.macAddresses.front();
+    }
 
     core::json::Value caps(core::json::Object{});
     caps["canCaptureScreen"] = m_deviceInfo.capabilities.canCaptureScreen;

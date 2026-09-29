@@ -3,6 +3,7 @@
 #include "platform/interface/PlatformFactory.hpp"
 #include "core/logging/Logger.hpp"
 #include "core/common/Constants.hpp"
+#include "core/media/QoiCodec.hpp"
 #include <chrono>
 #include <algorithm>
 #include <sstream>
@@ -259,7 +260,15 @@ AgentConnectionManager::AgentConnectionManager() {
         if (pctPos != std::string::npos) devId = devId.substr(0, pctPos);
 
         std::string path = "/api/v1/devices/" + devId + "/screen";
-        sendHttpRequest(activeServer.ipAddress, activeServer.port, path, frame.buffer.data(), frame.buffer.size(), "application/octet-stream", token);
+        // Compress BGRA frame to QOI format before POST screen
+        int w = frame.width > 0 ? frame.width : 1280;
+        int h = frame.height > 0 ? frame.height : 720;
+        std::vector<uint8_t> compressed = core::media::encodeQoi(frame.buffer.data(), w, h, true);
+        if (!compressed.empty()) {
+            sendHttpRequest(activeServer.ipAddress, activeServer.port, path, compressed.data(), compressed.size(), "image/qoi", token);
+        } else {
+            sendHttpRequest(activeServer.ipAddress, activeServer.port, path, frame.buffer.data(), frame.buffer.size(), "application/octet-stream", token);
+        }
     });
 }
 

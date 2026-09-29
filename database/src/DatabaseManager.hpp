@@ -94,6 +94,11 @@ public:
         uint64_t candidateVersion
     );
 
+    // Snapshot Accessors
+    [[nodiscard]] std::map<core::UserId, core::UserRecord> getUsersMap() const;
+    [[nodiscard]] std::map<core::ClassId, core::ClassRecord> getClassesMap() const;
+    [[nodiscard]] std::map<core::DeviceId, core::DeviceInfo> getDevicesMap() const;
+
 private:
     [[nodiscard]] core::Result<void> loadFromDisk_locked();
     [[nodiscard]] core::Result<void> seedInitialDataIfEmpty_locked();

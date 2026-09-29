@@ -11,6 +11,7 @@
 #include "core/common/DateTime.hpp"
 #include "core/common/Uuid.hpp"
 #include "core/authentication/UserResponseDto.hpp"
+#include "core/media/QoiCodec.hpp"
 
 namespace kms::server::api {
 
@@ -175,8 +176,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
             obj["os"] = std::string(core::osTypeToString(d.osType));
             obj["osVersion"] = d.osVersion;
             obj["cpuArch"] = d.cpuArchitecture;
-            obj["agentVersion"] = d.agentVersion;
-            obj["status"] = std::string(core::deviceStatusToString(d.status));
+            auto elapsedSec = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now() - d.lastSeen).count();
+            std::string statusStr = (elapsedSec > core::constants::HEARTBEAT_TIMEOUT_SECONDS && d.status != core::DeviceStatus::Disabled && d.status != core::DeviceStatus::Unregistered)
+                                  ? "Offline" : std::string(core::deviceStatusToString(d.status));
+            obj["status"] = statusStr;
             obj["lastSeen"] = core::DateTime::toIso8601(d.lastSeen);
 
             core::json::Value caps(core::json::Object{});
@@ -785,19 +788,21 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
     // 20. Device Agent: Real Registration (Authenticated / Campus Token verified)
     router.post("/api/v1/devices/register", [](const HttpRequest& req) {
-        // IP rate limiting: max 10 registrations per minute per IP
-        static std::mutex s_regIpMutex;
-        static std::map<std::string, std::pair<int, std::chrono::steady_clock::time_point>> s_regIpAttempts;
-        {
-            std::lock_guard<std::mutex> lock(s_regIpMutex);
-            auto now = std::chrono::steady_clock::now();
-            auto& entry = s_regIpAttempts[req.clientIp];
-            if (std::chrono::duration_cast<std::chrono::seconds>(now - entry.second).count() > 60) {
-                entry.first = 0;
-                entry.second = now;
-            }
-            if (++entry.first > 10) {
-                return HttpResponse::error(429, "Too many device registration attempts from this IP. Please wait 1 minute.");
+        // IP rate limiting: max 120 registrations per minute per IP (exempt loopback for local testing and reverse proxy)
+        if (req.clientIp != "127.0.0.1" && req.clientIp != "::1" && req.clientIp != "localhost") {
+            static std::mutex s_regIpMutex;
+            static std::map<std::string, std::pair<int, std::chrono::steady_clock::time_point>> s_regIpAttempts;
+            {
+                std::lock_guard<std::mutex> lock(s_regIpMutex);
+                auto now = std::chrono::steady_clock::now();
+                auto& entry = s_regIpAttempts[req.clientIp];
+                if (std::chrono::duration_cast<std::chrono::seconds>(now - entry.second).count() > 60) {
+                    entry.first = 0;
+                    entry.second = now;
+                }
+                if (++entry.first > 120) {
+                    return HttpResponse::error(429, "Too many device registration attempts from this IP. Please wait 1 minute.");
+                }
             }
         }
 
@@ -827,7 +832,22 @@ void ApiController::registerRoutes(HttpRouter& router) {
             }
         }
         dev.hostname = rawHost;
-        dev.macAddresses = { body["macAddress"].isString() ? body["macAddress"].asString() : "00:00:00:00:00:00" };
+        std::vector<std::string> parsedMacs;
+        if (body["macAddresses"].isArray()) {
+            for (const auto& item : body["macAddresses"].asArray()) {
+                std::string norm = core::normalizeMac(item.asString());
+                if (!norm.empty()) {
+                    parsedMacs.push_back(norm);
+                }
+            }
+        }
+        if (parsedMacs.empty() && body["macAddress"].isString()) {
+            std::string norm = core::normalizeMac(body["macAddress"].asString());
+            if (!norm.empty()) {
+                parsedMacs.push_back(norm);
+            }
+        }
+        dev.macAddresses = std::move(parsedMacs);
         dev.currentIpAddress = body["currentIp"].isString() ? body["currentIp"].asString() : req.clientIp;
         dev.agentVersion = body["agentVersion"].isString() ? body["agentVersion"].asString() : "1.0.0";
 
@@ -840,20 +860,33 @@ void ApiController::registerRoutes(HttpRouter& router) {
             }
         }
 
-        // Check if device already exists
-        auto existing = DeviceRegistryService::instance().getDevice(dev.deviceId);
+        // Check if device already exists by MAC first, then UUID
+        std::optional<core::DeviceInfo> existing;
+        for (const auto& mac : dev.macAddresses) {
+            existing = DeviceRegistryService::instance().getByMac(mac);
+            if (existing) break;
+        }
+        if (!existing) {
+            existing = DeviceRegistryService::instance().getDevice(dev.deviceId);
+        }
+
         if (existing) {
             std::string devToken = req.getHeader("x-device-token");
             if (devToken.empty()) devToken = req.getBearerToken();
-            // If already Online / active with an established token, prevent unauthenticated takeover
-            if (existing->status == core::DeviceStatus::Online && !isAuthenticated && (devToken.empty() || devToken != existing->authToken)) {
+            // Server trusts X-Device-Token after first approve
+            if ((existing->status == core::DeviceStatus::Approved || existing->status == core::DeviceStatus::Online) &&
+                !existing->authToken.empty() && !devToken.empty() && devToken == existing->authToken) {
+                dev.authToken = existing->authToken;
+                dev.status = core::DeviceStatus::Approved;
+            } else if (existing->status == core::DeviceStatus::Online && !isAuthenticated && (devToken.empty() || devToken != existing->authToken)) {
                 return HttpResponse::error(403, "Device already registered and active. Valid campus token or existing device token required to update registration.");
+            } else {
+                dev.authToken = existing->authToken.empty() ? core::Uuid::generateV4() : existing->authToken;
+                dev.status = (existing->status == core::DeviceStatus::Approved || existing->status == core::DeviceStatus::Online)
+                             ? core::DeviceStatus::Approved
+                             : (isAuthenticated ? core::DeviceStatus::Approved : core::DeviceStatus::PendingApproval);
             }
-            dev.authToken = existing->authToken.empty() ? core::Uuid::generateV4() : existing->authToken;
-            // Retain approval status if already approved by admin
-            dev.status = (existing->status == core::DeviceStatus::Approved || existing->status == core::DeviceStatus::Online)
-                         ? core::DeviceStatus::Approved
-                         : (isAuthenticated ? core::DeviceStatus::Approved : core::DeviceStatus::PendingApproval);
+            dev.deviceId = existing->deviceId;
         } else {
             // Check capacity limit to prevent DoS registration of fake fleets
             auto allDevs = DeviceRegistryService::instance().getAllDevices();
@@ -950,7 +983,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 22. Screen Streaming: Ingest Frame from Authenticated Agent
+    // 22. Screen Streaming: Ingest Frame from Authenticated Agent (QOI compressed or raw)
     router.post("/api/v1/devices/:id/screen", [](const HttpRequest& req) {
         std::string deviceId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
         if (deviceId.empty()) {
@@ -974,20 +1007,25 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         std::vector<uint8_t> frameData(req.body.begin(), req.body.end());
-        (void)DeviceRegistryService::instance().updateScreenFrame(devOpt->deviceId, std::move(frameData));
+        int w = 1280;
+        int h = 720;
+        if (core::media::isQoi(frameData.data(), frameData.size())) {
+            int qoiW = 0, qoiH = 0;
+            auto decoded = core::media::decodeQoi(frameData.data(), frameData.size(), qoiW, qoiH, true);
+            if (!decoded.empty()) {
+                frameData = std::move(decoded);
+                w = qoiW;
+                h = qoiH;
+            }
+        }
+        (void)DeviceRegistryService::instance().updateScreenFrame(devOpt->deviceId, std::move(frameData), w, h);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         return HttpResponse::ok(resp);
     });
 
-    // 23. Screen Streaming: Fetch Latest Remote Frame (Formatted as real BMP image for instant browser / GUI rendering)
-    router.get("/api/v1/devices/:id/screen", [](const HttpRequest& req) {
-        std::string deviceId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
-        if (deviceId.empty()) {
-            return HttpResponse::error(400, "deviceId is required");
-        }
-
+    auto serveScreenFrame = [](const HttpRequest& req, const std::string& targetId) -> HttpResponse {
         std::string token = req.getHeader("x-device-token");
         if (token.empty()) {
             token = req.getBearerToken();
@@ -996,7 +1034,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(401, "Authentication required: token missing");
         }
 
-        auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
+        auto devOpt = DeviceRegistryService::instance().getDevice(targetId);
         if (!devOpt) {
             return HttpResponse::error(404, "Device not registered");
         }
@@ -1012,60 +1050,156 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(401, "Unauthorized access to device screen feed");
         }
 
-        auto frame = DeviceRegistryService::instance().getLatestScreenFrame(deviceId);
+        auto frame = DeviceRegistryService::instance().getLatestScreenFrame(devOpt->deviceId);
         if (frame.data.empty()) {
-            return HttpResponse::error(404, "No screen frame available for device: " + deviceId);
+            return HttpResponse::error(404, "No screen frame available for device: " + targetId);
         }
 
-        // If the frame data already contains a 54-byte BMP header, serve directly as image/bmp
-        if (frame.data.size() >= 54 && frame.data[0] == 'B' && frame.data[1] == 'M') {
-            auto resp = HttpResponse::raw(200, "image/bmp", std::string(reinterpret_cast<const char*>(frame.data.data()), frame.data.size()));
-            resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate";
-            return resp;
+        // Conditional GET: check If-Modified-Since / sinceMs
+        int64_t sinceMs = 0;
+        if (req.queryParams.count("sinceMs")) {
+            try { sinceMs = std::stoll(req.queryParams.at("sinceMs")); } catch (...) {}
+        } else if (req.headers.count("if-modified-since")) {
+            try { sinceMs = std::stoll(req.headers.at("if-modified-since")); } catch (...) {}
         }
 
-        // If raw BGRA pixel buffer, wrap with a valid top-down 54-byte BMP header so any browser <img> or viewer can render it immediately
-        uint32_t imageSize = static_cast<uint32_t>(frame.data.size());
-        uint32_t fileSize = 54 + imageSize;
-        std::vector<uint8_t> bmp(fileSize);
-        uint8_t* p = bmp.data();
+        if (sinceMs > 0 && frame.timestampMs <= sinceMs) {
+            HttpResponse notMod;
+            notMod.statusCode = 304;
+            notMod.statusText = "Not Modified";
+            notMod.headers["X-Timestamp-Ms"] = std::to_string(frame.timestampMs);
+            return notMod;
+        }
 
-        // BITMAPFILEHEADER (14 bytes)
-        p[0] = 'B'; p[1] = 'M';
-        p[2] = static_cast<uint8_t>(fileSize & 0xFF);
-        p[3] = static_cast<uint8_t>((fileSize >> 8) & 0xFF);
-        p[4] = static_cast<uint8_t>((fileSize >> 16) & 0xFF);
-        p[5] = static_cast<uint8_t>((fileSize >> 24) & 0xFF);
-        p[6] = 0; p[7] = 0; p[8] = 0; p[9] = 0;
-        p[10] = 54; p[11] = 0; p[12] = 0; p[13] = 0;
+        bool isThumb = false;
+        if (req.queryParams.count("thumb")) {
+            std::string t = req.queryParams.at("thumb");
+            if (t == "320x180" || t == "true" || t == "1") isThumb = true;
+        }
 
-        // BITMAPINFOHEADER (40 bytes)
-        p[14] = 40; p[15] = 0; p[16] = 0; p[17] = 0;
-        int32_t w = frame.width > 0 ? frame.width : 1280;
-        int32_t h = frame.height > 0 ? frame.height : 720;
-        int32_t negH = -h; // Top-down
-        p[18] = static_cast<uint8_t>(w & 0xFF);
-        p[19] = static_cast<uint8_t>((w >> 8) & 0xFF);
-        p[20] = static_cast<uint8_t>((w >> 16) & 0xFF);
-        p[21] = static_cast<uint8_t>((w >> 24) & 0xFF);
-        p[22] = static_cast<uint8_t>(negH & 0xFF);
-        p[23] = static_cast<uint8_t>((negH >> 8) & 0xFF);
-        p[24] = static_cast<uint8_t>((negH >> 16) & 0xFF);
-        p[25] = static_cast<uint8_t>((negH >> 24) & 0xFF);
-        p[26] = 1; p[27] = 0; // Planes
-        p[28] = 32; p[29] = 0; // BitCount
-        p[30] = 0; p[31] = 0; p[32] = 0; p[33] = 0; // Compression (BI_RGB)
-        p[34] = static_cast<uint8_t>(imageSize & 0xFF);
-        p[35] = static_cast<uint8_t>((imageSize >> 8) & 0xFF);
-        p[36] = static_cast<uint8_t>((imageSize >> 16) & 0xFF);
-        p[37] = static_cast<uint8_t>((imageSize >> 24) & 0xFF);
-        std::memset(p + 38, 0, 16);
+        int frameW = frame.width > 0 ? frame.width : 1280;
+        int frameH = frame.height > 0 ? frame.height : 720;
+        const uint8_t* rawPixels = frame.data.data();
+        size_t rawSize = frame.data.size();
+        if (rawSize >= 54 && frame.data[0] == 'B' && frame.data[1] == 'M') {
+            rawPixels += 54;
+            rawSize -= 54;
+        }
 
-        std::memcpy(p + 54, frame.data.data(), imageSize);
+        std::vector<uint8_t> bmp;
+        if (isThumb && frameW == 1280 && frameH == 720 && rawSize >= 1280 * 720 * 4) {
+            auto thumbBgra = core::media::downsampleBgra4x(rawPixels, 1280, 720);
+            bmp = core::media::wrapBmp(thumbBgra.data(), 320, 180);
+        } else {
+            if (frame.data.size() >= 54 && frame.data[0] == 'B' && frame.data[1] == 'M') {
+                bmp = frame.data;
+            } else {
+                bmp = core::media::wrapBmp(frame.data.data(), frameW, frameH);
+            }
+        }
 
         auto resp = HttpResponse::raw(200, "image/bmp", std::string(reinterpret_cast<const char*>(bmp.data()), bmp.size()));
         resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate";
+        resp.headers["X-Timestamp-Ms"] = std::to_string(frame.timestampMs);
         return resp;
+    };
+
+    // 23. Screen Streaming: Fetch Latest Remote Frame (by UUID)
+    router.get("/api/v1/devices/:id/screen", [serveScreenFrame](const HttpRequest& req) {
+        std::string deviceId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
+        if (deviceId.empty()) {
+            return HttpResponse::error(400, "deviceId is required");
+        }
+        return serveScreenFrame(req, deviceId);
+    });
+
+    // 23b. Screen Streaming: Fetch Latest Remote Frame by MAC address
+    router.get("/api/v1/devices/by-mac/:mac/screen", [serveScreenFrame](const HttpRequest& req) {
+        std::string mac = req.queryParams.count("mac") ? req.queryParams.at("mac") : "";
+        if (mac.empty()) {
+            std::string p = req.path;
+            auto pos1 = p.find("/by-mac/");
+            if (pos1 != std::string::npos) {
+                auto pos2 = p.find('/', pos1 + 8);
+                if (pos2 != std::string::npos) mac = p.substr(pos1 + 8, pos2 - (pos1 + 8));
+                else mac = p.substr(pos1 + 8);
+            }
+        }
+        if (mac.empty()) {
+            return HttpResponse::error(400, "mac address parameter is required");
+        }
+        return serveScreenFrame(req, mac);
+    });
+
+    // 23c. Devices Grid Endpoint: Thumbnail grid telemetry
+    router.get("/api/v1/devices/grid", [](const HttpRequest& req) {
+        std::string token = req.getHeader("x-device-token");
+        if (token.empty()) {
+            token = req.getBearerToken();
+        }
+        if (token.empty()) {
+            return HttpResponse::error(401, "Authentication required: token missing");
+        }
+
+        auto authUser = AuthService::instance().validateToken(token);
+        if (!authUser) {
+            bool validDev = false;
+            for (const auto& d : DeviceRegistryService::instance().getAllDevices()) {
+                if (!d.authToken.empty() && d.authToken == token) {
+                    validDev = true;
+                    break;
+                }
+            }
+            if (!validDev) {
+                return HttpResponse::error(401, "Unauthorized access to device grid");
+            }
+        }
+
+        auto allDevs = DeviceRegistryService::instance().getAllDevices();
+
+        // Sort by assignedSeat, then MAC
+        std::sort(allDevs.begin(), allDevs.end(), [](const core::DeviceInfo& a, const core::DeviceInfo& b) {
+            if (!a.assignedSeat.empty() && !b.assignedSeat.empty() && a.assignedSeat != b.assignedSeat) {
+                return a.assignedSeat < b.assignedSeat;
+            }
+            if (!a.assignedSeat.empty() && b.assignedSeat.empty()) return true;
+            if (a.assignedSeat.empty() && !b.assignedSeat.empty()) return false;
+            std::string macA = a.macAddresses.empty() ? "" : core::normalizeMac(a.macAddresses.front());
+            std::string macB = b.macAddresses.empty() ? "" : core::normalizeMac(b.macAddresses.front());
+            return macA < macB;
+        });
+
+        auto now = std::chrono::system_clock::now();
+        core::json::Array arr;
+
+        for (const auto& dev : allDevs) {
+            core::json::Value item(core::json::Object{});
+            std::string normMac = dev.macAddresses.empty() ? "" : core::normalizeMac(dev.macAddresses.front());
+            item["mac"] = normMac;
+            item["ip"] = dev.currentIpAddress;
+            item["hostname"] = dev.hostname;
+            item["deviceId"] = dev.deviceId;
+            item["assignedSeat"] = dev.assignedSeat;
+
+            auto elapsedSec = std::chrono::duration_cast<std::chrono::seconds>(now - dev.lastSeen).count();
+            std::string statusStr;
+            if (elapsedSec > core::constants::HEARTBEAT_TIMEOUT_SECONDS && dev.status != core::DeviceStatus::Disabled) {
+                statusStr = "Offline";
+            } else {
+                statusStr = std::string(core::deviceStatusToString(dev.status));
+            }
+            item["status"] = statusStr;
+
+            std::string macOrId = !normMac.empty() ? normMac : dev.deviceId;
+            item["thumbUrl"] = "/api/v1/devices/by-mac/" + macOrId + "/screen?thumb=320x180";
+
+            arr.push_back(std::move(item));
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["devices"] = core::json::Value(arr);
+        resp["count"] = static_cast<int64_t>(arr.size());
+        return HttpResponse::ok(resp);
     });
 
 
@@ -1452,6 +1586,172 @@ void ApiController::registerRoutes(HttpRouter& router) {
         HttpRequest r = req;
         r.path = "/api/v1/remote/enforce-rules";
         return router.route(r);
+    });
+
+    // 41. Authoritative Database Snapshot & Synchronized Sync Endpoint
+    router.post("/api/v1/sync/snapshot", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        if (token.empty()) {
+            return HttpResponse::error(401, "Unauthorized: Bearer token required for sync snapshot");
+        }
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized: Invalid or expired session token");
+        }
+        if (sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required for sync snapshot");
+        }
+
+        auto body = req.json();
+        auto& db = db::DatabaseManager::instance();
+        uint64_t currentDbVer = db.getDatabaseVersion();
+
+        // If candidate snapshot payload provided, process transactional merge
+        if (body.isObject() && body.hasKey("dbVersion") && body.hasKey("users")) {
+            uint64_t candidateVer = static_cast<uint64_t>(body["dbVersion"].asInt64(static_cast<int64_t>(currentDbVer)));
+            if (candidateVer < currentDbVer) {
+                return HttpResponse::error(409, "Conflict: Database version outdated. Current version: " + std::to_string(currentDbVer));
+            }
+
+            auto currentUsers = db.getUsersMap();
+            auto currentClasses = db.getClassesMap();
+            auto currentDevices = db.getDevicesMap();
+
+            // Merge Users with revision and updatedAtMs and deleted tombstone
+            if (body["users"].isArray()) {
+                for (const auto& uVal : body["users"].asArray()) {
+                    if (!uVal.isObject()) continue;
+                    std::string uId = uVal["userId"].asString();
+                    if (uId.empty()) continue;
+
+                    core::UserRecord u;
+                    u.userId = uId;
+                    u.username = uVal["username"].asString();
+                    u.passwordHash = uVal["passwordHash"].asString();
+                    u.fullName = uVal["fullName"].asString();
+                    u.email = uVal["email"].asString();
+                    u.role = core::stringToRole(uVal["role"].asString());
+                    u.isActive = uVal["isActive"].asBool(true);
+                    u.registrationNumber = uVal["registrationNumber"].asString();
+                    u.employeeId = uVal["employeeId"].asString();
+                    u.department = uVal["department"].asString();
+                    u.macAddress = uVal["macAddress"].asString();
+                    u.ipOrHostname = uVal["ipOrHostname"].asString();
+                    u.courseCoordinator = uVal["courseCoordinator"].asString();
+                    u.assignedClassId = uVal["assignedClassId"].asString();
+                    u.assignedClassName = uVal["assignedClassName"].asString();
+                    u.mustChangePassword = uVal["mustChangePassword"].asBool(false);
+                    u.revision = static_cast<uint64_t>(uVal["revision"].asInt64(1));
+                    u.updatedAtMs = uVal["updatedAtMs"].asInt64(0);
+                    u.deleted = uVal["deleted"].asBool(false);
+
+                    auto it = currentUsers.find(uId);
+                    if (it == currentUsers.end()) {
+                        currentUsers[uId] = u;
+                    } else {
+                        if (u.revision > it->second.revision ||
+                            (u.revision == it->second.revision && u.updatedAtMs >= it->second.updatedAtMs)) {
+                            currentUsers[uId] = u;
+                        }
+                    }
+                }
+            }
+
+            // Merge Classes if present
+            if (body.hasKey("classes") && body["classes"].isArray()) {
+                for (const auto& cVal : body["classes"].asArray()) {
+                    if (!cVal.isObject()) continue;
+                    std::string cId = cVal["classId"].asString();
+                    if (cId.empty()) continue;
+                    core::ClassRecord c;
+                    c.classId = cId;
+                    c.courseCode = cVal["courseCode"].asString();
+                    c.courseName = cVal["courseName"].asString();
+                    c.section = cVal["section"].asStringOr("Section A");
+                    c.academicYear = cVal["academicYear"].asStringOr("2026-2027");
+                    c.semester = cVal["semester"].asInt(6);
+                    c.assignedFacultyId = cVal["assignedFacultyId"].asString();
+                    c.assignedFacultyEmail = cVal["assignedFacultyEmail"].asString();
+                    c.assignedFacultyName = cVal["assignedFacultyName"].asString();
+                    c.labRoom = cVal["labRoom"].asString();
+                    c.scheduleTiming = cVal["scheduleTiming"].asString();
+                    currentClasses[cId] = c;
+                }
+            }
+
+            uint64_t newVer = (candidateVer > currentDbVer) ? candidateVer : (currentDbVer + 1);
+            auto commitRes = db.commitCandidateState(std::move(currentUsers), std::move(currentClasses), std::move(currentDevices), newVer);
+            if (!commitRes.isOk()) {
+                return HttpResponse::error(500, "Failed to commit candidate snapshot state: " + commitRes.error());
+            }
+            currentDbVer = newVer;
+        }
+
+        // Return authoritative snapshot
+        auto users = db.getUsersMap();
+        auto classes = db.getClassesMap();
+        auto devices = db.getDevicesMap();
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["dbVersion"] = static_cast<int64_t>(currentDbVer);
+
+        core::json::Value uArr(core::json::Array{});
+        for (const auto& [_, u] : users) {
+            core::json::Value uObj(core::json::Object{});
+            uObj["userId"] = u.userId;
+            uObj["username"] = u.username;
+            uObj["passwordHash"] = u.passwordHash;
+            uObj["fullName"] = u.fullName;
+            uObj["email"] = u.email;
+            uObj["role"] = std::string(core::roleToString(u.role));
+            uObj["isActive"] = u.isActive;
+            uObj["registrationNumber"] = u.registrationNumber;
+            uObj["employeeId"] = u.employeeId;
+            uObj["department"] = u.department;
+            uObj["macAddress"] = u.macAddress;
+            uObj["ipOrHostname"] = u.ipOrHostname;
+            uObj["courseCoordinator"] = u.courseCoordinator;
+            uObj["assignedClassId"] = u.assignedClassId;
+            uObj["assignedClassName"] = u.assignedClassName;
+            uObj["mustChangePassword"] = u.mustChangePassword;
+            uObj["revision"] = static_cast<int64_t>(u.revision);
+            uObj["updatedAtMs"] = u.updatedAtMs;
+            uObj["deleted"] = u.deleted;
+            uArr.push_back(std::move(uObj));
+        }
+        resp["users"] = std::move(uArr);
+
+        core::json::Value cArr(core::json::Array{});
+        for (const auto& [_, c] : classes) {
+            core::json::Value cObj(core::json::Object{});
+            cObj["classId"] = c.classId;
+            cObj["courseCode"] = c.courseCode;
+            cObj["courseName"] = c.courseName;
+            cObj["section"] = c.section;
+            cObj["academicYear"] = c.academicYear;
+            cObj["semester"] = c.semester;
+            cObj["assignedFacultyId"] = c.assignedFacultyId;
+            cObj["assignedFacultyEmail"] = c.assignedFacultyEmail;
+            cObj["assignedFacultyName"] = c.assignedFacultyName;
+            cObj["labRoom"] = c.labRoom;
+            cObj["scheduleTiming"] = c.scheduleTiming;
+            cArr.push_back(std::move(cObj));
+        }
+        resp["classes"] = std::move(cArr);
+
+        core::json::Value dArr(core::json::Array{});
+        for (const auto& [_, d] : devices) {
+            core::json::Value dObj(core::json::Object{});
+            dObj["deviceId"] = d.deviceId;
+            dObj["hostname"] = d.hostname;
+            dObj["currentIp"] = d.currentIpAddress;
+            dObj["status"] = std::string(core::deviceStatusToString(d.status));
+            dArr.push_back(std::move(dObj));
+        }
+        resp["devices"] = std::move(dArr);
+
+        return HttpResponse::ok(resp);
     });
 }
 

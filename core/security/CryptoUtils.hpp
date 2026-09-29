@@ -19,6 +19,12 @@
 #include <windows.h>
 #include <bcrypt.h>
 #pragma comment(lib, "bcrypt.lib")
+#elif defined(__APPLE__)
+#include <unistd.h>
+#include <stdlib.h>
+#elif defined(__linux__)
+#include <unistd.h>
+#include <sys/random.h>
 #else
 #include <unistd.h>
 #endif
@@ -37,15 +43,25 @@ public:
         if (BCRYPT_SUCCESS(status)) {
             filled = true;
         }
-#else
-        std::ifstream urandom("/dev/urandom", std::ios::in | std::ios::binary);
-        if (urandom.is_open()) {
-            urandom.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(lengthBytes));
-            if (urandom.gcount() == static_cast<std::streamsize>(lengthBytes)) {
-                filled = true;
-            }
+#elif defined(__APPLE__)
+        arc4random_buf(buf.data(), lengthBytes);
+        filled = true;
+#elif defined(__linux__)
+        ssize_t ret = getrandom(buf.data(), lengthBytes, 0);
+        if (ret == static_cast<ssize_t>(lengthBytes)) {
+            filled = true;
         }
 #endif
+
+        if (!filled) {
+            std::ifstream urandom("/dev/urandom", std::ios::in | std::ios::binary);
+            if (urandom.is_open()) {
+                urandom.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(lengthBytes));
+                if (urandom.gcount() == static_cast<std::streamsize>(lengthBytes)) {
+                    filled = true;
+                }
+            }
+        }
 
         if (!filled) {
             std::random_device rd;
@@ -64,9 +80,11 @@ public:
     // Constant-time byte comparison to eliminate timing side-channel attacks
     [[nodiscard]] static bool constantTimeCompare(std::string_view a, std::string_view b) noexcept {
         if (a.size() != b.size()) return false;
+        volatile const unsigned char* pa = reinterpret_cast<volatile const unsigned char*>(a.data());
+        volatile const unsigned char* pb = reinterpret_cast<volatile const unsigned char*>(b.data());
         unsigned char result = 0;
         for (size_t i = 0; i < a.size(); ++i) {
-            result |= static_cast<unsigned char>(a[i] ^ b[i]);
+            result |= static_cast<unsigned char>(pa[i] ^ pb[i]);
         }
         return result == 0;
     }

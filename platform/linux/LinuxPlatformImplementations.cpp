@@ -452,9 +452,9 @@ std::vector<std::string> LinuxSystemInfo::getMacAddresses() {
                 if (f.is_open()) {
                     std::string mac;
                     std::getline(f, mac);
-                    if (!mac.empty() && mac != "00:00:00:00:00:00" &&
-                        std::find(macs.begin(), macs.end(), mac) == macs.end()) {
-                        macs.push_back(mac);
+                    std::string norm = core::normalizeMac(mac);
+                    if (!norm.empty() && std::find(macs.begin(), macs.end(), norm) == macs.end()) {
+                        macs.push_back(norm);
                     }
                 }
             }
@@ -462,7 +462,7 @@ std::vector<std::string> LinuxSystemInfo::getMacAddresses() {
         freeifaddrs(ifap);
     }
 #endif
-    if (macs.empty()) macs.push_back("02:42:AC:11:00:02");
+    if (macs.empty()) macs.push_back("02:42:ac:11:00:02");
     return macs;
 }
 
