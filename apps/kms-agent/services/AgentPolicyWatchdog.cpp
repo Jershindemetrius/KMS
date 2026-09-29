@@ -75,7 +75,10 @@ void AgentPolicyWatchdog::applyPolicy(const core::LabSessionPolicy& policy) {
     // 1. Screen Monitoring Pipeline
     if (m_screenCapture) {
         if (policy.screenMonitoringEnabled) {
-            auto capRes = m_screenCapture->startCapture(10, 1280, 720);
+            int fps = policy.screenMonitoringFps > 0 ? policy.screenMonitoringFps : 10;
+            int width = policy.screenMonitoringWidth > 0 ? policy.screenMonitoringWidth : 1280;
+            int height = policy.screenMonitoringHeight > 0 ? policy.screenMonitoringHeight : 720;
+            auto capRes = m_screenCapture->startCapture(fps, width, height);
             if (!capRes.isOk()) {
                 KMS_LOG_WARN("Failed to start screen capture: " + capRes.error());
             }

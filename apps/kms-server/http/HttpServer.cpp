@@ -62,6 +62,7 @@ core::Result<void> HttpServer::start() {
         KMS_LOG_INFO("HTTPS/REST API server listening on " + m_bindAddress + ":" + std::to_string(m_port) + " (TLS Enabled, Cert: " + m_tlsCertPath + ")");
     } else {
         KMS_LOG_INFO("HTTP/REST API server listening on " + m_bindAddress + ":" + std::to_string(m_port) + " (Plaintext HTTP)");
+        KMS_LOG_WARN("SECURITY NOTICE: TLS is disabled. Passwords, session tokens, and screen telemetry will traverse the LAN in plaintext. Deploy on an isolated VLAN or reverse-proxy with TLS termination.");
     }
     return core::Result<void>::ok();
 }
@@ -401,6 +402,27 @@ HttpRequest HttpServer::parseRawRequest(std::string_view rawHttp, std::string cl
                 req.body.resize(cl);
             }
         } catch (...) {}
+    } else {
+        std::string teStr = req.getHeader("transfer-encoding");
+        if (teStr.find("chunked") != std::string::npos) {
+            std::string dechunked;
+            size_t pos = 0;
+            while (pos < req.body.size()) {
+                size_t lineEnd = req.body.find("\r\n", pos);
+                if (lineEnd == std::string::npos) break;
+                std::string chunkSizeHex = req.body.substr(pos, lineEnd - pos);
+                size_t chunkSize = 0;
+                try {
+                    chunkSize = std::stoul(chunkSizeHex, nullptr, 16);
+                } catch (...) { break; }
+                if (chunkSize == 0) break;
+                pos = lineEnd + 2;
+                if (pos + chunkSize > req.body.size()) break;
+                dechunked.append(req.body.substr(pos, chunkSize));
+                pos += chunkSize + 2;
+            }
+            req.body = std::move(dechunked);
+        }
     }
 
     return req;

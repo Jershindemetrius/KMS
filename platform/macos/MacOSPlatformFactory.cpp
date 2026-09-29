@@ -1,8 +1,6 @@
 #include "platform/interface/PlatformFactory.hpp"
 #include "MacOSPlatformImplementations.hpp"
 
-#ifdef __APPLE__
-
 namespace kms::platform {
 
 std::unique_ptr<IScreenCapture> PlatformFactory::createScreenCapture() {
@@ -38,4 +36,3 @@ std::unique_ptr<ISessionManager> PlatformFactory::createSessionManager() {
 }
 
 } // namespace kms::platform
-#endif

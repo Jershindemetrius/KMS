@@ -13,22 +13,18 @@ struct HttpResponse {
     std::string statusText{"OK"};
     std::map<std::string, std::string> headers{
         {"Content-Type", "application/json; charset=utf-8"},
-        {"Server", "KMS-Embedded-Server/1.0"},
-        {"Access-Control-Allow-Origin", "*"},
-        {"Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS"},
-        {"Access-Control-Allow-Headers", "Content-Type, Authorization, X-Device-Token, X-Campus-Token"}
+        {"Server", "KMS-Embedded-Server/1.0"}
     };
     std::string body{};
 
     void applyCors(const std::string& requestOrigin = "") {
-        if (!requestOrigin.empty()) {
+        if (!requestOrigin.empty() && requestOrigin != "null") {
             headers["Access-Control-Allow-Origin"] = requestOrigin;
             headers["Access-Control-Allow-Credentials"] = "true";
-        } else {
-            headers["Access-Control-Allow-Origin"] = "*";
+            headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS";
+            headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-Device-Token, X-Campus-Token";
+            headers["Vary"] = "Origin";
         }
-        headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS";
-        headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-Device-Token, X-Campus-Token";
     }
 
     static HttpResponse forOptions(const std::string& requestOrigin = "") {

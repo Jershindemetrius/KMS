@@ -3,6 +3,7 @@
 #include "ILogger.hpp"
 #include <mutex>
 #include <memory>
+#include <fstream>
 
 namespace kms::core {
 
@@ -23,10 +24,11 @@ public:
 
 private:
     Logger() = default;
-    ~Logger() override = default;
+    ~Logger() override;
 
     LogLevel m_minLevel{LogLevel::Debug};
     std::string m_logFilePath;
+    std::ofstream m_logFileStream;
     std::mutex m_mutex;
 };
 

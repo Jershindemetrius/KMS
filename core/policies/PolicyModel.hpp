@@ -18,6 +18,9 @@ struct LabSessionPolicy {
     
     // Core Monitoring and Control Flags
     bool screenMonitoringEnabled{true};
+    int screenMonitoringFps{10};
+    int screenMonitoringWidth{1280};
+    int screenMonitoringHeight{720};
     PolicyPermission remoteControl{PolicyPermission::Deny};
     PolicyPermission keyboardInput{PolicyPermission::Allow};
     PolicyPermission mouseInput{PolicyPermission::Allow};

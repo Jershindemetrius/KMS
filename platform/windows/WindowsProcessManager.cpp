@@ -90,8 +90,8 @@ core::Result<void> WindowsProcessManager::terminateProcess(uint32_t pid) {
                     std::transform(name.begin(), name.end(), name.begin(), ::towlower);
                     static const std::vector<std::wstring> criticalNames = {
                         L"smss.exe", L"csrss.exe", L"wininit.exe", L"services.exe",
-                        L"lsass.exe", L"svchost.exe", L"winlogon.exe", L"kms-agent.exe",
-                        L"system"
+                        L"lsass.exe", L"svchost.exe", L"winlogon.exe", L"explorer.exe",
+                        L"kms-agent.exe", L"system"
                     };
                     for (const auto& crit : criticalNames) {
                         if (name == crit) {
