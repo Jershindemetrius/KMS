@@ -63,8 +63,11 @@ void AgentDiscoveryService::startDiscovery() {
                     char senderIp[INET_ADDRSTRLEN] = {0};
                     inet_ntop(AF_INET, &(senderAddr.sin_addr), senderIp, INET_ADDRSTRLEN);
                     std::string ip = senderIp;
-                    if (parsed.hasKey("ip") && !parsed["ip"].asString().empty() && parsed["ip"].asString() != "0.0.0.0") {
-                        ip = parsed["ip"].asString();
+                    std::string payloadIp = parsed.hasKey("ip") ? parsed["ip"].asString() : "";
+                    if (!payloadIp.empty() && payloadIp != "0.0.0.0" && payloadIp != "127.0.0.1") {
+                        ip = payloadIp;
+                    } else if (ip.empty() || ip == "0.0.0.0" || ip == "127.0.0.1") {
+                        if (!payloadIp.empty()) ip = payloadIp;
                     }
                     uint16_t port = core::constants::DEFAULT_HTTP_PORT;
                     if (parsed.hasKey("httpPort")) {

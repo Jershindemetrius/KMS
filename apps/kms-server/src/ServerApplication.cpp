@@ -127,6 +127,68 @@ void ServerApplication::releaseAuthorityLock() {
     m_authorityLockHeld = false;
 }
 
+static std::string resolvePrimaryLanIp() {
+    if (const char* envIp = std::getenv("KMS_SERVER_LAN_IP")) {
+        if (envIp && std::strlen(envIp) > 0) return std::string(envIp);
+    }
+    if (const char* envHost = std::getenv("KMS_SERVER_HOST")) {
+        if (envHost && std::string(envHost) != "0.0.0.0" && std::string(envHost) != "127.0.0.1") {
+            return std::string(envHost);
+        }
+    }
+
+    core::networking::WinsockGuard::ensureInitialized();
+
+    // 1. Outbound routing socket inspection to discover real LAN adapter IP
+    socket_t s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s != INVALID_SOCK) {
+        sockaddr_in probe{};
+        probe.sin_family = AF_INET;
+        probe.sin_port = htons(53);
+        inet_pton(AF_INET, "8.8.8.8", &probe.sin_addr);
+        if (connect(s, reinterpret_cast<sockaddr*>(&probe), sizeof(probe)) != SOCKET_ERROR) {
+            sockaddr_in local{};
+#ifdef _WIN32
+            int len = sizeof(local);
+#else
+            socklen_t len = sizeof(local);
+#endif
+            if (getsockname(s, reinterpret_cast<sockaddr*>(&local), &len) != SOCKET_ERROR) {
+                char ipBuf[INET_ADDRSTRLEN] = {0};
+                inet_ntop(AF_INET, &local.sin_addr, ipBuf, sizeof(ipBuf));
+                CLOSE_SOCK(s);
+                std::string ip(ipBuf);
+                if (!ip.empty() && ip != "0.0.0.0" && ip != "127.0.0.1") {
+                    return ip;
+                }
+            }
+        }
+        CLOSE_SOCK(s);
+    }
+
+    // 2. Local adapter enumeration fallback
+    char hostname[256] = {0};
+    if (gethostname(hostname, sizeof(hostname)) == 0) {
+        addrinfo hints{}, *res = nullptr;
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo(hostname, nullptr, &hints, &res) == 0 && res) {
+            for (auto* ptr = res; ptr != nullptr; ptr = ptr->ai_next) {
+                auto* ipv4 = reinterpret_cast<sockaddr_in*>(ptr->ai_addr);
+                char ipBuf[INET_ADDRSTRLEN] = {0};
+                inet_ntop(AF_INET, &ipv4->sin_addr, ipBuf, sizeof(ipBuf));
+                std::string ip(ipBuf);
+                if (!ip.empty() && ip != "127.0.0.1" && ip.find("169.254.") != 0) {
+                    freeaddrinfo(res);
+                    return ip;
+                }
+            }
+            freeaddrinfo(res);
+        }
+    }
+    return "127.0.0.1";
+}
+
 void ServerApplication::startBeacon() {
     if (m_beaconRunning) return;
     m_beaconRunning = true;
@@ -146,10 +208,21 @@ void ServerApplication::startBeacon() {
         broadcastAddr.sin_port = htons(core::constants::UDP_BEACON_PORT);
         broadcastAddr.sin_addr.s_addr = INADDR_BROADCAST;
 
+        std::string lanIp = (m_config.network.bindAddress != "0.0.0.0" && m_config.network.bindAddress != "127.0.0.1")
+            ? m_config.network.bindAddress : resolvePrimaryLanIp();
+
+        char hostBuf[256] = {0};
+        std::string hostName = "kms-primary";
+        if (gethostname(hostBuf, sizeof(hostBuf)) == 0 && hostBuf[0] != '\0') {
+            hostName = std::string(hostBuf);
+        }
+
+        KMS_LOG_INFO("UDP Beacon 5353 actively broadcasting LAN endpoint: " + lanIp + ":" + std::to_string(m_config.network.httpPort));
+
         while (m_beaconRunning) {
             core::discovery::DiscoveryBroadcastPayload payload;
-            payload.serverHostname = m_config.network.bindAddress == "0.0.0.0" ? "kms-primary" : m_config.network.bindAddress;
-            payload.ipAddress = m_config.network.bindAddress == "0.0.0.0" ? "127.0.0.1" : m_config.network.bindAddress;
+            payload.serverHostname = hostName;
+            payload.ipAddress = lanIp;
             payload.httpPort = m_config.network.httpPort;
             payload.httpsPort = m_config.network.httpsPort;
             payload.wssPort = m_config.network.wssPort;
@@ -322,6 +395,8 @@ int ServerApplication::run(int argc, char* argv[]) {
             headless = true;
         } else if (arg == "--viewer" || arg == "--role=viewer" || arg == "-viewer") {
             cfg.role = "viewer";
+        } else if (arg == "--role" && i + 1 < argc) {
+            cfg.role = argv[++i];
         } else if (arg.rfind("--primary=", 0) == 0) {
             std::string p(arg.substr(10));
             auto col = p.find(':');
@@ -331,6 +406,19 @@ int ServerApplication::run(int argc, char* argv[]) {
             } else {
                 cfg.primaryHost = p;
             }
+        } else if (arg == "--primary" && i + 1 < argc) {
+            std::string p(argv[++i]);
+            auto col = p.find(':');
+            if (col != std::string::npos) {
+                cfg.primaryHost = p.substr(0, col);
+                try { cfg.primaryPort = static_cast<uint16_t>(std::stoi(p.substr(col + 1))); } catch (...) {}
+            } else {
+                cfg.primaryHost = p;
+            }
+        } else if (arg == "--port" && i + 1 < argc) {
+            try { cfg.network.httpPort = static_cast<uint16_t>(std::stoi(argv[++i])); } catch (...) {}
+        } else if (arg == "--bind" && i + 1 < argc) {
+            cfg.network.bindAddress = argv[++i];
         }
     }
 

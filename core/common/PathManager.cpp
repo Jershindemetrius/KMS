@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include "core/logging/Logger.hpp"
+#include "core/common/Constants.hpp"
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -313,7 +314,8 @@ void PathManager::seedDefaultConfigIfMissing() {
                 << "  },\n"
                 << "  \"network\": {\n"
                 << "    \"bindAddress\": \"0.0.0.0\",\n"
-                << "    \"httpPort\": 8443\n"
+                << "    \"httpPort\": " << core::constants::DEFAULT_HTTP_PORT << ",\n"
+                << "    \"httpsPort\": " << core::constants::DEFAULT_HTTPS_PORT << "\n"
                 << "  },\n"
                 << "  \"database\": {\n"
                 << "    \"filePath\": \"" << getDatabaseFilePath() << "\"\n"

@@ -163,8 +163,8 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
     }
     freeaddrinfo(addrResult);
 
-    // Fallback: If connecting to localhost failed, probe the alternate standard port (8080 <-> 8443)
-    if (sock == INVALID_SOCK && (resolveHost == "127.0.0.1" || resolveHost == "localhost")) {
+    // Fallback: If connecting to server failed, probe the alternate standard port (8080 <-> 8443)
+    if (sock == INVALID_SOCK && (port == 8080 || port == 8443)) {
         uint16_t altPort = (port == 8443) ? 8080 : ((port == 8080) ? 8443 : 0);
         if (altPort != 0) {
             std::string altPortStr = std::to_string(altPort);

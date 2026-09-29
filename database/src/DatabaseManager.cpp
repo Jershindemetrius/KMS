@@ -204,6 +204,13 @@ DatabaseManager::~DatabaseManager() {
 
 core::Result<void> DatabaseManager::initialize(const std::string& dbFilePath) {
     std::lock_guard<std::mutex> lock(m_mutex);
+    if (core::PathManager::instance().isViewerMode()) {
+        KMS_LOG_INFO("KMS Database Engine operating in VIEWER mode (skipping local kms_database.json, querying Primary server via API).");
+        m_initialized = true;
+        m_connected = true;
+        return core::Result<void>::ok();
+    }
+
     if (!dbFilePath.empty()) {
         m_config.filePath = dbFilePath;
     } else if (m_config.filePath == "data/kms_database.json" || m_config.filePath.empty()) {
@@ -472,6 +479,13 @@ core::Result<void> DatabaseManager::loadFromDisk_locked() {
             d.assignedSeat = dVal["assignedSeat"].asString();
             d.authToken = dVal["authToken"].asStringOr("");
 
+            if (dVal.hasKey("lastSeenEpochMs")) {
+                int64_t ms = dVal["lastSeenEpochMs"].asInt64(0);
+                if (ms > 0) {
+                    d.lastSeen = std::chrono::system_clock::time_point(std::chrono::milliseconds(ms));
+                }
+            }
+
             if (dVal.hasKey("capabilities") && dVal["capabilities"].isObject()) {
                 const auto& c = dVal["capabilities"];
                 d.capabilities.canCaptureScreen = c["canCaptureScreen"].asBool(false);
@@ -719,6 +733,7 @@ core::Result<void> DatabaseManager::commitCandidateState_locked(
         dObj["status"] = std::string(core::deviceStatusToString(d.status));
         dObj["assignedSeat"] = d.assignedSeat;
         dObj["authToken"] = d.authToken;
+        dObj["lastSeenEpochMs"] = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(d.lastSeen.time_since_epoch()).count());
 
         core::json::Value caps(core::json::Object{});
         caps["canCaptureScreen"] = d.capabilities.canCaptureScreen;
@@ -818,6 +833,9 @@ core::Result<void> DatabaseManager::commitCandidateState(
 }
 
 core::Result<void> DatabaseManager::saveToDisk_locked() {
+    if (core::PathManager::instance().isViewerMode()) {
+        return core::Result<void>::ok();
+    }
     return commitCandidateState_locked(m_users, m_classes, m_devices, m_dbVersion);
 }
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/common/Result.hpp"
+#include "core/common/Constants.hpp"
 #include <string>
 #include <cstdint>
 #include <functional>
@@ -11,7 +12,7 @@ namespace kms::core {
 struct DiscoveredServer {
     std::string hostname;
     std::string ipAddress;
-    uint16_t port{8443};
+    uint16_t port{constants::DEFAULT_HTTP_PORT};
     std::string serverVersion;
     bool isSecure{true};
 };
