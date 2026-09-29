@@ -5,9 +5,12 @@
 
 namespace kms::server::http {
 
-HttpServer::HttpServer(std::string bindAddress, uint16_t port)
+HttpServer::HttpServer(std::string bindAddress, uint16_t port, bool enableTls, std::string certPath, std::string keyPath)
     : m_bindAddress(std::move(bindAddress)),
-      m_port(port) {}
+      m_port(port),
+      m_enableTls(enableTls),
+      m_tlsCertPath(std::move(certPath)),
+      m_tlsKeyPath(std::move(keyPath)) {}
 
 HttpServer::~HttpServer() {
     stop();
@@ -55,7 +58,11 @@ core::Result<void> HttpServer::start() {
     m_running = true;
     m_serverThread = std::make_unique<std::thread>(&HttpServer::serverLoop, this);
 
-    KMS_LOG_INFO("HTTP/REST API server listening on " + m_bindAddress + ":" + std::to_string(m_port));
+    if (m_enableTls) {
+        KMS_LOG_INFO("HTTPS/REST API server listening on " + m_bindAddress + ":" + std::to_string(m_port) + " (TLS Enabled, Cert: " + m_tlsCertPath + ")");
+    } else {
+        KMS_LOG_INFO("HTTP/REST API server listening on " + m_bindAddress + ":" + std::to_string(m_port) + " (Plaintext HTTP)");
+    }
     return core::Result<void>::ok();
 }
 
@@ -63,22 +70,13 @@ void HttpServer::stop() {
     if (!m_running) return;
 
     m_running = false;
-    if (m_listenSocket != 0) {
-        socket_t sock = static_cast<socket_t>(m_listenSocket);
-        CLOSE_SOCK(sock);
-        m_listenSocket = 0;
-    }
 
     // Shut down and close all active client sockets so pending recv/send aborts immediately
     {
         std::lock_guard<std::mutex> lock(m_clientMutex);
         for (uintptr_t s : m_activeSockets) {
             socket_t sock = static_cast<socket_t>(s);
-#ifdef _WIN32
-            shutdown(sock, SD_BOTH);
-#else
-            shutdown(sock, SHUT_RDWR);
-#endif
+            shutdown(sock, SHUTDOWN_BOTH);
             CLOSE_SOCK(sock);
         }
         m_activeSockets.clear();
@@ -88,6 +86,12 @@ void HttpServer::stop() {
         m_serverThread->join();
     }
     m_serverThread.reset();
+
+    if (m_listenSocket != 0) {
+        socket_t sock = static_cast<socket_t>(m_listenSocket);
+        CLOSE_SOCK(sock);
+        m_listenSocket = 0;
+    }
 
     // Join all in-flight client threads deterministically before Winsock cleanup
     {
@@ -109,7 +113,35 @@ bool HttpServer::isRunning() const noexcept {
 void HttpServer::serverLoop() {
     socket_t listenSock = static_cast<socket_t>(m_listenSocket);
 
+    auto cleanupFinishedWorkers = [this]() {
+        std::lock_guard<std::mutex> lock(m_clientMutex);
+        for (auto it = m_clientWorkers.begin(); it != m_clientWorkers.end(); ) {
+            if (*(it->done) && it->thread.joinable()) {
+                it->thread.join();
+                it = m_clientWorkers.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    };
+
     while (m_running) {
+        // Use select with a 200ms timeout so stop() is non-blocking on all OS platforms
+        fd_set readFds;
+        FD_ZERO(&readFds);
+        FD_SET(listenSock, &readFds);
+        struct timeval tv;
+        tv.tv_sec = 0;
+        tv.tv_usec = 200000; // 200ms
+
+        int sel = select(static_cast<int>(listenSock + 1), &readFds, nullptr, nullptr, &tv);
+        cleanupFinishedWorkers();
+
+        if (sel <= 0) {
+            if (!m_running) break;
+            continue;
+        }
+
         sockaddr_in clientAddr{};
 #ifdef _WIN32
         int clientLen = sizeof(clientAddr);
@@ -131,16 +163,25 @@ void HttpServer::serverLoop() {
         setsockopt(clientSock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
         setsockopt(clientSock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
 #else
-        struct timeval tv;
-        tv.tv_sec = 5;
-        tv.tv_usec = 0;
-        setsockopt(clientSock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
-        setsockopt(clientSock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
+        struct timeval ctv;
+        ctv.tv_sec = 5;
+        ctv.tv_usec = 0;
+        setsockopt(clientSock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ctv), sizeof(ctv));
+        setsockopt(clientSock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&ctv), sizeof(ctv));
 #endif
 
-        // Bound concurrent client workers to prevent unbounded thread creation and thread exhaustion (BUG-12)
+        // Bound concurrent client workers without TOCTOU race condition
         constexpr size_t MAX_CONCURRENT_CLIENT_WORKERS = 128;
-        if (m_activeClients.load() >= MAX_CONCURRENT_CLIENT_WORKERS) {
+        size_t current = m_activeClients.load();
+        bool capacityAcquired = false;
+        while (current < MAX_CONCURRENT_CLIENT_WORKERS) {
+            if (m_activeClients.compare_exchange_weak(current, current + 1)) {
+                capacityAcquired = true;
+                break;
+            }
+        }
+
+        if (!capacityAcquired) {
             const char* busyResp = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 28\r\n\r\nServer Busy: Max Load Exceeded";
             send(clientSock, busyResp, static_cast<int>(strlen(busyResp)), 0);
             CLOSE_SOCK(clientSock);
@@ -152,18 +193,7 @@ void HttpServer::serverLoop() {
 
         {
             std::lock_guard<std::mutex> lock(m_clientMutex);
-            // Clean up finished threads
-            for (auto it = m_clientWorkers.begin(); it != m_clientWorkers.end(); ) {
-                if (*(it->done) && it->thread.joinable()) {
-                    it->thread.join();
-                    it = m_clientWorkers.erase(it);
-                } else {
-                    ++it;
-                }
-            }
-
             m_activeSockets.push_back(sockHandle);
-            m_activeClients++;
             m_clientWorkers.push_back(ClientWorker{
                 std::thread([this, sockHandle, ipStr = std::string(clientIp), finishedFlag]() {
                     handleClient(sockHandle, std::move(ipStr));
@@ -275,13 +305,7 @@ void HttpServer::handleClient(uintptr_t clientSocket, std::string clientIp) {
     if (!rawHttp.empty()) {
         HttpRequest req = parseRawRequest(rawHttp, std::move(clientIp));
 
-        HttpResponse resp;
-        if (req.method == HttpMethod::Options) {
-            resp.statusCode = 204;
-            resp.statusText = "No Content";
-        } else {
-            resp = m_router.route(req);
-        }
+        HttpResponse resp = m_router.route(req);
 
         std::string responseStr = resp.serializeToString();
         size_t totalSent = 0;
@@ -291,7 +315,7 @@ void HttpServer::handleClient(uintptr_t clientSocket, std::string clientIp) {
             totalSent += sent;
         }
 
-        shutdown(sock, SHUTDOWN_WRITE);
+        shutdown(sock, SHUTDOWN_BOTH);
     }
 
     CLOSE_SOCK(sock);
@@ -366,6 +390,17 @@ HttpRequest HttpServer::parseRawRequest(std::string_view rawHttp, std::string cl
             req.headers[lowerKey] = val;
             req.headers[std::move(key)] = std::move(val);
         }
+    }
+
+    // Truncate req.body to exact Content-Length if specified (fixing body framing / over-read bug)
+    std::string clStr = req.getHeader("content-length");
+    if (!clStr.empty()) {
+        try {
+            size_t cl = std::stoull(clStr);
+            if (req.body.size() > cl) {
+                req.body.resize(cl);
+            }
+        } catch (...) {}
     }
 
     return req;

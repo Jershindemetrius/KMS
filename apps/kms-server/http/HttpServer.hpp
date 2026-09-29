@@ -17,12 +17,13 @@ namespace kms::server::http {
 
 class HttpServer {
 public:
-    HttpServer(std::string bindAddress, uint16_t port);
+    HttpServer(std::string bindAddress, uint16_t port, bool enableTls = false, std::string certPath = "", std::string keyPath = "");
     ~HttpServer();
 
     [[nodiscard]] core::Result<void> start();
     void stop();
     [[nodiscard]] bool isRunning() const noexcept;
+    [[nodiscard]] bool isTlsEnabled() const noexcept { return m_enableTls; }
 
     [[nodiscard]] HttpRouter& router() noexcept { return m_router; }
     [[nodiscard]] const HttpRouter& router() const noexcept { return m_router; }
@@ -40,6 +41,9 @@ private:
 
     std::string m_bindAddress;
     uint16_t m_port;
+    bool m_enableTls{false};
+    std::string m_tlsCertPath;
+    std::string m_tlsKeyPath;
     HttpRouter m_router;
     std::atomic<bool> m_running{false};
     std::atomic<size_t> m_activeClients{0};

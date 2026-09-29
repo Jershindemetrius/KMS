@@ -8,6 +8,8 @@
 #include <thread>
 #include <memory>
 #include <functional>
+#include <condition_variable>
+#include <mutex>
 
 namespace kms::agent::services {
 
@@ -33,6 +35,8 @@ private:
     std::atomic<bool> m_alive{true};
     int m_intervalSeconds{5};
     std::unique_ptr<std::thread> m_thread;
+    std::condition_variable m_cv;
+    std::mutex m_cvMutex;
 };
 
 } // namespace kms::agent::services

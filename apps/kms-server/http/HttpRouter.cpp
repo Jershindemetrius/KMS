@@ -86,18 +86,21 @@ bool HttpRouter::matchParameterized(const RouteEntry& entry, const std::vector<s
 }
 
 HttpResponse HttpRouter::route(const HttpRequest& request) const {
+    std::string origin = request.getHeader("Origin");
     if (request.method == HttpMethod::Options) {
-        HttpResponse resp;
-        resp.statusCode = 204;
-        resp.statusText = "No Content";
-        return resp;
+        return HttpResponse::forOptions(origin);
     }
+
+    auto applyCorsWrap = [&origin](HttpResponse resp) {
+        resp.applyCors(origin);
+        return resp;
+    };
 
     // Execute middleware chain
     for (const auto& mw : m_middlewares) {
         auto maybeEarlyResp = mw(request);
         if (maybeEarlyResp.has_value()) {
-            return maybeEarlyResp.value();
+            return applyCorsWrap(maybeEarlyResp.value());
         }
     }
 
@@ -106,7 +109,7 @@ HttpResponse HttpRouter::route(const HttpRequest& request) const {
     if (exactMapIt != m_exactRoutes.end()) {
         auto routeIt = exactMapIt->second.find(request.path);
         if (routeIt != exactMapIt->second.end()) {
-            return routeIt->second(request);
+            return applyCorsWrap(routeIt->second(request));
         }
     }
 
@@ -122,11 +125,11 @@ HttpResponse HttpRouter::route(const HttpRequest& request) const {
             for (const auto& [k, v] : params) {
                 enrichedReq.queryParams[k] = v;
             }
-            return entry.handler(enrichedReq);
+            return applyCorsWrap(entry.handler(enrichedReq));
         }
     }
 
-    return HttpResponse::error(404, "Endpoint not found: " + request.path);
+    return applyCorsWrap(HttpResponse::error(404, "Endpoint not found: " + request.path));
 }
 
 } // namespace kms::server::http

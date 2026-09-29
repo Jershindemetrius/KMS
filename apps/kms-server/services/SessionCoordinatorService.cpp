@@ -1,4 +1,5 @@
 #include "SessionCoordinatorService.hpp"
+#include "AuthService.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "core/common/Uuid.hpp"
 #include "core/logging/Logger.hpp"
@@ -51,6 +52,10 @@ core::Result<void> SessionCoordinatorService::createClass(const ClassRecord& cla
     ClassRecord rec = classRec;
     if (rec.classId.empty()) {
         rec.classId = core::Uuid::generateV4();
+    }
+
+    if (m_classes.count(rec.classId)) {
+        return core::Result<void>::err("Class already exists with ID: " + rec.classId);
     }
 
     // Persist to Database on disk first
@@ -232,6 +237,19 @@ core::Result<void> SessionCoordinatorService::endSession(const core::SessionId& 
         return core::Result<void>::err("Session not found: " + sessionId);
     }
 
+    // Ownership check: only assigned faculty owner or administrator can end session
+    bool isOwner = (!it->second.facultyId.empty() && it->second.facultyId == requestingUserId);
+    bool isAdmin = (requestingUserId == "admin" || requestingUserId == "admin-001");
+    if (!isAdmin && !isOwner) {
+        auto userOpt = AuthService::instance().getUserById(requestingUserId);
+        if (userOpt && userOpt->role == core::UserRole::Admin) {
+            isAdmin = true;
+        }
+    }
+    if (!isOwner && !isAdmin) {
+        return core::Result<void>::err("Forbidden: Only the assigned faculty or an administrator can end this session");
+    }
+
     it->second.status = core::SessionStatus::Completed;
     it->second.endTime = std::chrono::system_clock::now();
     auto dbRes2 = db::DatabaseManager::instance().saveSession(it->second);
@@ -247,6 +265,19 @@ core::Result<void> SessionCoordinatorService::updateSessionPolicy(const core::Se
     auto it = m_sessions.find(sessionId);
     if (it == m_sessions.end()) {
         return core::Result<void>::err("Session not found: " + sessionId);
+    }
+
+    // Ownership check: only assigned faculty owner or administrator can update session policy
+    bool isOwner = (!it->second.facultyId.empty() && it->second.facultyId == requestingUserId);
+    bool isAdmin = (requestingUserId == "admin" || requestingUserId == "admin-001");
+    if (!isAdmin && !isOwner) {
+        auto userOpt = AuthService::instance().getUserById(requestingUserId);
+        if (userOpt && userOpt->role == core::UserRole::Admin) {
+            isAdmin = true;
+        }
+    }
+    if (!isOwner && !isAdmin) {
+        return core::Result<void>::err("Forbidden: Only the assigned faculty or an administrator can update this session policy");
     }
 
     it->second.policy = policy;

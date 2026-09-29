@@ -210,10 +210,19 @@ void testHttpRouterAndApi() {
     auto screenUploadResp = router.route(screenUploadReq);
     KMS_TEST_CHECK(screenUploadResp.statusCode == 200, "Screen upload with valid token must return 200");
 
+    // Unauthenticated screen fetch MUST fail with 401
+    HttpRequest unauthScreenReq;
+    unauthScreenReq.method = HttpMethod::Get;
+    unauthScreenReq.path = "/api/v1/devices/" + dev.deviceId + "/screen";
+    unauthScreenReq.queryParams["id"] = dev.deviceId;
+    auto unauthScreenResp = router.route(unauthScreenReq);
+    KMS_TEST_CHECK(unauthScreenResp.statusCode == 401, "Screen fetch without token must return 401");
+
     HttpRequest screenFetchReq;
     screenFetchReq.method = HttpMethod::Get;
     screenFetchReq.path = "/api/v1/devices/" + dev.deviceId + "/screen";
     screenFetchReq.queryParams["id"] = dev.deviceId;
+    screenFetchReq.headers["Authorization"] = "Bearer " + token;
     auto screenFetchResp = router.route(screenFetchReq);
     KMS_TEST_CHECK(screenFetchResp.statusCode == 200, "Screen fetch must return 200");
     KMS_TEST_CHECK(screenFetchResp.headers["Content-Type"] == "image/bmp", "Screen content type image/bmp");

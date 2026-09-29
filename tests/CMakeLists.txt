@@ -4,6 +4,7 @@ add_executable(kms_unit_tests
     unit/test_main.cpp
     unit/test_core_types.cpp
     unit/test_agent_lifecycle.cpp
+    unit/test_security_negative.cpp
     integration/test_server_api.cpp
     integration/test_load_60_pcs.cpp
     ../apps/kms-server/http/HttpRequest.hpp

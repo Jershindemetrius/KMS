@@ -38,6 +38,7 @@ private:
     std::atomic<bool> m_running{false};
     std::atomic<bool> m_policyActive{false};
     std::chrono::steady_clock::time_point m_lastServerContact;
+    core::LabSessionPolicy m_currentPolicy;
     mutable std::mutex m_mutex;
 
     std::thread m_watchdogThread;

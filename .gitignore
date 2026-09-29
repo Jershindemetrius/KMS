@@ -11,6 +11,8 @@
 out/
 build/
 build-*/
+build_*/
+configs/
 .cache/
 cmake-build-*/
 CMakeCache.txt

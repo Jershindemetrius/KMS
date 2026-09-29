@@ -143,18 +143,22 @@ bool ServerApplication::start(const config::ServerConfig* customConfig, bool lau
     (void)db::DatabaseManager::instance().initialize(dbPath);
 
     // 4. Embedded Authoritative HTTP REST API Server
+    uint16_t effectivePort = m_config.network.enableTls ? m_config.network.httpsPort : m_config.network.httpPort;
     m_httpServer = std::make_unique<http::HttpServer>(
         m_config.network.bindAddress,
-        m_config.network.httpPort
+        effectivePort,
+        m_config.network.enableTls,
+        m_config.network.tlsCertPath,
+        m_config.network.tlsKeyPath
     );
     api::ApiController::registerRoutes(m_httpServer->router());
     auto startRes = m_httpServer->start();
     if (!startRes.isOk()) {
-        KMS_LOG_ERROR("KMS API failed to bind configured port " + std::to_string(m_config.network.httpPort) + ": " + startRes.error());
+        KMS_LOG_ERROR("KMS API failed to bind configured port " + std::to_string(effectivePort) + ": " + startRes.error());
         shutdown();
         return false;
     }
-    KMS_LOG_INFO("HTTP REST API Server successfully listening on configured port " + std::to_string(m_config.network.httpPort));
+    KMS_LOG_INFO("REST API Server successfully listening on configured port " + std::to_string(effectivePort) + (m_config.network.enableTls ? " (HTTPS/TLS)" : " (HTTP)"));
 
     // 5. Auto-launch background workstation agent if present
     std::string agentExe = core::PathManager::instance().getAgentExecutablePath();

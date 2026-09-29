@@ -1,10 +1,110 @@
+#define _CRT_SECURE_NO_WARNINGS
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+
 #include "AuthService.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "core/security/CryptoUtils.hpp"
 #include "core/common/Uuid.hpp"
+#include "core/common/PathManager.hpp"
+#include "core/serialization/JsonSerializer.hpp"
 #include "core/logging/Logger.hpp"
+#include <fstream>
+#include <sstream>
+#include <filesystem>
+#include <cctype>
 
 namespace kms::server::services {
+
+static std::string getSessionsFilePath() {
+    return core::PathManager::instance().getDataDirectory() + "/kms_sessions.json";
+}
+
+core::Result<void> AuthService::validatePasswordStrength(std::string_view password) {
+    if (password.size() < 8) {
+        return core::Result<void>::err("Password must be at least 8 characters long");
+    }
+    bool hasLetter = false;
+    bool hasDigitOrSpecial = false;
+    for (char c : password) {
+        if (std::isalpha(static_cast<unsigned char>(c))) hasLetter = true;
+        else hasDigitOrSpecial = true;
+    }
+    if (!hasLetter || !hasDigitOrSpecial) {
+        return core::Result<void>::err("Password must contain both letters and digits or special characters");
+    }
+    return core::Result<void>::ok();
+}
+
+void AuthService::saveSessionsLocked() {
+    std::string path = getSessionsFilePath();
+    core::json::Array arr;
+    auto now = std::chrono::system_clock::now();
+
+    for (const auto& [token, s] : m_activeSessions) {
+        if (s.expiresAt > now) {
+            core::json::Value obj(core::json::Object{});
+            obj["token"] = s.token;
+            obj["userId"] = s.userId;
+            obj["username"] = s.username;
+            obj["role"] = std::string(core::roleToString(s.role));
+            obj["fullName"] = s.fullName;
+            obj["email"] = s.email;
+            obj["mustChangePassword"] = s.mustChangePassword;
+            obj["tokenExpiryMinutes"] = s.tokenExpiryMinutes;
+            obj["createdAtMs"] = static_cast<double>(s.createdAtMs);
+            auto expMs = std::chrono::duration_cast<std::chrono::milliseconds>(s.expiresAt.time_since_epoch()).count();
+            obj["expiresAtMs"] = static_cast<double>(expMs);
+            arr.push_back(std::move(obj));
+        }
+    }
+
+    core::json::Value root(std::move(arr));
+    std::string jsonStr = root.serialize();
+    std::ofstream f(path, std::ios::out | std::ios::trunc);
+    if (f.is_open()) {
+        f.write(jsonStr.data(), static_cast<std::streamsize>(jsonStr.size()));
+    }
+}
+
+void AuthService::loadSessionsLocked() {
+    std::string path = getSessionsFilePath();
+    std::ifstream f(path);
+    if (!f.is_open()) return;
+    std::stringstream buf;
+    buf << f.rdbuf();
+    auto root = core::json::Value::parse(buf.str());
+    if (!root.isArray()) return;
+
+    auto now = std::chrono::system_clock::now();
+    for (const auto& item : root.asArray()) {
+        if (!item.isObject()) continue;
+        int64_t expMs = static_cast<int64_t>(item["expiresAtMs"].asInt(0));
+        auto expTime = std::chrono::system_clock::time_point(std::chrono::milliseconds(expMs));
+        if (expTime <= now) continue;
+
+        ActiveSession s;
+        s.token = item["token"].asString();
+        s.userId = item["userId"].asString();
+        s.username = item["username"].asString();
+        s.email = item["email"].asString();
+        std::string roleStr = item["role"].asString();
+        s.role = core::stringToRole(roleStr);
+
+        s.fullName = item["fullName"].asString();
+        s.mustChangePassword = item["mustChangePassword"].asBool(false);
+        s.tokenExpiryMinutes = item["tokenExpiryMinutes"].asInt(60);
+        s.createdAtMs = static_cast<int64_t>(item["createdAtMs"].asInt(0));
+        s.expiresAt = expTime;
+        if (!s.token.empty() && !s.userId.empty()) {
+            m_activeSessions[s.token] = s;
+        }
+    }
+}
 
 AuthService& AuthService::instance() {
     static AuthService s_instance;
@@ -13,6 +113,7 @@ AuthService& AuthService::instance() {
 
 AuthService::AuthService() {
     seedInitialUsers();
+    loadSessionsLocked();
 }
 
 static std::string toLowerKey(std::string_view s) {
@@ -142,6 +243,11 @@ core::Result<UserRecord> AuthService::setupInitialAdmin(const std::string& email
         return core::Result<UserRecord>::err("Email and password are required.");
     }
 
+    auto passVal = validatePasswordStrength(passwordPlaintext);
+    if (!passVal.isOk()) {
+        return core::Result<UserRecord>::err(passVal.error());
+    }
+
     UserRecord admin;
     admin.userId = "admin-001";
     admin.email = email;
@@ -171,8 +277,19 @@ core::Result<UserRecord> AuthService::setupInitialAdmin(const std::string& email
 core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsername, const std::string& passwordPlaintext, int tokenExpiryMinutes) {
     std::lock_guard<std::mutex> lock(m_mutex);
 
-    const UserRecord* foundUser = nullptr;
     std::string key = toLowerKey(emailOrUsername);
+    auto nowTime = std::chrono::system_clock::now();
+
+    // Brute-force rate limiting and lockout check
+    auto itAttempt = m_loginAttempts.find(key);
+    if (itAttempt != m_loginAttempts.end()) {
+        if (nowTime < itAttempt->second.lockedUntil) {
+            auto remainingSec = std::chrono::duration_cast<std::chrono::seconds>(itAttempt->second.lockedUntil - nowTime).count();
+            return core::Result<ActiveSession>::err("Account temporarily locked due to too many failed login attempts. Please try again in " + std::to_string(remainingSec) + " seconds.");
+        }
+    }
+
+    const UserRecord* foundUser = nullptr;
 
     auto itEmail = m_emailIndex.find(key);
     if (itEmail != m_emailIndex.end()) {
@@ -217,6 +334,12 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
     }
 
     if (!foundUser) {
+        auto& attempt = m_loginAttempts[key];
+        attempt.failedAttempts++;
+        if (attempt.failedAttempts >= 5) {
+            attempt.lockedUntil = nowTime + std::chrono::minutes(5);
+            return core::Result<ActiveSession>::err("Account locked for 5 minutes due to too many failed login attempts");
+        }
         return core::Result<ActiveSession>::err("Invalid email or password");
     }
 
@@ -228,8 +351,19 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
     bool passValid = core::security::CryptoUtils::verifyPassword(passwordPlaintext, foundUser->passwordHash);
 
     if (!passValid) {
+        auto& attempt = m_loginAttempts[key];
+        attempt.failedAttempts++;
+        if (attempt.failedAttempts >= 5) {
+            attempt.lockedUntil = nowTime + std::chrono::minutes(5);
+            return core::Result<ActiveSession>::err("Account locked for 5 minutes due to too many failed login attempts");
+        }
         return core::Result<ActiveSession>::err("Invalid email or password");
     }
+
+    // Reset failed login counter on success
+    m_loginAttempts.erase(key);
+
+    int expiryMin = (tokenExpiryMinutes > 0) ? tokenExpiryMinutes : 60;
 
     // Generate Session Token
     std::string token = core::security::CryptoUtils::generateSessionToken(foundUser->userId, core::roleToString(foundUser->role));
@@ -240,10 +374,13 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
     session.email = foundUser->email;
     session.role = foundUser->role;
     session.fullName = foundUser->fullName;
-    session.expiresAt = std::chrono::system_clock::now() + std::chrono::minutes(tokenExpiryMinutes);
+    session.tokenExpiryMinutes = expiryMin;
+    session.createdAtMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(nowTime.time_since_epoch()).count());
+    session.expiresAt = nowTime + std::chrono::minutes(expiryMin);
     session.mustChangePassword = foundUser->mustChangePassword;
 
     m_activeSessions[token] = session;
+    saveSessionsLocked();
     KMS_LOG_INFO("User authenticated successfully: " + foundUser->email + " (" + std::string(core::roleToString(foundUser->role)) + ")");
     return core::Result<ActiveSession>::ok(session);
 }
@@ -251,6 +388,7 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
 void AuthService::logout(const std::string& token) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_activeSessions.erase(token);
+    saveSessionsLocked();
 }
 
 std::optional<ActiveSession> AuthService::validateToken(const std::string& token) {
@@ -260,13 +398,23 @@ std::optional<ActiveSession> AuthService::validateToken(const std::string& token
         return std::nullopt;
     }
 
-    if (std::chrono::system_clock::now() > it->second.expiresAt) {
+    auto now = std::chrono::system_clock::now();
+    if (now > it->second.expiresAt) {
         m_activeSessions.erase(it);
+        saveSessionsLocked();
         return std::nullopt;
     }
 
-    // Sliding window expiration refresh
-    it->second.expiresAt = std::chrono::system_clock::now() + std::chrono::minutes(60);
+    // Sliding window extension: extend by configured tokenExpiryMinutes,
+    // capped at maximum 24 hours from initial creation
+    int expiryMin = (it->second.tokenExpiryMinutes > 0) ? it->second.tokenExpiryMinutes : 60;
+    auto maxExpiry = std::chrono::system_clock::time_point(std::chrono::milliseconds(it->second.createdAtMs)) + std::chrono::hours(24);
+    auto candidate = now + std::chrono::minutes(expiryMin);
+    if (candidate > maxExpiry && it->second.createdAtMs > 0) {
+        it->second.expiresAt = maxExpiry;
+    } else {
+        it->second.expiresAt = candidate;
+    }
     return it->second;
 }
 
@@ -321,6 +469,37 @@ core::Result<void> AuthService::updateUser(const UserRecord& user) {
         return core::Result<void>::err("User not found");
     }
 
+    // Uniqueness validation on update (BUG-22)
+    std::string lowerEmail = toLowerKey(user.email);
+    std::string lowerUsername = toLowerKey(user.username.empty() ? user.email : user.username);
+    std::string lowerRegNo = toLowerKey(user.registrationNumber);
+    std::string lowerEmpId = toLowerKey(user.employeeId);
+
+    if (!lowerEmail.empty()) {
+        auto itE = m_emailIndex.find(lowerEmail);
+        if (itE != m_emailIndex.end() && itE->second != user.userId) {
+            return core::Result<void>::err("Email already exists: " + user.email);
+        }
+    }
+    if (!lowerUsername.empty()) {
+        auto itU = m_usernameIndex.find(lowerUsername);
+        if (itU != m_usernameIndex.end() && itU->second != user.userId) {
+            return core::Result<void>::err("Username already exists: " + user.username);
+        }
+    }
+    if (!lowerRegNo.empty()) {
+        auto itR = m_regNoIndex.find(lowerRegNo);
+        if (itR != m_regNoIndex.end() && itR->second != user.userId) {
+            return core::Result<void>::err("Registration number already exists: " + user.registrationNumber);
+        }
+    }
+    if (!lowerEmpId.empty()) {
+        auto itEmp = m_employeeIdIndex.find(lowerEmpId);
+        if (itEmp != m_employeeIdIndex.end() && itEmp->second != user.userId) {
+            return core::Result<void>::err("Employee ID already exists: " + user.employeeId);
+        }
+    }
+
     UserRecord updatedRecord = user;
     updatedRecord.dobPassword.clear();
 
@@ -346,6 +525,7 @@ void AuthService::invalidateUserSessionsLocked(const core::UserId& userId) {
             ++sessionIt;
         }
     }
+    saveSessionsLocked();
     KMS_LOG_INFO("Invalidated all active sessions for user: " + userId);
 }
 
@@ -385,6 +565,11 @@ core::Result<void> AuthService::changePassword(const core::UserId& userId, const
         return core::Result<void>::err("User not found");
     }
 
+    auto passVal = validatePasswordStrength(newPassword);
+    if (!passVal.isOk()) {
+        return passVal;
+    }
+
     if (!core::security::CryptoUtils::verifyPassword(oldPassword, it->second.passwordHash)) {
         return core::Result<void>::err("Incorrect old password");
     }
@@ -413,6 +598,12 @@ core::Result<void> AuthService::changePassword(const core::UserId& userId, const
 
 core::Result<void> AuthService::changePasswordByEmail(const std::string& email, const std::string& oldPassword, const std::string& newPassword) {
     std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto passVal = validatePasswordStrength(newPassword);
+    if (!passVal.isOk()) {
+        return passVal;
+    }
+
     for (auto& [_, u] : m_users) {
         if (core::iequals(u.email, email) || core::iequals(u.username, email)) {
             if (!core::security::CryptoUtils::verifyPassword(oldPassword, u.passwordHash)) {
@@ -449,6 +640,11 @@ core::Result<void> AuthService::adminResetPassword(const core::UserId& userId, c
     auto it = m_users.find(userId);
     if (it == m_users.end()) {
         return core::Result<void>::err("User not found");
+    }
+
+    auto passVal = validatePasswordStrength(newPassword);
+    if (!passVal.isOk()) {
+        return passVal;
     }
 
     // 1. Create candidate for persistence check

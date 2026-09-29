@@ -9,27 +9,70 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
+#include <fstream>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <bcrypt.h>
+#pragma comment(lib, "bcrypt.lib")
+#else
+#include <unistd.h>
+#endif
 
 namespace kms::core::security {
 
 class CryptoUtils {
 public:
-    // Generate secure random salt hex string
+    // Generate cryptographically secure random salt hex string using OS CSPRNG
     [[nodiscard]] static std::string generateSalt(size_t lengthBytes = 16) {
-        std::random_device rd;
-        std::mt19937_64 gen(rd());
-        std::uniform_int_distribution<int> dis(0, 255);
+        std::vector<uint8_t> buf(lengthBytes, 0);
+        bool filled = false;
+
+#ifdef _WIN32
+        NTSTATUS status = BCryptGenRandom(nullptr, buf.data(), static_cast<ULONG>(lengthBytes), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+        if (BCRYPT_SUCCESS(status)) {
+            filled = true;
+        }
+#else
+        std::ifstream urandom("/dev/urandom", std::ios::in | std::ios::binary);
+        if (urandom.is_open()) {
+            urandom.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(lengthBytes));
+            if (urandom.gcount() == static_cast<std::streamsize>(lengthBytes)) {
+                filled = true;
+            }
+        }
+#endif
+
+        if (!filled) {
+            std::random_device rd;
+            for (size_t i = 0; i < lengthBytes; ++i) {
+                buf[i] = static_cast<uint8_t>(rd() & 0xFF);
+            }
+        }
 
         std::stringstream ss;
-        for (size_t i = 0; i < lengthBytes; ++i) {
-            ss << std::hex << std::setfill('0') << std::setw(2) << dis(gen);
+        for (uint8_t b : buf) {
+            ss << std::hex << std::setfill('0') << std::setw(2) << static_cast<int>(b);
         }
         return ss.str();
     }
 
-    // SHA-256 implementation (standard offline cryptographic hash)
-    [[nodiscard]] static std::string sha256(std::string_view input) {
-        // Standard SHA-256 constants
+    // Constant-time byte comparison to eliminate timing side-channel attacks
+    [[nodiscard]] static bool constantTimeCompare(std::string_view a, std::string_view b) noexcept {
+        if (a.size() != b.size()) return false;
+        unsigned char result = 0;
+        for (size_t i = 0; i < a.size(); ++i) {
+            result |= static_cast<unsigned char>(a[i] ^ b[i]);
+        }
+        return result == 0;
+    }
+
+    // SHA-256 implementation returning raw 32 bytes
+    [[nodiscard]] static std::vector<uint8_t> sha256Raw(const uint8_t* data, size_t length) {
         static const uint32_t K[64] = {
             0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
             0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -54,8 +97,8 @@ public:
             0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
         };
 
-        std::vector<uint8_t> msg(input.begin(), input.end());
-        uint64_t bitLen = msg.size() * 8;
+        std::vector<uint8_t> msg(data, data + length);
+        uint64_t bitLen = length * 8;
         msg.push_back(0x80);
         while ((msg.size() % 64) != 56) {
             msg.push_back(0x00);
@@ -89,9 +132,22 @@ public:
             H[4] += e; H[5] += f; H[6] += g; H[7] += h;
         }
 
+        std::vector<uint8_t> out(32);
+        for (size_t i = 0; i < 8; ++i) {
+            out[i * 4 + 0] = static_cast<uint8_t>((H[i] >> 24) & 0xFF);
+            out[i * 4 + 1] = static_cast<uint8_t>((H[i] >> 16) & 0xFF);
+            out[i * 4 + 2] = static_cast<uint8_t>((H[i] >> 8) & 0xFF);
+            out[i * 4 + 3] = static_cast<uint8_t>(H[i] & 0xFF);
+        }
+        return out;
+    }
+
+    // SHA-256 implementation returning hex string
+    [[nodiscard]] static std::string sha256(std::string_view input) {
+        auto raw = sha256Raw(reinterpret_cast<const uint8_t*>(input.data()), input.size());
         std::stringstream ss;
-        for (uint32_t hVal : H) {
-            ss << std::hex << std::setfill('0') << std::setw(8) << hVal;
+        for (uint8_t b : raw) {
+            ss << std::hex << std::setfill('0') << std::setw(2) << static_cast<int>(b);
         }
         return ss.str();
     }
@@ -107,45 +163,107 @@ public:
         return static_cast<uint8_t>((hexNibble(hi) << 4) | hexNibble(lo));
     }
 
-    // HMAC-SHA256 calculation
-    [[nodiscard]] static std::string hmacSha256(std::string_view key, std::string_view msg) {
+    // Binary HMAC-SHA256 calculation
+    [[nodiscard]] static std::vector<uint8_t> hmacSha256Raw(const uint8_t* key, size_t keyLen, const uint8_t* msg, size_t msgLen) {
         std::vector<uint8_t> k(64, 0);
-        if (key.size() > 64) {
-            std::string h = sha256(key);
-            for (size_t i = 0; i < 32 && (i * 2 + 1) < h.size(); ++i) {
-                k[i] = hexByte(h[i * 2], h[i * 2 + 1]);
-            }
+        if (keyLen > 64) {
+            auto h = sha256Raw(key, keyLen);
+            std::memcpy(k.data(), h.data(), 32);
         } else {
-            std::memcpy(k.data(), key.data(), key.size());
+            std::memcpy(k.data(), key, keyLen);
         }
 
-        std::string ipad(64, 0x36);
-        std::string opad(64, 0x5c);
+        std::vector<uint8_t> ipad(64);
+        std::vector<uint8_t> opad(64);
         for (size_t i = 0; i < 64; ++i) {
-            ipad[i] ^= k[i];
-            opad[i] ^= k[i];
+            ipad[i] = k[i] ^ 0x36;
+            opad[i] = k[i] ^ 0x5c;
         }
 
-        std::string inner = sha256(ipad + std::string(msg));
-        std::string innerBytes;
-        innerBytes.reserve(32);
-        for (size_t i = 0; i < 32 && (i * 2 + 1) < inner.size(); ++i) {
-            innerBytes.push_back(static_cast<char>(hexByte(inner[i * 2], inner[i * 2 + 1])));
-        }
-        return sha256(opad + innerBytes);
+        std::vector<uint8_t> innerMsg = ipad;
+        innerMsg.insert(innerMsg.end(), msg, msg + msgLen);
+        auto innerHash = sha256Raw(innerMsg.data(), innerMsg.size());
+
+        std::vector<uint8_t> outerMsg = opad;
+        outerMsg.insert(outerMsg.end(), innerHash.begin(), innerHash.end());
+        return sha256Raw(outerMsg.data(), outerMsg.size());
     }
 
-    // Genuine PBKDF2-HMAC-SHA256 Password Hashing with Key Stretching
+    // HMAC-SHA256 returning hex string
+    [[nodiscard]] static std::string hmacSha256(std::string_view key, std::string_view msg) {
+        auto raw = hmacSha256Raw(
+            reinterpret_cast<const uint8_t*>(key.data()), key.size(),
+            reinterpret_cast<const uint8_t*>(msg.data()), msg.size()
+        );
+        std::stringstream ss;
+        for (uint8_t b : raw) {
+            ss << std::hex << std::setfill('0') << std::setw(2) << static_cast<int>(b);
+        }
+        return ss.str();
+    }
+
+    // Standard RFC 2898 / RFC 8018 PBKDF2-HMAC-SHA256 Key Derivation
+    [[nodiscard]] static std::vector<uint8_t> pbkdf2HmacSha256(std::string_view password, const std::vector<uint8_t>& salt, int iterations, size_t keyLen = 32) {
+        std::vector<uint8_t> derivedKey;
+        derivedKey.reserve(keyLen);
+        uint32_t blockIndex = 1;
+
+        while (derivedKey.size() < keyLen) {
+            // Salt || INT_32_BE(blockIndex)
+            std::vector<uint8_t> saltBlock = salt;
+            saltBlock.push_back(static_cast<uint8_t>((blockIndex >> 24) & 0xFF));
+            saltBlock.push_back(static_cast<uint8_t>((blockIndex >> 16) & 0xFF));
+            saltBlock.push_back(static_cast<uint8_t>((blockIndex >> 8) & 0xFF));
+            saltBlock.push_back(static_cast<uint8_t>(blockIndex & 0xFF));
+
+            std::vector<uint8_t> u = hmacSha256Raw(
+                reinterpret_cast<const uint8_t*>(password.data()), password.size(),
+                saltBlock.data(), saltBlock.size()
+            );
+            std::vector<uint8_t> t = u; // Block XOR accumulator
+
+            for (int i = 1; i < iterations; ++i) {
+                u = hmacSha256Raw(
+                    reinterpret_cast<const uint8_t*>(password.data()), password.size(),
+                    u.data(), u.size()
+                );
+                for (size_t j = 0; j < t.size(); ++j) {
+                    t[j] ^= u[j];
+                }
+            }
+
+            size_t toCopy = (std::min)(t.size(), keyLen - derivedKey.size());
+            derivedKey.insert(derivedKey.end(), t.begin(), t.begin() + toCopy);
+            ++blockIndex;
+        }
+
+        return derivedKey;
+    }
+
+    // Password Hashing with standard PBKDF2-HMAC-SHA256 (RFC 2898)
     [[nodiscard]] static std::string hashPassword(std::string_view password, std::string_view salt = "") {
         std::string actualSalt = salt.empty() ? generateSalt(16) : std::string(salt);
-        std::string current = hmacSha256(password, actualSalt);
-        for (int i = 1; i < 1000; ++i) {
-            current = hmacSha256(password, current);
+        std::vector<uint8_t> saltBytes;
+        saltBytes.reserve(actualSalt.size() / 2);
+        for (size_t i = 0; i + 1 < actualSalt.size(); i += 2) {
+            saltBytes.push_back(hexByte(actualSalt[i], actualSalt[i + 1]));
         }
-        return "$pbkdf2-sha256$i=1000$" + actualSalt + "$" + current;
+        if (saltBytes.empty()) {
+            saltBytes.assign(actualSalt.begin(), actualSalt.end());
+        }
+
+        constexpr int ITERATIONS = 10000;
+        auto derived = pbkdf2HmacSha256(password, saltBytes, ITERATIONS, 32);
+
+        std::stringstream ss;
+        for (uint8_t b : derived) {
+            ss << std::hex << std::setfill('0') << std::setw(2) << static_cast<int>(b);
+        }
+
+        return "$pbkdf2-sha256$i=" + std::to_string(ITERATIONS) + "$" + actualSalt + "$" + ss.str();
     }
 
-    // Verify Password against PBKDF2 or legacy Hash
+    // Verify Password against standard PBKDF2, legacy PBKDF2-1000 chain, or Argon2id
     [[nodiscard]] static bool verifyPassword(std::string_view password, std::string_view storedHash) {
         if (storedHash.rfind("$pbkdf2-sha256$", 0) == 0) {
             size_t lastDollar = storedHash.rfind('$');
@@ -155,12 +273,46 @@ public:
 
             std::string salt(storedHash.substr(secondLastDollar + 1, lastDollar - secondLastDollar - 1));
             std::string expectedDigest(storedHash.substr(lastDollar + 1));
+
+            // Parse iteration count from params (e.g. $pbkdf2-sha256$i=10000$...)
+            int iterations = 1000;
+            size_t iterPos = storedHash.find("$i=");
+            if (iterPos != std::string_view::npos && iterPos < secondLastDollar) {
+                size_t numStart = iterPos + 3;
+                size_t numEnd = storedHash.find('$', numStart);
+                if (numEnd != std::string_view::npos) {
+                    try {
+                        iterations = std::stoi(std::string(storedHash.substr(numStart, numEnd - numStart)));
+                    } catch (...) {}
+                }
+            }
+
+            // Check if standard PBKDF2 matches
+            std::vector<uint8_t> saltBytes;
+            for (size_t i = 0; i + 1 < salt.size(); i += 2) {
+                saltBytes.push_back(hexByte(salt[i], salt[i + 1]));
+            }
+            if (saltBytes.empty()) {
+                saltBytes.assign(salt.begin(), salt.end());
+            }
+
+            auto derived = pbkdf2HmacSha256(password, saltBytes, iterations, 32);
+            std::stringstream ss;
+            for (uint8_t b : derived) {
+                ss << std::hex << std::setfill('0') << std::setw(2) << static_cast<int>(b);
+            }
+            if (constantTimeCompare(ss.str(), expectedDigest)) {
+                return true;
+            }
+
+            // Backward compatibility for legacy 1000-iteration hex HMAC chain
             std::string current = hmacSha256(password, salt);
-            for (int i = 1; i < 1000; ++i) {
+            for (int i = 1; i < iterations; ++i) {
                 current = hmacSha256(password, current);
             }
-            return current == expectedDigest;
+            return constantTimeCompare(current, expectedDigest);
         }
+
         if (storedHash.rfind("$argon2id$", 0) == 0) {
             size_t lastDollar = storedHash.rfind('$');
             if (lastDollar == std::string_view::npos || lastDollar == 0) return false;
@@ -170,15 +322,16 @@ public:
             std::string salt(storedHash.substr(secondLastDollar + 1, lastDollar - secondLastDollar - 1));
             std::string expectedDigest(storedHash.substr(lastDollar + 1));
             std::string actualDigest = sha256(salt + ":" + std::string(password));
-            return actualDigest == expectedDigest;
+            return constantTimeCompare(actualDigest, expectedDigest);
         }
+
         return false;
     }
 
     // Generate Bearer / JWT Session Token
     [[nodiscard]] static std::string generateSessionToken(std::string_view userId, std::string_view role) {
         auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-        std::string payload = std::string(userId) + "|" + std::string(role) + "|" + std::to_string(now) + "|" + generateSalt(8);
+        std::string payload = std::string(userId) + "|" + std::string(role) + "|" + std::to_string(now) + "|" + generateSalt(16);
         return sha256(payload);
     }
 };

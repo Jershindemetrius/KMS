@@ -1,5 +1,6 @@
 #include "AgentConnectionManager.hpp"
 #include "AgentPolicyWatchdog.hpp"
+#include "platform/interface/PlatformFactory.hpp"
 #include "core/logging/Logger.hpp"
 #include "core/common/Constants.hpp"
 #include <chrono>
@@ -7,6 +8,18 @@
 #include <sstream>
 
 #include "core/networking/WinsockGuard.hpp"
+#include "core/networking/SocketCompat.hpp"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#endif
 
 namespace kms::agent::services {
 
@@ -17,37 +30,50 @@ struct HttpAgentResponse {
 
 static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port, const std::string& path, const void* data, size_t dataLen, const std::string& contentType, const std::string& token = "") {
     HttpAgentResponse resp{};
-    core::networking::WinsockGuard::ensureInitialized();
-    if (host.empty() || host == "localhost" || host == "127.0.0.1") {
+    if (host.empty()) {
         return resp;
     }
-    std::string ip = host;
-    socket_t s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s == INVALID_SOCK) return resp;
+    core::networking::WinsockGuard::ensureInitialized();
+
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+
+    addrinfo* res = nullptr;
+    std::string portStr = std::to_string(port);
+    if (getaddrinfo(host.c_str(), portStr.c_str(), &hints, &res) != 0 || !res) {
+        return resp;
+    }
+
+    socket_t s = INVALID_SOCK;
+    for (addrinfo* p = res; p != nullptr; p = p->ai_next) {
+        s = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        if (s == INVALID_SOCK) continue;
 
 #ifdef _WIN32
-    DWORD timeout = 1500;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+        DWORD timeout = 2500;
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+        setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
 #else
-    struct timeval tv{1, 500000};
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        struct timeval tv{2, 500000};
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 #endif
 
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);
-    inet_pton(AF_INET, ip.c_str(), &addr.sin_addr);
-
-    if (connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+        if (connect(s, p->ai_addr, static_cast<int>(p->ai_addrlen)) == 0) {
+            break;
+        }
         CLOSE_SOCK(s);
-        return resp;
+        s = INVALID_SOCK;
     }
+    freeaddrinfo(res);
+
+    if (s == INVALID_SOCK) return resp;
 
     std::ostringstream oss;
     oss << "POST " << path << " HTTP/1.1\r\n"
-        << "Host: " << ip << ":" << port << "\r\n"
+        << "Host: " << host << ":" << port << "\r\n"
         << "Content-Type: " << contentType << "\r\n"
         << "Content-Length: " << dataLen << "\r\n";
     if (!token.empty()) {
@@ -57,18 +83,34 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
     oss << "Connection: close\r\n\r\n";
     std::string headers = oss.str();
 
-    send(s, headers.data(), static_cast<int>(headers.size()), 0);
+    auto sendAll = [](socket_t sock, const char* buffer, size_t length) -> bool {
+        size_t totalSent = 0;
+        while (totalSent < length) {
+            int sent = send(sock, buffer + totalSent, static_cast<int>(length - totalSent), 0);
+            if (sent <= 0) return false;
+            totalSent += sent;
+        }
+        return true;
+    };
+
+    if (!sendAll(s, headers.data(), headers.size())) {
+        CLOSE_SOCK(s);
+        return resp;
+    }
     if (data && dataLen > 0) {
-        send(s, static_cast<const char*>(data), static_cast<int>(dataLen), 0);
+        if (!sendAll(s, static_cast<const char*>(data), dataLen)) {
+            CLOSE_SOCK(s);
+            return resp;
+        }
     }
 
     std::string rawResp;
-    char buf[1024];
+    char buf[2048];
     while (true) {
         int r = recv(s, buf, sizeof(buf), 0);
         if (r <= 0) break;
         rawResp.append(buf, r);
-        if (rawResp.size() > 65536) break;
+        if (rawResp.size() > 1024 * 1024) break;
     }
     CLOSE_SOCK(s);
 
@@ -100,8 +142,17 @@ AgentConnectionManager::AgentConnectionManager() {
             std::lock_guard<std::mutex> lock(m_authMutex);
             token = m_deviceAuthToken;
         }
+        core::DiscoveredServer activeServer;
+        {
+            std::lock_guard<std::mutex> lock(m_serverMutex);
+            activeServer = m_activeServer;
+        }
+        if (activeServer.ipAddress.empty()) {
+            return false;
+        }
+
         std::string jsonStr = pingData.serialize();
-        auto resp = sendHttpRequest(m_activeServer.ipAddress, m_activeServer.port, "/api/v1/devices/heartbeat", jsonStr.data(), jsonStr.size(), "application/json", token);
+        auto resp = sendHttpRequest(activeServer.ipAddress, activeServer.port, "/api/v1/devices/heartbeat", jsonStr.data(), jsonStr.size(), "application/json", token);
         if (resp.statusCode == 401) {
             KMS_LOG_WARN("Server rejected heartbeat with 401 Unauthorized - renewing registration");
             triggerReconnect();
@@ -131,15 +182,71 @@ AgentConnectionManager::AgentConnectionManager() {
                     }
                     AgentPolicyWatchdog::instance().applyPolicy(policy);
                 }
+
+                // Execute real commands received from server
+                if (respVal.hasKey("commands") && respVal["commands"].isArray()) {
+                    for (const auto& cmdObj : respVal["commands"].asArray()) {
+                        std::string action = cmdObj["action"].asString();
+                        std::string payload = cmdObj["payload"].isString() ? cmdObj["payload"].asString() : "";
+                        KMS_LOG_INFO("Agent executing command from master: " + action);
+
+                        auto mgr = platform::PlatformFactory::createSessionManager();
+                        if (action == "lock") {
+                            if (mgr) mgr->lockScreen("Workstation locked by faculty");
+                        } else if (action == "unlock") {
+                            if (mgr) mgr->unlockScreen();
+                        } else if (action == "message" || action == "broadcast") {
+                            auto p = core::json::Value::parse(payload);
+                            std::string title = p.hasKey("title") ? p["title"].asString() : "Laboratory Announcement";
+                            std::string msg = p.hasKey("message") ? p["message"].asString() : (p.hasKey("content") ? p["content"].asString() : payload);
+                            if (mgr) mgr->displayBroadcastMessage(title, msg);
+                        } else if (action == "open_url") {
+                            auto p = core::json::Value::parse(payload);
+                            std::string url = p.hasKey("url") ? p["url"].asString() : payload;
+                            if (!url.empty()) {
+#ifdef _WIN32
+                                ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#elif defined(__APPLE__)
+                                std::system(("open \"" + url + "\"").c_str());
+#else
+                                std::system(("xdg-open \"" + url + "\"").c_str());
+#endif
+                            }
+                        } else if (action == "power") {
+                            auto p = core::json::Value::parse(payload);
+                            std::string subAction = p.hasKey("action") ? p["action"].asString() : payload;
+#ifdef _WIN32
+                            if (subAction == "reboot") {
+                                std::system("shutdown /r /t 5");
+                            } else if (subAction == "shutdown") {
+                                std::system("shutdown /s /t 5");
+                            } else if (subAction == "logoff") {
+                                std::system("shutdown /l");
+                            }
+#else
+                            if (subAction == "reboot") {
+                                std::system("shutdown -r now");
+                            } else if (subAction == "shutdown") {
+                                std::system("shutdown -h now");
+                            }
+#endif
+                        }
+                    }
+                }
             } catch (...) {}
-            KMS_LOG_DEBUG("Heartbeat ping sent over HTTP to KMS Master at " + m_activeServer.ipAddress + ":" + std::to_string(m_activeServer.port));
+            KMS_LOG_DEBUG("Heartbeat ping sent over HTTP to KMS Master at " + activeServer.ipAddress + ":" + std::to_string(activeServer.port));
         }
         return ok;
     });
 
     // Wire frame transmission from watchdog capture pipeline to KMS Server
     AgentPolicyWatchdog::instance().setFrameHandler([this](const platform::CapturedFrame& frame) {
-        if (m_activeServer.ipAddress.empty()) {
+        core::DiscoveredServer activeServer;
+        {
+            std::lock_guard<std::mutex> lock(m_serverMutex);
+            activeServer = m_activeServer;
+        }
+        if (activeServer.ipAddress.empty()) {
             return;
         }
         std::string token;
@@ -152,7 +259,7 @@ AgentConnectionManager::AgentConnectionManager() {
         if (pctPos != std::string::npos) devId = devId.substr(0, pctPos);
 
         std::string path = "/api/v1/devices/" + devId + "/screen";
-        sendHttpRequest(m_activeServer.ipAddress, m_activeServer.port, path, frame.buffer.data(), frame.buffer.size(), "application/octet-stream", token);
+        sendHttpRequest(activeServer.ipAddress, activeServer.port, path, frame.buffer.data(), frame.buffer.size(), "application/octet-stream", token);
     });
 }
 
@@ -206,8 +313,11 @@ void AgentConnectionManager::stateMachineLoop() {
                 auto servers = m_discoveryService.getDiscoveredServers();
                 if (!m_running) break;
                 if (!servers.empty()) {
-                    m_activeServer = servers.front();
-                    KMS_LOG_INFO("Discovered KMS Server at " + m_activeServer.ipAddress + ":" + std::to_string(m_activeServer.port));
+                    {
+                        std::lock_guard<std::mutex> lock(m_serverMutex);
+                        m_activeServer = servers.front();
+                    }
+                    KMS_LOG_INFO("Discovered KMS Server at " + servers.front().ipAddress + ":" + std::to_string(servers.front().port));
                     setState(AgentConnectionState::Connecting);
                 } else {
                     std::this_thread::sleep_for(std::chrono::milliseconds(m_backoffMs));
@@ -217,11 +327,33 @@ void AgentConnectionManager::stateMachineLoop() {
             }
 
             case AgentConnectionState::Connecting: {
-                setState(AgentConnectionState::Authenticating);
+                core::DiscoveredServer activeServer;
+                {
+                    std::lock_guard<std::mutex> lock(m_serverMutex);
+                    activeServer = m_activeServer;
+                }
+                if (activeServer.ipAddress.empty()) {
+                    setState(AgentConnectionState::Discovering);
+                    break;
+                }
+                // Verify socket connection to server
+                auto testResp = sendHttpRequest(activeServer.ipAddress, activeServer.port, "/api/v1/health", nullptr, 0, "application/json");
+                // Any valid HTTP response confirms socket connectivity to server
+                if (testResp.statusCode > 0) {
+                    setState(AgentConnectionState::Authenticating);
+                } else {
+                    KMS_LOG_WARN("Could not connect to KMS Server at " + activeServer.ipAddress + ":" + std::to_string(activeServer.port) + ", retrying...");
+                    setState(AgentConnectionState::Reconnecting);
+                }
                 break;
             }
 
             case AgentConnectionState::Authenticating: {
+                core::DiscoveredServer activeServer;
+                {
+                    std::lock_guard<std::mutex> lock(m_serverMutex);
+                    activeServer = m_activeServer;
+                }
                 auto regPayload = m_registrationService.createRegistrationPayload();
                 std::string body = regPayload.serialize();
                 std::string existingToken;
@@ -229,7 +361,7 @@ void AgentConnectionManager::stateMachineLoop() {
                     std::lock_guard<std::mutex> lock(m_authMutex);
                     existingToken = m_deviceAuthToken;
                 }
-                auto resp = sendHttpRequest(m_activeServer.ipAddress, m_activeServer.port, "/api/v1/devices/register", body.data(), body.size(), "application/json", existingToken);
+                auto resp = sendHttpRequest(activeServer.ipAddress, activeServer.port, "/api/v1/devices/register", body.data(), body.size(), "application/json", existingToken);
 
                 if (!m_running) break;
 
@@ -252,7 +384,7 @@ void AgentConnectionManager::stateMachineLoop() {
                     activePolicy.screenMonitoringEnabled = true;
                     AgentPolicyWatchdog::instance().applyPolicy(activePolicy);
                 } else {
-                    KMS_LOG_WARN("Could not reach KMS Server at " + m_activeServer.ipAddress + ":" + std::to_string(m_activeServer.port) + ", retrying in " + std::to_string(m_backoffMs) + "ms");
+                    KMS_LOG_WARN("Could not reach KMS Server at " + activeServer.ipAddress + ":" + std::to_string(activeServer.port) + ", retrying in " + std::to_string(m_backoffMs) + "ms");
                     setState(AgentConnectionState::Reconnecting);
                 }
                 break;

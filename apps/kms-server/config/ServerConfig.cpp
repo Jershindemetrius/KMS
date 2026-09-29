@@ -28,6 +28,8 @@ std::string ServerConfig::serialize() const {
     netObj["httpsPort"] = static_cast<int>(network.httpsPort);
     netObj["wssPort"] = static_cast<int>(network.wssPort);
     netObj["enableTls"] = network.enableTls;
+    netObj["tlsCertPath"] = network.tlsCertPath;
+    netObj["tlsKeyPath"] = network.tlsKeyPath;
     root["network"] = netObj;
 
     core::json::Value monObj(core::json::Object{});
@@ -61,6 +63,8 @@ ServerConfig ServerConfig::deserialize(std::string_view jsonStr) {
         cfg.network.httpsPort = static_cast<uint16_t>(net["httpsPort"].asInt(core::constants::DEFAULT_HTTPS_PORT));
         cfg.network.wssPort = static_cast<uint16_t>(net["wssPort"].asInt(core::constants::DEFAULT_WSS_PORT));
         cfg.network.enableTls = net["enableTls"].asBool(false);
+        cfg.network.tlsCertPath = net["tlsCertPath"].asStringOr("configs/server.crt");
+        cfg.network.tlsKeyPath = net["tlsKeyPath"].asStringOr("configs/server.key");
     }
 
     if (const char* envHost = std::getenv("KMS_SERVER_HOST")) {
@@ -81,6 +85,18 @@ ServerConfig ServerConfig::deserialize(std::string_view jsonStr) {
         if (envTls && std::strlen(envTls) > 0) {
             std::string tlsStr(envTls);
             cfg.network.enableTls = (tlsStr == "1" || tlsStr == "true" || tlsStr == "TRUE" || tlsStr == "yes");
+        }
+    }
+
+    if (const char* envCert = std::getenv("KMS_SERVER_TLS_CERT")) {
+        if (envCert && std::strlen(envCert) > 0) {
+            cfg.network.tlsCertPath = std::string(envCert);
+        }
+    }
+
+    if (const char* envKey = std::getenv("KMS_SERVER_TLS_KEY")) {
+        if (envKey && std::strlen(envKey) > 0) {
+            cfg.network.tlsKeyPath = std::string(envKey);
         }
     }
 

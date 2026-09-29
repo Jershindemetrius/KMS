@@ -137,7 +137,36 @@ core::OperatingSystemType WindowsSystemInfo::getOsType() {
 }
 
 std::string WindowsSystemInfo::getOsVersion() {
-    return "Microsoft Windows 10/11 x64";
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+        wchar_t prodName[256] = {0};
+        DWORD prodSize = sizeof(prodName);
+        wchar_t dispVer[64] = {0};
+        DWORD dispSize = sizeof(dispVer);
+        wchar_t buildNum[64] = {0};
+        DWORD buildSize = sizeof(buildNum);
+
+        RegQueryValueExW(hKey, L"ProductName", nullptr, nullptr, reinterpret_cast<LPBYTE>(prodName), &prodSize);
+        RegQueryValueExW(hKey, L"DisplayVersion", nullptr, nullptr, reinterpret_cast<LPBYTE>(dispVer), &dispSize);
+        RegQueryValueExW(hKey, L"CurrentBuildNumber", nullptr, nullptr, reinterpret_cast<LPBYTE>(buildNum), &buildSize);
+        RegCloseKey(hKey);
+
+        char pBuf[256] = {0};
+        WideCharToMultiByte(CP_UTF8, 0, prodName, -1, pBuf, sizeof(pBuf), nullptr, nullptr);
+        std::string res = pBuf;
+        if (dispVer[0] != 0) {
+            char dBuf[64] = {0};
+            WideCharToMultiByte(CP_UTF8, 0, dispVer, -1, dBuf, sizeof(dBuf), nullptr, nullptr);
+            res += " " + std::string(dBuf);
+        }
+        if (buildNum[0] != 0) {
+            char bBuf[64] = {0};
+            WideCharToMultiByte(CP_UTF8, 0, buildNum, -1, bBuf, sizeof(bBuf), nullptr, nullptr);
+            res += " (Build " + std::string(bBuf) + ")";
+        }
+        if (!res.empty()) return res;
+    }
+    return "Microsoft Windows";
 }
 
 std::string WindowsSystemInfo::getCpuArchitecture() {
@@ -161,7 +190,16 @@ core::DeviceCapabilities WindowsSystemInfo::getCapabilities() {
     caps.canLockScreen = true;
     caps.canEnumerateProcesses = true;
     caps.canTerminateProcess = true;
-    caps.hasAdminPrivileges = true;
+
+    BOOL isAdmin = FALSE;
+    PSID adminGroup = nullptr;
+    SID_IDENTIFIER_AUTHORITY ntAuthority = SECURITY_NT_AUTHORITY;
+    if (AllocateAndInitializeSid(&ntAuthority, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &adminGroup)) {
+        CheckTokenMembership(nullptr, adminGroup, &isAdmin);
+        FreeSid(adminGroup);
+    }
+    caps.hasAdminPrivileges = (isAdmin != FALSE);
+
     return caps;
 }
 

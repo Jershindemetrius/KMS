@@ -20,6 +20,13 @@
 #include <thread>
 #include <chrono>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 namespace kms::db {
 
 namespace fs = std::filesystem;
@@ -88,25 +95,33 @@ static core::Result<void> writeJsonToDiskSafely(const std::string& path, const s
         tempFile.flush();
     }
 
-    // 3. Atomically overwrite primary file using copy_file with retry
+    // 3. Atomically replace primary file using MoveFileExW / fs::rename with retry
     bool committed = false;
     for (int attempt = 0; attempt < 10; ++attempt) {
+#ifdef _WIN32
+        std::wstring tempW = fs::path(tempPath).wstring();
+        std::wstring pathW = fs::path(path).wstring();
+        if (MoveFileExW(tempW.c_str(), pathW.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            committed = true;
+            break;
+        }
+#else
         ec.clear();
-        fs::copy_file(tempPath, path, fs::copy_options::overwrite_existing, ec);
+        fs::rename(tempPath, path, ec);
         if (!ec) {
             committed = true;
             break;
         }
+#endif
         std::this_thread::sleep_for(std::chrono::milliseconds(15));
     }
 
-    // 4. Fallback to direct file stream write if copy_file had a transient NTFS access violation
+    // 4. Fallback to copy_file if atomic rename failed due to cross-volume or transient lock
     if (!committed) {
         for (int attempt = 0; attempt < 5; ++attempt) {
-            std::ofstream direct(path, std::ios::out | std::ios::trunc | std::ios::binary);
-            if (direct.is_open()) {
-                direct.write(jsonStr.data(), static_cast<std::streamsize>(jsonStr.size()));
-                direct.flush();
+            ec.clear();
+            fs::copy_file(tempPath, path, fs::copy_options::overwrite_existing, ec);
+            if (!ec) {
                 committed = true;
                 break;
             }
@@ -199,6 +214,7 @@ const std::string& DatabaseManager::getDatabaseFilePath() const {
 void DatabaseManager::clearAllData() {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_users.clear();
+    m_classes.clear();
     m_devices.clear();
     m_auditEvents.clear();
     m_sessions.clear();
@@ -261,13 +277,48 @@ core::Result<void> DatabaseManager::loadFromDisk_locked() {
     buffer << file.rdbuf();
     file.close();
     std::string content = buffer.str();
-    if (content.empty()) {
-        return core::Result<void>::err("Database file is empty: " + path);
+
+    core::json::Value root = content.empty() ? core::json::Value(nullptr) : core::json::Value::parse(content);
+
+    // If primary file is empty or corrupted, attempt recovery from .bak
+    if (!root.isObject()) {
+        std::string bakPath = path + ".bak";
+        bool recovered = false;
+        if (fs::exists(bakPath)) {
+            std::ifstream bakFile(bakPath, std::ios::in | std::ios::binary);
+            if (bakFile.is_open()) {
+                std::stringstream bakBuf;
+                bakBuf << bakFile.rdbuf();
+                std::string bakContent = bakBuf.str();
+                if (!bakContent.empty()) {
+                    auto bakRoot = core::json::Value::parse(bakContent);
+                    if (bakRoot.isObject()) {
+                        KMS_LOG_WARN("Primary database file is corrupt! Successfully recovered from backup: " + bakPath);
+                        auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+                        std::string corruptPath = path + ".corrupt." + std::to_string(nowMs);
+                        fs::copy_file(path, corruptPath, fs::copy_options::overwrite_existing, ec);
+                        fs::copy_file(bakPath, path, fs::copy_options::overwrite_existing, ec);
+                        root = std::move(bakRoot);
+                        recovered = true;
+                    }
+                }
+            }
+        }
+
+        if (!recovered) {
+            auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+            std::string corruptPath = path + ".corrupt." + std::to_string(nowMs);
+            fs::copy_file(path, corruptPath, fs::copy_options::overwrite_existing, ec);
+            return core::Result<void>::err("Corrupted database format: root is not an object. Quarantined to " + corruptPath);
+        }
     }
 
-    core::json::Value root = core::json::Value::parse(content);
-    if (!root.isObject()) {
-        return core::Result<void>::err("Corrupted database format: root is not an object");
+    // Load database metadata and version (BUG FIX: m_dbVersion persistence)
+    if (root.hasKey("metadata") && root["metadata"].isObject()) {
+        const auto& meta = root["metadata"];
+        if (meta.hasKey("dbVersion")) {
+            m_dbVersion = static_cast<uint32_t>(meta["dbVersion"].asInt(static_cast<int>(m_dbVersion)));
+        }
     }
 
     m_users.clear();
@@ -666,7 +717,6 @@ core::Result<void> DatabaseManager::saveUser(const core::UserRecord& user) {
     } else {
         if (u.revision == 0) u.revision = 1;
     }
-    u.deleted = false;
     candidateUsers[u.userId] = u;
 
     // 3. Commit candidate state atomically

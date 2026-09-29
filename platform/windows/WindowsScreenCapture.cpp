@@ -29,8 +29,13 @@ core::Result<void> WindowsScreenCapture::initialize() {
 }
 
 core::Result<void> WindowsScreenCapture::startCapture(int targetFps, int targetWidth, int targetHeight) {
+    std::lock_guard<std::mutex> lock(m_stateMutex);
     if (m_isCapturing) {
-        stopCapture();
+        m_stopRequested = true;
+        m_isCapturing = false;
+        if (m_workerThread.joinable()) {
+            m_workerThread.join();
+        }
     }
 
     m_targetFps = (targetFps > 0) ? targetFps : 2;
@@ -48,6 +53,7 @@ core::Result<void> WindowsScreenCapture::startCapture(int targetFps, int targetW
 }
 
 void WindowsScreenCapture::stopCapture() {
+    std::lock_guard<std::mutex> lock(m_stateMutex);
     if (!m_isCapturing) return;
 
     m_stopRequested = true;
@@ -61,7 +67,7 @@ void WindowsScreenCapture::stopCapture() {
 }
 
 bool WindowsScreenCapture::isCapturing() const noexcept {
-    return m_isCapturing;
+    return m_isCapturing.load();
 }
 
 std::vector<ScreenResolution> WindowsScreenCapture::getAvailableDisplays() const {
@@ -166,7 +172,18 @@ bool WindowsScreenCapture::captureScreenGdi(CapturedFrame& outFrame, int targetW
     size_t dataSize = targetWidth * targetHeight * 4;
     outFrame.buffer.resize(dataSize);
 
-    GetDIBits(hdcMem, hBitmap, 0, targetHeight, outFrame.buffer.data(), &bmi, DIB_RGB_COLORS);
+    int dibRes = GetDIBits(hdcMem, hBitmap, 0, targetHeight, outFrame.buffer.data(), &bmi, DIB_RGB_COLORS);
+
+    // Cleanup GDI handles
+    SelectObject(hdcMem, hOldBitmap);
+    DeleteObject(hBitmap);
+    DeleteDC(hdcMem);
+    ReleaseDC(nullptr, hdcScreen);
+
+    if (dibRes == 0) {
+        core::Logger::instance().warn("GetDIBits failed to copy desktop bits into frame buffer");
+        return false;
+    }
 
     outFrame.width = targetWidth;
     outFrame.height = targetHeight;
@@ -177,12 +194,6 @@ bool WindowsScreenCapture::captureScreenGdi(CapturedFrame& outFrame, int targetW
         ).count()
     );
     outFrame.isKeyFrame = true;
-
-    // Cleanup GDI handles
-    SelectObject(hdcMem, hOldBitmap);
-    DeleteObject(hBitmap);
-    DeleteDC(hdcMem);
-    ReleaseDC(nullptr, hdcScreen);
 
     return true;
 }

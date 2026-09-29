@@ -5,6 +5,17 @@
 #include "core/logging/Logger.hpp"
 #include <fstream>
 #include <sstream>
+#include <filesystem>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace kms::agent::services {
 
@@ -35,9 +46,33 @@ core::DeviceId AgentRegistrationService::loadOrCreatePermanentDeviceId() {
     val["deviceId"] = newId;
     val["created"] = true;
 
-    std::ofstream outFile(m_identityFilePath);
-    if (outFile.is_open()) {
-        outFile << val.serialize();
+    try {
+        if (auto p = std::filesystem::path(m_identityFilePath).parent_path(); !p.empty()) {
+            std::filesystem::create_directories(p);
+        }
+        std::string tmpPath = m_identityFilePath + ".tmp." + core::Uuid::generateV4();
+        {
+            std::ofstream outFile(tmpPath, std::ios::binary | std::ios::trunc);
+            if (outFile.is_open()) {
+                std::string s = val.serialize();
+                outFile.write(s.data(), s.size());
+                outFile.flush();
+            }
+        }
+#ifndef _WIN32
+        ::chmod(tmpPath.c_str(), 0600);
+#endif
+#ifdef _WIN32
+        std::wstring wTmp = std::filesystem::path(tmpPath).wstring();
+        std::wstring wDest = std::filesystem::path(m_identityFilePath).wstring();
+        if (!MoveFileExW(wTmp.c_str(), wDest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            std::filesystem::rename(tmpPath, m_identityFilePath);
+        }
+#else
+        std::filesystem::rename(tmpPath, m_identityFilePath);
+#endif
+    } catch (const std::exception& e) {
+        KMS_LOG_WARN("Could not atomically write identity vault: " + std::string(e.what()));
     }
 
     KMS_LOG_INFO("Generated and securely persisted permanent KMS Device ID: " + newId);

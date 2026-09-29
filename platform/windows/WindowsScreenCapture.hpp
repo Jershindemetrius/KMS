@@ -31,6 +31,7 @@ private:
     int m_targetHeight{180};
 
     std::thread m_workerThread;
+    mutable std::mutex m_stateMutex;
     mutable std::mutex m_callbackMutex;
     FrameCallback m_callback;
 };

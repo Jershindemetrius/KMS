@@ -74,6 +74,38 @@ core::Result<void> WindowsProcessManager::terminateProcess(uint32_t pid) {
         return core::Result<void>::error("Cannot terminate system critical process");
     }
 
+    if (pid == GetCurrentProcessId()) {
+        return core::Result<void>::error("Cannot terminate the KMS agent process itself");
+    }
+
+    // Protect critical Windows system processes and the KMS agent from being killed
+    HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (hSnap != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W pe32{};
+        pe32.dwSize = sizeof(pe32);
+        if (Process32FirstW(hSnap, &pe32)) {
+            do {
+                if (pe32.th32ProcessID == pid) {
+                    std::wstring name = pe32.szExeFile;
+                    std::transform(name.begin(), name.end(), name.begin(), ::towlower);
+                    static const std::vector<std::wstring> criticalNames = {
+                        L"smss.exe", L"csrss.exe", L"wininit.exe", L"services.exe",
+                        L"lsass.exe", L"svchost.exe", L"winlogon.exe", L"kms-agent.exe",
+                        L"system"
+                    };
+                    for (const auto& crit : criticalNames) {
+                        if (name == crit) {
+                            CloseHandle(hSnap);
+                            return core::Result<void>::error("Cannot terminate protected system process");
+                        }
+                    }
+                    break;
+                }
+            } while (Process32NextW(hSnap, &pe32));
+        }
+        CloseHandle(hSnap);
+    }
+
     HANDLE hProcess = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
     if (!hProcess) {
         return core::Result<void>::error("Unable to open process for termination (Access Denied or Process Exited)");

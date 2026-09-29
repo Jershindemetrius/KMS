@@ -30,6 +30,7 @@ void AgentHeartbeatService::stop() {
     if (!m_running) return;
 
     m_running = false;
+    m_cv.notify_all();
     if (m_thread && m_thread->joinable()) {
         m_thread->join();
     }
@@ -47,7 +48,12 @@ bool AgentHeartbeatService::isAlive() const noexcept {
 
 void AgentHeartbeatService::heartbeatLoop() {
     while (m_running) {
-        std::this_thread::sleep_for(std::chrono::seconds(m_intervalSeconds));
+        {
+            std::unique_lock<std::mutex> lock(m_cvMutex);
+            if (m_cv.wait_for(lock, std::chrono::seconds(m_intervalSeconds), [this] { return !m_running; })) {
+                break;
+            }
+        }
         if (!m_running) break;
 
         core::json::Value ping(core::json::Object{});

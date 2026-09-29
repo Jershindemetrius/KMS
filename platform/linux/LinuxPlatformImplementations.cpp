@@ -7,9 +7,13 @@
 #include <algorithm>
 #include <cstring>
 
+#include "core/common/Types.hpp"
+
 #if defined(__linux__) && !defined(__APPLE__)
 #include <unistd.h>
+#include <fcntl.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <sys/utsname.h>
 #include <dirent.h>
 #include <signal.h>
@@ -77,6 +81,18 @@ void LinuxScreenCapture::stopCapture() {
 bool LinuxScreenCapture::isCapturing() const noexcept { return m_isCapturing; }
 
 std::vector<ScreenResolution> LinuxScreenCapture::getAvailableDisplays() const {
+#if defined(__linux__) && defined(HAVE_X11)
+    Display* dpy = XOpenDisplay(nullptr);
+    if (dpy) {
+        int screen = DefaultScreen(dpy);
+        int w = DisplayWidth(dpy, screen);
+        int h = DisplayHeight(dpy, screen);
+        XCloseDisplay(dpy);
+        if (w > 0 && h > 0) {
+            return { ScreenResolution{ .width = w, .height = h, .refreshRate = 60 } };
+        }
+    }
+#endif
     return { ScreenResolution{ .width = 1920, .height = 1080, .refreshRate = 60 } };
 }
 
@@ -89,18 +105,14 @@ void LinuxScreenCapture::captureWorker() {
     using namespace std::chrono;
     auto frameInterval = milliseconds(1000 / m_targetFps);
 
+#if defined(__linux__) && defined(HAVE_X11)
+    Display* dpy = XOpenDisplay(nullptr);
+#endif
+
     while (!m_stopRequested) {
         auto startTime = steady_clock::now();
 
 #if defined(__linux__) && defined(HAVE_X11)
-        CapturedFrame frame;
-        frame.width = m_targetWidth;
-        frame.height = m_targetHeight;
-        frame.stride = m_targetWidth * 4;
-        frame.buffer.resize(frame.stride * frame.height);
-        frame.timestampMs = static_cast<uint64_t>(duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count());
-        frame.isKeyFrame = true;
-        Display* dpy = XOpenDisplay(nullptr);
         if (dpy) {
             Window root = DefaultRootWindow(dpy);
             XWindowAttributes gwa;
@@ -110,29 +122,36 @@ void LinuxScreenCapture::captureWorker() {
 
             XImage* image = XGetImage(dpy, root, 0, 0, rootW, rootH, AllPlanes, ZPixmap);
             if (image) {
-                // Downsample to target resolution
+                CapturedFrame frame;
+                frame.width = m_targetWidth;
+                frame.height = m_targetHeight;
+                frame.stride = m_targetWidth * 4;
+                frame.buffer.resize(frame.stride * frame.height);
+                frame.timestampMs = static_cast<uint64_t>(duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count());
+                frame.isKeyFrame = true;
+
+                // High-performance direct buffer row-sampling (replaces 921k XGetPixel calls/frame)
+                int bytesPerPixel = (image->bits_per_pixel > 0) ? (image->bits_per_pixel / 8) : 4;
                 for (int y = 0; y < m_targetHeight; ++y) {
-                    int srcY = y * rootH / m_targetHeight;
+                    int srcY = (rootH > 0) ? (y * rootH / m_targetHeight) : y;
+                    const uint8_t* srcRow = reinterpret_cast<const uint8_t*>(image->data) + (srcY * image->bytes_per_line);
+                    uint8_t* dstRow = frame.buffer.data() + (y * frame.stride);
                     for (int x = 0; x < m_targetWidth; ++x) {
-                        int srcX = x * rootW / m_targetWidth;
-                        unsigned long pixel = XGetPixel(image, srcX, srcY);
-                        size_t dstIdx = (y * m_targetWidth + x) * 4;
-                        frame.buffer[dstIdx + 0] = static_cast<uint8_t>(pixel & 0xFF);         // Blue
-                        frame.buffer[dstIdx + 1] = static_cast<uint8_t>((pixel >> 8) & 0xFF);  // Green
-                        frame.buffer[dstIdx + 2] = static_cast<uint8_t>((pixel >> 16) & 0xFF); // Red
-                        frame.buffer[dstIdx + 3] = 0xFF;                                       // Alpha
+                        int srcX = (rootW > 0) ? (x * rootW / m_targetWidth) : x;
+                        const uint8_t* p = srcRow + (srcX * bytesPerPixel);
+                        dstRow[x * 4 + 0] = p[0];        // B
+                        dstRow[x * 4 + 1] = p[1];        // G
+                        dstRow[x * 4 + 2] = p[2];        // R
+                        dstRow[x * 4 + 3] = 0xFF;        // A
                     }
                 }
                 XDestroyImage(image);
-            }
-            XCloseDisplay(dpy);
-        }
-#endif
 
-#if defined(__linux__) && defined(HAVE_X11)
-        std::lock_guard<std::mutex> lock(m_callbackMutex);
-        if (m_callback) {
-            m_callback(frame);
+                std::lock_guard<std::mutex> lock(m_callbackMutex);
+                if (m_callback) {
+                    m_callback(frame);
+                }
+            }
         }
 #endif
 
@@ -141,6 +160,12 @@ void LinuxScreenCapture::captureWorker() {
             std::this_thread::sleep_for(frameInterval - elapsed);
         }
     }
+
+#if defined(__linux__) && defined(HAVE_X11)
+    if (dpy) {
+        XCloseDisplay(dpy);
+    }
+#endif
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -156,7 +181,7 @@ core::Result<void> LinuxRemoteInput::injectMouseMove(int x, int y) {
     return core::Result<void>::ok();
 #else
     (void)x; (void)y;
-    return core::Result<void>::ok();
+    return core::Result<void>::err("Remote input injection not supported: X11/XTest unavailable");
 #endif
 }
 
@@ -176,7 +201,7 @@ core::Result<void> LinuxRemoteInput::injectMouseButton(MouseButton button, KeySt
     return core::Result<void>::ok();
 #else
     (void)button; (void)state; (void)x; (void)y;
-    return core::Result<void>::ok();
+    return core::Result<void>::err("Remote input injection not supported: X11/XTest unavailable");
 #endif
 }
 
@@ -190,7 +215,7 @@ core::Result<void> LinuxRemoteInput::injectKey(uint32_t virtualKey, KeyState sta
     return core::Result<void>::ok();
 #else
     (void)virtualKey; (void)state;
-    return core::Result<void>::ok();
+    return core::Result<void>::err("Remote input injection not supported: X11/XTest unavailable");
 #endif
 }
 
@@ -211,7 +236,7 @@ core::Result<void> LinuxRemoteInput::injectText(std::string_view text) {
     return core::Result<void>::ok();
 #else
     (void)text;
-    return core::Result<void>::ok();
+    return core::Result<void>::err("Remote input injection not supported: X11/XTest unavailable");
 #endif
 }
 
@@ -233,6 +258,19 @@ bool LinuxClipboardControl::isClipboardLocked() const noexcept { return m_isLock
 core::Result<void> LinuxClipboardControl::clearClipboard() {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_clipboardText.clear();
+#if defined(__linux__) && !defined(__APPLE__)
+    pid_t pid = fork();
+    if (pid == 0) {
+        int devNull = open("/dev/null", O_RDWR);
+        if (devNull >= 0) {
+            dup2(devNull, STDOUT_FILENO);
+            dup2(devNull, STDERR_FILENO);
+            close(devNull);
+        }
+        execlp("xclip", "xclip", "-selection", "clipboard", "/dev/null", (char*)nullptr);
+        _exit(1);
+    }
+#endif
     return core::Result<void>::ok();
 }
 
@@ -245,6 +283,28 @@ core::Result<void> LinuxClipboardControl::setText(std::string_view text) {
     if (m_isLocked) return core::Result<void>::err("Clipboard is locked by policy");
     std::lock_guard<std::mutex> lock(m_mutex);
     m_clipboardText = std::string(text);
+#if defined(__linux__) && !defined(__APPLE__)
+    int pipefd[2];
+    if (pipe(pipefd) == 0) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            close(pipefd[1]);
+            dup2(pipefd[0], STDIN_FILENO);
+            close(pipefd[0]);
+            int devNull = open("/dev/null", O_WRONLY);
+            if (devNull >= 0) {
+                dup2(devNull, STDOUT_FILENO);
+                dup2(devNull, STDERR_FILENO);
+                close(devNull);
+            }
+            execlp("xclip", "xclip", "-selection", "clipboard", (char*)nullptr);
+            _exit(1);
+        }
+        close(pipefd[0]);
+        write(pipefd[1], text.data(), text.size());
+        close(pipefd[1]);
+    }
+#endif
     return core::Result<void>::ok();
 }
 
@@ -292,26 +352,68 @@ void LinuxAppRestriction::monitorWorker() {
         DIR* procDir = opendir("/proc");
         if (procDir) {
             std::vector<std::string> blocked;
+            std::vector<std::string> allowed;
             {
                 std::lock_guard<std::mutex> lock(m_mutex);
                 blocked = m_blockedApps;
+                allowed = m_allowedApps;
             }
 
+            pid_t myPid = getpid();
             struct dirent* entry = nullptr;
             while ((entry = readdir(procDir)) != nullptr) {
                 if (entry->d_type == DT_DIR) {
                     char* endptr = nullptr;
                     long pid = std::strtol(entry->d_name, &endptr, 10);
-                    if (*endptr == '\0' && pid > 1) {
+                    if (*endptr == '\0' && pid > 1 && pid != myPid) {
                         std::string commPath = std::string("/proc/") + entry->d_name + "/comm";
                         std::ifstream commFile(commPath);
                         if (commFile.is_open()) {
                             std::string procName;
                             std::getline(commFile, procName);
+                            while (!procName.empty() && (procName.back() == '\r' || procName.back() == '\n')) {
+                                procName.pop_back();
+                            }
+
+                            bool shouldKill = false;
+                            // Exact case-insensitive match for blocked apps
                             for (const auto& b : blocked) {
-                                if (!b.empty() && procName.find(b) != std::string::npos) {
-                                    kill(static_cast<pid_t>(pid), SIGTERM);
+                                if (!b.empty() && (core::iequals(procName, b) || procName == b)) {
+                                    shouldKill = true;
                                     break;
+                                }
+                            }
+
+                            // If whitelist (allowedApps) is configured, enforce it
+                            if (!shouldKill && !allowed.empty()) {
+                                static const std::vector<std::string> sysWhitelist = {
+                                    "systemd", "init", "bash", "sh", "kms-agent", "sshd",
+                                    "Xorg", "wayland", "gnome-shell", "dbus-daemon", "systemd-journal",
+                                    "login", "getty", "udevd"
+                                };
+                                bool isSys = false;
+                                for (const auto& sys : sysWhitelist) {
+                                    if (core::iequals(procName, sys)) { isSys = true; break; }
+                                }
+                                if (!isSys) {
+                                    bool isAllowed = false;
+                                    for (const auto& a : allowed) {
+                                        if (core::iequals(procName, a) || procName == a) {
+                                            isAllowed = true;
+                                            break;
+                                        }
+                                    }
+                                    if (!isAllowed) {
+                                        shouldKill = true;
+                                    }
+                                }
+                            }
+
+                            if (shouldKill) {
+                                kill(static_cast<pid_t>(pid), SIGTERM);
+                                // Follow up with SIGKILL if still running
+                                if (kill(static_cast<pid_t>(pid), 0) == 0) {
+                                    kill(static_cast<pid_t>(pid), SIGKILL);
                                 }
                             }
                         }
@@ -520,6 +622,19 @@ core::Result<void> LinuxSessionManager::lockScreen(std::string_view lockMessage)
     std::lock_guard<std::mutex> lock(m_mutex);
     m_lockMessage = lockMessage.empty() ? "Workstation locked by instructor" : std::string(lockMessage);
     m_isLocked = true;
+#if defined(__linux__) && !defined(__APPLE__)
+    pid_t pid = fork();
+    if (pid == 0) {
+        int devNull = open("/dev/null", O_RDWR);
+        if (devNull >= 0) {
+            dup2(devNull, STDOUT_FILENO);
+            dup2(devNull, STDERR_FILENO);
+            close(devNull);
+        }
+        execlp("loginctl", "loginctl", "lock-session", (char*)nullptr);
+        _exit(1);
+    }
+#endif
     core::Logger::instance().info("Linux Session locked: " + m_lockMessage);
     return core::Result<void>::ok();
 }
@@ -534,10 +649,22 @@ core::Result<void> LinuxSessionManager::unlockScreen() {
 bool LinuxSessionManager::isScreenLocked() const noexcept { return m_isLocked; }
 
 core::Result<void> LinuxSessionManager::displayBroadcastMessage(std::string_view title, std::string_view body) {
-    core::Logger::instance().info("[Linux Broadcast Alert] " + std::string(title) + ": " + std::string(body));
+    std::string sTitle = std::string(title);
+    std::string sBody = std::string(body);
+    core::Logger::instance().info("[Linux Broadcast Alert] " + sTitle + ": " + sBody);
 #if defined(__linux__) && !defined(__APPLE__)
-    std::string cmd = "notify-send \"" + std::string(title) + "\" \"" + std::string(body) + "\" &";
-    (void)std::system(cmd.c_str());
+    pid_t pid = fork();
+    if (pid == 0) {
+        int devNull = open("/dev/null", O_RDWR);
+        if (devNull >= 0) {
+            dup2(devNull, STDOUT_FILENO);
+            dup2(devNull, STDERR_FILENO);
+            close(devNull);
+        }
+        // Direct argument invocation - NO shell expansion - eliminates RCE
+        execlp("notify-send", "notify-send", sTitle.c_str(), sBody.c_str(), (char*)nullptr);
+        _exit(1);
+    }
 #endif
     return core::Result<void>::ok();
 }

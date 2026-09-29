@@ -21,11 +21,15 @@ struct ActiveSession {
     std::string email;
     std::chrono::system_clock::time_point expiresAt;
     bool mustChangePassword{false};
+    int tokenExpiryMinutes{60};
+    int64_t createdAtMs{0};
 };
 
 class AuthService {
 public:
     static AuthService& instance();
+
+    [[nodiscard]] static core::Result<void> validatePasswordStrength(std::string_view password);
 
     [[nodiscard]] core::Result<ActiveSession> login(const std::string& emailOrUsername, const std::string& passwordPlaintext, int tokenExpiryMinutes = 60);
     void logout(const std::string& token);
@@ -58,10 +62,18 @@ private:
     void indexUserLocked(const UserRecord& user);
     void unindexUserLocked(const UserRecord& user);
     void rebuildIndexesLocked();
+    void saveSessionsLocked();
+    void loadSessionsLocked();
+
+    struct LoginAttempt {
+        int failedAttempts{0};
+        std::chrono::system_clock::time_point lockedUntil{};
+    };
 
     mutable std::mutex m_mutex;
     std::map<core::UserId, UserRecord> m_users;
     std::map<std::string, ActiveSession> m_activeSessions; // Token -> Session
+    std::map<std::string, LoginAttempt> m_loginAttempts;   // key -> attempt record
 
     // BUG-21: Secondary index maps for O(1) lookups and uniqueness validation
     std::map<std::string, core::UserId> m_emailIndex;

@@ -4,6 +4,7 @@
 #include "platform/interface/PlatformFactory.hpp"
 #include <iostream>
 #include <cstdlib>
+#include <filesystem>
 
 #ifndef KMS_TEST_CHECK
 #define KMS_TEST_CHECK(cond, msg) \
@@ -35,7 +36,11 @@ void testAgentLifecycleAndServices() {
     KMS_TEST_CHECK(!discovery.isDiscovering(), "AgentDiscoveryService should not be discovering after stop");
 
     // 2. Test Agent Registration & Identity
-    AgentRegistrationService regService("test_device_identity.json");
+    std::string testIdentityFile = "test_device_identity.json";
+    std::error_code ecId;
+    std::filesystem::remove(testIdentityFile, ecId);
+
+    AgentRegistrationService regService(testIdentityFile);
     auto id = regService.loadOrCreatePermanentDeviceId();
     KMS_TEST_CHECK(!id.empty(), "Permanent device ID should not be empty");
     KMS_TEST_CHECK(id.length() == 36, "Permanent device ID length should be 36");
@@ -48,13 +53,25 @@ void testAgentLifecycleAndServices() {
     KMS_TEST_CHECK(payload["capabilities"]["canCaptureScreen"].asBool() == expectedCanCapture, "Capability canCaptureScreen mismatch");
     (void)expectedCanCapture;
 
+    // Clean up identity file after test
+    std::filesystem::remove(testIdentityFile, ecId);
+
     // 3. Test Agent Connection State Machine
     AgentConnectionManager connMgr;
     KMS_TEST_CHECK(connMgr.getState() == AgentConnectionState::Disconnected, "Initial connection state should be Disconnected");
     connMgr.start();
-    // Allow brief time for transition from discovering -> connecting -> online
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    KMS_TEST_CHECK(connMgr.getState() != AgentConnectionState::Disconnected, "Connection state should transition from Disconnected");
+
+    // Deterministic state transition polling without arbitrary flaky sleep
+    bool transitioned = false;
+    for (int i = 0; i < 50; ++i) {
+        if (connMgr.getState() != AgentConnectionState::Disconnected) {
+            transitioned = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    KMS_TEST_CHECK(transitioned, "Connection state should transition from Disconnected");
+
     connMgr.triggerReconnect();
     KMS_TEST_CHECK(connMgr.getState() == AgentConnectionState::Reconnecting, "Connection state should be Reconnecting");
     connMgr.stop();

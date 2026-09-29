@@ -388,4 +388,33 @@ DeviceRegistryService::ScreenFrameBuffer DeviceRegistryService::getLatestScreenF
     return ScreenFrameBuffer{};
 }
 
+void DeviceRegistryService::queueCommand(const core::DeviceId& deviceId, const DeviceCommand& cmd) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_pendingCommands[deviceId].push_back(cmd);
+}
+
+void DeviceRegistryService::queueBroadcastCommand(const DeviceCommand& cmd) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_broadcastCommands.push_back(cmd);
+}
+
+std::vector<DeviceRegistryService::DeviceCommand> DeviceRegistryService::popPendingCommands(const core::DeviceId& deviceId) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<DeviceCommand> cmds;
+
+    // 1. Add broadcast commands
+    for (const auto& bc : m_broadcastCommands) {
+        cmds.push_back(bc);
+    }
+
+    // 2. Add targeted commands for this device
+    auto it = m_pendingCommands.find(deviceId);
+    if (it != m_pendingCommands.end()) {
+        cmds.insert(cmds.end(), it->second.begin(), it->second.end());
+        m_pendingCommands.erase(it);
+    }
+
+    return cmds;
+}
+
 } // namespace kms::server::services

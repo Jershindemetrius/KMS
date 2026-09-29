@@ -10,6 +10,8 @@ target_include_directories(kms-certgen PRIVATE
 
 target_link_libraries(kms-certgen PRIVATE
     kms_core
+    $<$<PLATFORM_ID:Windows>:crypt32>
+    $<$<PLATFORM_ID:Windows>:advapi32>
 )
 
 target_compile_features(kms-certgen PRIVATE cxx_std_20)

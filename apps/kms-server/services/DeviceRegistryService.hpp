@@ -2,10 +2,12 @@
 
 #include "core/devices/DeviceInfo.hpp"
 #include "core/common/Result.hpp"
+#include "core/common/Uuid.hpp"
 #include <map>
 #include <mutex>
 #include <vector>
 #include <optional>
+#include <chrono>
 
 namespace kms::server::services {
 
@@ -34,6 +36,34 @@ struct ScreenFrameBuffer {
     int64_t timestampMs{0};
 };
 
+struct DeviceCommand {
+    std::string commandId;
+    std::string action;
+    std::string payload;
+    int64_t timestampMs{0};
+};
+
+    // Command Queue for Remote Agent Operations
+    void queueCommand(const core::DeviceId& deviceId, const DeviceCommand& cmd);
+    void queueBroadcastCommand(const DeviceCommand& cmd);
+    void queueCommand(const core::DeviceId& deviceId, std::string action, std::string payload = "{}") {
+        DeviceCommand cmd;
+        cmd.commandId = core::Uuid::generateV4();
+        cmd.action = std::move(action);
+        cmd.payload = std::move(payload);
+        cmd.timestampMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        queueCommand(deviceId, cmd);
+    }
+    void queueBroadcastCommand(std::string action, std::string payload = "{}") {
+        DeviceCommand cmd;
+        cmd.commandId = core::Uuid::generateV4();
+        cmd.action = std::move(action);
+        cmd.payload = std::move(payload);
+        cmd.timestampMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        queueBroadcastCommand(cmd);
+    }
+    [[nodiscard]] std::vector<DeviceCommand> popPendingCommands(const core::DeviceId& deviceId);
+
     // Real-time High-Definition Screen Frame Cache
     [[nodiscard]] core::Result<void> updateScreenFrame(const core::DeviceId& deviceId, std::vector<uint8_t> frameData, int width = 1280, int height = 720);
     [[nodiscard]] ScreenFrameBuffer getLatestScreenFrame(const core::DeviceId& deviceId) const;
@@ -46,6 +76,8 @@ private:
     std::map<core::DeviceId, core::DeviceInfo> m_devices;
     std::map<core::DeviceId, ScreenFrameBuffer> m_screenFrames; // Canonical deviceId -> Frame
     std::map<std::string, core::DeviceId> m_frameAliasMap;     // Alias (IP, hostname, etc.) -> Canonical deviceId
+    std::map<core::DeviceId, std::vector<DeviceCommand>> m_pendingCommands;
+    std::vector<DeviceCommand> m_broadcastCommands;
 };
 
 } // namespace kms::server::services

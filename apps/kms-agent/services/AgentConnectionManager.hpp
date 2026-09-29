@@ -64,6 +64,7 @@ private:
     std::string m_deviceAuthToken;
 
     int m_backoffMs{1000};
+    mutable std::mutex m_serverMutex;
     core::DiscoveredServer m_activeServer;
 };
 

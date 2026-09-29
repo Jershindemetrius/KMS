@@ -20,10 +20,14 @@ public:
     [[nodiscard]] core::Result<void> displayBroadcastMessage(std::string_view title, std::string_view body) override;
 
 private:
+    struct DialogTask {
+        std::thread thread;
+        std::shared_ptr<std::atomic<bool>> done;
+    };
     std::atomic<bool> m_isLocked{false};
     std::string m_lockMessage;
     mutable std::mutex m_mutex;
-    std::vector<std::thread> m_dialogThreads;
+    std::vector<DialogTask> m_dialogTasks;
 };
 
 } // namespace kms::platform::windows

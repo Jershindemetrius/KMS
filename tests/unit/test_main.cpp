@@ -11,6 +11,7 @@ namespace kms::tests {
     void testHttpRouterAndApi();
     void testClientDataConsistencyWindowsMac();
     void testAgentLifecycleAndServices();
+    void testSecurityNegativeAndConcurrency();
 }
 
 int main(int argc, char* argv[]) {
@@ -30,6 +31,7 @@ int main(int argc, char* argv[]) {
     kms::tests::testHttpRouterAndApi();
     kms::tests::testClientDataConsistencyWindowsMac();
     kms::tests::testAgentLifecycleAndServices();
+    kms::tests::testSecurityNegativeAndConcurrency();
     
     // Scale & Advanced Integration Tests
     testBulkCsvImport();

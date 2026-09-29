@@ -58,8 +58,19 @@ struct HttpRequest {
 
     [[nodiscard]] std::string getBearerToken() const {
         std::string auth = getHeader("Authorization");
-        if (auth.rfind("Bearer ", 0) == 0) {
-            return auth.substr(7);
+        size_t start = auth.find_first_not_of(" \t");
+        if (start != std::string::npos) {
+            auth = auth.substr(start);
+        }
+        if (auth.size() >= 7) {
+            std::string prefix = auth.substr(0, 7);
+            if (core::iequals(prefix, "Bearer ")) {
+                std::string token = auth.substr(7);
+                size_t first = token.find_first_not_of(" \t");
+                if (first == std::string::npos) return "";
+                size_t last = token.find_last_not_of(" \t\r\n");
+                return token.substr(first, (last - first + 1));
+            }
         }
         return "";
     }

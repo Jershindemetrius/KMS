@@ -1,5 +1,8 @@
 #include "AgentDiscoveryService.hpp"
 #include "core/logging/Logger.hpp"
+#include "core/networking/WinsockGuard.hpp"
+#include "core/networking/SocketCompat.hpp"
+#include "core/serialization/JsonSerializer.hpp"
 
 namespace kms::agent::services {
 
@@ -13,18 +16,86 @@ void AgentDiscoveryService::startDiscovery() {
     if (m_discovering) return;
 
     m_discovering = true;
-    KMS_LOG_INFO("Agent network discovery started (UDP Broadcast on port 8081 + Fallback Hostname/IP)");
+    KMS_LOG_INFO("Agent network discovery started (UDP Broadcast probe on port 8081 + Fallback Hostname/IP)");
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_servers.clear();
-        if (!m_fallbackServer.hostname.empty() && !m_fallbackServer.ipAddress.empty() && m_fallbackServer.port != 0) {
-            m_servers.push_back(m_fallbackServer);
-        }
     }
 
-    if (m_callback && !m_fallbackServer.hostname.empty() && !m_fallbackServer.ipAddress.empty() && m_fallbackServer.port != 0) {
-        m_callback(m_fallbackServer);
+    // Attempt UDP broadcast probe
+    core::networking::WinsockGuard::ensureInitialized();
+    socket_t udpSock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (udpSock != INVALID_SOCK) {
+        int opt = 1;
+#ifdef _WIN32
+        setsockopt(udpSock, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&opt), sizeof(opt));
+        DWORD timeoutMs = 300; // 300ms probe timeout
+        setsockopt(udpSock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
+#else
+        setsockopt(udpSock, SOL_SOCKET, SO_BROADCAST, &opt, sizeof(opt));
+        struct timeval tv{0, 300000};
+        setsockopt(udpSock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#endif
+        sockaddr_in broadcastAddr{};
+        broadcastAddr.sin_family = AF_INET;
+        broadcastAddr.sin_port = htons(8081);
+        broadcastAddr.sin_addr.s_addr = INADDR_BROADCAST;
+
+        std::string req = "{\"type\":\"DISCOVERY_REQUEST\",\"version\":\"1.0.0\"}";
+        sendto(udpSock, req.data(), static_cast<int>(req.size()), 0, reinterpret_cast<sockaddr*>(&broadcastAddr), sizeof(broadcastAddr));
+
+        char buf[2048];
+        sockaddr_in senderAddr{};
+#ifdef _WIN32
+        int senderLen = sizeof(senderAddr);
+#else
+        socklen_t senderLen = sizeof(senderAddr);
+#endif
+        int r = recvfrom(udpSock, buf, sizeof(buf) - 1, 0, reinterpret_cast<sockaddr*>(&senderAddr), &senderLen);
+        if (r > 0) {
+            buf[r] = '\0';
+            try {
+                auto parsed = core::json::Value::parse(buf);
+                if (parsed.isObject() && parsed.hasKey("port")) {
+                    char senderIp[INET_ADDRSTRLEN] = {0};
+                    inet_ntop(AF_INET, &(senderAddr.sin_addr), senderIp, INET_ADDRSTRLEN);
+                    core::DiscoveredServer ds;
+                    ds.ipAddress = senderIp;
+                    ds.port = static_cast<uint16_t>(parsed["port"].asInt(8443));
+                    ds.hostname = parsed["hostname"].isString() ? parsed["hostname"].asString() : senderIp;
+                    ds.serverVersion = parsed["version"].isString() ? parsed["version"].asString() : "1.0.0";
+                    ds.isSecure = parsed["enableTls"].asBool(false);
+
+                    std::lock_guard<std::mutex> lock(m_mutex);
+                    m_servers.push_back(ds);
+                    if (m_callback) m_callback(ds);
+                }
+            } catch (...) {}
+        }
+        CLOSE_SOCK(udpSock);
+    }
+
+    // Fall back to configured fallback server if UDP broadcast yielded no server
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_servers.empty()) {
+            if (!m_fallbackServer.hostname.empty() && !m_fallbackServer.ipAddress.empty() && m_fallbackServer.port != 0) {
+                m_servers.push_back(m_fallbackServer);
+            } else {
+                // Default local fallback
+                core::DiscoveredServer localFallback;
+                localFallback.hostname = "127.0.0.1";
+                localFallback.ipAddress = "127.0.0.1";
+                localFallback.port = 8443;
+                localFallback.serverVersion = "1.0.0";
+                localFallback.isSecure = false;
+                m_servers.push_back(localFallback);
+            }
+        }
+        if (m_callback && !m_servers.empty()) {
+            m_callback(m_servers.front());
+        }
     }
 }
 
