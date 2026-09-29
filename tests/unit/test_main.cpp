@@ -12,6 +12,7 @@ namespace kms::tests {
     void testClientDataConsistencyWindowsMac();
     void testAgentLifecycleAndServices();
     void testSecurityNegativeAndConcurrency();
+    void testSyncSnapshotReplication();
 }
 
 int main(int argc, char* argv[]) {
@@ -36,6 +37,7 @@ int main(int argc, char* argv[]) {
     kms::tests::testServerAuthorityLockAndRefusal();
     kms::tests::testHttpRouterAndApi();
     kms::tests::testClientDataConsistencyWindowsMac();
+    kms::tests::testSyncSnapshotReplication();
     kms::tests::testAgentLifecycleAndServices();
     kms::tests::testSecurityNegativeAndConcurrency();
     

@@ -605,7 +605,7 @@ core::DeviceCapabilities LinuxSystemInfo::getCapabilities() {
     caps.canEnumerateProcesses = (access("/proc", R_OK | X_OK) == 0);
     caps.canTerminateProcess = caps.hasAdminPrivileges;
     caps.canRestrictAppSwitching = caps.canEnumerateProcesses;
-    caps.canLockScreen = (system("which loginctl >/dev/null 2>&1") == 0);
+    caps.canLockScreen = (access("/bin/loginctl", X_OK) == 0 || access("/usr/bin/loginctl", X_OK) == 0);
 #endif
     return caps;
 }

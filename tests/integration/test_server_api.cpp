@@ -514,4 +514,67 @@ void testClientDataConsistencyWindowsMac() {
     std::cout << "[PASS] testClientDataConsistencyWindowsMac (Windows/Mac data consistency via authoritative API)" << std::endl;
 }
 
+void testSyncSnapshotReplication() {
+    using namespace server::http;
+    using namespace server::services;
+    HttpRouter router;
+    server::api::ApiController::registerRoutes(router);
+
+    // 1. Login as Admin
+    HttpRequest loginReq;
+    loginReq.method = HttpMethod::Post;
+    loginReq.path = "/api/v1/auth/login";
+    core::json::Value loginBody(core::json::Object{});
+    loginBody["email"] = "admin@karunya.edu";
+    loginBody["username"] = "admin@karunya.edu";
+    loginBody["password"] = "CampusAuthority#2026!";
+    loginReq.body = loginBody.serialize();
+    auto loginResp = router.route(loginReq);
+    KMS_TEST_CHECK(loginResp.statusCode == 200, "Admin login for sync snapshot test");
+    auto loginJson = core::json::Value::parse(loginResp.body);
+    std::string token = loginJson["token"].asString();
+
+    // 3. Test POST /sync/snapshot with incoming user revision
+    HttpRequest syncReq;
+    syncReq.method = HttpMethod::Post;
+    syncReq.path = "/sync/snapshot";
+    syncReq.headers["Authorization"] = "Bearer " + token;
+    core::json::Value syncBody(core::json::Object{});
+    core::json::Value usersArr(core::json::Array{});
+    core::json::Value u(core::json::Object{});
+    u["userId"] = "synced-user-001";
+    u["username"] = "synced.student@karunya.edu";
+    u["email"] = "synced.student@karunya.edu";
+    u["fullName"] = "Replicated Student";
+    u["role"] = "Student";
+    u["revision"] = static_cast<int64_t>(5);
+    u["updatedAtMs"] = static_cast<int64_t>(1700000000000LL);
+    u["deleted"] = false;
+    usersArr.push_back(u);
+    syncBody["users"] = usersArr;
+    syncReq.body = syncBody.serialize();
+
+    auto syncResp = router.route(syncReq);
+    KMS_TEST_CHECK(syncResp.statusCode == 200, "POST /sync/snapshot must succeed (HTTP 200)");
+    auto syncJson = core::json::Value::parse(syncResp.body);
+    KMS_TEST_CHECK(syncJson["status"].asString() == "synced", "Sync response status must be synced");
+
+    // 4. Verify user exists in DatabaseManager using indexed lookup
+    auto found = db::DatabaseManager::instance().getUserByEmail("synced.student@karunya.edu");
+    KMS_TEST_CHECK(found.has_value(), "Replicated user must be found via indexed getUserByEmail");
+    KMS_TEST_CHECK(found->revision == 5, "Replicated user revision must be 5");
+
+    // 5. Test GET /api/v1/sync/snapshot export
+    HttpRequest getSyncReq;
+    getSyncReq.method = HttpMethod::Get;
+    getSyncReq.path = "/api/v1/sync/snapshot";
+    getSyncReq.headers["Authorization"] = "Bearer " + token;
+    auto getSyncResp = router.route(getSyncReq);
+    KMS_TEST_CHECK(getSyncResp.statusCode == 200, "GET /api/v1/sync/snapshot export must return 200");
+    auto exportJson = core::json::Value::parse(getSyncResp.body);
+    KMS_TEST_CHECK(exportJson.hasKey("users") && exportJson["users"].isArray(), "Export snapshot must contain users array");
+
+    std::cout << "[PASS] testSyncSnapshotReplication (Conflict-free snapshot replication & indexing)" << std::endl;
+}
+
 } // namespace kms::tests

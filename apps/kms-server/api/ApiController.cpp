@@ -92,8 +92,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         auto body = req.json();
-        std::string username = body["email"].isString() ? body["email"].asString() : body["username"].asString();
-        std::string password = body["password"].asString();
+        std::string username;
+        if (body.hasKey("email") && body["email"].isString()) username = body["email"].asString();
+        else if (body.hasKey("username") && body["username"].isString()) username = body["username"].asString();
+        else if (body.hasKey("usernameOrEmail") && body["usernameOrEmail"].isString()) username = body["usernameOrEmail"].asString();
+        std::string password = body.hasKey("password") ? body["password"].asString() : "";
 
         if (username.empty() || password.empty()) {
             return HttpResponse::error(400, "Email and password are required");
@@ -1219,7 +1222,222 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.get("/api/v1/devices/grid", devicesGridHandler);
     router.get("/devices/grid", devicesGridHandler);
 
+    // 26b. Database Snapshot Replication & Conflict-Free Sync (/sync/snapshot)
+    auto syncSnapshotPostHandler = [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        if (token.empty()) {
+            return HttpResponse::error(401, "Unauthorized: Bearer token required for snapshot replication");
+        }
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized: Invalid or expired session token");
+        }
+        if (sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required for snapshot replication");
+        }
 
+        auto body = req.json();
+        if (!body.isObject()) {
+            return HttpResponse::error(400, "Invalid JSON payload for snapshot sync");
+        }
+
+        auto& db = db::DatabaseManager::instance();
+        int appliedCount = 0;
+
+        if (body.hasKey("users") && body["users"].isArray()) {
+            for (const auto& uVal : body["users"].asArray()) {
+                if (!uVal.isObject()) continue;
+                std::string userId = uVal["userId"].asString();
+                std::string email = uVal["email"].asString();
+                std::string username = uVal["username"].asString();
+                uint64_t incomingRev = static_cast<uint64_t>(uVal["revision"].asInt64(1));
+                int64_t incomingUpdated = uVal["updatedAtMs"].asInt64(0);
+                bool incomingDeleted = uVal["deleted"].asBool(false);
+
+                // Reconcile using DatabaseManager index lookups (m_userByEmailIndex, m_userByUsernameIndex, id)
+                std::optional<core::UserRecord> existing;
+                if (!userId.empty()) {
+                    existing = db.getUserById(userId);
+                }
+                if (!existing && !email.empty()) {
+                    existing = db.getUserByEmail(email);
+                }
+                if (!existing && !username.empty()) {
+                    existing = db.getUserByUsername(username);
+                }
+
+                if (existing) {
+                    if (incomingRev > existing->revision ||
+                        (incomingRev == existing->revision && incomingUpdated > existing->updatedAtMs)) {
+                        core::UserRecord rec = *existing;
+                        if (uVal.hasKey("fullName")) rec.fullName = uVal["fullName"].asString();
+                        if (uVal.hasKey("email")) rec.email = uVal["email"].asString();
+                        if (uVal.hasKey("username")) rec.username = uVal["username"].asString();
+                        if (uVal.hasKey("passwordHash") && !uVal["passwordHash"].asString().empty()) {
+                            rec.passwordHash = uVal["passwordHash"].asString();
+                        }
+                        if (uVal.hasKey("role")) {
+                            rec.role = core::stringToRole(uVal["role"].asString());
+                        }
+                        rec.isActive = uVal["isActive"].asBool(rec.isActive);
+                        if (uVal.hasKey("registrationNumber")) rec.registrationNumber = uVal["registrationNumber"].asString();
+                        if (uVal.hasKey("employeeId")) rec.employeeId = uVal["employeeId"].asString();
+                        if (uVal.hasKey("department")) rec.department = uVal["department"].asString();
+                        if (uVal.hasKey("macAddress")) rec.macAddress = uVal["macAddress"].asString();
+                        if (uVal.hasKey("ipOrHostname")) rec.ipOrHostname = uVal["ipOrHostname"].asString();
+                        if (uVal.hasKey("courseCoordinator")) rec.courseCoordinator = uVal["courseCoordinator"].asString();
+                        if (uVal.hasKey("assignedClassId")) rec.assignedClassId = uVal["assignedClassId"].asString();
+                        if (uVal.hasKey("assignedClassName")) rec.assignedClassName = uVal["assignedClassName"].asString();
+                        rec.mustChangePassword = uVal["mustChangePassword"].asBool(rec.mustChangePassword);
+                        rec.revision = incomingRev;
+                        rec.updatedAtMs = incomingUpdated > 0 ? incomingUpdated : std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+                        rec.deleted = incomingDeleted;
+
+                        (void)db.saveUser(rec);
+                        appliedCount++;
+                    }
+                } else if (!userId.empty()) {
+                    core::UserRecord rec;
+                    rec.userId = userId;
+                    rec.username = username.empty() ? userId : username;
+                    rec.email = email;
+                    rec.fullName = uVal.hasKey("fullName") ? uVal["fullName"].asString() : "User";
+                    rec.passwordHash = uVal.hasKey("passwordHash") ? uVal["passwordHash"].asString() : "";
+                    rec.role = uVal.hasKey("role") ? core::stringToRole(uVal["role"].asString()) : core::UserRole::Student;
+                    rec.isActive = uVal["isActive"].asBool(true);
+                    rec.registrationNumber = uVal["registrationNumber"].asString();
+                    rec.employeeId = uVal["employeeId"].asString();
+                    rec.department = uVal["department"].asString();
+                    rec.macAddress = uVal["macAddress"].asString();
+                    rec.ipOrHostname = uVal["ipOrHostname"].asString();
+                    rec.courseCoordinator = uVal["courseCoordinator"].asString();
+                    rec.assignedClassId = uVal["assignedClassId"].asString();
+                    rec.assignedClassName = uVal["assignedClassName"].asString();
+                    rec.mustChangePassword = uVal["mustChangePassword"].asBool(false);
+                    rec.revision = incomingRev;
+                    rec.updatedAtMs = incomingUpdated > 0 ? incomingUpdated : std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+                    rec.deleted = incomingDeleted;
+
+                    (void)db.saveUser(rec);
+                    appliedCount++;
+                }
+            }
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["status"] = "synced";
+        resp["success"] = true;
+        resp["appliedCount"] = appliedCount;
+        resp["dbVersion"] = static_cast<int64_t>(db.getDatabaseVersion());
+        resp["totalUsers"] = static_cast<int64_t>(db.getAllUsers().size());
+        resp["timestamp"] = core::DateTime::nowIso8601();
+
+        core::json::Value uArr(core::json::Array{});
+        for (const auto& u : db.getAllUsers()) {
+            core::json::Value obj(core::json::Object{});
+            obj["userId"] = u.userId;
+            obj["username"] = u.username;
+            obj["email"] = u.email;
+            obj["fullName"] = u.fullName;
+            obj["role"] = std::string(core::roleToString(u.role));
+            obj["isActive"] = u.isActive;
+            obj["registrationNumber"] = u.registrationNumber;
+            obj["employeeId"] = u.employeeId;
+            obj["department"] = u.department;
+            obj["macAddress"] = u.macAddress;
+            obj["ipOrHostname"] = u.ipOrHostname;
+            obj["courseCoordinator"] = u.courseCoordinator;
+            obj["assignedClassId"] = u.assignedClassId;
+            obj["assignedClassName"] = u.assignedClassName;
+            obj["mustChangePassword"] = u.mustChangePassword;
+            obj["revision"] = static_cast<int64_t>(u.revision);
+            obj["updatedAtMs"] = static_cast<int64_t>(u.updatedAtMs);
+            obj["deleted"] = u.deleted;
+            uArr.push_back(obj);
+        }
+        resp["users"] = std::move(uArr);
+
+        core::json::Value cArr(core::json::Array{});
+        for (const auto& [_, c] : db.getClassesMap()) {
+            core::json::Value obj(core::json::Object{});
+            obj["classId"] = c.classId;
+            obj["courseCode"] = c.courseCode;
+            obj["courseName"] = c.courseName;
+            obj["section"] = c.section;
+            obj["academicYear"] = c.academicYear;
+            obj["semester"] = c.semester;
+            obj["assignedFacultyId"] = c.assignedFacultyId;
+            obj["assignedFacultyEmail"] = c.assignedFacultyEmail;
+            obj["assignedFacultyName"] = c.assignedFacultyName;
+            obj["labRoom"] = c.labRoom;
+            obj["scheduleTiming"] = c.scheduleTiming;
+            cArr.push_back(obj);
+        }
+        resp["classes"] = std::move(cArr);
+
+        core::json::Value dArr(core::json::Array{});
+        for (const auto& [_, d] : db.getDevicesMap()) {
+            core::json::Value obj(core::json::Object{});
+            obj["deviceId"] = d.deviceId;
+            obj["hostname"] = d.hostname;
+            obj["currentIp"] = d.currentIpAddress;
+            obj["status"] = std::string(core::deviceStatusToString(d.status));
+            dArr.push_back(obj);
+        }
+        resp["devices"] = std::move(dArr);
+
+        return HttpResponse::ok(resp);
+    };
+
+    auto syncSnapshotGetHandler = [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        if (token.empty()) {
+            return HttpResponse::error(401, "Unauthorized: Bearer token required for snapshot export");
+        }
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized: Invalid or expired session token");
+        }
+        if (sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required for snapshot export");
+        }
+
+        auto& db = db::DatabaseManager::instance();
+        core::json::Value root(core::json::Object{});
+        root["dbVersion"] = static_cast<int64_t>(db.getDatabaseVersion());
+
+        core::json::Value uArr(core::json::Array{});
+        for (const auto& u : db.getAllUsers()) {
+            core::json::Value obj(core::json::Object{});
+            obj["userId"] = u.userId;
+            obj["username"] = u.username;
+            obj["email"] = u.email;
+            obj["fullName"] = u.fullName;
+            obj["role"] = std::string(core::roleToString(u.role));
+            obj["isActive"] = u.isActive;
+            obj["registrationNumber"] = u.registrationNumber;
+            obj["employeeId"] = u.employeeId;
+            obj["department"] = u.department;
+            obj["macAddress"] = u.macAddress;
+            obj["ipOrHostname"] = u.ipOrHostname;
+            obj["courseCoordinator"] = u.courseCoordinator;
+            obj["assignedClassId"] = u.assignedClassId;
+            obj["assignedClassName"] = u.assignedClassName;
+            obj["mustChangePassword"] = u.mustChangePassword;
+            obj["revision"] = static_cast<int64_t>(u.revision);
+            obj["updatedAtMs"] = static_cast<int64_t>(u.updatedAtMs);
+            obj["deleted"] = u.deleted;
+            uArr.push_back(obj);
+        }
+        root["users"] = uArr;
+        root["timestamp"] = core::DateTime::nowIso8601();
+        return HttpResponse::ok(root);
+    };
+
+    router.post("/api/v1/sync/snapshot", syncSnapshotPostHandler);
+    router.post("/sync/snapshot", syncSnapshotPostHandler);
+    router.get("/api/v1/sync/snapshot", syncSnapshotGetHandler);
+    router.get("/sync/snapshot", syncSnapshotGetHandler);
 
     // 27. Admin User Management: Edit/Update User
     router.put("/api/v1/users/:id", [](const HttpRequest& req) {
@@ -1605,189 +1823,6 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return router.route(r);
     });
 
-    // 41. Authoritative Database Snapshot & Synchronized Sync Endpoint
-    auto syncSnapshotHandler = [](const HttpRequest& req) {
-        std::string token = req.getBearerToken();
-        if (token.empty()) {
-            return HttpResponse::error(401, "Unauthorized: Bearer token required for sync snapshot");
-        }
-        auto sess = AuthService::instance().validateToken(token);
-        if (!sess) {
-            return HttpResponse::error(401, "Unauthorized: Invalid or expired session token");
-        }
-        if (sess->role != core::UserRole::Admin) {
-            return HttpResponse::error(403, "Forbidden: Admin privileges required for sync snapshot");
-        }
-
-        auto body = req.json();
-        auto& db = db::DatabaseManager::instance();
-        uint64_t currentDbVer = db.getDatabaseVersion();
-
-        // If candidate snapshot payload provided, process transactional merge
-        if (body.isObject() && body.hasKey("dbVersion") && body.hasKey("users")) {
-            uint64_t candidateVer = static_cast<uint64_t>(body["dbVersion"].asInt64(static_cast<int64_t>(currentDbVer)));
-            if (candidateVer < currentDbVer) {
-                return HttpResponse::error(409, "Conflict: Database version outdated. Current version: " + std::to_string(currentDbVer));
-            }
-
-            auto currentUsers = db.getUsersMap();
-            auto currentClasses = db.getClassesMap();
-            auto currentDevices = db.getDevicesMap();
-
-            // Merge Users with revision, updatedAtMs, and deleted tombstone using indexed matching
-            if (body["users"].isArray()) {
-                for (const auto& uVal : body["users"].asArray()) {
-                    if (!uVal.isObject()) continue;
-                    std::string uId = uVal["userId"].asString();
-                    if (uId.empty()) continue;
-
-                    core::UserRecord u;
-                    u.userId = uId;
-                    u.username = uVal["username"].asString();
-                    u.passwordHash = uVal["passwordHash"].asString();
-                    u.fullName = uVal["fullName"].asString();
-                    u.email = uVal["email"].asString();
-                    u.role = core::stringToRole(uVal["role"].asString());
-                    u.isActive = uVal["isActive"].asBool(true);
-                    u.registrationNumber = uVal["registrationNumber"].asString();
-                    u.employeeId = uVal["employeeId"].asString();
-                    u.department = uVal["department"].asString();
-                    u.macAddress = uVal["macAddress"].asString();
-                    u.ipOrHostname = uVal["ipOrHostname"].asString();
-                    u.courseCoordinator = uVal["courseCoordinator"].asString();
-                    u.assignedClassId = uVal["assignedClassId"].asString();
-                    u.assignedClassName = uVal["assignedClassName"].asString();
-                    u.mustChangePassword = uVal["mustChangePassword"].asBool(false);
-                    u.revision = static_cast<uint64_t>(uVal["revision"].asInt64(1));
-                    u.updatedAtMs = uVal["updatedAtMs"].asInt64(0);
-                    u.deleted = uVal["deleted"].asBool(false);
-
-                    auto it = currentUsers.find(uId);
-                    // If not found by ID, use secondary indexes (email, username, registration number)
-                    if (it == currentUsers.end()) {
-                        for (auto userIt = currentUsers.begin(); userIt != currentUsers.end(); ++userIt) {
-                            if ((!u.email.empty() && userIt->second.email == u.email) ||
-                                (!u.username.empty() && userIt->second.username == u.username) ||
-                                (!u.registrationNumber.empty() && userIt->second.registrationNumber == u.registrationNumber)) {
-                                it = userIt;
-                                break;
-                            }
-                        }
-                    }
-
-                    if (it == currentUsers.end()) {
-                        currentUsers[uId] = u;
-                    } else {
-                        if (u.revision > it->second.revision ||
-                            (u.revision == it->second.revision && u.updatedAtMs >= it->second.updatedAtMs)) {
-                            if (it->first != uId) {
-                                currentUsers.erase(it);
-                            }
-                            currentUsers[uId] = u;
-                        }
-                    }
-                }
-            }
-
-            // Merge Classes if present
-            if (body.hasKey("classes") && body["classes"].isArray()) {
-                for (const auto& cVal : body["classes"].asArray()) {
-                    if (!cVal.isObject()) continue;
-                    std::string cId = cVal["classId"].asString();
-                    if (cId.empty()) continue;
-                    core::ClassRecord c;
-                    c.classId = cId;
-                    c.courseCode = cVal["courseCode"].asString();
-                    c.courseName = cVal["courseName"].asString();
-                    c.section = cVal["section"].asStringOr("Section A");
-                    c.academicYear = cVal["academicYear"].asStringOr("2026-2027");
-                    c.semester = cVal["semester"].asInt(6);
-                    c.assignedFacultyId = cVal["assignedFacultyId"].asString();
-                    c.assignedFacultyEmail = cVal["assignedFacultyEmail"].asString();
-                    c.assignedFacultyName = cVal["assignedFacultyName"].asString();
-                    c.labRoom = cVal["labRoom"].asString();
-                    c.scheduleTiming = cVal["scheduleTiming"].asString();
-                    currentClasses[cId] = c;
-                }
-            }
-
-            uint64_t newVer = (candidateVer > currentDbVer) ? candidateVer : (currentDbVer + 1);
-            auto commitRes = db.commitCandidateState(std::move(currentUsers), std::move(currentClasses), std::move(currentDevices), newVer);
-            if (!commitRes.isOk()) {
-                return HttpResponse::error(500, "Failed to commit candidate snapshot state: " + commitRes.error());
-            }
-            currentDbVer = newVer;
-        }
-
-        // Return authoritative snapshot
-        auto users = db.getUsersMap();
-        auto classes = db.getClassesMap();
-        auto devices = db.getDevicesMap();
-
-        core::json::Value resp(core::json::Object{});
-        resp["success"] = true;
-        resp["dbVersion"] = static_cast<int64_t>(currentDbVer);
-
-        core::json::Value uArr(core::json::Array{});
-        for (const auto& [_, u] : users) {
-            core::json::Value uObj(core::json::Object{});
-            uObj["userId"] = u.userId;
-            uObj["username"] = u.username;
-            uObj["passwordHash"] = u.passwordHash;
-            uObj["fullName"] = u.fullName;
-            uObj["email"] = u.email;
-            uObj["role"] = std::string(core::roleToString(u.role));
-            uObj["isActive"] = u.isActive;
-            uObj["registrationNumber"] = u.registrationNumber;
-            uObj["employeeId"] = u.employeeId;
-            uObj["department"] = u.department;
-            uObj["macAddress"] = u.macAddress;
-            uObj["ipOrHostname"] = u.ipOrHostname;
-            uObj["courseCoordinator"] = u.courseCoordinator;
-            uObj["assignedClassId"] = u.assignedClassId;
-            uObj["assignedClassName"] = u.assignedClassName;
-            uObj["mustChangePassword"] = u.mustChangePassword;
-            uObj["revision"] = static_cast<int64_t>(u.revision);
-            uObj["updatedAtMs"] = u.updatedAtMs;
-            uObj["deleted"] = u.deleted;
-            uArr.push_back(std::move(uObj));
-        }
-        resp["users"] = std::move(uArr);
-
-        core::json::Value cArr(core::json::Array{});
-        for (const auto& [_, c] : classes) {
-            core::json::Value cObj(core::json::Object{});
-            cObj["classId"] = c.classId;
-            cObj["courseCode"] = c.courseCode;
-            cObj["courseName"] = c.courseName;
-            cObj["section"] = c.section;
-            cObj["academicYear"] = c.academicYear;
-            cObj["semester"] = c.semester;
-            cObj["assignedFacultyId"] = c.assignedFacultyId;
-            cObj["assignedFacultyEmail"] = c.assignedFacultyEmail;
-            cObj["assignedFacultyName"] = c.assignedFacultyName;
-            cObj["labRoom"] = c.labRoom;
-            cObj["scheduleTiming"] = c.scheduleTiming;
-            cArr.push_back(std::move(cObj));
-        }
-        resp["classes"] = std::move(cArr);
-
-        core::json::Value dArr(core::json::Array{});
-        for (const auto& [_, d] : devices) {
-            core::json::Value dObj(core::json::Object{});
-            dObj["deviceId"] = d.deviceId;
-            dObj["hostname"] = d.hostname;
-            dObj["currentIp"] = d.currentIpAddress;
-            dObj["status"] = std::string(core::deviceStatusToString(d.status));
-            dArr.push_back(std::move(dObj));
-        }
-        resp["devices"] = std::move(dArr);
-
-        return HttpResponse::ok(resp);
-    };
-
-    router.post("/api/v1/sync/snapshot", syncSnapshotHandler);
-    router.post("/sync/snapshot", syncSnapshotHandler);
 }
 
 } // namespace kms::server::api
