@@ -218,18 +218,26 @@ enum class ServerState {
 
 - (void)loadLogoImage {
     if (m_logoImage) return;
-    NSArray *possiblePaths = @[
-        [[NSBundle mainBundle] pathForResource:@"kms_logo" ofType:@"png"],
-        [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"assets/kms_logo.png"],
-        [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"kms_logo.png"],
-        [[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:@"Contents/Resources/assets/kms_logo.png"],
-        [[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:@"Contents/Resources/kms_logo.png"],
-        @"assets/kms_logo.png",
-        @"../../assets/kms_logo.png",
-        @"../../../assets/kms_logo.png",
-        [NSString stringWithUTF8String:(kms::core::PathManager::instance().getBinDirectory() + "/../../assets/kms_logo.png").c_str()],
-        [NSString stringWithUTF8String:(kms::core::PathManager::instance().getBinDirectory() + "/../../../assets/kms_logo.png").c_str()]
-    ];
+    NSMutableArray *possiblePaths = [NSMutableArray array];
+    NSString *bundleRes = [[NSBundle mainBundle] pathForResource:@"kms_logo" ofType:@"png"];
+    if (bundleRes) [possiblePaths addObject:bundleRes];
+    NSString *resPath = [[NSBundle mainBundle] resourcePath];
+    if (resPath) {
+        [possiblePaths addObject:[resPath stringByAppendingPathComponent:@"assets/kms_logo.png"]];
+        [possiblePaths addObject:[resPath stringByAppendingPathComponent:@"kms_logo.png"]];
+    }
+    NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
+    if (bundlePath) {
+        [possiblePaths addObject:[bundlePath stringByAppendingPathComponent:@"Contents/Resources/assets/kms_logo.png"]];
+        [possiblePaths addObject:[bundlePath stringByAppendingPathComponent:@"Contents/Resources/kms_logo.png"]];
+    }
+    [possiblePaths addObject:@"assets/kms_logo.png"];
+    [possiblePaths addObject:@"../../assets/kms_logo.png"];
+    [possiblePaths addObject:@"../../../assets/kms_logo.png"];
+    std::string binDir = kms::core::PathManager::instance().getBinDirectory();
+    [possiblePaths addObject:[NSString stringWithUTF8String:(binDir + "/../../assets/kms_logo.png").c_str()]];
+    [possiblePaths addObject:[NSString stringWithUTF8String:(binDir + "/../../../assets/kms_logo.png").c_str()]];
+
     for (NSString *p in possiblePaths) {
         if (p && [[NSFileManager defaultManager] fileExistsAtPath:p]) {
             m_logoImage = [[NSImage alloc] initWithContentsOfFile:p];
@@ -3052,6 +3060,11 @@ int NativeDesktopApp::runMacOS(uint16_t httpPort) {
 
         KMSAppDelegate *delegate = [[KMSAppDelegate alloc] initWithPort:httpPort];
         [app setDelegate:delegate];
+        [app finishLaunching];
+        if (!delegate.window) {
+            [delegate applicationDidFinishLaunching:nil];
+        }
+        [app activateIgnoringOtherApps:YES];
         [app run];
     }
     return 0;
