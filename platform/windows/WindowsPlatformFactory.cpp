@@ -18,6 +18,12 @@ namespace kms::platform::windows {
 class WindowsPermissions : public IPermissions {
 public:
     bool hasScreenRecordingPermission() override {
+        // Probe whether the interactive desktop is accessible
+        HDESK hDesk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+        if (hDesk) {
+            CloseDesktop(hDesk);
+            return true;
+        }
         HDC hdc = ::GetDC(nullptr);
         if (!hdc) return false;
         int bpp = ::GetDeviceCaps(hdc, BITSPIXEL);
@@ -26,18 +32,13 @@ public:
     }
 
     bool hasAccessibilityPermission() override {
-        HANDLE hToken = nullptr;
-        if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &hToken)) {
-            return false;
+        // Accessibility requires interaction with the active input desktop
+        HDESK hDesk = OpenInputDesktop(0, FALSE, DESKTOP_CREATEWINDOW | DESKTOP_WRITEOBJECTS);
+        if (hDesk) {
+            CloseDesktop(hDesk);
+            return true;
         }
-        TOKEN_ELEVATION elevation;
-        DWORD cbSize = sizeof(TOKEN_ELEVATION);
-        BOOL isElevated = FALSE;
-        if (::GetTokenInformation(hToken, TokenElevation, &elevation, sizeof(elevation), &cbSize)) {
-            isElevated = elevation.TokenIsElevated != 0;
-        }
-        ::CloseHandle(hToken);
-        return isElevated != FALSE;
+        return isRunningAsAdministrator();
     }
 
     bool isRunningAsAdministrator() override {
@@ -52,7 +53,12 @@ public:
         return isAdmin != FALSE;
     }
 
-    core::Result<void> requestPermissions() override { return core::Result<void>::ok(); }
+    core::Result<void> requestPermissions() override {
+        if (isRunningAsAdministrator()) {
+            return core::Result<void>::ok();
+        }
+        return core::Result<void>::err("Administrator elevation (UAC) required to enforce full lab security policies");
+    }
 };
 
 } // namespace kms::platform::windows

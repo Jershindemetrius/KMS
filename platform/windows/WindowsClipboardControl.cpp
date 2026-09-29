@@ -13,8 +13,21 @@
 
 #include "WindowsClipboardControl.hpp"
 #include <vector>
+#include <thread>
+#include <chrono>
 
 namespace kms::platform::windows {
+
+// Helper to open clipboard with retry loop to handle transient locks by other apps
+static bool openClipboardWithRetry(HWND hWnd, int retries = 10, int delayMs = 5) {
+    for (int i = 0; i < retries; ++i) {
+        if (OpenClipboard(hWnd)) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+    }
+    return false;
+}
 
 core::Result<void> WindowsClipboardControl::lockClipboard() {
     auto clearRes = clearClipboard();
@@ -35,12 +48,13 @@ bool WindowsClipboardControl::isClipboardLocked() const noexcept {
 }
 
 core::Result<void> WindowsClipboardControl::clearClipboard() {
-    if (!OpenClipboard(nullptr)) {
-        return core::Result<void>::error("Unable to open clipboard for clearing");
+    if (!openClipboardWithRetry(nullptr)) {
+        return core::Result<void>::error("Unable to open clipboard for clearing (clipboard locked by another process)");
     }
 
     BOOL emptied = EmptyClipboard();
     CloseClipboard();
+
     if (!emptied) {
         return core::Result<void>::error("EmptyClipboard failed");
     }
@@ -52,8 +66,8 @@ core::Result<std::string> WindowsClipboardControl::getText() {
         return core::Result<std::string>::ok("");
     }
 
-    if (!OpenClipboard(nullptr)) {
-        return core::Result<std::string>::error("Unable to open clipboard");
+    if (!openClipboardWithRetry(nullptr)) {
+        return core::Result<std::string>::error("Unable to open clipboard (clipboard locked by another process)");
     }
 
     HANDLE hData = GetClipboardData(CF_UNICODETEXT);
@@ -91,25 +105,33 @@ core::Result<void> WindowsClipboardControl::setText(std::string_view text) {
         return clearClipboard();
     }
 
-    if (!OpenClipboard(nullptr)) {
-        return core::Result<void>::error("Unable to open clipboard");
-    }
-
-    EmptyClipboard();
-
     HGLOBAL hGlob = GlobalAlloc(GMEM_MOVEABLE, (wideLen + 1) * sizeof(wchar_t));
     if (!hGlob) {
-        CloseClipboard();
         return core::Result<void>::error("Failed to allocate global memory for clipboard");
     }
 
     auto* pDest = static_cast<wchar_t*>(GlobalLock(hGlob));
+    if (!pDest) {
+        GlobalFree(hGlob);
+        return core::Result<void>::error("Failed to lock global memory for clipboard");
+    }
     MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), pDest, wideLen);
     pDest[wideLen] = L'\0';
     GlobalUnlock(hGlob);
 
-    SetClipboardData(CF_UNICODETEXT, hGlob);
+    if (!openClipboardWithRetry(nullptr)) {
+        GlobalFree(hGlob);
+        return core::Result<void>::error("Unable to open clipboard (clipboard locked by another process)");
+    }
+
+    EmptyClipboard();
+    HANDLE hResult = SetClipboardData(CF_UNICODETEXT, hGlob);
     CloseClipboard();
+
+    if (!hResult) {
+        GlobalFree(hGlob);
+        return core::Result<void>::error("SetClipboardData failed");
+    }
 
     return core::Result<void>::ok();
 }

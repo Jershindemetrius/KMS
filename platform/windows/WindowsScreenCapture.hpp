@@ -26,9 +26,9 @@ private:
 
     std::atomic<bool> m_isCapturing{false};
     std::atomic<bool> m_stopRequested{false};
-    int m_targetFps{2};
-    int m_targetWidth{320};
-    int m_targetHeight{180};
+    std::atomic<int> m_targetFps{2};
+    std::atomic<int> m_targetWidth{320};
+    std::atomic<int> m_targetHeight{180};
 
     std::thread m_workerThread;
     mutable std::mutex m_stateMutex;

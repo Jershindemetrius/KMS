@@ -14,6 +14,7 @@
 #include <fcntl.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <sys/stat.h>
 #include <sys/utsname.h>
 #include <dirent.h>
 #include <signal.h>
@@ -93,7 +94,7 @@ std::vector<ScreenResolution> LinuxScreenCapture::getAvailableDisplays() const {
         }
     }
 #endif
-    return { ScreenResolution{ .width = 1920, .height = 1080, .refreshRate = 60 } };
+    return {};
 }
 
 void LinuxScreenCapture::onFrameAvailable(FrameCallback callback) {
@@ -269,12 +270,49 @@ core::Result<void> LinuxClipboardControl::clearClipboard() {
         }
         execlp("xclip", "xclip", "-selection", "clipboard", "/dev/null", (char*)nullptr);
         _exit(1);
+    } else if (pid > 0) {
+        waitpid(pid, nullptr, 0);
     }
 #endif
     return core::Result<void>::ok();
 }
 
 core::Result<std::string> LinuxClipboardControl::getText() {
+    if (m_isLocked) {
+        return core::Result<std::string>::err("Clipboard is locked by policy");
+    }
+#if defined(__linux__) && !defined(__APPLE__)
+    int pipefd[2];
+    if (pipe(pipefd) == 0) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            close(pipefd[0]);
+            dup2(pipefd[1], STDOUT_FILENO);
+            close(pipefd[1]);
+            int devNull = open("/dev/null", O_RDWR);
+            if (devNull >= 0) {
+                dup2(devNull, STDERR_FILENO);
+                close(devNull);
+            }
+            execlp("xclip", "xclip", "-selection", "clipboard", "-o", (char*)nullptr);
+            _exit(1);
+        }
+        close(pipefd[1]);
+        std::string result;
+        char buf[256];
+        ssize_t bytes;
+        while ((bytes = read(pipefd[0], buf, sizeof(buf))) > 0) {
+            result.append(buf, static_cast<size_t>(bytes));
+        }
+        close(pipefd[0]);
+        waitpid(pid, nullptr, 0);
+        if (!result.empty()) {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_clipboardText = result;
+            return core::Result<std::string>::ok(result);
+        }
+    }
+#endif
     std::lock_guard<std::mutex> lock(m_mutex);
     return core::Result<std::string>::ok(m_clipboardText);
 }
@@ -303,6 +341,7 @@ core::Result<void> LinuxClipboardControl::setText(std::string_view text) {
         close(pipefd[0]);
         write(pipefd[1], text.data(), text.size());
         close(pipefd[1]);
+        waitpid(pid, nullptr, 0);
     }
 #endif
     return core::Result<void>::ok();
@@ -362,7 +401,15 @@ void LinuxAppRestriction::monitorWorker() {
             pid_t myPid = getpid();
             struct dirent* entry = nullptr;
             while ((entry = readdir(procDir)) != nullptr) {
-                if (entry->d_type == DT_DIR) {
+                bool isDir = (entry->d_type == DT_DIR);
+                if (entry->d_type == DT_UNKNOWN) {
+                    std::string p = std::string("/proc/") + entry->d_name;
+                    struct stat st{};
+                    if (stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
+                        isDir = true;
+                    }
+                }
+                if (isDir) {
                     char* endptr = nullptr;
                     long pid = std::strtol(entry->d_name, &endptr, 10);
                     if (*endptr == '\0' && pid > 1 && pid != myPid) {
@@ -453,7 +500,7 @@ std::vector<std::string> LinuxSystemInfo::getMacAddresses() {
                     std::string mac;
                     std::getline(f, mac);
                     std::string norm = core::normalizeMac(mac);
-                    if (!norm.empty() && std::find(macs.begin(), macs.end(), norm) == macs.end()) {
+                    if (!norm.empty() && norm != "00:00:00:00:00:00" && std::find(macs.begin(), macs.end(), norm) == macs.end()) {
                         macs.push_back(norm);
                     }
                 }
@@ -461,8 +508,21 @@ std::vector<std::string> LinuxSystemInfo::getMacAddresses() {
         }
         freeifaddrs(ifap);
     }
+    if (macs.empty()) {
+        std::ifstream midFile("/etc/machine-id");
+        if (!midFile.is_open()) midFile.open("/var/lib/dbus/machine-id");
+        if (midFile.is_open()) {
+            std::string mid;
+            std::getline(midFile, mid);
+            if (mid.length() >= 10) {
+                char genMac[32];
+                std::snprintf(genMac, sizeof(genMac), "02:%c%c:%c%c:%c%c:%c%c:%c%c",
+                              mid[0], mid[1], mid[2], mid[3], mid[4], mid[5], mid[6], mid[7], mid[8], mid[9]);
+                macs.push_back(genMac);
+            }
+        }
+    }
 #endif
-    if (macs.empty()) macs.push_back("02:42:ac:11:00:02");
     return macs;
 }
 
@@ -484,8 +544,6 @@ std::vector<std::string> LinuxSystemInfo::getIpAddresses() {
         }
         freeifaddrs(ifap);
     }
-#endif
-    if (ips.empty()) ips.push_back("127.0.0.1");
     return ips;
 }
 
@@ -519,14 +577,34 @@ std::string LinuxSystemInfo::getCpuArchitecture() {
 }
 
 core::DeviceCapabilities LinuxSystemInfo::getCapabilities() {
-    return core::DeviceCapabilities{
-        .canCaptureScreen = true,
-        .canInjectKeyboard = true,
-        .canInjectMouse = true,
-        .canRestrictAppSwitching = true,
-        .canBlockClipboard = true,
-        .canLockScreen = true
-    };
+    core::DeviceCapabilities caps{};
+#if defined(__linux__) && !defined(__APPLE__)
+    caps.hasAdminPrivileges = (geteuid() == 0);
+#ifdef HAVE_X11
+    Display* dpy = XOpenDisplay(nullptr);
+    if (dpy) {
+        caps.canCaptureScreen = true;
+        caps.canBlockClipboard = true;
+#ifdef HAVE_X11_XTEST
+        int eventBase, errorBase, majorVersion, minorVersion;
+        if (XTestQueryExtension(dpy, &eventBase, &errorBase, &majorVersion, &minorVersion)) {
+            caps.canInjectKeyboard = true;
+            caps.canInjectMouse = true;
+        }
+#endif
+        XCloseDisplay(dpy);
+    }
+#endif
+    if (!caps.canInjectKeyboard && access("/dev/uinput", W_OK) == 0) {
+        caps.canInjectKeyboard = true;
+        caps.canInjectMouse = true;
+    }
+    caps.canEnumerateProcesses = (access("/proc", R_OK | X_OK) == 0);
+    caps.canTerminateProcess = caps.hasAdminPrivileges;
+    caps.canRestrictAppSwitching = caps.canEnumerateProcesses;
+    caps.canLockScreen = (system("which loginctl >/dev/null 2>&1") == 0);
+#endif
+    return caps;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -539,7 +617,15 @@ std::vector<ProcessItem> LinuxProcessManager::getRunningProcesses() {
     if (procDir) {
         struct dirent* entry = nullptr;
         while ((entry = readdir(procDir)) != nullptr) {
-            if (entry->d_type == DT_DIR) {
+            bool isDir = (entry->d_type == DT_DIR);
+            if (entry->d_type == DT_UNKNOWN) {
+                std::string p = std::string("/proc/") + entry->d_name;
+                struct stat st{};
+                if (stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
+                    isDir = true;
+                }
+            }
+            if (isDir) {
                 char* endptr = nullptr;
                 long pid = std::strtol(entry->d_name, &endptr, 10);
                 if (*endptr == '\0' && pid > 0) {
@@ -572,10 +658,19 @@ std::vector<ProcessItem> LinuxProcessManager::getRunningProcesses() {
 
 core::Result<void> LinuxProcessManager::terminateProcess(uint32_t pid) {
 #if defined(__linux__) && !defined(__APPLE__)
+    if (pid <= 1 || pid == static_cast<uint32_t>(getpid())) {
+        return core::Result<void>::err("Cannot terminate protected system or self process (PID: " + std::to_string(pid) + ")");
+    }
     if (kill(static_cast<pid_t>(pid), SIGTERM) == 0) {
         return core::Result<void>::ok();
     }
-    return core::Result<void>::err("Failed to terminate process PID: " + std::to_string(pid));
+    int err = errno;
+    if (err == EPERM) {
+        return core::Result<void>::err("Permission denied (EPERM) to terminate process PID: " + std::to_string(pid) + " - root privileges required");
+    } else if (err == ESRCH) {
+        return core::Result<void>::err("Process PID: " + std::to_string(pid) + " does not exist (ESRCH)");
+    }
+    return core::Result<void>::err("Failed to terminate process PID: " + std::to_string(pid) + " (errno: " + std::to_string(err) + ")");
 #else
     (void)pid;
     return core::Result<void>::ok();
@@ -595,26 +690,33 @@ bool LinuxProcessManager::isProcessRunning(std::string_view processName) {
 // -------------------------------------------------------------------------------------------------
 bool LinuxPermissions::hasScreenRecordingPermission() {
 #if defined(__linux__) && !defined(__APPLE__)
-    const char* disp = std::getenv("DISPLAY");
-    const char* wayland = std::getenv("WAYLAND_DISPLAY");
-    return (disp != nullptr || wayland != nullptr);
+#ifdef HAVE_X11
+    Display* dpy = XOpenDisplay(nullptr);
+    if (dpy) {
+        XCloseDisplay(dpy);
+        return true;
+    }
+#endif
+    return false;
 #else
-    return true;
+    return false;
 #endif
 }
 
 bool LinuxPermissions::hasAccessibilityPermission() {
 #if defined(__linux__) && !defined(__APPLE__)
-    const char* disp = std::getenv("DISPLAY");
-    const char* wayland = std::getenv("WAYLAND_DISPLAY");
-    if (!disp && !wayland) return false;
 #ifdef HAVE_X11_XTEST
-    return true;
-#else
-    return (access("/dev/uinput", W_OK) == 0);
+    Display* dpy = XOpenDisplay(nullptr);
+    if (dpy) {
+        int eventBase, errorBase, majorVersion, minorVersion;
+        Bool hasXTest = XTestQueryExtension(dpy, &eventBase, &errorBase, &majorVersion, &minorVersion);
+        XCloseDisplay(dpy);
+        if (hasXTest) return true;
+    }
 #endif
+    return (access("/dev/uinput", W_OK) == 0);
 #else
-    return true;
+    return false;
 #endif
 }
 
@@ -622,11 +724,16 @@ bool LinuxPermissions::isRunningAsAdministrator() {
 #if defined(__linux__) && !defined(__APPLE__)
     return (geteuid() == 0);
 #else
-    return true;
+    return false;
 #endif
 }
 
-core::Result<void> LinuxPermissions::requestPermissions() { return core::Result<void>::ok(); }
+core::Result<void> LinuxPermissions::requestPermissions() {
+    if (isRunningAsAdministrator()) {
+        return core::Result<void>::ok();
+    }
+    return core::Result<void>::err("Root privileges required to manage workstation policies and input devices");
+}
 
 // -------------------------------------------------------------------------------------------------
 // 8. Session Manager
@@ -646,6 +753,8 @@ core::Result<void> LinuxSessionManager::lockScreen(std::string_view lockMessage)
         }
         execlp("loginctl", "loginctl", "lock-session", (char*)nullptr);
         _exit(1);
+    } else if (pid > 0) {
+        waitpid(pid, nullptr, 0);
     }
 #endif
     core::Logger::instance().info("Linux Session locked: " + m_lockMessage);
@@ -655,6 +764,21 @@ core::Result<void> LinuxSessionManager::lockScreen(std::string_view lockMessage)
 core::Result<void> LinuxSessionManager::unlockScreen() {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_isLocked = false;
+#if defined(__linux__) && !defined(__APPLE__)
+    pid_t pid = fork();
+    if (pid == 0) {
+        int devNull = open("/dev/null", O_RDWR);
+        if (devNull >= 0) {
+            dup2(devNull, STDOUT_FILENO);
+            dup2(devNull, STDERR_FILENO);
+            close(devNull);
+        }
+        execlp("loginctl", "loginctl", "unlock-session", (char*)nullptr);
+        _exit(1);
+    } else if (pid > 0) {
+        waitpid(pid, nullptr, 0);
+    }
+#endif
     core::Logger::instance().info("Linux Session unlocked.");
     return core::Result<void>::ok();
 }

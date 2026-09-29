@@ -20,6 +20,10 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#else
+#include <unistd.h>
+#include <sys/wait.h>
+#include <fcntl.h>
 #endif
 
 namespace kms::agent::services {
@@ -204,14 +208,43 @@ AgentConnectionManager::AgentConnectionManager() {
                         } else if (action == "open_url") {
                             auto p = core::json::Value::parse(payload);
                             std::string url = p.hasKey("url") ? p["url"].asString() : payload;
-                            if (!url.empty()) {
+                            // Sanitize and validate URL: strictly http or https schemes only
+                            bool isValidScheme = (url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0);
+                            bool hasInvalidChars = (url.find_first_of(" \"'`$;|&<>\r\n") != std::string::npos);
+                            if (!url.empty() && isValidScheme && !hasInvalidChars) {
 #ifdef _WIN32
                                 ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 #elif defined(__APPLE__)
-                                std::system(("open \"" + url + "\"").c_str());
+                                pid_t pid = fork();
+                                if (pid == 0) {
+                                    int devNull = open("/dev/null", O_RDWR);
+                                    if (devNull >= 0) {
+                                        dup2(devNull, STDOUT_FILENO);
+                                        dup2(devNull, STDERR_FILENO);
+                                        close(devNull);
+                                    }
+                                    execlp("open", "open", url.c_str(), (char*)nullptr);
+                                    _exit(1);
+                                } else if (pid > 0) {
+                                    waitpid(pid, nullptr, 0);
+                                }
 #else
-                                std::system(("xdg-open \"" + url + "\"").c_str());
+                                pid_t pid = fork();
+                                if (pid == 0) {
+                                    int devNull = open("/dev/null", O_RDWR);
+                                    if (devNull >= 0) {
+                                        dup2(devNull, STDOUT_FILENO);
+                                        dup2(devNull, STDERR_FILENO);
+                                        close(devNull);
+                                    }
+                                    execlp("xdg-open", "xdg-open", url.c_str(), (char*)nullptr);
+                                    _exit(1);
+                                } else if (pid > 0) {
+                                    waitpid(pid, nullptr, 0);
+                                }
 #endif
+                            } else if (!url.empty()) {
+                                KMS_LOG_WARN("Blocked invalid or malicious URL in open_url command: " + url);
                             }
                         } else if (action == "power") {
                             auto p = core::json::Value::parse(payload);

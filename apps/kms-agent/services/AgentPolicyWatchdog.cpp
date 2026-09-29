@@ -1,5 +1,6 @@
 #include "AgentPolicyWatchdog.hpp"
 #include "core/logging/Logger.hpp"
+#include "core/common/Constants.hpp"
 
 namespace kms::agent::services {
 
@@ -75,9 +76,9 @@ void AgentPolicyWatchdog::applyPolicy(const core::LabSessionPolicy& policy) {
     // 1. Screen Monitoring Pipeline
     if (m_screenCapture) {
         if (policy.screenMonitoringEnabled) {
-            int fps = policy.screenMonitoringFps > 0 ? policy.screenMonitoringFps : 10;
-            int width = policy.screenMonitoringWidth > 0 ? policy.screenMonitoringWidth : 1280;
-            int height = policy.screenMonitoringHeight > 0 ? policy.screenMonitoringHeight : 720;
+            int fps = policy.screenMonitoringFps > 0 ? policy.screenMonitoringFps : core::constants::GRID_FPS_DEFAULT;
+            int width = policy.screenMonitoringWidth > 0 ? policy.screenMonitoringWidth : core::constants::GRID_THUMBNAIL_WIDTH;
+            int height = policy.screenMonitoringHeight > 0 ? policy.screenMonitoringHeight : core::constants::GRID_THUMBNAIL_HEIGHT;
             auto capRes = m_screenCapture->startCapture(fps, width, height);
             if (!capRes.isOk()) {
                 KMS_LOG_WARN("Failed to start screen capture: " + capRes.error());

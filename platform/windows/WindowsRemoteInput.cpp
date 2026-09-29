@@ -47,30 +47,43 @@ core::Result<void> WindowsRemoteInput::injectMouseMove(int x, int y) {
 }
 
 core::Result<void> WindowsRemoteInput::injectMouseButton(MouseButton button, KeyState state, int x, int y) {
-    if (x >= 0 && y >= 0) {
-        auto moveRes = injectMouseMove(x, y);
-        if (!moveRes.isOk()) {
-            return moveRes;
-        }
-    }
-
     INPUT input{};
     input.type = INPUT_MOUSE;
 
     DWORD flags = 0;
-    switch (button) {
-        case MouseButton::Left:
-            flags = (state == KeyState::Down) ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP;
-            break;
-        case MouseButton::Right:
-            flags = (state == KeyState::Down) ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP;
-            break;
-        case MouseButton::Middle:
-            flags = (state == KeyState::Down) ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP;
-            break;
+
+    // Only move mouse if explicit valid coordinates (>= 0) are provided
+    if (x >= 0 && y >= 0) {
+        int vLeft = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        int vTop = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        int vWidth = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        int vHeight = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+
+        if (vWidth <= 0 || vHeight <= 0) {
+            vLeft = 0;
+            vTop = 0;
+            vWidth = GetSystemMetrics(SM_CXSCREEN);
+            vHeight = GetSystemMetrics(SM_CYSCREEN);
+        }
+
+        if (vWidth > 0 && vHeight > 0) {
+            input.mi.dx = static_cast<LONG>(((x - vLeft) * 65535) / (vWidth > 1 ? (vWidth - 1) : 1));
+            input.mi.dy = static_cast<LONG>(((y - vTop) * 65535) / (vHeight > 1 ? (vHeight - 1) : 1));
+            flags |= MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+        }
+    }
+
+    // Determine button event flag
+    if (button == MouseButton::Left) {
+        flags |= (state == KeyState::Down) ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP;
+    } else if (button == MouseButton::Right) {
+        flags |= (state == KeyState::Down) ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP;
+    } else if (button == MouseButton::Middle) {
+        flags |= (state == KeyState::Down) ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP;
     }
 
     input.mi.dwFlags = flags;
+
     UINT sent = SendInput(1, &input, sizeof(INPUT));
     if (sent == 0) {
         return core::Result<void>::error("SendInput mouse button failed");
@@ -83,7 +96,6 @@ core::Result<void> WindowsRemoteInput::injectKey(uint32_t virtualKey, KeyState s
     INPUT input{};
     input.type = INPUT_KEYBOARD;
     input.ki.wVk = static_cast<WORD>(virtualKey);
-    input.ki.wScan = static_cast<WORD>(MapVirtualKeyW(virtualKey, MAPVK_VK_TO_VSC));
     input.ki.dwFlags = (state == KeyState::Up) ? KEYEVENTF_KEYUP : 0;
 
     UINT sent = SendInput(1, &input, sizeof(INPUT));
@@ -120,8 +132,8 @@ core::Result<void> WindowsRemoteInput::injectText(std::string_view text) {
         inputs[1].ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
 
         UINT sent = SendInput(2, inputs, sizeof(INPUT));
-        if (sent == 0) {
-            return core::Result<void>::error("SendInput unicode text failed");
+        if (sent != 2) {
+            return core::Result<void>::error("SendInput unicode text failed (incomplete input dispatch)");
         }
     }
 

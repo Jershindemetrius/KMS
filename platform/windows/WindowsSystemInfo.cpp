@@ -126,9 +126,6 @@ std::vector<std::string> WindowsSystemInfo::getIpAddresses() {
         }
     }
 
-    if (ips.empty()) {
-        ips.push_back("127.0.0.1");
-    }
     return ips;
 }
 
@@ -182,14 +179,6 @@ std::string WindowsSystemInfo::getCpuArchitecture() {
 
 core::DeviceCapabilities WindowsSystemInfo::getCapabilities() {
     core::DeviceCapabilities caps;
-    caps.canCaptureScreen = true;
-    caps.canInjectKeyboard = true;
-    caps.canInjectMouse = true;
-    caps.canRestrictAppSwitching = true;
-    caps.canBlockClipboard = true;
-    caps.canLockScreen = true;
-    caps.canEnumerateProcesses = true;
-    caps.canTerminateProcess = true;
 
     BOOL isAdmin = FALSE;
     PSID adminGroup = nullptr;
@@ -199,6 +188,32 @@ core::DeviceCapabilities WindowsSystemInfo::getCapabilities() {
         FreeSid(adminGroup);
     }
     caps.hasAdminPrivileges = (isAdmin != FALSE);
+
+    // Verify active desktop accessibility dynamically
+    HDESK hDesk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    if (hDesk) {
+        CloseDesktop(hDesk);
+        caps.canCaptureScreen = true;
+        caps.canInjectKeyboard = true;
+        caps.canInjectMouse = true;
+    } else {
+        HWND hDesktop = GetDesktopWindow();
+        HDC hdc = GetDC(hDesktop);
+        if (hdc) {
+            caps.canCaptureScreen = (GetDeviceCaps(hdc, BITSPIXEL) > 0);
+            ReleaseDC(hDesktop, hdc);
+        } else {
+            caps.canCaptureScreen = false;
+        }
+        caps.canInjectKeyboard = false;
+        caps.canInjectMouse = false;
+    }
+
+    caps.canRestrictAppSwitching = true;
+    caps.canBlockClipboard = true;
+    caps.canLockScreen = true;
+    caps.canEnumerateProcesses = true;
+    caps.canTerminateProcess = caps.hasAdminPrivileges;
 
     return caps;
 }

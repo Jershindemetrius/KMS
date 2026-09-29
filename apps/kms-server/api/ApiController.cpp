@@ -847,7 +847,12 @@ void ApiController::registerRoutes(HttpRouter& router) {
             }
         }
         dev.macAddresses = std::move(parsedMacs);
-        dev.currentIpAddress = body["currentIp"].isString() ? body["currentIp"].asString() : req.clientIp;
+        std::string reqIp = body["currentIp"].isString() ? body["currentIp"].asString() : "";
+        if (reqIp.empty() || (reqIp == "127.0.0.1" && !req.clientIp.empty() && req.clientIp != "127.0.0.1")) {
+            dev.currentIpAddress = req.clientIp;
+        } else {
+            dev.currentIpAddress = reqIp;
+        }
         dev.agentVersion = body["agentVersion"].isString() ? body["agentVersion"].asString() : "1.0.0";
 
         std::string campusToken = req.headers.count("x-campus-token") ? req.headers.at("x-campus-token") : req.getBearerToken();
@@ -936,7 +941,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
             }
         }
 
-        std::string clientIp = body["currentIp"].isString() ? body["currentIp"].asString() : req.clientIp;
+        std::string clientIp = body["currentIp"].isString() ? body["currentIp"].asString() : "";
+        if (clientIp.empty() || (clientIp == "127.0.0.1" && !req.clientIp.empty() && req.clientIp != "127.0.0.1")) {
+            clientIp = req.clientIp;
+        }
         auto res = DeviceRegistryService::instance().updateHeartbeat(deviceId, clientIp);
         if (!res.isOk()) {
             return HttpResponse::error(404, res.error());

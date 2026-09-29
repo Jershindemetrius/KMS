@@ -25,10 +25,24 @@ WindowsScreenCapture::~WindowsScreenCapture() {
 }
 
 core::Result<void> WindowsScreenCapture::initialize() {
+    // Ensure process is Per-Monitor DPI aware so GetSystemMetrics and GDI blit physical pixels
+    HMODULE hUser32 = GetModuleHandleW(L"user32.dll");
+    if (hUser32) {
+        typedef BOOL (WINAPI *SetProcessDpiAwarenessContextProc)(DPI_AWARENESS_CONTEXT);
+        auto pfnSetDpiAwareness = reinterpret_cast<SetProcessDpiAwarenessContextProc>(
+            GetProcAddress(hUser32, "SetProcessDpiAwarenessContext"));
+        if (pfnSetDpiAwareness) {
+            pfnSetDpiAwareness(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        } else {
+            SetProcessDPIAware();
+        }
+    }
     return core::Result<void>::ok();
 }
 
 core::Result<void> WindowsScreenCapture::startCapture(int targetFps, int targetWidth, int targetHeight) {
+    (void)initialize();
+
     std::lock_guard<std::mutex> lock(m_stateMutex);
     if (m_isCapturing) {
         m_stopRequested = true;
@@ -46,8 +60,8 @@ core::Result<void> WindowsScreenCapture::startCapture(int targetFps, int targetW
     m_isCapturing = true;
 
     m_workerThread = std::thread(&WindowsScreenCapture::captureWorker, this);
-    core::Logger::instance().info("Screen capture pipeline started (" + std::to_string(m_targetWidth) + "x" +
-                                 std::to_string(m_targetHeight) + " @" + std::to_string(m_targetFps) + " FPS)");
+    core::Logger::instance().info("Screen capture pipeline started (" + std::to_string(m_targetWidth.load()) + "x" +
+                                 std::to_string(m_targetHeight.load()) + " @" + std::to_string(m_targetFps.load()) + " FPS)");
 
     return core::Result<void>::ok();
 }
@@ -98,13 +112,19 @@ void WindowsScreenCapture::onFrameAvailable(FrameCallback callback) {
 
 void WindowsScreenCapture::captureWorker() {
     using namespace std::chrono;
-    auto frameInterval = milliseconds(1000 / m_targetFps);
 
     while (!m_stopRequested) {
         auto startTime = steady_clock::now();
 
+        int fps = m_targetFps.load();
+        if (fps <= 0) fps = 2;
+        auto frameInterval = milliseconds(1000 / fps);
+
+        int curWidth = m_targetWidth.load();
+        int curHeight = m_targetHeight.load();
+
         CapturedFrame frame;
-        if (captureScreenGdi(frame, m_targetWidth, m_targetHeight)) {
+        if (captureScreenGdi(frame, curWidth, curHeight)) {
             std::lock_guard<std::mutex> lock(m_callbackMutex);
             if (m_callback) {
                 m_callback(frame);
@@ -157,9 +177,17 @@ bool WindowsScreenCapture::captureScreenGdi(CapturedFrame& outFrame, int targetW
     SetBrushOrgEx(hdcMem, 0, 0, nullptr);
 
     // Blit and downscale in single operation from virtual desktop coordinates
-    StretchBlt(hdcMem, 0, 0, targetWidth, targetHeight,
-               hdcScreen, vLeft, vTop, vWidth, vHeight,
-               SRCCOPY);
+    BOOL bltOk = StretchBlt(hdcMem, 0, 0, targetWidth, targetHeight,
+                            hdcScreen, vLeft, vTop, vWidth, vHeight,
+                            SRCCOPY);
+
+    if (!bltOk) {
+        SelectObject(hdcMem, hOldBitmap);
+        DeleteObject(hBitmap);
+        DeleteDC(hdcMem);
+        ReleaseDC(nullptr, hdcScreen);
+        return false;
+    }
 
     BITMAPINFO bmi{};
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -180,8 +208,8 @@ bool WindowsScreenCapture::captureScreenGdi(CapturedFrame& outFrame, int targetW
     DeleteDC(hdcMem);
     ReleaseDC(nullptr, hdcScreen);
 
+    // Explicit check: reject frame if GetDIBits failed (prevent sending garbage)
     if (dibRes == 0) {
-        core::Logger::instance().warn("GetDIBits failed to copy desktop bits into frame buffer");
         return false;
     }
 
@@ -190,8 +218,7 @@ bool WindowsScreenCapture::captureScreenGdi(CapturedFrame& outFrame, int targetW
     outFrame.stride = targetWidth * 4;
     outFrame.timestampMs = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::system_clock::now().time_since_epoch()
-        ).count()
+            std::chrono::system_clock::now().time_since_epoch()).count()
     );
     outFrame.isKeyFrame = true;
 

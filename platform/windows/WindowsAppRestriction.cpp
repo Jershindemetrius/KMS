@@ -130,15 +130,30 @@ void WindowsAppRestriction::monitorWorker() {
                         }
 
                         if (isUnauthorized) {
+                            static const std::vector<std::string> criticalSystemApps = {
+                                "explorer.exe", "dwm.exe", "sihost.exe", "taskhostw.exe",
+                                "shellexperiencehost.exe", "searchhost.exe", "fontdrvhost.exe",
+                                "kms-agent.exe", "kms-server.exe", "system"
+                            };
+                            bool isCriticalSystem = false;
+                            for (const auto& sys : criticalSystemApps) {
+                                if (exeName == sys) {
+                                    isCriticalSystem = true;
+                                    break;
+                                }
+                            }
+
                             core::Logger::instance().warn("Restricted application window detected: " + exeName + " (PID " + std::to_string(pid) + ") - enforcing lab boundary.");
                             ShowWindow(fgWnd, SW_HIDE);
                             PostMessage(fgWnd, WM_CLOSE, 0, 0);
 
-                            // Terminate process to eliminate Alt-Tab bypass
-                            HANDLE killHandle = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
-                            if (killHandle) {
-                                TerminateProcess(killHandle, 1);
-                                CloseHandle(killHandle);
+                            // Terminate process to eliminate Alt-Tab bypass (protect critical system processes)
+                            if (!isCriticalSystem) {
+                                HANDLE killHandle = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
+                                if (killHandle) {
+                                    TerminateProcess(killHandle, 1);
+                                    CloseHandle(killHandle);
+                                }
                             }
                         }
                     }

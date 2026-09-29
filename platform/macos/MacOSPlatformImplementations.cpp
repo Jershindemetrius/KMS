@@ -35,19 +35,21 @@ bool MacOSAppRestriction::isRestrictionActive() const noexcept { return m_isActi
 void MacOSAppRestriction::monitorWorker() {}
 
 std::string MacOSSystemInfo::getHostname() { return "macOS-workstation"; }
-std::vector<std::string> MacOSSystemInfo::getMacAddresses() { return {"00:00:00:00:00:00"}; }
-std::vector<std::string> MacOSSystemInfo::getIpAddresses() { return {"127.0.0.1"}; }
+std::vector<std::string> MacOSSystemInfo::getMacAddresses() { return {}; }
+std::vector<std::string> MacOSSystemInfo::getIpAddresses() { return {}; }
 core::OperatingSystemType MacOSSystemInfo::getOsType() { return core::OperatingSystemType::MacOS; }
 std::string MacOSSystemInfo::getOsVersion() { return "macOS 15.0"; }
 std::string MacOSSystemInfo::getCpuArchitecture() { return "ARM64"; }
 core::DeviceCapabilities MacOSSystemInfo::getCapabilities() {
     core::DeviceCapabilities caps{};
-    caps.canCaptureScreen = true;
-    caps.canInjectKeyboard = true;
-    caps.canInjectMouse = true;
-    caps.canRestrictAppSwitching = true;
-    caps.canBlockClipboard = true;
-    caps.canLockScreen = true;
+    caps.canCaptureScreen = false;
+    caps.canInjectKeyboard = false;
+    caps.canInjectMouse = false;
+    caps.canRestrictAppSwitching = false;
+    caps.canBlockClipboard = false;
+    caps.canLockScreen = false;
+    caps.canEnumerateProcesses = false;
+    caps.canTerminateProcess = false;
     caps.hasAdminPrivileges = false;
     return caps;
 }
@@ -56,17 +58,22 @@ std::vector<ProcessItem> MacOSProcessManager::getRunningProcesses() { return {};
 core::Result<void> MacOSProcessManager::terminateProcess(uint32_t) { return core::Result<void>::err("Unsupported on non-macOS"); }
 bool MacOSProcessManager::isProcessRunning(std::string_view) { return false; }
 
-bool MacOSPermissions::hasScreenRecordingPermission() { return true; }
-bool MacOSPermissions::hasAccessibilityPermission() { return true; }
+bool MacOSPermissions::hasScreenRecordingPermission() { return false; }
+bool MacOSPermissions::hasAccessibilityPermission() { return false; }
 bool MacOSPermissions::isRunningAsAdministrator() { return false; }
-core::Result<void> MacOSPermissions::requestPermissions() { return core::Result<void>::ok(); }
+core::Result<void> MacOSPermissions::requestPermissions() { return core::Result<void>::err("Unsupported on non-macOS"); }
 
 core::Result<void> MacOSSessionManager::lockScreen(std::string_view lockMessage) {
+    std::lock_guard<std::mutex> lock(m_mutex);
     m_isLocked = true;
     m_lockMessage = std::string(lockMessage);
     return core::Result<void>::ok();
 }
-core::Result<void> MacOSSessionManager::unlockScreen() { m_isLocked = false; return core::Result<void>::ok(); }
+core::Result<void> MacOSSessionManager::unlockScreen() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_isLocked = false;
+    return core::Result<void>::ok();
+}
 bool MacOSSessionManager::isScreenLocked() const noexcept { return m_isLocked.load(); }
 core::Result<void> MacOSSessionManager::displayBroadcastMessage(std::string_view, std::string_view) { return core::Result<void>::ok(); }
 

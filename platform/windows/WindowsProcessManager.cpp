@@ -15,6 +15,7 @@
 
 #include "WindowsProcessManager.hpp"
 #include <algorithm>
+#include <vector>
 
 namespace kms::platform::windows {
 
@@ -41,8 +42,8 @@ std::vector<ProcessItem> WindowsProcessManager::getRunningProcesses() {
                 WideCharToMultiByte(CP_UTF8, 0, pe32.szExeFile, -1, item.processName.data(), nameLen, nullptr, nullptr);
             }
 
-            // Memory Usage via PROCESS_QUERY_LIMITED_INFORMATION
-            HANDLE hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, pe32.th32ProcessID);
+            // Open with PROCESS_QUERY_LIMITED_INFORMATION (avoids failing on elevated processes unlike PROCESS_VM_READ)
+            HANDLE hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe32.th32ProcessID);
             if (hProcess) {
                 PROCESS_MEMORY_COUNTERS pmc{};
                 if (GetProcessMemoryInfo(hProcess, &pmc, sizeof(pmc))) {
@@ -71,14 +72,14 @@ std::vector<ProcessItem> WindowsProcessManager::getRunningProcesses() {
 
 core::Result<void> WindowsProcessManager::terminateProcess(uint32_t pid) {
     if (pid == 0 || pid == 4) {
-        return core::Result<void>::error("Cannot terminate system critical process");
+        return core::Result<void>::error("Cannot terminate system critical process (PID 0/4)");
     }
 
     if (pid == GetCurrentProcessId()) {
         return core::Result<void>::error("Cannot terminate the KMS agent process itself");
     }
 
-    // Protect critical Windows system processes and the KMS agent from being killed
+    // Protect critical Windows system processes and KMS agent from being terminated
     HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (hSnap != INVALID_HANDLE_VALUE) {
         PROCESSENTRY32W pe32{};
@@ -91,12 +92,16 @@ core::Result<void> WindowsProcessManager::terminateProcess(uint32_t pid) {
                     static const std::vector<std::wstring> criticalNames = {
                         L"smss.exe", L"csrss.exe", L"wininit.exe", L"services.exe",
                         L"lsass.exe", L"svchost.exe", L"winlogon.exe", L"explorer.exe",
-                        L"kms-agent.exe", L"system"
+                        L"dwm.exe", L"fontdrvhost.exe", L"sihost.exe", L"taskhostw.exe",
+                        L"kms-agent.exe", L"kms-server.exe", L"system"
                     };
                     for (const auto& crit : criticalNames) {
                         if (name == crit) {
                             CloseHandle(hSnap);
-                            return core::Result<void>::error("Cannot terminate protected system process");
+                            char nameBuf[MAX_PATH]{};
+                            WideCharToMultiByte(CP_UTF8, 0, name.c_str(), -1, nameBuf, sizeof(nameBuf), nullptr, nullptr);
+                            return core::Result<void>::error("Cannot terminate protected system process: " +
+                                std::string(nameBuf));
                         }
                     }
                     break;
@@ -115,7 +120,7 @@ core::Result<void> WindowsProcessManager::terminateProcess(uint32_t pid) {
     CloseHandle(hProcess);
 
     if (!res) {
-        return core::Result<void>::error("TerminateProcess call failed");
+        return core::Result<void>::error("TerminateProcess failed");
     }
 
     return core::Result<void>::ok();
@@ -123,17 +128,8 @@ core::Result<void> WindowsProcessManager::terminateProcess(uint32_t pid) {
 
 bool WindowsProcessManager::isProcessRunning(std::string_view processName) {
     auto procs = getRunningProcesses();
-    std::string search = std::string(processName);
-    std::transform(search.begin(), search.end(), search.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-
     for (const auto& p : procs) {
-        std::string pName = p.processName;
-        std::transform(pName.begin(), pName.end(), pName.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (pName == search) {
-            return true;
-        }
+        if (p.processName == processName) return true;
     }
     return false;
 }

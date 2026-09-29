@@ -43,6 +43,10 @@ elseif(UNIX)
         linux/LinuxPlatformImplementations.hpp
         linux/LinuxPlatformImplementations.cpp
     )
+else()
+    list(APPEND PLATFORM_SOURCES
+        interface/PlatformFactoryFallback.cpp
+    )
 endif()
 
 add_library(kms_platform STATIC ${PLATFORM_SOURCES})

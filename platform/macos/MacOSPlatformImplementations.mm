@@ -451,7 +451,6 @@ std::vector<std::string> MacOSSystemInfo::getMacAddresses() {
         freeifaddrs(ifap);
     }
 #endif
-    if (macs.empty()) macs.push_back("AC:DE:48:00:11:22");
     return macs;
 }
 
@@ -474,7 +473,6 @@ std::vector<std::string> MacOSSystemInfo::getIpAddresses() {
         freeifaddrs(ifap);
     }
 #endif
-    if (ips.empty()) ips.push_back("127.0.0.1");
     return ips;
 }
 
@@ -503,14 +501,19 @@ std::string MacOSSystemInfo::getCpuArchitecture() {
 }
 
 core::DeviceCapabilities MacOSSystemInfo::getCapabilities() {
-    return core::DeviceCapabilities{
-        .canCaptureScreen = true,
-        .canInjectKeyboard = true,
-        .canInjectMouse = true,
-        .canRestrictAppSwitching = true,
-        .canBlockClipboard = true,
-        .canLockScreen = true
-    };
+    core::DeviceCapabilities caps{};
+#ifdef __APPLE__
+    caps.canCaptureScreen = CGPreflightScreenCaptureAccess();
+    caps.canInjectKeyboard = AXIsProcessTrusted();
+    caps.canInjectMouse = caps.canInjectKeyboard;
+    caps.canRestrictAppSwitching = true;
+    caps.canBlockClipboard = true;
+    caps.canLockScreen = true;
+    caps.canEnumerateProcesses = true;
+    caps.canTerminateProcess = (geteuid() == 0);
+    caps.hasAdminPrivileges = (geteuid() == 0);
+#endif
+    return caps;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -540,10 +543,19 @@ std::vector<ProcessItem> MacOSProcessManager::getRunningProcesses() {
 
 core::Result<void> MacOSProcessManager::terminateProcess(uint32_t pid) {
 #ifdef __APPLE__
+    if (pid <= 1 || pid == static_cast<uint32_t>(getpid())) {
+        return core::Result<void>::err("Cannot terminate protected system or self process (PID: " + std::to_string(pid) + ")");
+    }
     if (kill(static_cast<pid_t>(pid), SIGTERM) == 0) {
         return core::Result<void>::ok();
     }
-    return core::Result<void>::err("Failed to terminate process PID: " + std::to_string(pid));
+    int err = errno;
+    if (err == EPERM) {
+        return core::Result<void>::err("Permission denied (EPERM) to terminate process PID: " + std::to_string(pid) + " - root privileges required");
+    } else if (err == ESRCH) {
+        return core::Result<void>::err("Process PID: " + std::to_string(pid) + " does not exist (ESRCH)");
+    }
+    return core::Result<void>::err("Failed to terminate process PID: " + std::to_string(pid) + " (errno: " + std::to_string(err) + ")");
 #else
     (void)pid;
     return core::Result<void>::ok();
