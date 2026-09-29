@@ -28,7 +28,7 @@ struct HttpAgentResponse {
     std::string body;
 };
 
-static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port, const std::string& path, const void* data, size_t dataLen, const std::string& contentType, const std::string& token = "") {
+static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port, const std::string& path, const void* data, size_t dataLen, const std::string& contentType, const std::string& token = "", const std::string& method = "POST") {
     HttpAgentResponse resp{};
     if (host.empty()) {
         return resp;
@@ -72,7 +72,7 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
     if (s == INVALID_SOCK) return resp;
 
     std::ostringstream oss;
-    oss << "POST " << path << " HTTP/1.1\r\n"
+    oss << method << " " << path << " HTTP/1.1\r\n"
         << "Host: " << host << ":" << port << "\r\n"
         << "Content-Type: " << contentType << "\r\n"
         << "Content-Length: " << dataLen << "\r\n";
@@ -192,14 +192,14 @@ AgentConnectionManager::AgentConnectionManager() {
 
                         auto mgr = platform::PlatformFactory::createSessionManager();
                         if (action == "lock") {
-                            if (mgr) mgr->lockScreen("Workstation locked by faculty");
+                            if (mgr) { (void)mgr->lockScreen("Workstation locked by faculty"); }
                         } else if (action == "unlock") {
-                            if (mgr) mgr->unlockScreen();
+                            if (mgr) { (void)mgr->unlockScreen(); }
                         } else if (action == "message" || action == "broadcast") {
                             auto p = core::json::Value::parse(payload);
                             std::string title = p.hasKey("title") ? p["title"].asString() : "Laboratory Announcement";
                             std::string msg = p.hasKey("message") ? p["message"].asString() : (p.hasKey("content") ? p["content"].asString() : payload);
-                            if (mgr) mgr->displayBroadcastMessage(title, msg);
+                            if (mgr) { (void)mgr->displayBroadcastMessage(title, msg); }
                         } else if (action == "open_url") {
                             auto p = core::json::Value::parse(payload);
                             std::string url = p.hasKey("url") ? p["url"].asString() : payload;
@@ -318,8 +318,10 @@ void AgentConnectionManager::stateMachineLoop() {
                         m_activeServer = servers.front();
                     }
                     KMS_LOG_INFO("Discovered KMS Server at " + servers.front().ipAddress + ":" + std::to_string(servers.front().port));
+                    m_discoveryService.stopDiscovery();
                     setState(AgentConnectionState::Connecting);
                 } else {
+                    m_discoveryService.stopDiscovery();
                     std::this_thread::sleep_for(std::chrono::milliseconds(m_backoffMs));
                     m_backoffMs = (std::min)(m_backoffMs * 2, core::constants::RECONNECT_MAX_DELAY_MS);
                 }
@@ -337,7 +339,7 @@ void AgentConnectionManager::stateMachineLoop() {
                     break;
                 }
                 // Verify socket connection to server
-                auto testResp = sendHttpRequest(activeServer.ipAddress, activeServer.port, "/api/v1/health", nullptr, 0, "application/json");
+                auto testResp = sendHttpRequest(activeServer.ipAddress, activeServer.port, "/api/v1/health", nullptr, 0, "application/json", "", "GET");
                 // Any valid HTTP response confirms socket connectivity to server
                 if (testResp.statusCode > 0) {
                     setState(AgentConnectionState::Authenticating);

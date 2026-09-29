@@ -3,6 +3,7 @@
 #include "core/networking/WinsockGuard.hpp"
 #include "core/networking/SocketCompat.hpp"
 #include "core/serialization/JsonSerializer.hpp"
+#include "core/common/Constants.hpp"
 
 namespace kms::agent::services {
 
@@ -83,11 +84,26 @@ void AgentDiscoveryService::startDiscovery() {
             if (!m_fallbackServer.hostname.empty() && !m_fallbackServer.ipAddress.empty() && m_fallbackServer.port != 0) {
                 m_servers.push_back(m_fallbackServer);
             } else {
-                // Default local fallback
+                // Default local fallback (HTTP Port 8080)
+                uint16_t fallbackPort = core::constants::DEFAULT_HTTP_PORT;
+                const char* envPort = std::getenv("KMS_SERVER_PORT");
+                if (envPort && std::strlen(envPort) > 0) {
+                    try { fallbackPort = static_cast<uint16_t>(std::stoi(envPort)); } catch (...) {}
+                }
+                std::string fallbackHost = "127.0.0.1";
+                const char* envHost = std::getenv("KMS_SERVER_HOST");
+                if (envHost && std::strlen(envHost) > 0) {
+                    fallbackHost = envHost;
+                }
+                const char* envIp = std::getenv("KMS_SERVER_IP");
+                if (envIp && std::strlen(envIp) > 0) {
+                    fallbackHost = envIp;
+                }
+
                 core::DiscoveredServer localFallback;
-                localFallback.hostname = "127.0.0.1";
-                localFallback.ipAddress = "127.0.0.1";
-                localFallback.port = 8443;
+                localFallback.hostname = fallbackHost;
+                localFallback.ipAddress = fallbackHost;
+                localFallback.port = fallbackPort;
                 localFallback.serverVersion = "1.0.0";
                 localFallback.isSecure = false;
                 m_servers.push_back(localFallback);

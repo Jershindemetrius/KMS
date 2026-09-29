@@ -130,9 +130,17 @@ std::string PathManager::getServerExecutablePath() const {
 
 std::string PathManager::getAgentExecutablePath() const {
 #if defined(_WIN32)
-    return (fs::path(m_binDir) / "kms-agent.exe").string();
+    fs::path p = fs::path(m_binDir) / "kms-agent.exe";
+    if (fs::exists(p)) return p.string();
+    fs::path pSibling = fs::path(m_binDir).parent_path() / "kms-agent" / "kms-agent.exe";
+    if (fs::exists(pSibling)) return pSibling.string();
+    return p.string();
 #else
-    return (fs::path(m_binDir) / "kms-agent").string();
+    fs::path p = fs::path(m_binDir) / "kms-agent";
+    if (fs::exists(p)) return p.string();
+    fs::path pSibling = fs::path(m_binDir).parent_path() / "kms-agent" / "kms-agent";
+    if (fs::exists(pSibling)) return pSibling.string();
+    return p.string();
 #endif
 }
 

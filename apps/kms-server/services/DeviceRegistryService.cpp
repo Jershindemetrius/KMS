@@ -92,6 +92,14 @@ core::Result<void> DeviceRegistryService::deleteDevice(const core::DeviceId& dev
 core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::DeviceInfo& device) {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_devices.find(device.deviceId);
+    if (it == m_devices.end() && !device.hostname.empty()) {
+        for (auto devIt = m_devices.begin(); devIt != m_devices.end(); ++devIt) {
+            if (!devIt->second.hostname.empty() && devIt->second.hostname == device.hostname) {
+                it = devIt;
+                break;
+            }
+        }
+    }
 
     if (it != m_devices.end()) {
         // Security check: verify device token if existing device is active
@@ -244,6 +252,15 @@ std::optional<core::DeviceInfo> DeviceRegistryService::getDevice(const core::Dev
     auto it = m_devices.find(deviceId);
     if (it != m_devices.end()) {
         return it->second;
+    }
+    // Also check aliases / hostname / IP
+    for (const auto& [id, dev] : m_devices) {
+        if (!dev.hostname.empty() && dev.hostname == deviceId) {
+            return dev;
+        }
+        if (!dev.currentIpAddress.empty() && dev.currentIpAddress == deviceId) {
+            return dev;
+        }
     }
     return std::nullopt;
 }

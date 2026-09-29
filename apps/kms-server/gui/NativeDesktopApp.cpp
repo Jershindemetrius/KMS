@@ -1596,6 +1596,49 @@ void NativeDesktopApp::renderAdminProfileTab(HDC hdc, int width, int /*height*/)
 // 2. FACULTY DASHBOARD IMPLEMENTATION
 // ==========================================
 
+#ifdef _WIN32
+static bool isLocalWorkstation(const std::string& hostname, const std::string& ip) {
+    char localName[MAX_COMPUTERNAME_LENGTH + 1] = {0};
+    DWORD sz = sizeof(localName);
+    GetComputerNameA(localName, &sz);
+    std::string h1 = hostname, h2 = localName;
+    std::transform(h1.begin(), h1.end(), h1.begin(), [](unsigned char c){ return static_cast<char>(std::tolower(c)); });
+    std::transform(h2.begin(), h2.end(), h2.begin(), [](unsigned char c){ return static_cast<char>(std::tolower(c)); });
+    return (h1 == h2 || h1 == "localhost" || ip == "127.0.0.1" || ip == "localhost");
+}
+
+static bool renderLocalScreenToDC(HDC hdc, int destX, int destY, int destW, int destH) {
+    HDC hdcScr = GetDC(nullptr);
+    if (!hdcScr) return false;
+    int sw = GetSystemMetrics(SM_CXSCREEN);
+    int sh = GetSystemMetrics(SM_CYSCREEN);
+    if (sw <= 0 || sh <= 0 || destW <= 0 || destH <= 0) {
+        ReleaseDC(nullptr, hdcScr);
+        return false;
+    }
+    HDC memDC = CreateCompatibleDC(hdc);
+    if (!memDC) {
+        ReleaseDC(nullptr, hdcScr);
+        return false;
+    }
+    HBITMAP hBmp = CreateCompatibleBitmap(hdc, destW, destH);
+    if (!hBmp) {
+        DeleteDC(memDC);
+        ReleaseDC(nullptr, hdcScr);
+        return false;
+    }
+    HGDIOBJ old = SelectObject(memDC, hBmp);
+    SetStretchBltMode(memDC, HALFTONE);
+    StretchBlt(memDC, 0, 0, destW, destH, hdcScr, 0, 0, sw, sh, SRCCOPY);
+    BitBlt(hdc, destX, destY, destW, destH, memDC, 0, 0, SRCCOPY);
+    SelectObject(memDC, old);
+    DeleteObject(hBmp);
+    DeleteDC(memDC);
+    ReleaseDC(nullptr, hdcScr);
+    return true;
+}
+#endif
+
 void NativeDesktopApp::renderFacultyDashboard(HDC hdc, int width, int height) {
     switch (m_activeFacultyTab) {
     case FacultyTab::LiveGrid:
@@ -1730,6 +1773,14 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
                           pPixels, &bmi, DIB_RGB_COLORS, SRCCOPY);
             frameRendered = true;
         }
+
+#ifdef _WIN32
+        if (!frameRendered && isLocalWorkstation(st.hostname, st.ipAddress)) {
+            int tw = thumbRc.right - thumbRc.left;
+            int th = thumbRc.bottom - thumbRc.top;
+            frameRendered = renderLocalScreenToDC(hdc, thumbRc.left, thumbRc.top, tw, th);
+        }
+#endif
 
         if (!frameRendered) {
             HBRUSH bgBrush = CreateSolidBrush(RGB(15, 23, 42));
@@ -2111,6 +2162,15 @@ void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
                       pModalPixels, &bmi, DIB_RGB_COLORS, SRCCOPY);
         rendered = true;
     }
+
+#ifdef _WIN32
+    if (!rendered && m_focusStationIndex >= 0 && m_focusStationIndex < (int)m_stations.size()) {
+        const auto& st = m_stations[m_focusStationIndex];
+        if (isLocalWorkstation(st.hostname, st.ipAddress)) {
+            rendered = renderLocalScreenToDC(hdc, streamX, streamY, streamW, streamH);
+        }
+    }
+#endif
 
     if (!rendered) {
         HBRUSH bgBrush = CreateSolidBrush(RGB(15, 23, 42));

@@ -188,9 +188,8 @@ bool ServerApplication::start(const config::ServerConfig* customConfig, bool lau
     std::string agentExe = core::PathManager::instance().getAgentExecutablePath();
     if (fs::exists(agentExe)) {
 #ifdef _WIN32
-        std::string quotedExe = "\"" + agentExe + "\"";
-        std::string binDir = core::PathManager::instance().getBinDirectory();
-        ShellExecuteA(nullptr, "open", quotedExe.c_str(), "--background", binDir.c_str(), SW_HIDE);
+        std::string agentDir = fs::path(agentExe).parent_path().string();
+        ShellExecuteA(nullptr, "open", agentExe.c_str(), "--background", agentDir.c_str(), SW_HIDE);
         KMS_LOG_INFO("Auto-started background Workstation Agent: " + agentExe);
 #endif
     }

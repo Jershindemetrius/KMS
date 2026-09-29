@@ -24,6 +24,11 @@ int main(int argc, char* argv[]) {
     std::filesystem::remove(testDbPath + ".bak", cleanEc);
     std::filesystem::remove(testDbPath + ".tmp", cleanEc);
     std::filesystem::remove(testDbPath + ".audit.log", cleanEc);
+#if defined(_WIN32)
+    _putenv_s("KMS_DATABASE_PATH", testDbPath.c_str());
+#else
+    setenv("KMS_DATABASE_PATH", testDbPath.c_str(), 1);
+#endif
     kms::db::DatabaseManager::instance().setDatabaseFilePath(testDbPath);
     (void)kms::db::DatabaseManager::instance().initialize(testDbPath);
 

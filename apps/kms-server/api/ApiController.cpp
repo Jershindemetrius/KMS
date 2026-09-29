@@ -31,6 +31,18 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(val);
     });
 
+    router.post("/api/v1/health", [](const HttpRequest&) {
+        core::json::Value val(core::json::Object{});
+        val["status"] = "healthy";
+        val["app"] = std::string(core::constants::APP_NAME);
+        val["version"] = std::string(core::constants::APP_VERSION);
+        val["onlineDevices"] = static_cast<int>(DeviceRegistryService::instance().getOnlineDeviceCount());
+        val["activeSessions"] = static_cast<int>(SessionCoordinatorService::instance().getActiveSessions().size());
+        val["requiresSetup"] = !AuthService::instance().hasAnyAdmin();
+        val["timestamp"] = core::DateTime::nowIso8601();
+        return HttpResponse::ok(val);
+    });
+
     // 1b. First-run Administrator Setup (One-time, locked once admin exists)
     router.post("/api/v1/auth/setup-admin", [](const HttpRequest& req) {
         if (AuthService::instance().hasAnyAdmin()) {
@@ -962,7 +974,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         std::vector<uint8_t> frameData(req.body.begin(), req.body.end());
-        (void)DeviceRegistryService::instance().updateScreenFrame(deviceId, std::move(frameData));
+        (void)DeviceRegistryService::instance().updateScreenFrame(devOpt->deviceId, std::move(frameData));
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
