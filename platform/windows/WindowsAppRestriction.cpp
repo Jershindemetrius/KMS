@@ -104,7 +104,7 @@ void WindowsAppRestriction::monitorWorker() {
                             std::transform(bLower.begin(), bLower.end(), bLower.begin(), [](unsigned char c) {
                                 return static_cast<char>(std::tolower(c));
                             });
-                            if (exeName == bLower || exeName == (bLower + ".exe") || (!bLower.empty() && exeName.find(bLower) == 0)) {
+                            if (exeName == bLower || exeName == (bLower + ".exe") || std::filesystem::path(exeName).stem().string() == bLower) {
                                 isExplicitlyBlocked = true;
                                 break;
                             }

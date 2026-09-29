@@ -39,8 +39,11 @@ core::Result<void> WindowsClipboardControl::clearClipboard() {
         return core::Result<void>::error("Unable to open clipboard for clearing");
     }
 
-    EmptyClipboard();
+    BOOL emptied = EmptyClipboard();
     CloseClipboard();
+    if (!emptied) {
+        return core::Result<void>::error("EmptyClipboard failed");
+    }
     return core::Result<void>::ok();
 }
 

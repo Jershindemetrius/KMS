@@ -42,6 +42,13 @@ core::Result<void> AuthService::validatePasswordStrength(std::string_view passwo
 
 void AuthService::saveSessionsLocked() {
     std::string path = getSessionsFilePath();
+    try {
+        std::filesystem::path p(path);
+        if (p.has_parent_path()) {
+            std::filesystem::create_directories(p.parent_path());
+        }
+    } catch (...) {}
+
     core::json::Array arr;
     auto now = std::chrono::system_clock::now();
 
@@ -56,19 +63,35 @@ void AuthService::saveSessionsLocked() {
             obj["email"] = s.email;
             obj["mustChangePassword"] = s.mustChangePassword;
             obj["tokenExpiryMinutes"] = s.tokenExpiryMinutes;
-            obj["createdAtMs"] = static_cast<double>(s.createdAtMs);
-            auto expMs = std::chrono::duration_cast<std::chrono::milliseconds>(s.expiresAt.time_since_epoch()).count();
-            obj["expiresAtMs"] = static_cast<double>(expMs);
+            obj["createdAtMs"] = static_cast<int64_t>(s.createdAtMs);
+            auto expMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(s.expiresAt.time_since_epoch()).count());
+            obj["expiresAtMs"] = expMs;
             arr.push_back(std::move(obj));
         }
     }
 
     core::json::Value root(std::move(arr));
     std::string jsonStr = root.serialize();
-    std::ofstream f(path, std::ios::out | std::ios::trunc);
-    if (f.is_open()) {
-        f.write(jsonStr.data(), static_cast<std::streamsize>(jsonStr.size()));
+    std::string tmpPath = path + ".tmp";
+    {
+        std::ofstream f(tmpPath, std::ios::out | std::ios::binary | std::ios::trunc);
+        if (f.is_open()) {
+            f.write(jsonStr.data(), static_cast<std::streamsize>(jsonStr.size()));
+            f.flush();
+        }
     }
+
+#ifdef _WIN32
+    std::wstring wTmp = std::filesystem::path(tmpPath).wstring();
+    std::wstring wDest = std::filesystem::path(path).wstring();
+    if (!MoveFileExW(wTmp.c_str(), wDest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        std::error_code ec;
+        std::filesystem::rename(tmpPath, path, ec);
+    }
+#else
+    std::error_code ec;
+    std::filesystem::rename(tmpPath, path, ec);
+#endif
 }
 
 void AuthService::loadSessionsLocked() {
@@ -83,7 +106,7 @@ void AuthService::loadSessionsLocked() {
     auto now = std::chrono::system_clock::now();
     for (const auto& item : root.asArray()) {
         if (!item.isObject()) continue;
-        int64_t expMs = static_cast<int64_t>(item["expiresAtMs"].asInt(0));
+        int64_t expMs = item["expiresAtMs"].isNumber() ? item["expiresAtMs"].asInt64(0) : 0;
         auto expTime = std::chrono::system_clock::time_point(std::chrono::milliseconds(expMs));
         if (expTime <= now) continue;
 
@@ -98,7 +121,7 @@ void AuthService::loadSessionsLocked() {
         s.fullName = item["fullName"].asString();
         s.mustChangePassword = item["mustChangePassword"].asBool(false);
         s.tokenExpiryMinutes = item["tokenExpiryMinutes"].asInt(60);
-        s.createdAtMs = static_cast<int64_t>(item["createdAtMs"].asInt(0));
+        s.createdAtMs = item["createdAtMs"].isNumber() ? item["createdAtMs"].asInt64(0) : 0;
         s.expiresAt = expTime;
         if (!s.token.empty() && !s.userId.empty()) {
             m_activeSessions[s.token] = s;

@@ -872,13 +872,13 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (existing) {
             std::string devToken = req.getHeader("x-device-token");
             if (devToken.empty()) devToken = req.getBearerToken();
-            // Server trusts X-Device-Token after first approve
-            if ((existing->status == core::DeviceStatus::Approved || existing->status == core::DeviceStatus::Online) &&
-                !existing->authToken.empty() && !devToken.empty() && devToken == existing->authToken) {
+            if ((existing->status == core::DeviceStatus::Online || existing->status == core::DeviceStatus::InSession) &&
+                !existing->authToken.empty() && !isAuthenticated && (devToken.empty() || devToken != existing->authToken)) {
+                return HttpResponse::error(403, "Device currently active/online. Valid device token or campus administrator token required to re-register or update device.");
+            } else if (!existing->authToken.empty() && !devToken.empty() && devToken == existing->authToken) {
                 dev.authToken = existing->authToken;
-                dev.status = core::DeviceStatus::Approved;
-            } else if (existing->status == core::DeviceStatus::Online && !isAuthenticated && (devToken.empty() || devToken != existing->authToken)) {
-                return HttpResponse::error(403, "Device already registered and active. Valid campus token or existing device token required to update registration.");
+                dev.status = (existing->status == core::DeviceStatus::Approved || existing->status == core::DeviceStatus::Online)
+                             ? core::DeviceStatus::Approved : existing->status;
             } else {
                 dev.authToken = existing->authToken.empty() ? core::Uuid::generateV4() : existing->authToken;
                 dev.status = (existing->status == core::DeviceStatus::Approved || existing->status == core::DeviceStatus::Online)

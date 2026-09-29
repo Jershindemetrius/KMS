@@ -197,10 +197,17 @@ void test60DeviceScaleConcurrency() {
 
     core::networking::WinsockGuard::ensureInitialized();
     uint16_t testPort = 19189;
-    server::http::HttpServer testServer("127.0.0.1", testPort, false);
-    server::api::ApiController::registerRoutes(testServer.router());
-    auto startRes = testServer.start();
-    KMS_TEST_CHECK(startRes.isOk(), "Test HTTP server must start on port " + std::to_string(testPort));
+    std::unique_ptr<server::http::HttpServer> testServer;
+    for (uint16_t p = 19189; p <= 19220; ++p) {
+        auto candidate = std::make_unique<server::http::HttpServer>("127.0.0.1", p, false);
+        server::api::ApiController::registerRoutes(candidate->router());
+        if (candidate->start().isOk()) {
+            testPort = p;
+            testServer = std::move(candidate);
+            break;
+        }
+    }
+    KMS_TEST_CHECK(testServer != nullptr, "Test HTTP server must start on an available port in range 19189-19220");
 
     // Admin token for grid telemetry check
     std::string adminToken;
@@ -309,7 +316,9 @@ void test60DeviceScaleConcurrency() {
     KMS_TEST_CHECK(gridJson.isObject() && gridJson.hasKey("devices"), "Grid response must contain devices array");
     KMS_TEST_CHECK(gridJson["count"].asInt64() >= NUM_DEVICES, "Grid count must be at least 60");
 
-    testServer.stop();
+    if (testServer) {
+        testServer->stop();
+    }
 
     std::cout << "Successfully processed 60 concurrent lab workstations over HTTP sockets in "
               << elapsed << " ms!\n";
