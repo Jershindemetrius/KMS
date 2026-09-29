@@ -2,6 +2,7 @@
 
 #include "core/common/Result.hpp"
 #include "core/common/Types.hpp"
+#include "core/common/Constants.hpp"
 #include <string>
 #include <vector>
 #include <map>
@@ -202,8 +203,8 @@ private:
     [[nodiscard]] HttpResponseRaw request(const std::string& method, const std::string& path, const std::string& jsonBody = "") const;
 
     mutable std::mutex m_mutex;
-    std::string m_serverHost{"127.0.0.1"};
-    uint16_t m_serverPort{8443};
+    mutable std::string m_serverHost{"127.0.0.1"};
+    mutable uint16_t m_serverPort{core::constants::DEFAULT_HTTP_PORT};
     std::string m_authToken;
     AuthModel m_currentUser;
 };

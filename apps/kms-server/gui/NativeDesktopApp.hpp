@@ -67,7 +67,7 @@ struct UiStationCard {
 class NativeDesktopApp {
 public:
     // Unified cross-platform entry point for both Windows & macOS
-    static int run(uint16_t httpPort = 8443);
+    static int run(uint16_t httpPort = core::constants::DEFAULT_HTTP_PORT);
 
 #ifdef _WIN32
     // Windows WinMain native entry point
@@ -202,7 +202,7 @@ private:
     HWND m_editPassword{nullptr};
     HWND m_btnLogin{nullptr};
 
-    std::string m_serverHost{"127.0.0.1:8443"};
+    std::string m_serverHost{"127.0.0.1:8080"};
     std::string m_authToken;
 
     int m_windowWidth{1360};

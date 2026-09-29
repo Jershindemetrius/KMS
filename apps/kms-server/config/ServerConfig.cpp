@@ -84,7 +84,7 @@ ServerConfig ServerConfig::deserialize(std::string_view jsonStr) {
     if (root.hasKey("network")) {
         const auto& net = root["network"];
         cfg.network.bindAddress = net["bindAddress"].asStringOr("0.0.0.0");
-        cfg.network.httpPort = static_cast<uint16_t>(net["httpPort"].asInt(8443));
+        cfg.network.httpPort = static_cast<uint16_t>(net["httpPort"].asInt(core::constants::DEFAULT_HTTP_PORT));
         cfg.network.httpsPort = static_cast<uint16_t>(net["httpsPort"].asInt(core::constants::DEFAULT_HTTPS_PORT));
         cfg.network.wssPort = static_cast<uint16_t>(net["wssPort"].asInt(core::constants::DEFAULT_WSS_PORT));
         cfg.network.enableTls = net["enableTls"].asBool(false);

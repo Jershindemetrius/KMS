@@ -17,7 +17,7 @@ struct DatabaseSettings {
 
 struct NetworkSettings {
     std::string bindAddress{"0.0.0.0"};
-    uint16_t httpPort{8443};
+    uint16_t httpPort{core::constants::DEFAULT_HTTP_PORT};
     uint16_t httpsPort{core::constants::DEFAULT_HTTPS_PORT};
     uint16_t wssPort{core::constants::DEFAULT_WSS_PORT};
     bool enableTls{false};

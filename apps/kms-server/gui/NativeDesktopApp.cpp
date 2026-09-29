@@ -118,6 +118,7 @@ NativeDesktopApp::NativeDesktopApp(HINSTANCE hInstance) : m_hInstance(hInstance)
     m_fontSmallBold = CreateFontW(12, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Inter");
     m_fontCode = CreateFontW(13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
 
+    m_serverHost = KmsApiClient::instance().getServerHost() + ":" + std::to_string(KmsApiClient::instance().getServerPort());
     refreshDataFromServices();
 }
 
@@ -415,7 +416,7 @@ void NativeDesktopApp::onCommand(WPARAM wParam, LPARAM /*lParam*/) {
     }
 }
 
-static std::string extractJsonField(const std::string& json, const std::string& key) {
+[[maybe_unused]] static inline std::string extractJsonField(const std::string& json, const std::string& key) {
     std::string search = "\"" + key + "\":\"";
     size_t p = json.find(search);
     if (p == std::string::npos) {
@@ -465,6 +466,7 @@ void NativeDesktopApp::performLogin() {
     auto loginRes = KmsApiClient::instance().login(email, pass);
     if (!loginRes.isOk()) {
         m_loginErrorMessage = loginRes.error();
+        m_serverHost = KmsApiClient::instance().getServerHost() + ":" + std::to_string(KmsApiClient::instance().getServerPort());
         onSize(m_windowWidth, m_windowHeight);
         InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
@@ -993,6 +995,7 @@ void NativeDesktopApp::renderLoginScreen(HDC hdc, int width, int height) {
 
     // Status pill under Sign In button
     RECT statusRc = {cardX + 35, cardY + 270, cardX + cardW - 35, cardY + 298};
+    m_serverHost = KmsApiClient::instance().getServerHost() + ":" + std::to_string(KmsApiClient::instance().getServerPort());
     std::wstring srvText = L"● Server: " + std::wstring(m_serverHost.begin(), m_serverHost.end());
     drawPillBadge(hdc, statusRc, srvText, RGB(240, 253, 244), RGB(22, 163, 74), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
 
@@ -4249,7 +4252,7 @@ void NativeDesktopApp::promptServerSettingsModal() {
         createModernLabel(hDlg, 30, 48, 500, 20, L"KMS Server Address (Host:Port):", m_hInstance, m_fontBold);
 
         std::wstring wEndpoint(currentEndpoint.begin(), currentEndpoint.end());
-        hIpEdit = createModernEdit(hDlg, 30, 72, 500, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"e.g. 192.168.1.10:8443", wEndpoint.c_str());
+        hIpEdit = createModernEdit(hDlg, 30, 72, 500, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"e.g. 192.168.1.10:8080", wEndpoint.c_str());
 
         createModernButtonControl(hDlg, 30, 116, 160, 34, IDD_BTN_TEST, L"⚡ Test Connection", m_hInstance, m_fontRegular);
 
@@ -4268,13 +4271,13 @@ void NativeDesktopApp::promptServerSettingsModal() {
             WideCharToMultiByte(CP_UTF8, 0, szHost, -1, buf, 256, nullptr, nullptr);
             std::string h = buf;
             if (h.empty()) {
-                SetWindowTextW(hStatusStatic, L"Status: ⚠️ Please enter a server address (e.g. 192.168.1.10:8443)");
+                SetWindowTextW(hStatusStatic, L"Status: ⚠️ Please enter a server address (e.g. 192.168.1.10:8080)");
                 return;
             }
-            uint16_t p = 8443;
+            uint16_t p = core::constants::DEFAULT_HTTP_PORT;
             size_t c = h.find(':');
             if (c != std::string::npos) {
-                try { p = static_cast<uint16_t>(std::stoi(h.substr(c + 1))); } catch (...) { p = 8443; }
+                try { p = static_cast<uint16_t>(std::stoi(h.substr(c + 1))); } catch (...) { p = core::constants::DEFAULT_HTTP_PORT; }
                 h = h.substr(0, c);
             }
             KmsApiClient::instance().setServerEndpoint(h, p);
@@ -4301,10 +4304,10 @@ void NativeDesktopApp::promptServerSettingsModal() {
             return false;
         }
 
-        uint16_t p = 8443;
+        uint16_t p = core::constants::DEFAULT_HTTP_PORT;
         size_t c = h.find(':');
         if (c != std::string::npos) {
-            try { p = static_cast<uint16_t>(std::stoi(h.substr(c + 1))); } catch (...) { p = 8443; }
+            try { p = static_cast<uint16_t>(std::stoi(h.substr(c + 1))); } catch (...) { p = core::constants::DEFAULT_HTTP_PORT; }
             h = h.substr(0, c);
         }
 
