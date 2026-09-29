@@ -138,6 +138,41 @@ AgentConnectionManager::AgentConnectionManager() {
     auto& info = const_cast<core::DeviceInfo&>(m_registrationService.getDeviceInfo());
     m_heartbeatService = std::make_unique<AgentHeartbeatService>(info);
 
+    // Stream real-time compressed screen frames (QOI compressed on agent per Constants.hpp)
+    AgentPolicyWatchdog::instance().setFrameHandler([this](const platform::CapturedFrame& frame) {
+        if (m_state != AgentConnectionState::Online && m_state != AgentConnectionState::Registered) {
+            return;
+        }
+        if (frame.buffer.empty() || frame.width <= 0 || frame.height <= 0) {
+            return;
+        }
+        std::string token;
+        {
+            std::lock_guard<std::mutex> lock(m_authMutex);
+            token = m_deviceAuthToken;
+        }
+        core::DiscoveredServer activeServer;
+        {
+            std::lock_guard<std::mutex> lock(m_serverMutex);
+            activeServer = m_activeServer;
+        }
+        if (activeServer.ipAddress.empty()) {
+            return;
+        }
+
+        // Compress to QOI on agent before transmission
+        std::vector<uint8_t> compressed = core::media::encodeQoi(frame.buffer.data(), frame.width, frame.height, true);
+        if (compressed.empty()) {
+            return;
+        }
+
+        std::string deviceId = m_registrationService.getDeviceInfo().deviceId;
+        (void)sendHttpRequest(activeServer.ipAddress, activeServer.port,
+                              "/api/v1/devices/" + deviceId + "/screen",
+                              compressed.data(), compressed.size(),
+                              "image/qoi", token);
+    });
+
     m_heartbeatService->setSender([this](const core::json::Value& pingData) {
         if (m_state != AgentConnectionState::Online && m_state != AgentConnectionState::Registered) {
             return false;

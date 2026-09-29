@@ -153,10 +153,33 @@ std::string PathManager::getCertGenExecutablePath() const {
 
 std::string PathManager::getDataDirectory() const { return m_dataDir; }
 
+void PathManager::setRole(const std::string& role, const std::string& primaryUrl) {
+    if (role == "viewer") {
+        setViewerMode(true, primaryUrl);
+    } else {
+        setViewerMode(false, "");
+    }
+}
+
+std::string PathManager::getRole() const {
+    return m_isViewerMode ? "viewer" : "primary";
+}
+
+bool PathManager::isPrimaryRole() const noexcept {
+    return !m_isViewerMode;
+}
+
 void PathManager::setViewerMode(bool isViewer, const std::string& primaryUrl) {
     m_isViewerMode = isViewer;
     if (!primaryUrl.empty()) {
-        m_primaryServerUrl = (primaryUrl.rfind("primary:", 0) == 0) ? primaryUrl : ("primary:" + primaryUrl);
+        std::string clean = primaryUrl;
+        if (clean.rfind("primary:", 0) == 0) {
+            clean = clean.substr(8);
+        }
+        if (clean.rfind("http://", 0) != 0 && clean.rfind("https://", 0) != 0) {
+            clean = "http://" + clean;
+        }
+        m_primaryServerUrl = clean;
     }
 }
 
@@ -253,6 +276,12 @@ std::string PathManager::getBackupsDirectory() const {
 }
 
 void PathManager::initializeEnvironment() {
+    // Viewers have no local DB and skip environment directory initialization
+    if (isViewerMode()) {
+        KMS_LOG_INFO("PathManager: Viewer role active - skipping environment directory initialization.");
+        return;
+    }
+
     try {
         fs::create_directories(m_dataDir);
         fs::create_directories(m_configDir);

@@ -109,8 +109,11 @@ core::json::Value AgentRegistrationService::createRegistrationPayload() {
     (void)collectDeviceInfo();
     core::json::Value obj(core::json::Object{});
     obj["deviceId"] = m_deviceInfo.deviceId;
-    obj["hostname"] = m_deviceInfo.hostname;
-    obj["currentIp"] = m_deviceInfo.currentIpAddress;
+    std::string ip = m_deviceInfo.currentIpAddress;
+    if (ip.empty() || ip == "0.0.0.0") {
+        ip = "127.0.0.1";
+    }
+    obj["currentIp"] = ip;
     obj["os"] = std::string(core::osTypeToString(m_deviceInfo.osType));
     obj["osVersion"] = m_deviceInfo.osVersion;
     obj["cpuArch"] = m_deviceInfo.cpuArchitecture;
@@ -119,14 +122,18 @@ core::json::Value AgentRegistrationService::createRegistrationPayload() {
     core::json::Value macs(core::json::Array{});
     for (const auto& mac : m_deviceInfo.macAddresses) {
         std::string norm = core::normalizeMac(mac);
-        if (!norm.empty()) {
+        if (!norm.empty() && norm != "00:00:00:00:00:00" && norm != "ff:ff:ff:ff:ff:ff") {
             macs.push_back(norm);
         }
     }
-    obj["macAddresses"] = macs;
-    if (!m_deviceInfo.macAddresses.empty()) {
-        obj["macAddress"] = m_deviceInfo.macAddresses.front();
+    if (macs.asArray().empty()) {
+        std::string fallbackMac = core::normalizeMac("02:00:00:00:00:01");
+        macs.push_back(fallbackMac);
+        obj["macAddress"] = fallbackMac;
+    } else {
+        obj["macAddress"] = macs.asArray().front().asString();
     }
+    obj["macAddresses"] = macs;
 
     core::json::Value caps(core::json::Object{});
     caps["canCaptureScreen"] = m_deviceInfo.capabilities.canCaptureScreen;

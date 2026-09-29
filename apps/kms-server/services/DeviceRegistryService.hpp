@@ -83,6 +83,7 @@ struct DeviceCommand {
     std::map<std::string, core::DeviceId> m_macIndex;          // Normalized MAC -> Canonical deviceId
     std::map<core::DeviceId, ScreenFrameBuffer> m_screenFrames; // Canonical deviceId -> Frame
     std::map<std::string, core::DeviceId> m_frameAliasMap;     // Alias (IP, hostname, etc.) -> Canonical deviceId
+    std::map<std::string, int64_t> m_frameAliasTimestamp;      // Alias -> Last seen epoch ms (TTL tracking)
     std::map<core::DeviceId, std::vector<DeviceCommand>> m_pendingCommands;
     std::vector<BroadcastItem> m_broadcastHistory;
     uint64_t m_nextBroadcastSeq{1};

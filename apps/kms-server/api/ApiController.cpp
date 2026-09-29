@@ -991,7 +991,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
     });
 
     // 22. Screen Streaming: Ingest Frame from Authenticated Agent (QOI compressed or raw)
-    router.post("/api/v1/devices/:id/screen", [](const HttpRequest& req) {
+    auto ingestScreenHandler = [](const HttpRequest& req) {
         std::string deviceId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
         if (deviceId.empty()) {
             return HttpResponse::error(400, "deviceId is required");
@@ -1030,7 +1030,9 @@ void ApiController::registerRoutes(HttpRouter& router) {
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         return HttpResponse::ok(resp);
-    });
+    };
+    router.post("/api/v1/devices/:id/screen", ingestScreenHandler);
+    router.post("/devices/:id/screen", ingestScreenHandler);
 
     auto serveScreenFrame = [](const HttpRequest& req, const std::string& targetId) -> HttpResponse {
         std::string token = req.getHeader("x-device-token");
@@ -1062,10 +1064,12 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(404, "No screen frame available for device: " + targetId);
         }
 
-        // Conditional GET: check If-Modified-Since / sinceMs
+        // Conditional GET: check If-Modified-Since / sinceMs / timestampMs
         int64_t sinceMs = 0;
         if (req.queryParams.count("sinceMs")) {
             try { sinceMs = std::stoll(req.queryParams.at("sinceMs")); } catch (...) {}
+        } else if (req.queryParams.count("timestampMs")) {
+            try { sinceMs = std::stoll(req.queryParams.at("timestampMs")); } catch (...) {}
         } else if (req.headers.count("if-modified-since")) {
             try { sinceMs = std::stoll(req.headers.at("if-modified-since")); } catch (...) {}
         }
@@ -1112,16 +1116,18 @@ void ApiController::registerRoutes(HttpRouter& router) {
     };
 
     // 23. Screen Streaming: Fetch Latest Remote Frame (by UUID)
-    router.get("/api/v1/devices/:id/screen", [serveScreenFrame](const HttpRequest& req) {
+    auto getScreenByIdHandler = [serveScreenFrame](const HttpRequest& req) {
         std::string deviceId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
         if (deviceId.empty()) {
             return HttpResponse::error(400, "deviceId is required");
         }
         return serveScreenFrame(req, deviceId);
-    });
+    };
+    router.get("/api/v1/devices/:id/screen", getScreenByIdHandler);
+    router.get("/devices/:id/screen", getScreenByIdHandler);
 
     // 23b. Screen Streaming: Fetch Latest Remote Frame by MAC address
-    router.get("/api/v1/devices/by-mac/:mac/screen", [serveScreenFrame](const HttpRequest& req) {
+    auto getScreenByMacHandler = [serveScreenFrame](const HttpRequest& req) {
         std::string mac = req.queryParams.count("mac") ? req.queryParams.at("mac") : "";
         if (mac.empty()) {
             std::string p = req.path;
@@ -1136,10 +1142,12 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(400, "mac address parameter is required");
         }
         return serveScreenFrame(req, mac);
-    });
+    };
+    router.get("/api/v1/devices/by-mac/:mac/screen", getScreenByMacHandler);
+    router.get("/devices/by-mac/:mac/screen", getScreenByMacHandler);
 
     // 23c. Devices Grid Endpoint: Thumbnail grid telemetry
-    router.get("/api/v1/devices/grid", [](const HttpRequest& req) {
+    auto devicesGridHandler = [](const HttpRequest& req) {
         std::string token = req.getHeader("x-device-token");
         if (token.empty()) {
             token = req.getBearerToken();
@@ -1207,7 +1215,9 @@ void ApiController::registerRoutes(HttpRouter& router) {
         resp["devices"] = core::json::Value(arr);
         resp["count"] = static_cast<int64_t>(arr.size());
         return HttpResponse::ok(resp);
-    });
+    };
+    router.get("/api/v1/devices/grid", devicesGridHandler);
+    router.get("/devices/grid", devicesGridHandler);
 
 
 
@@ -1596,7 +1606,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
     });
 
     // 41. Authoritative Database Snapshot & Synchronized Sync Endpoint
-    router.post("/api/v1/sync/snapshot", [](const HttpRequest& req) {
+    auto syncSnapshotHandler = [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         if (token.empty()) {
             return HttpResponse::error(401, "Unauthorized: Bearer token required for sync snapshot");
@@ -1624,7 +1634,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             auto currentClasses = db.getClassesMap();
             auto currentDevices = db.getDevicesMap();
 
-            // Merge Users with revision and updatedAtMs and deleted tombstone
+            // Merge Users with revision, updatedAtMs, and deleted tombstone using indexed matching
             if (body["users"].isArray()) {
                 for (const auto& uVal : body["users"].asArray()) {
                     if (!uVal.isObject()) continue;
@@ -1653,11 +1663,26 @@ void ApiController::registerRoutes(HttpRouter& router) {
                     u.deleted = uVal["deleted"].asBool(false);
 
                     auto it = currentUsers.find(uId);
+                    // If not found by ID, use secondary indexes (email, username, registration number)
+                    if (it == currentUsers.end()) {
+                        for (auto userIt = currentUsers.begin(); userIt != currentUsers.end(); ++userIt) {
+                            if ((!u.email.empty() && userIt->second.email == u.email) ||
+                                (!u.username.empty() && userIt->second.username == u.username) ||
+                                (!u.registrationNumber.empty() && userIt->second.registrationNumber == u.registrationNumber)) {
+                                it = userIt;
+                                break;
+                            }
+                        }
+                    }
+
                     if (it == currentUsers.end()) {
                         currentUsers[uId] = u;
                     } else {
                         if (u.revision > it->second.revision ||
                             (u.revision == it->second.revision && u.updatedAtMs >= it->second.updatedAtMs)) {
+                            if (it->first != uId) {
+                                currentUsers.erase(it);
+                            }
                             currentUsers[uId] = u;
                         }
                     }
@@ -1759,7 +1784,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
         resp["devices"] = std::move(dArr);
 
         return HttpResponse::ok(resp);
-    });
+    };
+
+    router.post("/api/v1/sync/snapshot", syncSnapshotHandler);
+    router.post("/sync/snapshot", syncSnapshotHandler);
 }
 
 } // namespace kms::server::api

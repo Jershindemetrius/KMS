@@ -518,7 +518,10 @@ std::vector<std::string> LinuxSystemInfo::getMacAddresses() {
                 char genMac[32];
                 std::snprintf(genMac, sizeof(genMac), "02:%c%c:%c%c:%c%c:%c%c:%c%c",
                               mid[0], mid[1], mid[2], mid[3], mid[4], mid[5], mid[6], mid[7], mid[8], mid[9]);
-                macs.push_back(genMac);
+                std::string normGen = core::normalizeMac(genMac);
+                if (!normGen.empty() && normGen != "00:00:00:00:00:00" && normGen != "ff:ff:ff:ff:ff:ff") {
+                    macs.push_back(normGen);
+                }
             }
         }
     }

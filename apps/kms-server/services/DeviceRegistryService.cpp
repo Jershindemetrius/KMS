@@ -83,16 +83,24 @@ core::Result<void> DeviceRegistryService::deleteDevice(const core::DeviceId& dev
     m_devices.erase(deviceId);
     m_screenFrames.erase(deviceId);
     m_frameAliasMap.erase(deviceId);
+    m_frameAliasTimestamp.erase(deviceId);
     m_pendingCommands.erase(deviceId);
     m_deviceLastBroadcastSeq.erase(deviceId);
     m_lastHeartbeatPersistedMs.erase(deviceId);
-    if (!oldDev.hostname.empty()) m_frameAliasMap.erase(oldDev.hostname);
-    if (!oldDev.currentIpAddress.empty()) m_frameAliasMap.erase(oldDev.currentIpAddress);
+    if (!oldDev.hostname.empty()) {
+        m_frameAliasMap.erase(oldDev.hostname);
+        m_frameAliasTimestamp.erase(oldDev.hostname);
+    }
+    if (!oldDev.currentIpAddress.empty()) {
+        m_frameAliasMap.erase(oldDev.currentIpAddress);
+        m_frameAliasTimestamp.erase(oldDev.currentIpAddress);
+    }
     for (const auto& mac : oldDev.macAddresses) {
         std::string norm = core::normalizeMac(mac);
         if (!norm.empty()) {
             m_macIndex.erase(norm);
             m_frameAliasMap.erase(norm);
+            m_frameAliasTimestamp.erase(norm);
         }
     }
 
@@ -443,18 +451,25 @@ core::Result<void> DeviceRegistryService::updateScreenFrame(const core::DeviceId
     // Store single canonical frame buffer (moves memory, no duplication)
     m_screenFrames[canonicalId] = ScreenFrameBuffer{std::move(frameData), width, height, nowMs};
 
-    // Update alias pointers (string mappings only)
-    m_frameAliasMap[deviceId] = canonicalId;
-    m_frameAliasMap[cleanId] = canonicalId;
-    m_frameAliasMap[canonicalId] = canonicalId;
+    auto setAlias = [this, nowMs, &canonicalId](const std::string& key) {
+        if (!key.empty()) {
+            m_frameAliasMap[key] = canonicalId;
+            m_frameAliasTimestamp[key] = nowMs;
+        }
+    };
+
+    // Update alias pointers with timestamp
+    setAlias(deviceId);
+    setAlias(cleanId);
+    setAlias(canonicalId);
 
     if (matchedDev) {
-        if (!matchedDev->deviceId.empty()) m_frameAliasMap[matchedDev->deviceId] = canonicalId;
-        if (!matchedDev->hostname.empty()) m_frameAliasMap[matchedDev->hostname] = canonicalId;
-        if (!matchedDev->currentIpAddress.empty()) m_frameAliasMap[matchedDev->currentIpAddress] = canonicalId;
+        if (!matchedDev->deviceId.empty()) setAlias(matchedDev->deviceId);
+        if (!matchedDev->hostname.empty()) setAlias(matchedDev->hostname);
+        if (!matchedDev->currentIpAddress.empty()) setAlias(matchedDev->currentIpAddress);
         for (const auto& mac : matchedDev->macAddresses) {
             std::string norm = core::normalizeMac(mac);
-            if (!norm.empty()) m_frameAliasMap[norm] = canonicalId;
+            if (!norm.empty()) setAlias(norm);
         }
     }
 
@@ -472,6 +487,7 @@ core::Result<void> DeviceRegistryService::updateScreenFrame(const core::DeviceId
             // Prune dangling alias mappings pointing to evicted frame
             for (auto aliasIt = m_frameAliasMap.begin(); aliasIt != m_frameAliasMap.end(); ) {
                 if (aliasIt->second == evictedId) {
+                    m_frameAliasTimestamp.erase(aliasIt->first);
                     aliasIt = m_frameAliasMap.erase(aliasIt);
                 } else {
                     ++aliasIt;
@@ -479,9 +495,33 @@ core::Result<void> DeviceRegistryService::updateScreenFrame(const core::DeviceId
             }
         }
     }
-    // Limit alias map size to prevent unbounded growth
-    if (m_frameAliasMap.size() > 300) {
-        m_frameAliasMap.clear();
+
+    // Prune expired aliases (TTL: 60s) to prevent memory leaks
+    for (auto it = m_frameAliasTimestamp.begin(); it != m_frameAliasTimestamp.end(); ) {
+        if (nowMs - it->second > 60000) {
+            m_frameAliasMap.erase(it->first);
+            it = m_frameAliasTimestamp.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    // Cap alias map size to 100 entries max
+    while (m_frameAliasMap.size() > 100) {
+        auto oldest = m_frameAliasTimestamp.begin();
+        for (auto it = m_frameAliasTimestamp.begin(); it != m_frameAliasTimestamp.end(); ++it) {
+            if (it->second < oldest->second) {
+                oldest = it;
+            }
+        }
+        if (oldest != m_frameAliasTimestamp.end()) {
+            m_frameAliasMap.erase(oldest->first);
+            m_frameAliasTimestamp.erase(oldest);
+        } else {
+            m_frameAliasMap.clear();
+            m_frameAliasTimestamp.clear();
+            break;
+        }
     }
 
     return core::Result<void>::ok();
@@ -605,15 +645,22 @@ std::vector<DeviceRegistryService::DeviceCommand> DeviceRegistryService::popPend
     }
     m_deviceLastBroadcastSeq[deviceId] = maxSeq;
 
-    // 3. Clear consumed broadcasts if all registered devices have seen them
+    // 3. Clear consumed broadcasts if all active online devices have seen them
     if (!m_devices.empty()) {
         uint64_t minSeenSeq = UINT64_MAX;
+        size_t activeCount = 0;
         for (const auto& [id, dev] : m_devices) {
-            auto itSeq = m_deviceLastBroadcastSeq.find(id);
-            uint64_t seq = (itSeq != m_deviceLastBroadcastSeq.end()) ? itSeq->second : 0;
-            if (seq < minSeenSeq) {
-                minSeenSeq = seq;
+            if (dev.status == core::DeviceStatus::Online || dev.status == core::DeviceStatus::InSession) {
+                ++activeCount;
+                auto itSeq = m_deviceLastBroadcastSeq.find(id);
+                uint64_t seq = (itSeq != m_deviceLastBroadcastSeq.end()) ? itSeq->second : 0;
+                if (seq < minSeenSeq) {
+                    minSeenSeq = seq;
+                }
             }
+        }
+        if (activeCount <= 1 && maxSeq > 0) {
+            minSeenSeq = maxSeq;
         }
         if (minSeenSeq > 0 && minSeenSeq != UINT64_MAX) {
             for (auto it = m_broadcastHistory.begin(); it != m_broadcastHistory.end(); ) {
@@ -624,10 +671,18 @@ std::vector<DeviceRegistryService::DeviceCommand> DeviceRegistryService::popPend
                 }
             }
         }
+    } else if (maxSeq > 0) {
+        for (auto it = m_broadcastHistory.begin(); it != m_broadcastHistory.end(); ) {
+            if (it->seq <= maxSeq) {
+                it = m_broadcastHistory.erase(it);
+            } else {
+                ++it;
+            }
+        }
     }
 
-    // 4. Cap broadcast queue size
-    while (m_broadcastHistory.size() > 50) {
+    // 4. Cap broadcast queue size (max 20 entries)
+    while (m_broadcastHistory.size() > 20) {
         m_broadcastHistory.erase(m_broadcastHistory.begin());
     }
 

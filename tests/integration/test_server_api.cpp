@@ -154,6 +154,7 @@ void testHttpRouterAndApi() {
     dev.deviceId = core::Uuid::generateV4();
     dev.hostname = "LAB-PC-TEST-01";
     dev.currentIpAddress = "192.168.10.105";
+    dev.macAddresses = {"00:11:22:33:44:55"};
     dev.osType = core::OperatingSystemType::Windows;
     dev.status = core::DeviceStatus::PendingApproval;
     auto regRes = DeviceRegistryService::instance().registerOrUpdateDevice(dev);
@@ -223,6 +224,42 @@ void testHttpRouterAndApi() {
     KMS_TEST_CHECK(screenFetchResp.statusCode == 200, "Screen fetch must return 200");
     KMS_TEST_CHECK(screenFetchResp.headers["Content-Type"] == "image/bmp", "Screen content type image/bmp");
     KMS_TEST_CHECK(screenFetchResp.body.size() == 54 + (1280 * 720 * 4), "BMP body with 54-byte header");
+
+    // 6b. Screen Fetch by MAC Address (/api/v1/devices/by-mac/:mac/screen and unprefixed)
+    HttpRequest macScreenReq;
+    macScreenReq.method = HttpMethod::Get;
+    macScreenReq.path = "/api/v1/devices/by-mac/00:11:22:33:44:55/screen";
+    macScreenReq.queryParams["mac"] = "00:11:22:33:44:55";
+    macScreenReq.headers["Authorization"] = "Bearer " + token;
+    auto macScreenResp = router.route(macScreenReq);
+    KMS_TEST_CHECK(macScreenResp.statusCode == 200, "Screen fetch by MAC status 200");
+    KMS_TEST_CHECK(macScreenResp.headers["Content-Type"] == "image/bmp", "Screen by MAC content type image/bmp");
+
+    HttpRequest unprefixedMacScreenReq;
+    unprefixedMacScreenReq.method = HttpMethod::Get;
+    unprefixedMacScreenReq.path = "/devices/by-mac/00:11:22:33:44:55/screen";
+    unprefixedMacScreenReq.queryParams["mac"] = "00:11:22:33:44:55";
+    unprefixedMacScreenReq.headers["Authorization"] = "Bearer " + token;
+    auto unprefixedMacScreenResp = router.route(unprefixedMacScreenReq);
+    KMS_TEST_CHECK(unprefixedMacScreenResp.statusCode == 200, "Unprefixed screen fetch by MAC status 200");
+
+    // 6c. Screen Grid Endpoint (/api/v1/devices/grid and unprefixed)
+    HttpRequest gridReq;
+    gridReq.method = HttpMethod::Get;
+    gridReq.path = "/api/v1/devices/grid";
+    gridReq.headers["Authorization"] = "Bearer " + token;
+    auto gridResp = router.route(gridReq);
+    KMS_TEST_CHECK(gridResp.statusCode == 200, "Devices grid status 200");
+    auto gridJson = core::json::Value::parse(gridResp.body);
+    KMS_TEST_CHECK(gridJson.isObject() && gridJson["devices"].isArray(), "Devices grid response format");
+    KMS_TEST_CHECK(gridJson["count"].asInt(0) >= 1, "Devices grid count at least 1");
+
+    HttpRequest unprefixedGridReq;
+    unprefixedGridReq.method = HttpMethod::Get;
+    unprefixedGridReq.path = "/devices/grid";
+    unprefixedGridReq.headers["Authorization"] = "Bearer " + token;
+    auto unprefixedGridResp = router.route(unprefixedGridReq);
+    KMS_TEST_CHECK(unprefixedGridResp.statusCode == 200, "Unprefixed devices grid status 200");
 
     // 7. Academic Class Creation & Listing
     ClassRecord testClass;
@@ -349,6 +386,23 @@ void testHttpRouterAndApi() {
     KMS_TEST_CHECK(snapJson["users"].isArray(), "Sync snapshot must contain users array");
     KMS_TEST_CHECK(snapJson["classes"].isArray(), "Sync snapshot must contain classes array");
     KMS_TEST_CHECK(snapJson["devices"].isArray(), "Sync snapshot must contain devices array");
+
+    // 12c. Phase 1b: Unprefixed POST /sync/snapshot
+    HttpRequest unauthSnapReq2;
+    unauthSnapReq2.method = HttpMethod::Post;
+    unauthSnapReq2.path = "/sync/snapshot";
+    auto unauthSnapResp2 = router.route(unauthSnapReq2);
+    KMS_TEST_CHECK(unauthSnapResp2.statusCode == 401, "Unprefixed sync snapshot without token must return 401");
+
+    HttpRequest authSnapReq2;
+    authSnapReq2.method = HttpMethod::Post;
+    authSnapReq2.path = "/sync/snapshot";
+    authSnapReq2.headers["Authorization"] = "Bearer " + token;
+    authSnapReq2.body = snapBody.serialize();
+    auto authSnapResp2 = router.route(authSnapReq2);
+    KMS_TEST_CHECK(authSnapResp2.statusCode == 200, "Unprefixed sync snapshot with admin token must return 200");
+    auto snapJson2 = core::json::Value::parse(authSnapResp2.body);
+    KMS_TEST_CHECK(snapJson2.isObject() && snapJson2["users"].isArray(), "Unprefixed snapshot valid structure");
 
     // 13. Rule 9 & 10: VERIFY ALL WEB PORTAL ROUTES RETURN 404 (REMOVED)
     for (const std::string& portalPath : {"/", "/portal", "/portals", "/student", "/student/dashboard", "/faculty", "/faculty/dashboard", "/faculty/monitoring", "/admin", "/admin/dashboard", "/dashboard"}) {

@@ -182,10 +182,6 @@ void ServerApplication::stopBeacon() {
 bool ServerApplication::start(const config::ServerConfig* customConfig, bool launchGui) {
     if (m_running) return true;
 
-    // 0. PathManager initialization
-    core::PathManager::instance().initializeEnvironment();
-    core::Logger::instance().setLogFile(core::PathManager::instance().getServerLogFilePath());
-
     // 1. ServerConfig loading
     if (customConfig) {
         m_config = *customConfig;
@@ -193,9 +189,21 @@ bool ServerApplication::start(const config::ServerConfig* customConfig, bool lau
         m_config = config::ServerConfig::loadFromFileOrDefault(core::PathManager::instance().getServerConfigFilePath());
     }
 
-    // Handle Viewer mode: lab PC has no local DB, all via KmsApiClient -> Primary IP
+    // 1b. Role configuration: Primary vs Viewer
     if (m_config.isViewer()) {
-        std::string primaryUrl = "primary:http://" + m_config.primaryHost + ":" + std::to_string(m_config.primaryPort);
+        std::string primaryUrl = "http://" + m_config.primaryHost + ":" + std::to_string(m_config.primaryPort);
+        core::PathManager::instance().setRole("viewer", primaryUrl);
+    } else {
+        core::PathManager::instance().setRole("primary", "");
+    }
+
+    // 0. PathManager initialization (skips environment creation in viewer mode)
+    core::PathManager::instance().initializeEnvironment();
+    core::Logger::instance().setLogFile(core::PathManager::instance().getServerLogFilePath());
+
+    // Handle Viewer mode: lab PC has no local DB, all via KmsApiClient -> Primary IP (local lock skipped)
+    if (m_config.isViewer()) {
+        std::string primaryUrl = "http://" + m_config.primaryHost + ":" + std::to_string(m_config.primaryPort);
         core::PathManager::instance().setViewerMode(true, primaryUrl);
         gui::KmsApiClient::instance().setServerEndpoint(m_config.primaryHost, m_config.primaryPort);
 
@@ -205,6 +213,8 @@ bool ServerApplication::start(const config::ServerConfig* customConfig, bool lau
         KMS_LOG_INFO("  PRIMARY INSTANCE @ " + m_config.primaryHost + ":" + std::to_string(m_config.primaryPort));
         KMS_LOG_INFO("Database:");
         KMS_LOG_INFO("  NONE (No local kms_database.json writes - all via KmsApiClient)");
+        KMS_LOG_INFO("Lock:");
+        KMS_LOG_INFO("  SKIPPED (Viewer mode does not hold authority lock)");
         KMS_LOG_INFO("=================================================");
 
         m_running = true;

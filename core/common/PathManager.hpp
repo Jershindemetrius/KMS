@@ -40,6 +40,11 @@ public:
     // Provisions all multi-location directories and default templates
     void initializeEnvironment();
 
+    // Role Mode (Primary vs Viewer)
+    void setRole(const std::string& role, const std::string& primaryUrl = "");
+    [[nodiscard]] std::string getRole() const;
+    [[nodiscard]] bool isPrimaryRole() const noexcept;
+
     // Viewer Mode (Rule: Viewers have no local DB, queries redirect to Primary IP)
     void setViewerMode(bool isViewer, const std::string& primaryUrl = "");
     [[nodiscard]] bool isViewerMode() const noexcept;

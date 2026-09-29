@@ -82,9 +82,42 @@ static core::Result<void> writeJsonToDiskSafely(const std::string& path, const s
     std::string bakPath = path + ".bak";
     std::error_code ec;
 
-    // 1. Maintain .bak copy if primary file exists
-    if (fs::exists(path, ec)) {
-        fs::copy_file(path, bakPath, fs::copy_options::overwrite_existing, ec);
+    // 1. Maintain .bak copy ONLY if primary file exists, is non-empty, and is valid JSON
+    // Protects .bak against being overwritten by corrupt or truncated primary files
+    if (fs::exists(path, ec) && fs::file_size(path, ec) > 0) {
+        std::ifstream testF(path, std::ios::in | std::ios::binary);
+        if (testF.is_open()) {
+            std::string existingContent((std::istreambuf_iterator<char>(testF)), std::istreambuf_iterator<char>());
+            testF.close();
+            auto parsed = core::json::Value::parse(existingContent);
+            if (parsed.isObject() && parsed.hasKey("users")) {
+                std::string tempBak = bakPath + ".tmp";
+#ifdef _WIN32
+                std::wstring tempBakW = fs::path(tempBak).wstring();
+                std::wstring bakPathW = fs::path(bakPath).wstring();
+                FILE* bfp = _wfopen(tempBakW.c_str(), L"wb");
+                if (bfp) {
+                    fwrite(existingContent.data(), 1, existingContent.size(), bfp);
+                    fflush(bfp);
+                    int bfd = _fileno(bfp);
+                    if (bfd >= 0) _commit(bfd);
+                    fclose(bfp);
+                    MoveFileExW(tempBakW.c_str(), bakPathW.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+                }
+#else
+                FILE* bfp = fopen(tempBak.c_str(), "wb");
+                if (bfp) {
+                    fwrite(existingContent.data(), 1, existingContent.size(), bfp);
+                    fflush(bfp);
+                    int bfd = fileno(bfp);
+                    if (bfd >= 0) fsync(bfd);
+                    fclose(bfp);
+                    ec.clear();
+                    fs::rename(tempBak, bakPath, ec);
+                }
+#endif
+            }
+        }
     }
 
     // 2. Write full payload to temporary file and fsync
@@ -288,7 +321,12 @@ core::Result<void> DatabaseManager::loadFromDisk_locked() {
         std::string bakPath = path + ".bak";
         if (fs::exists(bakPath)) {
             KMS_LOG_WARN("Primary database file missing, recovering from backup: " + bakPath);
-            fs::copy_file(bakPath, path, fs::copy_options::overwrite_existing, ec);
+            std::ifstream bakIn(bakPath, std::ios::in | std::ios::binary);
+            if (bakIn.is_open()) {
+                std::string bakData((std::istreambuf_iterator<char>(bakIn)), std::istreambuf_iterator<char>());
+                bakIn.close();
+                (void)writeJsonToDiskSafely(path, bakData);
+            }
         }
     }
     if (!fs::exists(path)) {
@@ -323,8 +361,8 @@ core::Result<void> DatabaseManager::loadFromDisk_locked() {
                         KMS_LOG_WARN("Primary database file is corrupt! Successfully recovered from backup: " + bakPath);
                         auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
                         std::string corruptPath = path + ".corrupt." + std::to_string(nowMs);
-                        fs::copy_file(path, corruptPath, fs::copy_options::overwrite_existing, ec);
-                        fs::copy_file(bakPath, path, fs::copy_options::overwrite_existing, ec);
+                        fs::rename(path, corruptPath, ec);
+                        (void)writeJsonToDiskSafely(path, bakContent);
                         root = std::move(bakRoot);
                         recovered = true;
                     }
@@ -335,7 +373,7 @@ core::Result<void> DatabaseManager::loadFromDisk_locked() {
         if (!recovered) {
             auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
             std::string corruptPath = path + ".corrupt." + std::to_string(nowMs);
-            fs::copy_file(path, corruptPath, fs::copy_options::overwrite_existing, ec);
+            fs::rename(path, corruptPath, ec);
             return core::Result<void>::err("Corrupted database format: root is not an object. Quarantined to " + corruptPath);
         }
     }
@@ -346,6 +384,9 @@ core::Result<void> DatabaseManager::loadFromDisk_locked() {
         if (meta.hasKey("dbVersion")) {
             m_dbVersion = static_cast<uint64_t>(meta["dbVersion"].asInt64(static_cast<int64_t>(m_dbVersion)));
         }
+    }
+    if (root.hasKey("dbVersion")) {
+        m_dbVersion = static_cast<uint64_t>(root["dbVersion"].asInt64(static_cast<int64_t>(m_dbVersion)));
     }
 
     m_users.clear();

@@ -55,7 +55,7 @@ std::vector<std::string> WindowsSystemInfo::getMacAddresses() {
                     ss << std::hex << std::setfill('0') << std::setw(2) << static_cast<int>(curr->PhysicalAddress[i]);
                 }
                 std::string norm = core::normalizeMac(ss.str());
-                if (!norm.empty() && std::find(macs.begin(), macs.end(), norm) == macs.end()) {
+                if (!norm.empty() && norm != "00:00:00:00:00:00" && norm != "ff:ff:ff:ff:ff:ff" && std::find(macs.begin(), macs.end(), norm) == macs.end()) {
                     macs.push_back(norm);
                 }
             }
