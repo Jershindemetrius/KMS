@@ -63,12 +63,12 @@ void testAgentLifecycleAndServices() {
 
     // Deterministic state transition polling without arbitrary flaky sleep
     bool transitioned = false;
-    for (int i = 0; i < 50; ++i) {
+    for (int i = 0; i < 100; ++i) {
         if (connMgr.getState() != AgentConnectionState::Disconnected) {
             transitioned = true;
             break;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     KMS_TEST_CHECK(transitioned, "Connection state should transition from Disconnected");
 

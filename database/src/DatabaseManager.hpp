@@ -52,10 +52,10 @@ public:
     [[nodiscard]] core::Result<void> deleteUser(const core::UserId& userId);
     [[nodiscard]] std::vector<core::UserRecord> getAllUsers() const;
     [[nodiscard]] std::vector<core::UserRecord> getUsersByRole(core::UserRole role) const;
-    [[nodiscard]] std::optional<core::UserRecord> getUserById(const core::UserId& userId) const;
-    [[nodiscard]] std::optional<core::UserRecord> getUserByEmail(const std::string& email) const;
-    [[nodiscard]] std::optional<core::UserRecord> getUserByUsername(const std::string& username) const;
-    [[nodiscard]] std::optional<core::UserRecord> getUserByRegistrationNumber(const std::string& regNo) const;
+    [[nodiscard]] std::optional<core::UserRecord> getUserById(const core::UserId& userId, bool includeDeleted = false) const;
+    [[nodiscard]] std::optional<core::UserRecord> getUserByEmail(const std::string& email, bool includeDeleted = false) const;
+    [[nodiscard]] std::optional<core::UserRecord> getUserByUsername(const std::string& username, bool includeDeleted = false) const;
+    [[nodiscard]] std::optional<core::UserRecord> getUserByRegistrationNumber(const std::string& regNo, bool includeDeleted = false) const;
 
     // Class Operations
     [[nodiscard]] core::Result<void> saveClass(const core::ClassRecord& classRec);

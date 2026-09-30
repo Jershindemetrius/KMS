@@ -1254,19 +1254,24 @@ void ApiController::registerRoutes(HttpRouter& router) {
                 int64_t incomingUpdated = uVal["updatedAtMs"].asInt64(0);
                 bool incomingDeleted = uVal["deleted"].asBool(false);
 
-                // Reconcile using DatabaseManager index lookups (m_userByEmailIndex, m_userByUsernameIndex, id)
+                // Reconcile using DatabaseManager index lookups (m_userByEmailIndex, m_userByUsernameIndex, id) including tombstones
                 std::optional<core::UserRecord> existing;
                 if (!userId.empty()) {
-                    existing = db.getUserById(userId);
+                    existing = db.getUserById(userId, true);
                 }
                 if (!existing && !email.empty()) {
-                    existing = db.getUserByEmail(email);
+                    existing = db.getUserByEmail(email, true);
                 }
                 if (!existing && !username.empty()) {
-                    existing = db.getUserByUsername(username);
+                    existing = db.getUserByUsername(username, true);
                 }
 
                 if (existing) {
+                    // Rule: Never resurrect a deleted tombstone unless incoming has strictly higher revision
+                    if (existing->deleted && !incomingDeleted && incomingRev <= existing->revision) {
+                        continue;
+                    }
+
                     if (incomingRev > existing->revision ||
                         (incomingRev == existing->revision && incomingUpdated > existing->updatedAtMs)) {
                         core::UserRecord rec = *existing;
@@ -1296,7 +1301,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
                         (void)db.saveUser(rec);
                         appliedCount++;
                     }
-                } else if (!userId.empty()) {
+                } else if (!userId.empty() && !incomingDeleted) {
                     core::UserRecord rec;
                     rec.userId = userId;
                     rec.username = username.empty() ? userId : username;
@@ -1316,7 +1321,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
                     rec.mustChangePassword = uVal["mustChangePassword"].asBool(false);
                     rec.revision = incomingRev;
                     rec.updatedAtMs = incomingUpdated > 0 ? incomingUpdated : std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-                    rec.deleted = incomingDeleted;
+                    rec.deleted = false;
 
                     (void)db.saveUser(rec);
                     appliedCount++;

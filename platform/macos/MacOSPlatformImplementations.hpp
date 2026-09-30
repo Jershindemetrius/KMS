@@ -129,6 +129,7 @@ private:
     std::atomic<bool> m_isLocked{false};
     std::string m_lockMessage;
     mutable std::mutex m_mutex;
+    void* m_curtainWindow{nullptr};
 };
 
 } // namespace kms::platform::macos

@@ -165,7 +165,230 @@ void testSecurityNegativeAndConcurrency() {
     (void)AuthService::instance().deleteUser(targetUser.userId);
     (void)DeviceRegistryService::instance().deleteDevice(dummyDevId);
 
-    std::cout << "[PASS] testSecurityNegativeAndConcurrency (Negative Auth, Lockout, Screen Auth, Injection & Concurrency)" << std::endl;
+    // 7. Expired Session Token & Role Authorization Negative Tests
+    // 7a. CryptoUtils constant-time compare verification
+    KMS_TEST_CHECK(core::security::CryptoUtils::constantTimeCompare("secretPassword123", "secretPassword123"), "Constant time compare identical strings");
+    KMS_TEST_CHECK(!core::security::CryptoUtils::constantTimeCompare("secretPassword123", "secretPassword124"), "Constant time compare differing last char");
+    KMS_TEST_CHECK(!core::security::CryptoUtils::constantTimeCompare("short", "longerString"), "Constant time compare differing lengths");
+
+    // 7b. Invalid and tampered Bearer token verification
+    HttpRequest invalidTokenReq;
+    invalidTokenReq.method = HttpMethod::Get;
+    invalidTokenReq.path = "/api/v1/auth/me";
+    invalidTokenReq.headers["Authorization"] = "Bearer tampered.invalid.hmac.signature";
+    auto invalidTokenResp = router.route(invalidTokenReq);
+    KMS_TEST_CHECK(invalidTokenResp.statusCode == 401, "Tampered session token must return 401 Unauthorized");
+
+    // 7c. Role Authorization: Student account attempting Admin/Faculty endpoints
+    std::string studentEmail = "test_student_role@karunya.edu";
+    core::UserRecord studentRecord;
+    studentRecord.userId = core::Uuid::generateV4();
+    studentRecord.email = studentEmail;
+    studentRecord.username = studentEmail;
+    studentRecord.fullName = "Test Student Auth";
+    studentRecord.role = core::UserRole::Student;
+    studentRecord.passwordHash = core::security::CryptoUtils::hashPassword("StudentPass#2026");
+    auto createStuRes = AuthService::instance().createUser(studentRecord);
+    KMS_TEST_CHECK(createStuRes.isOk(), "Create student user for authorization test");
+
+    auto stuLogin = AuthService::instance().login(studentEmail, "StudentPass#2026");
+    KMS_TEST_CHECK(stuLogin.isOk(), "Student login must succeed");
+    std::string studentToken = stuLogin.value().token;
+
+    // Student attempting to list all devices (Requires Admin or Faculty) -> 403 Forbidden
+    HttpRequest stuDevReq;
+    stuDevReq.method = HttpMethod::Get;
+    stuDevReq.path = "/api/v1/devices";
+    stuDevReq.headers["Authorization"] = "Bearer " + studentToken;
+    auto stuDevResp = router.route(stuDevReq);
+    KMS_TEST_CHECK(stuDevResp.statusCode == 403, "Student accessing /devices must return 403 Forbidden");
+
+    // Student attempting to export sync snapshot (Admin only) -> 403 Forbidden
+    HttpRequest stuSyncReq;
+    stuSyncReq.method = HttpMethod::Get;
+    stuSyncReq.path = "/api/v1/sync/snapshot";
+    stuSyncReq.headers["Authorization"] = "Bearer " + studentToken;
+    auto stuSyncResp = router.route(stuSyncReq);
+    KMS_TEST_CHECK(stuSyncResp.statusCode == 403, "Student accessing /sync/snapshot must return 403 Forbidden");
+
+    // Student logout and token expiry
+    AuthService::instance().logout(studentToken);
+    auto postLogoutResp = router.route(stuDevReq);
+    KMS_TEST_CHECK(postLogoutResp.statusCode == 401, "Logged out / invalidated token must return 401 Unauthorized");
+    (void)AuthService::instance().deleteUser(studentRecord.userId);
+
+    // 8. Robust JSON Fuzzing Tests
+    // 8a. Malformed JSON syntax
+    HttpRequest fuzzReq1;
+    fuzzReq1.method = HttpMethod::Post;
+    fuzzReq1.path = "/api/v1/auth/login";
+    fuzzReq1.body = "{ \"email\": \"admin@karunya.edu\", broken_json_syntax: ";
+    auto fuzzResp1 = router.route(fuzzReq1);
+    KMS_TEST_CHECK(fuzzResp1.statusCode == 400, "Malformed JSON syntax must return 400 Bad Request");
+
+    // 8b. JSON Array where Object is expected
+    HttpRequest fuzzReq2;
+    fuzzReq2.method = HttpMethod::Post;
+    fuzzReq2.path = "/api/v1/auth/login";
+    fuzzReq2.body = "[ 1, 2, 3, 4, 5 ]";
+    auto fuzzResp2 = router.route(fuzzReq2);
+    KMS_TEST_CHECK(fuzzResp2.statusCode == 400, "JSON Array body where Object expected must return 400 Bad Request");
+
+    // 8c. Oversized string payload fuzzing (>100KB)
+    HttpRequest fuzzReq3;
+    fuzzReq3.method = HttpMethod::Post;
+    fuzzReq3.path = "/api/v1/auth/login";
+    std::string hugePayload = "{ \"email\": \"" + std::string(100000, 'X') + "\", \"password\": \"short\" }";
+    fuzzReq3.body = hugePayload;
+    auto fuzzResp3 = router.route(fuzzReq3);
+    KMS_TEST_CHECK(fuzzResp3.statusCode == 400 || fuzzResp3.statusCode == 401, "Oversized payload handled safely");
+
+    // 8d. Deeply nested JSON
+    HttpRequest fuzzReq4;
+    fuzzReq4.method = HttpMethod::Post;
+    fuzzReq4.path = "/api/v1/auth/login";
+    fuzzReq4.body = "{\"a\":{\"b\":{\"c\":{\"d\":{\"e\":123}}}}}";
+    auto fuzzResp4 = router.route(fuzzReq4);
+    KMS_TEST_CHECK(fuzzResp4.statusCode == 400, "Nested mismatched object handled cleanly without crash");
+
+    // 9. Tombstone Non-Resurrection Conflict-Free Sync Tests
+    std::string tombstoneEmail = "tombstone_test@karunya.edu";
+    core::UserRecord tombstoneUser;
+    tombstoneUser.userId = core::Uuid::generateV4();
+    tombstoneUser.email = tombstoneEmail;
+    tombstoneUser.username = tombstoneEmail;
+    tombstoneUser.fullName = "Tombstone Test User";
+    tombstoneUser.role = core::UserRole::Faculty;
+    tombstoneUser.passwordHash = core::security::CryptoUtils::hashPassword("Tombstone#2026");
+    tombstoneUser.revision = 10;
+    (void)db::DatabaseManager::instance().saveUser(tombstoneUser);
+
+    // Delete user -> marks deleted=true, bumps revision to 11
+    (void)db::DatabaseManager::instance().deleteUser(tombstoneUser.userId);
+    auto deletedOpt = db::DatabaseManager::instance().getUserById(tombstoneUser.userId, true);
+    KMS_TEST_CHECK(deletedOpt.has_value() && deletedOpt->deleted, "User is now tombstoned (deleted=true)");
+    int64_t tombstoneRevision = deletedOpt->revision;
+    KMS_TEST_CHECK(tombstoneRevision >= 11, "Tombstone revision incremented on delete");
+
+    // 9a. Direct DB resurrection attempt with stale revision (<= tombstoneRevision) MUST FAIL
+    core::UserRecord staleResurrect = tombstoneUser;
+    staleResurrect.deleted = false;
+    staleResurrect.revision = tombstoneRevision;
+    auto staleRes = db::DatabaseManager::instance().saveUser(staleResurrect);
+    KMS_TEST_CHECK(!staleRes.isOk(), "Direct DB saveUser MUST reject resurrection with revision <= tombstone revision");
+    auto stillDeleted = db::DatabaseManager::instance().getUserById(tombstoneUser.userId, true);
+    KMS_TEST_CHECK(stillDeleted.has_value() && stillDeleted->deleted, "User remains deleted after stale resurrection attempt");
+
+    // 9b. Sync snapshot resurrection attempt with stale revision MUST NOT resurrect
+    HttpRequest adminLoginReq;
+    adminLoginReq.method = HttpMethod::Post;
+    adminLoginReq.path = "/api/v1/auth/login";
+    core::json::Value adminLoginBody(core::json::Object{});
+    adminLoginBody["email"] = "admin@karunya.edu";
+    adminLoginBody["password"] = "AdminPass#2026!";
+    adminLoginReq.body = adminLoginBody.serialize();
+    auto adminLoginResp = router.route(adminLoginReq);
+    std::string adminToken;
+    if (adminLoginResp.statusCode == 200) {
+        adminToken = core::json::Value::parse(adminLoginResp.body)["token"].asString();
+    } else {
+        // Fallback login
+        auto admLogin = AuthService::instance().login("admin@karunya.edu", "AdminPass#2026!");
+        if (admLogin.isOk()) adminToken = admLogin.value().token;
+    }
+
+    if (!adminToken.empty()) {
+        HttpRequest syncResurrectReq;
+        syncResurrectReq.method = HttpMethod::Post;
+        syncResurrectReq.path = "/sync/snapshot";
+        syncResurrectReq.headers["Authorization"] = "Bearer " + adminToken;
+        core::json::Value syncBody(core::json::Object{});
+        core::json::Value usersArr(core::json::Array{});
+        core::json::Value staleSyncUser(core::json::Object{});
+        staleSyncUser["userId"] = tombstoneUser.userId;
+        staleSyncUser["email"] = tombstoneEmail;
+        staleSyncUser["username"] = tombstoneEmail;
+        staleSyncUser["fullName"] = "Stale Reincarnation";
+        staleSyncUser["role"] = "Faculty";
+        staleSyncUser["revision"] = static_cast<int64_t>(tombstoneRevision);
+        staleSyncUser["deleted"] = false;
+        usersArr.push_back(staleSyncUser);
+        syncBody["users"] = usersArr;
+        syncResurrectReq.body = syncBody.serialize();
+
+        auto syncResp = router.route(syncResurrectReq);
+        // User must still be deleted in DB!
+        auto checkTombstone = db::DatabaseManager::instance().getUserById(tombstoneUser.userId, true);
+        KMS_TEST_CHECK(checkTombstone.has_value() && checkTombstone->deleted, "Sync snapshot MUST NOT resurrect tombstone with equal/lower revision");
+
+        // 9c. Sync snapshot resurrection attempt with strictly HIGHER revision MUST succeed
+        core::json::Value newUsersArr(core::json::Array{});
+        core::json::Value validSyncUser = staleSyncUser;
+        validSyncUser["revision"] = static_cast<int64_t>(tombstoneRevision + 5);
+        validSyncUser["deleted"] = false;
+        newUsersArr.push_back(validSyncUser);
+        syncBody["users"] = newUsersArr;
+        syncResurrectReq.body = syncBody.serialize();
+
+        auto validSyncResp = router.route(syncResurrectReq);
+        KMS_TEST_CHECK(validSyncResp.statusCode == 200, "Higher revision sync must succeed");
+        auto checkResurrected = db::DatabaseManager::instance().getUserById(tombstoneUser.userId, true);
+        KMS_TEST_CHECK(checkResurrected.has_value() && !checkResurrected->deleted, "User successfully resurrected with strictly higher revision");
+        (void)db::DatabaseManager::instance().deleteUser(tombstoneUser.userId);
+    }
+
+    // 10. 60-FPS Screen Streaming & Soak Concurrency Tests
+    std::string soakDevId = "dev-soak-60fps";
+    core::DeviceInfo soakDev;
+    soakDev.deviceId = soakDevId;
+    soakDev.hostname = "SOAK-PC-60FPS";
+    soakDev.status = core::DeviceStatus::Approved;
+    soakDev.currentIpAddress = "192.168.1.188";
+    soakDev.macAddresses = {"00:1A:2B:3C:4D:EE"};
+    (void)DeviceRegistryService::instance().registerOrUpdateDevice(soakDev);
+
+    constexpr int TOTAL_SOAK_FRAMES = 120;
+    std::atomic<int> framesPushed{0};
+    std::atomic<int> framesPolled{0};
+    std::atomic<bool> soakRunning{true};
+
+    // Producer thread: pushes frames at high throughput (60 FPS burst)
+    std::thread frameProducer([&]() {
+        for (int frameIdx = 1; frameIdx <= TOTAL_SOAK_FRAMES; ++frameIdx) {
+            std::vector<uint8_t> dummyJpeg(512, static_cast<uint8_t>(frameIdx & 0xFF));
+            // Simulate minimal JPEG SOI/EOI
+            dummyJpeg[0] = 0xFF; dummyJpeg[1] = 0xD8;
+            dummyJpeg[510] = 0xFF; dummyJpeg[511] = 0xD9;
+            auto res = DeviceRegistryService::instance().updateScreenFrame(soakDevId, std::move(dummyJpeg), 1280, 720);
+            if (res.isOk()) {
+                framesPushed++;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        soakRunning = false;
+    });
+
+    // Consumer thread: concurrently queries latest screen frame and verifies data integrity
+    std::thread frameConsumer([&]() {
+        while (soakRunning.load() || framesPolled.load() < framesPushed.load()) {
+            auto frame = DeviceRegistryService::instance().getLatestScreenFrame(soakDevId);
+            if (!frame.data.empty()) {
+                framesPolled++;
+                KMS_TEST_CHECK(frame.width == 1280, "Soak frame width 1280");
+                KMS_TEST_CHECK(frame.height == 720, "Soak frame height 720");
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    });
+
+    if (frameProducer.joinable()) frameProducer.join();
+    if (frameConsumer.joinable()) frameConsumer.join();
+
+    KMS_TEST_CHECK(framesPushed.load() == TOTAL_SOAK_FRAMES, "All 120 soak frames successfully pushed at high frame rate");
+    KMS_TEST_CHECK(framesPolled.load() > 0, "Consumer successfully polled frames during 60-FPS soak stream");
+    (void)DeviceRegistryService::instance().deleteDevice(soakDevId);
+
+    std::cout << "[PASS] testSecurityNegativeAndConcurrency (Negative Auth, Lockout, Screen Auth, Injection, Fuzzing, Tombstone Sync & 60-FPS Soak)" << std::endl;
 }
 
 } // namespace kms::tests

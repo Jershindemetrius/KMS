@@ -69,11 +69,14 @@ void AgentDiscoveryService::startDiscovery() {
                     } else if (ip.empty() || ip == "0.0.0.0" || ip == "127.0.0.1") {
                         if (!payloadIp.empty()) ip = payloadIp;
                     }
-                    uint16_t port = core::constants::DEFAULT_HTTP_PORT;
-                    if (parsed.hasKey("httpPort")) {
+                    bool isSecure = parsed["enableTls"].asBool(false);
+                    uint16_t port = isSecure ? core::constants::DEFAULT_HTTPS_PORT : core::constants::DEFAULT_HTTP_PORT;
+                    if (parsed.hasKey("port")) {
+                        port = static_cast<uint16_t>(parsed["port"].asInt(port));
+                    } else if (isSecure && parsed.hasKey("httpsPort")) {
+                        port = static_cast<uint16_t>(parsed["httpsPort"].asInt(core::constants::DEFAULT_HTTPS_PORT));
+                    } else if (!isSecure && parsed.hasKey("httpPort")) {
                         port = static_cast<uint16_t>(parsed["httpPort"].asInt(core::constants::DEFAULT_HTTP_PORT));
-                    } else if (parsed.hasKey("port")) {
-                        port = static_cast<uint16_t>(parsed["port"].asInt(core::constants::DEFAULT_HTTP_PORT));
                     }
 
                     core::DiscoveredServer ds;
@@ -81,7 +84,7 @@ void AgentDiscoveryService::startDiscovery() {
                     ds.port = port;
                     ds.hostname = parsed["hostname"].isString() ? parsed["hostname"].asString() : ip;
                     ds.serverVersion = parsed["version"].isString() ? parsed["version"].asString() : "1.0.0";
-                    ds.isSecure = parsed["enableTls"].asBool(false);
+                    ds.isSecure = isSecure;
 
                     std::lock_guard<std::mutex> lock(m_mutex);
                     m_servers.push_back(ds);

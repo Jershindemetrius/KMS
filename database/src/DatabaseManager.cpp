@@ -882,6 +882,9 @@ core::Result<void> DatabaseManager::saveUser(const core::UserRecord& user) {
     }
     auto itCandidate = candidateUsers.find(u.userId);
     if (itCandidate != candidateUsers.end()) {
+        if (itCandidate->second.deleted && !u.deleted && u.revision <= itCandidate->second.revision) {
+            return core::Result<void>::err("Cannot resurrect deleted user without newer revision");
+        }
         if (u.revision <= itCandidate->second.revision) {
             u.revision = itCandidate->second.revision + 1;
         }
@@ -949,50 +952,74 @@ std::vector<core::UserRecord> DatabaseManager::getUsersByRole(core::UserRole rol
     return list;
 }
 
-std::optional<core::UserRecord> DatabaseManager::getUserById(const core::UserId& userId) const {
+std::optional<core::UserRecord> DatabaseManager::getUserById(const core::UserId& userId, bool includeDeleted) const {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_users.find(userId);
-    if (it != m_users.end() && !it->second.deleted) return it->second;
+    if (it != m_users.end() && (includeDeleted || !it->second.deleted)) return it->second;
     return std::nullopt;
 }
 
-std::optional<core::UserRecord> DatabaseManager::getUserByEmail(const std::string& email) const {
+std::optional<core::UserRecord> DatabaseManager::getUserByEmail(const std::string& email, bool includeDeleted) const {
     std::lock_guard<std::mutex> lock(m_mutex);
     std::string lower = email;
     std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     auto it = m_userByEmailIndex.find(lower);
     if (it != m_userByEmailIndex.end()) {
         auto uIt = m_users.find(it->second);
-        if (uIt != m_users.end() && !uIt->second.deleted) return uIt->second;
+        if (uIt != m_users.end() && (includeDeleted || !uIt->second.deleted)) return uIt->second;
+    }
+    if (includeDeleted) {
+        for (const auto& [id, u] : m_users) {
+            std::string uLower = u.email;
+            std::transform(uLower.begin(), uLower.end(), uLower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (uLower == lower) return u;
+        }
     }
     return std::nullopt;
 }
 
-std::optional<core::UserRecord> DatabaseManager::getUserByUsername(const std::string& username) const {
+std::optional<core::UserRecord> DatabaseManager::getUserByUsername(const std::string& username, bool includeDeleted) const {
     std::lock_guard<std::mutex> lock(m_mutex);
     std::string lower = username;
     std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     auto it = m_userByUsernameIndex.find(lower);
     if (it != m_userByUsernameIndex.end()) {
         auto uIt = m_users.find(it->second);
-        if (uIt != m_users.end() && !uIt->second.deleted) return uIt->second;
+        if (uIt != m_users.end() && (includeDeleted || !uIt->second.deleted)) return uIt->second;
     }
     auto itEmail = m_userByEmailIndex.find(lower);
     if (itEmail != m_userByEmailIndex.end()) {
         auto uIt = m_users.find(itEmail->second);
-        if (uIt != m_users.end() && !uIt->second.deleted) return uIt->second;
+        if (uIt != m_users.end() && (includeDeleted || !uIt->second.deleted)) return uIt->second;
+    }
+    if (includeDeleted) {
+        for (const auto& [id, u] : m_users) {
+            std::string uLower = u.username;
+            std::transform(uLower.begin(), uLower.end(), uLower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (uLower == lower) return u;
+            std::string eLower = u.email;
+            std::transform(eLower.begin(), eLower.end(), eLower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (eLower == lower) return u;
+        }
     }
     return std::nullopt;
 }
 
-std::optional<core::UserRecord> DatabaseManager::getUserByRegistrationNumber(const std::string& regNo) const {
+std::optional<core::UserRecord> DatabaseManager::getUserByRegistrationNumber(const std::string& regNo, bool includeDeleted) const {
     std::lock_guard<std::mutex> lock(m_mutex);
     std::string lower = regNo;
     std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     auto it = m_userByRegNoIndex.find(lower);
     if (it != m_userByRegNoIndex.end()) {
         auto uIt = m_users.find(it->second);
-        if (uIt != m_users.end() && !uIt->second.deleted) return uIt->second;
+        if (uIt != m_users.end() && (includeDeleted || !uIt->second.deleted)) return uIt->second;
+    }
+    if (includeDeleted) {
+        for (const auto& [id, u] : m_users) {
+            std::string rLower = u.registrationNumber;
+            std::transform(rLower.begin(), rLower.end(), rLower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (rLower == lower) return u;
+        }
     }
     return std::nullopt;
 }

@@ -226,6 +226,8 @@ void ServerApplication::startBeacon() {
             payload.httpPort = m_config.network.httpPort;
             payload.httpsPort = m_config.network.httpsPort;
             payload.wssPort = m_config.network.wssPort;
+            payload.enableTls = m_config.network.enableTls;
+            payload.port = m_config.network.enableTls ? m_config.network.httpsPort : m_config.network.httpPort;
             payload.serverVersion = std::string(core::constants::APP_VERSION);
             payload.dbVersion = db::DatabaseManager::instance().getDatabaseVersion();
             payload.timestampEpochMs = std::chrono::duration_cast<std::chrono::milliseconds>(

@@ -109,6 +109,7 @@ core::json::Value AgentRegistrationService::createRegistrationPayload() {
     (void)collectDeviceInfo();
     core::json::Value obj(core::json::Object{});
     obj["deviceId"] = m_deviceInfo.deviceId;
+    obj["hostname"] = m_deviceInfo.hostname.empty() ? "KMS-Agent" : m_deviceInfo.hostname;
     std::string ip = m_deviceInfo.currentIpAddress;
     if (ip.empty() || ip == "0.0.0.0") {
         ip = "127.0.0.1";

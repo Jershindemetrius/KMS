@@ -40,7 +40,16 @@ void testServerAuthorityLockAndRefusal() {
     fs::remove_all(lockFile, cleanEc);
 
     ServerConfig cfg;
-    cfg.network.httpPort = 19185;
+    uint16_t dynamicPort = 19230;
+    for (uint16_t port = 19230; port <= 19270; ++port) {
+        http::HttpServer testProbe("127.0.0.1", port);
+        if (testProbe.start().isOk()) {
+            dynamicPort = port;
+            testProbe.stop();
+            break;
+        }
+    }
+    cfg.network.httpPort = dynamicPort;
 
     // 1. First server instance acquires lock and starts successfully
     ServerApplication app1;

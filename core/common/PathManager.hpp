@@ -61,7 +61,7 @@ private:
     std::string m_certsDir;
     std::string m_userDocsDir;
     bool m_isViewerMode{false};
-    std::string m_primaryServerUrl{"primary:http://127.0.0.1:8080"};
+    std::string m_primaryServerUrl{"http://127.0.0.1:8080"};
 
     void discoverPlatformPaths();
     void seedSampleImportTemplates();

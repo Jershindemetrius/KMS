@@ -43,6 +43,9 @@
     int width = static_cast<int>(CVPixelBufferGetWidth(pixelBuffer));
     int height = static_cast<int>(CVPixelBufferGetHeight(pixelBuffer));
     int stride = static_cast<int>(CVPixelBufferGetBytesPerRow(pixelBuffer));
+    if (size == 0 && width > 0 && height > 0) {
+        size = static_cast<size_t>(stride * height);
+    }
     CMTime presentationTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
     uint64_t timestampMs = presentationTime.timescale > 0
         ? static_cast<uint64_t>((presentationTime.value * 1000) / presentationTime.timescale)
@@ -615,7 +618,64 @@ core::Result<void> MacOSSessionManager::lockScreen(std::string_view lockMessage)
     m_isLocked = true;
     core::Logger::instance().info("macOS Session locked: " + m_lockMessage);
 #ifdef __APPLE__
-    // Invoke macOS display sleep / lock screen immediately
+    // 1. Display AppKit topmost fullscreen Lock Curtain
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (m_curtainWindow) {
+            NSWindow *oldCurtain = (__bridge_transfer NSWindow*)m_curtainWindow;
+            [oldCurtain orderOut:nil];
+            [oldCurtain close];
+            m_curtainWindow = nullptr;
+        }
+
+        NSRect screenRect = [[NSScreen mainScreen] frame];
+        NSWindow *curtain = [[NSWindow alloc] initWithContentRect:screenRect
+                                                        styleMask:NSWindowStyleMaskBorderless
+                                                          backing:NSBackingStoreBuffered
+                                                            defer:NO];
+        [curtain setLevel:NSScreenSaverWindowLevel];
+        [curtain setBackgroundColor:[NSColor colorWithRed:15.0/255.0 green:23.0/255.0 blue:42.0/255.0 alpha:1.0]]; // #0F172A
+        [curtain setOpaque:YES];
+        [curtain setHidesOnDeactivate:NO];
+
+        NSTextField *titleField = [[NSTextField alloc] initWithFrame:NSMakeRect(50, screenRect.size.height / 2 + 60, screenRect.size.width - 100, 50)];
+        [titleField setStringValue:@"KARUNYA MONITORING SYSTEM"];
+        [titleField setFont:[NSFont boldSystemFontOfSize:32]];
+        [titleField setTextColor:[NSColor whiteColor]];
+        [titleField setAlignment:NSTextAlignmentCenter];
+        [titleField setBezeled:NO];
+        [titleField setDrawsBackground:NO];
+        [titleField setEditable:NO];
+        [titleField setSelectable:NO];
+
+        NSTextField *subField = [[NSTextField alloc] initWithFrame:NSMakeRect(50, screenRect.size.height / 2, screenRect.size.width - 100, 40)];
+        [subField setStringValue:@"[ WORKSTATION LOCKED BY INSTRUCTOR ]"];
+        [subField setFont:[NSFont boldSystemFontOfSize:22]];
+        [subField setTextColor:[NSColor colorWithRed:239.0/255.0 green:68.0/255.0 blue:68.0/255.0 alpha:1.0]]; // Red
+        [subField setAlignment:NSTextAlignmentCenter];
+        [subField setBezeled:NO];
+        [subField setDrawsBackground:NO];
+        [subField setEditable:NO];
+        [subField setSelectable:NO];
+
+        NSTextField *msgField = [[NSTextField alloc] initWithFrame:NSMakeRect(80, screenRect.size.height / 2 - 80, screenRect.size.width - 160, 60)];
+        [msgField setStringValue:[NSString stringWithUTF8String:m_lockMessage.c_str()]];
+        [msgField setFont:[NSFont systemFontOfSize:18]];
+        [msgField setTextColor:[NSColor colorWithRed:203.0/255.0 green:213.0/255.0 blue:225.0/255.0 alpha:1.0]]; // Slate 300
+        [msgField setAlignment:NSTextAlignmentCenter];
+        [msgField setBezeled:NO];
+        [msgField setDrawsBackground:NO];
+        [msgField setEditable:NO];
+        [msgField setSelectable:NO];
+
+        [[curtain contentView] addSubview:titleField];
+        [[curtain contentView] addSubview:subField];
+        [[curtain contentView] addSubview:msgField];
+
+        [curtain makeKeyAndOrderFront:nil];
+        m_curtainWindow = (void*)CFBridgingRetain(curtain);
+    });
+
+    // 2. Invoke macOS display sleep
     pid_t pid = fork();
     if (pid == 0) {
         int devNull = open("/dev/null", O_RDWR);
@@ -636,6 +696,16 @@ core::Result<void> MacOSSessionManager::lockScreen(std::string_view lockMessage)
 core::Result<void> MacOSSessionManager::unlockScreen() {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_isLocked = false;
+#ifdef __APPLE__
+    if (m_curtainWindow) {
+        NSWindow *curtain = (__bridge_transfer NSWindow*)m_curtainWindow;
+        m_curtainWindow = nullptr;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [curtain orderOut:nil];
+            [curtain close];
+        });
+    }
+#endif
     core::Logger::instance().info("macOS Session unlocked.");
     return core::Result<void>::ok();
 }

@@ -25,7 +25,7 @@ inline constexpr int RECONNECT_MAX_DELAY_MS = 10000;
 
 // Streaming Targets
 inline constexpr int GRID_FPS_DEFAULT = 2;
-inline constexpr int FOCUS_FPS_DEFAULT = 24;
+inline constexpr int FOCUS_FPS_DEFAULT = 10;
 inline constexpr int GRID_THUMBNAIL_WIDTH = 320;
 inline constexpr int GRID_THUMBNAIL_HEIGHT = 180;
 
