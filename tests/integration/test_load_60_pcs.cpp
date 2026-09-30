@@ -107,26 +107,27 @@ static HttpTestResponse sendSocketHttp(const std::string& host, uint16_t port, c
         return resp;
     }
 
-    socket_t s = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-    if (s == INVALID_SOCK) {
-        freeaddrinfo(res);
-        return resp;
-    }
-
-#ifdef _WIN32
-    DWORD tv = 10000;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
-    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
-#else
-    struct timeval tv;
-    tv.tv_sec = 10;
-    tv.tv_usec = 0;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-#endif
-
+    socket_t s = INVALID_SOCK;
     int connectRetries = 5;
     while (connectRetries-- > 0) {
+        s = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+        if (s == INVALID_SOCK) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            continue;
+        }
+
+#ifdef _WIN32
+        DWORD tv = 10000;
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
+        setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
+#else
+        struct timeval tv;
+        tv.tv_sec = 10;
+        tv.tv_usec = 0;
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#endif
+
         if (connect(s, res->ai_addr, static_cast<int>(res->ai_addrlen)) == 0) {
             break;
         }
@@ -135,16 +136,21 @@ static HttpTestResponse sendSocketHttp(const std::string& host, uint16_t port, c
 #else
         int err = errno;
 #endif
+        CLOSE_SOCK(s);
+        s = INVALID_SOCK;
         if (connectRetries > 0) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
         } else {
             std::cerr << "[TEST_SOCKET_ERROR] connect failed with error: " << err << "\n";
-            CLOSE_SOCK(s);
             freeaddrinfo(res);
             return resp;
         }
     }
     freeaddrinfo(res);
+
+    if (s == INVALID_SOCK) {
+        return resp;
+    }
 
     std::ostringstream req;
     req << method << " " << path << " HTTP/1.1\r\n";

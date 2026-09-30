@@ -881,9 +881,9 @@ void ApiController::registerRoutes(HttpRouter& router) {
             std::string devToken = req.getHeader("x-device-token");
             if (devToken.empty()) devToken = req.getBearerToken();
             if ((existing->status == core::DeviceStatus::Online || existing->status == core::DeviceStatus::InSession) &&
-                !existing->authToken.empty() && !isAuthenticated && (devToken.empty() || devToken != existing->authToken)) {
+                !existing->authToken.empty() && !isAuthenticated && (devToken.empty() || !core::security::CryptoUtils::constantTimeCompare(devToken, existing->authToken))) {
                 return HttpResponse::error(403, "Device currently active/online. Valid device token or campus administrator token required to re-register or update device.");
-            } else if (!existing->authToken.empty() && !devToken.empty() && devToken == existing->authToken) {
+            } else if (!existing->authToken.empty() && !devToken.empty() && core::security::CryptoUtils::constantTimeCompare(devToken, existing->authToken)) {
                 dev.authToken = existing->authToken;
                 dev.status = (existing->status == core::DeviceStatus::Approved || existing->status == core::DeviceStatus::Online)
                              ? core::DeviceStatus::Approved : existing->status;
@@ -939,7 +939,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             token = req.getBearerToken();
         }
         if (!devOpt->authToken.empty()) {
-            if (token.empty() || token != devOpt->authToken) {
+            if (token.empty() || !core::security::CryptoUtils::constantTimeCompare(token, devOpt->authToken)) {
                 return HttpResponse::error(401, "Invalid or missing device authentication token");
             }
         }
@@ -1011,7 +1011,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             token = req.getBearerToken();
         }
         if (!devOpt->authToken.empty()) {
-            if (token.empty() || token != devOpt->authToken) {
+            if (token.empty() || !core::security::CryptoUtils::constantTimeCompare(token, devOpt->authToken)) {
                 return HttpResponse::error(401, "Invalid or missing device authentication token");
             }
         }

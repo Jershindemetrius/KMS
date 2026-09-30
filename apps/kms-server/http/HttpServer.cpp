@@ -184,12 +184,20 @@ void HttpServer::serverLoop() {
             DWORD timeoutMs = 10000;
             setsockopt(clientSock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
             setsockopt(clientSock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
+            struct linger sl;
+            sl.l_onoff = 1;
+            sl.l_linger = 5;
+            setsockopt(clientSock, SOL_SOCKET, SO_LINGER, reinterpret_cast<const char*>(&sl), sizeof(sl));
 #else
             struct timeval ctv;
             ctv.tv_sec = 10;
             ctv.tv_usec = 0;
             setsockopt(clientSock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ctv), sizeof(ctv));
             setsockopt(clientSock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&ctv), sizeof(ctv));
+            struct linger sl;
+            sl.l_onoff = 1;
+            sl.l_linger = 5;
+            setsockopt(clientSock, SOL_SOCKET, SO_LINGER, reinterpret_cast<const char*>(&sl), sizeof(sl));
 #endif
 
             // Bound concurrent client workers without TOCTOU race condition
@@ -338,7 +346,7 @@ void HttpServer::handleClient(uintptr_t clientSocket, std::string clientIp) {
             totalSent += sent;
         }
 
-        shutdown(sock, SHUTDOWN_BOTH);
+        shutdown(sock, SHUTDOWN_WRITE);
     }
 
     CLOSE_SOCK(sock);
