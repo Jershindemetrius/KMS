@@ -248,6 +248,10 @@ std::string PathManager::getServerConfigFilePath() const {
     return (fs::path(m_configDir) / "server_config.json").string();
 }
 
+std::string PathManager::getConsoleConfigFilePath() const {
+    return (fs::path(m_configDir) / "console_config.json").string();
+}
+
 std::string PathManager::getUserPreferencesFilePath() const {
     return (fs::path(m_configDir) / "user_preferences.json").string();
 }

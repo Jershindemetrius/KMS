@@ -29,13 +29,9 @@
 #include <unistd.h>
 #endif
 
-#ifndef KMS_TEST_NO_GUI
-#if defined(_WIN32) || defined(__APPLE__)
-#include "apps/kms-server/gui/NativeDesktopApp.hpp"
-#elif defined(__linux__) || (defined(__unix__) && !defined(__APPLE__))
-#include "apps/kms-server/gui/LinuxNativeApp.hpp"
-#endif
-#endif
+// GUI launch removed - server is now headless only
+// GUI is provided by separate kms-console application
+// kms-console connects to kms-server via HTTP API
 
 namespace kms::server {
 
@@ -254,7 +250,7 @@ void ServerApplication::stopBeacon() {
     m_beaconThread.reset();
 }
 
-bool ServerApplication::start(const config::ServerConfig* customConfig, bool launchGui) {
+bool ServerApplication::start(const config::ServerConfig* customConfig) {
     if (m_running) return true;
 
     // 1. ServerConfig loading
@@ -293,20 +289,6 @@ bool ServerApplication::start(const config::ServerConfig* customConfig, bool lau
         KMS_LOG_INFO("=================================================");
 
         m_running = true;
-
-        if (launchGui) {
-#ifndef KMS_TEST_NO_GUI
-#if defined(_WIN32) || defined(__APPLE__)
-            int exitCode = gui::NativeDesktopApp::run(m_config.primaryPort);
-            shutdown();
-            (void)exitCode;
-#elif defined(__linux__) || (defined(__unix__) && !defined(__APPLE__))
-            int exitCode = gui::LinuxNativeApp::run(m_config.primaryPort);
-            shutdown();
-            (void)exitCode;
-#endif
-#endif
-        }
         return true;
     }
 
@@ -369,21 +351,7 @@ bool ServerApplication::start(const config::ServerConfig* customConfig, bool lau
 
     m_running = true;
 
-    // 7. Native GUI Client (Connects to configured API)
-    if (launchGui) {
-#ifndef KMS_TEST_NO_GUI
-#if defined(_WIN32) || defined(__APPLE__)
-        int exitCode = gui::NativeDesktopApp::run(m_config.network.httpPort);
-        shutdown();
-        (void)exitCode;
-#elif defined(__linux__) || (defined(__unix__) && !defined(__APPLE__))
-        int exitCode = gui::LinuxNativeApp::run(m_config.network.httpPort);
-        shutdown();
-        (void)exitCode;
-#endif
-#endif
-    }
-
+    KMS_LOG_INFO("KMS Server is now running in headless mode. Use kms-console to connect.");
     return true;
 }
 
@@ -424,7 +392,7 @@ int ServerApplication::run(int argc, char* argv[]) {
         }
     }
 
-    if (!start(&cfg, !headless)) {
+    if (!start(&cfg)) {
         return 1;
     }
 

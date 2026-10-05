@@ -28,45 +28,21 @@ set(SERVER_SOURCES
     api/ApiController.cpp
 )
 
+# KMS Server is now headless only
+# GUI is moved to separate kms-console target
+# Server does not include platform-specific GUI implementations
+
 if(WIN32)
     set(RC_INPUT "${CMAKE_CURRENT_SOURCE_DIR}/kms_server.rc.in")
     set(RC_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/kms_server.rc")
     configure_file(${RC_INPUT} ${RC_OUTPUT} @ONLY)
-
-    list(APPEND SERVER_SOURCES
-        gui/NativeDesktopApp.hpp
-        gui/NativeDesktopApp.cpp
-        ${RC_OUTPUT}
-    )
-elseif(APPLE)
-    enable_language(OBJCXX)
-    list(APPEND SERVER_SOURCES
-        gui/NativeDesktopApp.hpp
-        gui/NativeDesktopApp_mac.mm
-        gui/MacKmsApiClient.hpp
-        gui/MacKmsApiClient.mm
-    )
-elseif(UNIX AND NOT APPLE)
-    list(APPEND SERVER_SOURCES
-        gui/LinuxNativeApp.hpp
-        gui/LinuxNativeApp.cpp
-    )
+    list(APPEND SERVER_SOURCES ${RC_OUTPUT})
 endif()
 
 if(WIN32)
-    add_executable(kms-server WIN32 ${SERVER_SOURCES})
+    add_executable(kms-server ${SERVER_SOURCES})
 else()
     add_executable(kms-server ${SERVER_SOURCES})
-endif()
-
-if(APPLE)
-    set_target_properties(kms-server PROPERTIES
-        MACOSX_BUNDLE TRUE
-        MACOSX_BUNDLE_GUI_IDENTIFIER "edu.karunya.kms"
-        MACOSX_BUNDLE_BUNDLE_NAME "Karunya Monitoring System"
-        MACOSX_BUNDLE_BUNDLE_VERSION "1.0.0"
-        MACOSX_BUNDLE_SHORT_VERSION_STRING "1.0.0"
-    )
 endif()
 
 target_include_directories(kms-server PRIVATE
@@ -85,21 +61,17 @@ if(WIN32)
     target_link_libraries(kms-server PRIVATE
         ws2_32
         iphlpapi
-        gdi32
-        user32
-        shell32
     )
 elseif(APPLE)
-    target_link_libraries(kms-server PRIVATE
-        "-framework Cocoa"
-    )
+    # No GUI frameworks needed for headless server
 elseif(UNIX AND NOT APPLE)
-    find_package(X11)
-    if(X11_FOUND)
-        target_include_directories(kms-server PRIVATE ${X11_INCLUDE_DIR})
-        target_link_libraries(kms-server PRIVATE ${X11_LIBRARIES})
-        target_compile_definitions(kms-server PRIVATE HAVE_X11=1)
-    endif()
+    # No GUI libraries needed for headless server
 endif()
 
 target_compile_features(kms-server PRIVATE cxx_std_20)
+
+# Verify server DOES link to kms_database (as authoritative data owner)
+get_target_property(SERVER_LINK_LIBS kms-server LINK_LIBRARIES)
+if(NOT SERVER_LINK_LIBS MATCHES "kms_database")
+    message(FATAL_ERROR "ARCHITECTURE VIOLATION: kms-server must link against kms_database!")
+endif()

@@ -28,6 +28,9 @@
 #ifdef HAVE_X11_XTEST
 #include <X11/extensions/XTest.h>
 #endif
+// CRITICAL: X11 defines dangerous macros that pollute global namespace
+// Undefine them immediately to prevent conflicts with C++ standard library
+#undef index  // Prevents: std::string::iterator index = ...
 #endif
 #endif
 

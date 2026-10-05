@@ -1,5 +1,19 @@
 #pragma once
 
+// ========================================================================
+// DEPRECATED: This GUI is embedded in kms-server for Phase 0 only
+// 
+// ARCHITECTURE NOTE:
+// In the target architecture, this GUI code should NOT exist here.
+// The kms-server is a headless API server ONLY.
+// 
+// The proper console GUI is in: apps/kms-console/gui/
+// The console GUI uses only KmsApiClient (HTTP API), never direct
+// service access (DeviceRegistryService, AuthService, etc.)
+// 
+// This embedded GUI is a temporary compatibility layer for Phase 0.
+// ========================================================================
+
 #include <string>
 #include <vector>
 #include <memory>

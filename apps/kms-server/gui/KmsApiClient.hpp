@@ -140,6 +140,10 @@ public:
     // Health
     [[nodiscard]] core::Result<HealthModel> checkHealth();
 
+    // Get connection status (useful for UI to show "Server Offline" state)
+    [[nodiscard]] bool isServerOnline() const;
+    [[nodiscard]] std::string getLastConnectionError() const;
+
     // Authentication & Setup
     [[nodiscard]] core::Result<void> setupAdmin(const std::string& email, const std::string& username, const std::string& password, const std::string& fullName);
     [[nodiscard]] core::Result<AuthModel> login(const std::string& emailOrUser, const std::string& password);
@@ -207,6 +211,8 @@ private:
     mutable uint16_t m_serverPort{core::constants::DEFAULT_HTTP_PORT};
     std::string m_authToken;
     AuthModel m_currentUser;
+    mutable bool m_serverOnline{false};
+    mutable std::string m_lastConnectionError;
 };
 
 } // namespace kms::server::gui

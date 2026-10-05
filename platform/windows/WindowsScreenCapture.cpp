@@ -43,23 +43,30 @@ core::Result<void> WindowsScreenCapture::initialize() {
 core::Result<void> WindowsScreenCapture::startCapture(int targetFps, int targetWidth, int targetHeight) {
     (void)initialize();
 
-    std::lock_guard<std::mutex> lock(m_stateMutex);
-    if (m_isCapturing) {
-        m_stopRequested = true;
-        m_isCapturing = false;
-        if (m_workerThread.joinable()) {
-            m_workerThread.join();
+    std::thread oldThread;
+    {
+        std::lock_guard<std::mutex> lock(m_stateMutex);
+        if (m_isCapturing) {
+            m_stopRequested = true;
+            m_isCapturing = false;
+            oldThread = std::move(m_workerThread);
         }
+
+        m_targetFps = (targetFps > 0) ? targetFps : 2;
+        m_targetWidth = (targetWidth > 0) ? targetWidth : 320;
+        m_targetHeight = (targetHeight > 0) ? targetHeight : 180;
+
+        m_stopRequested = false;
+        m_isCapturing = true;
+
+        m_workerThread = std::thread(&WindowsScreenCapture::captureWorker, this);
     }
 
-    m_targetFps = (targetFps > 0) ? targetFps : 2;
-    m_targetWidth = (targetWidth > 0) ? targetWidth : 320;
-    m_targetHeight = (targetHeight > 0) ? targetHeight : 180;
+    // Join old thread OUTSIDE the lock to prevent deadlock
+    if (oldThread.joinable()) {
+        oldThread.join();
+    }
 
-    m_stopRequested = false;
-    m_isCapturing = true;
-
-    m_workerThread = std::thread(&WindowsScreenCapture::captureWorker, this);
     core::Logger::instance().info("Screen capture pipeline started (" + std::to_string(m_targetWidth.load()) + "x" +
                                  std::to_string(m_targetHeight.load()) + " @" + std::to_string(m_targetFps.load()) + " FPS)");
 
@@ -67,14 +74,19 @@ core::Result<void> WindowsScreenCapture::startCapture(int targetFps, int targetW
 }
 
 void WindowsScreenCapture::stopCapture() {
-    std::lock_guard<std::mutex> lock(m_stateMutex);
-    if (!m_isCapturing) return;
+    std::thread threadToJoin;
+    {
+        std::lock_guard<std::mutex> lock(m_stateMutex);
+        if (!m_isCapturing) return;
 
-    m_stopRequested = true;
-    m_isCapturing = false;
+        m_stopRequested = true;
+        m_isCapturing = false;
+        threadToJoin = std::move(m_workerThread);
+    }
 
-    if (m_workerThread.joinable()) {
-        m_workerThread.join();
+    // Join thread OUTSIDE the lock to prevent deadlock
+    if (threadToJoin.joinable()) {
+        threadToJoin.join();
     }
 
     core::Logger::instance().info("Screen capture pipeline stopped.");
@@ -208,8 +220,12 @@ bool WindowsScreenCapture::captureScreenGdi(CapturedFrame& outFrame, int targetW
     DeleteDC(hdcMem);
     ReleaseDC(nullptr, hdcScreen);
 
-    // Explicit check: reject frame if GetDIBits failed (prevent sending garbage)
-    if (dibRes == 0) {
+    // CRITICAL: Reject frame if GetDIBits didn't read full height
+    // dibRes returns number of scanlines successfully copied
+    // We MUST have all scanlines or frame is corrupted/incomplete
+    if (dibRes != targetHeight) {
+        core::Logger::instance().warn("GetDIBits incomplete: got " + std::to_string(dibRes) + 
+                                     " scanlines, expected " + std::to_string(targetHeight));
         return false;
     }
 

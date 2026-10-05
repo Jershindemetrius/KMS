@@ -134,6 +134,11 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
     if (gaiRes != 0 || !addrResult) {
         res.statusCode = 0;
         res.body = "Unable to resolve server host: " + resolveHost;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_serverOnline = false;
+            m_lastConnectionError = res.body;
+        }
         return res;
     }
 
@@ -206,6 +211,11 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
     if (sock == INVALID_SOCK) {
         res.statusCode = 0;
         res.body = "Failed to connect to server at " + host + ":" + std::to_string(port);
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_serverOnline = false;
+            m_lastConnectionError = res.body;
+        }
         return res;
     }
 
@@ -245,6 +255,11 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
         CLOSE_SOCK(sock);
         res.statusCode = 0;
         res.body = "Failed to send request";
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_serverOnline = false;
+            m_lastConnectionError = res.body;
+        }
         return res;
     }
 
@@ -260,6 +275,11 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
     if (rawResponse.empty()) {
         res.statusCode = 0;
         res.body = "Empty response received from server";
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_serverOnline = false;
+            m_lastConnectionError = res.body;
+        }
         return res;
     }
 
@@ -298,17 +318,30 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
         }
     }
 
+    // Mark server as online on successful response
+    if (res.statusCode > 0) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_serverOnline = true;
+        m_lastConnectionError.clear();
+    }
+
     return res;
 }
 
 core::Result<HealthModel> KmsApiClient::checkHealth() {
     auto r = request("GET", "/api/v1/health");
     if (r.statusCode != 200) {
-        return core::Result<HealthModel>::err(r.body.empty() ? ("HTTP " + std::to_string(r.statusCode)) : r.body);
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_serverOnline = false;
+        m_lastConnectionError = r.body.empty() ? ("HTTP " + std::to_string(r.statusCode)) : r.body;
+        return core::Result<HealthModel>::err(m_lastConnectionError);
     }
     auto json = core::json::Value::parse(r.body);
     if (!json.isObject()) {
-        return core::Result<HealthModel>::err("Invalid JSON response from health endpoint");
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_serverOnline = false;
+        m_lastConnectionError = "Invalid JSON response from health endpoint";
+        return core::Result<HealthModel>::err(m_lastConnectionError);
     }
     HealthModel h;
     h.status = json["status"].asStringOr("healthy");
@@ -317,7 +350,24 @@ core::Result<HealthModel> KmsApiClient::checkHealth() {
     h.onlineDevices = json["onlineDevices"].asInt(0);
     h.activeSessions = json["activeSessions"].asInt(0);
     h.requiresSetup = json["requiresSetup"].asBool(false);
+    
+    // Mark server as online on successful health check
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_serverOnline = true;
+        m_lastConnectionError.clear();
+    }
     return core::Result<HealthModel>::ok(h);
+}
+
+bool KmsApiClient::isServerOnline() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_serverOnline;
+}
+
+std::string KmsApiClient::getLastConnectionError() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_lastConnectionError;
 }
 
 core::Result<void> KmsApiClient::setupAdmin(const std::string& email, const std::string& username, const std::string& password, const std::string& fullName) {

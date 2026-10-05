@@ -49,6 +49,7 @@ add_subdirectory(database)
 
 # Include Applications
 add_subdirectory(apps/kms-server)
+add_subdirectory(apps/kms-console)
 add_subdirectory(apps/kms-agent)
 add_subdirectory(apps/kms-tools)
 
@@ -61,7 +62,7 @@ endif()
 # ==========================================
 # Packaging & Installation Configuration (Like VS Code)
 # ==========================================
-install(TARGETS kms-server kms-agent kms-certgen
+install(TARGETS kms-server kms-console kms-agent kms-certgen
     RUNTIME DESTINATION bin
     BUNDLE DESTINATION Applications
 )

@@ -21,6 +21,7 @@ public:
     // 3. User Configurations & Profiles (Roaming AppData / ~/.config)
     [[nodiscard]] std::string getConfigDirectory() const;
     [[nodiscard]] std::string getServerConfigFilePath() const;
+    [[nodiscard]] std::string getConsoleConfigFilePath() const;
     [[nodiscard]] std::string getUserPreferencesFilePath() const;
 
     // 4. Diagnostics & Crash Logs

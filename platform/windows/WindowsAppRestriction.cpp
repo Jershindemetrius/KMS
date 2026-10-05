@@ -23,7 +23,7 @@ namespace kms::platform::windows {
 WindowsAppRestriction::WindowsAppRestriction() = default;
 
 WindowsAppRestriction::~WindowsAppRestriction() {
-    (void)clearRestrictions();
+    (void)WindowsAppRestriction::clearRestrictions();
 }
 
 core::Result<void> WindowsAppRestriction::applyRestrictions(
@@ -38,12 +38,11 @@ core::Result<void> WindowsAppRestriction::applyRestrictions(
         m_blockedApps = blockedApps;
         m_allowedApps = allowedApps;
         m_blockAppSwitching = blockAppSwitching;
+        m_stopRequested = false;
+        m_isActive = true;
+        m_workerThread = std::thread(&WindowsAppRestriction::monitorWorker, this);
     }
 
-    m_stopRequested = false;
-    m_isActive = true;
-
-    m_workerThread = std::thread(&WindowsAppRestriction::monitorWorker, this);
     core::Logger::instance().info("Application lockdown watchdog started (Blocked: " +
                                  std::to_string(blockedApps.size()) + ", Allowed: " +
                                  std::to_string(allowedApps.size()) + ")");
@@ -52,13 +51,18 @@ core::Result<void> WindowsAppRestriction::applyRestrictions(
 }
 
 core::Result<void> WindowsAppRestriction::clearRestrictions() {
-    if (!m_isActive) return core::Result<void>::ok();
+    std::thread threadToJoin;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!m_isActive) return core::Result<void>::ok();
 
-    m_stopRequested = true;
-    m_isActive = false;
+        m_stopRequested = true;
+        m_isActive = false;
+        threadToJoin = std::move(m_workerThread);
+    }
 
-    if (m_workerThread.joinable()) {
-        m_workerThread.join();
+    if (threadToJoin.joinable()) {
+        threadToJoin.join();
     }
 
     {
@@ -104,7 +108,13 @@ void WindowsAppRestriction::monitorWorker() {
                             std::transform(bLower.begin(), bLower.end(), bLower.begin(), [](unsigned char c) {
                                 return static_cast<char>(std::tolower(c));
                             });
-                            if (exeName == bLower || exeName == (bLower + ".exe") || std::filesystem::path(exeName).stem().string() == bLower) {
+                            if (bLower.empty()) continue;
+
+                            std::string bStem = std::filesystem::path(bLower).stem().string();
+
+                            if (exeName == bLower || exeName == (bLower + ".exe") ||
+                                exeName.find(bLower) != std::string::npos ||
+                                (!bStem.empty() && exeName.find(bStem) != std::string::npos)) {
                                 isExplicitlyBlocked = true;
                                 break;
                             }
@@ -119,7 +129,10 @@ void WindowsAppRestriction::monitorWorker() {
                                 std::transform(aLower.begin(), aLower.end(), aLower.begin(), [](unsigned char c) {
                                     return static_cast<char>(std::tolower(c));
                                 });
-                                if (exeName == aLower || exeName == (aLower + ".exe")) {
+                                std::string aStem = std::filesystem::path(aLower).stem().string();
+
+                                if (exeName == aLower || exeName == (aLower + ".exe") ||
+                                    (!aStem.empty() && exeName.find(aStem) != std::string::npos)) {
                                     isAllowed = true;
                                     break;
                                 }
@@ -144,7 +157,7 @@ void WindowsAppRestriction::monitorWorker() {
                             }
 
                             core::Logger::instance().warn("Restricted application window detected: " + exeName + " (PID " + std::to_string(pid) + ") - enforcing lab boundary.");
-                            ShowWindow(fgWnd, SW_HIDE);
+                            ShowWindow(fgWnd, SW_MINIMIZE);
                             PostMessage(fgWnd, WM_CLOSE, 0, 0);
 
                             // Terminate process to eliminate Alt-Tab bypass (protect critical system processes)

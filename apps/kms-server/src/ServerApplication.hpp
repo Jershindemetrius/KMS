@@ -12,7 +12,7 @@ public:
     ServerApplication();
     ~ServerApplication();
 
-    bool start(const config::ServerConfig* customConfig = nullptr, bool launchGui = false);
+    bool start(const config::ServerConfig* customConfig = nullptr);
     int run(int argc, char* argv[]);
     void shutdown();
     bool isRunning() const noexcept { return m_running; }

@@ -4,6 +4,9 @@
 void testBulkCsvImport();
 void testPolicyWatchdogFailSafe();
 void test60DeviceScaleConcurrency();
+void runCrossPlatformConsistencyTests();
+void runApiPathTests();
+void runOfflineDatabaseTests();
 
 namespace kms::tests {
     void runAllTests();
@@ -40,6 +43,15 @@ int main(int argc, char* argv[]) {
     kms::tests::testSyncSnapshotReplication();
     kms::tests::testAgentLifecycleAndServices();
     kms::tests::testSecurityNegativeAndConcurrency();
+    
+    // Cross-Platform Consistency Tests (PHASE F)
+    runCrossPlatformConsistencyTests();
+    
+    // API Paths Integration Tests (PHASE H)
+    runApiPathTests();
+    
+    // Offline Database Prevention Tests (PHASE I)
+    runOfflineDatabaseTests();
     
     // Scale & Advanced Integration Tests
     testBulkCsvImport();
