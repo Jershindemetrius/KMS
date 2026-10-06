@@ -1432,7 +1432,7 @@ enum class ServerState {
             drawText(@"🔒 WORKSTATION LOCKED", thumbRc, [NSFont boldSystemFontOfSize:12], NSColorFromRGB(220, 38, 38), NSTextAlignmentCenter);
         } else if (st.isOnline) {
             bool rendered = false;
-            auto frameBuf = KmsApiClient::instance().getLatestScreenFrame(st.deviceId);
+            auto frameBuf = KmsApiClient::instance().fetchScreenFrame(st.deviceId, true);
             if (!frameBuf.data.empty()) {
                 const uint8_t* p = frameBuf.data.data();
                 size_t len = frameBuf.data.size();
@@ -1730,7 +1730,7 @@ enum class ServerState {
         drawText(@"🔒 WORKSTATION INPUT LOCKED BY FACULTY", screenRc, [NSFont boldSystemFontOfSize:16], NSColorFromRGB(239, 68, 68), NSTextAlignmentCenter);
     } else {
         bool rendered = false;
-        auto frameBuf = KmsApiClient::instance().getLatestScreenFrame(st.deviceId);
+        auto frameBuf = KmsApiClient::instance().fetchScreenFrame(st.deviceId, true);
         if (!frameBuf.data.empty()) {
             const uint8_t* p = frameBuf.data.data();
             size_t len = frameBuf.data.size();

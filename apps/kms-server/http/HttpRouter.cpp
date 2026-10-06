@@ -123,7 +123,7 @@ HttpResponse HttpRouter::route(const HttpRequest& request) const {
         if (matchParameterized(entry, reqSegs, params)) {
             HttpRequest enrichedReq = request;
             for (const auto& [k, v] : params) {
-                enrichedReq.queryParams[k] = v;
+                enrichedReq.pathParams[k] = v;
             }
             return applyCorsWrap(entry.handler(enrichedReq));
         }

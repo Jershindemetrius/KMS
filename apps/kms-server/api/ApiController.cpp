@@ -932,11 +932,34 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (body.hasKey("hostname")) dev.hostname = body["hostname"].asString();
         if (body.hasKey("macAddress")) dev.macAddresses.clear(); dev.macAddresses.push_back(body["macAddress"].asString());
         if (body.hasKey("currentIp")) dev.currentIpAddress = body["currentIp"].asString();
-        if (body.hasKey("os")) dev.operatingSystem = body["os"].asString();
+        if (body.hasKey("os")) {
+            std::string osStr = body["os"].asString();
+            // Parse OS type string to OperatingSystemType
+            if (osStr == "Windows") dev.osType = core::OperatingSystemType::Windows;
+            else if (osStr == "Linux") dev.osType = core::OperatingSystemType::Linux;
+            else if (osStr == "macOS") dev.osType = core::OperatingSystemType::MacOS;
+            else dev.osType = core::OperatingSystemType::Unknown;
+        }
         if (body.hasKey("osVersion")) dev.osVersion = body["osVersion"].asString();
         if (body.hasKey("cpuArch")) dev.cpuArchitecture = body["cpuArch"].asString();
         if (body.hasKey("agentVersion")) dev.agentVersion = body["agentVersion"].asString();
-        if (body.hasKey("status")) dev.status = body["status"].asString();
+        if (body.hasKey("status")) {
+            std::string statusStr = body["status"].asString();
+            if (core::iequals(statusStr, "Online")) dev.status = core::DeviceStatus::Online;
+            else if (core::iequals(statusStr, "Offline")) dev.status = core::DeviceStatus::Offline;
+            else if (core::iequals(statusStr, "InSession")) dev.status = core::DeviceStatus::InSession;
+            else if (core::iequals(statusStr, "Approved")) dev.status = core::DeviceStatus::Approved;
+            else if (core::iequals(statusStr, "Disabled")) dev.status = core::DeviceStatus::Disabled;
+            else dev.status = core::DeviceStatus::PendingApproval;
+        }
+        if (body.hasKey("os")) {
+            std::string osStr = body["os"].asString();
+            // Parse OS type string to OperatingSystemType
+            if (osStr == "Windows") dev.osType = core::OperatingSystemType::Windows;
+            else if (osStr == "Linux") dev.osType = core::OperatingSystemType::Linux;
+            else if (osStr == "macOS") dev.osType = core::OperatingSystemType::MacOS;
+            else dev.osType = core::OperatingSystemType::Unknown;
+        }
         if (body.hasKey("assignedSeat")) dev.assignedSeat = body["assignedSeat"].asString();
 
         auto upRes = services::DeviceRegistryService::instance().updateDevice(dev);
@@ -1047,21 +1070,6 @@ void ApiController::registerRoutes(HttpRouter& router) {
         resp["success"] = true;
         resp["importedCount"] = static_cast<int>(summary.importedCount);
         resp["failedCount"] = static_cast<int>(summary.failedCount);
-        return HttpResponse::ok(resp);
-    });
-
-        core::json::Value resp(core::json::Object{});
-        resp["success"] = true;
-        resp["totalRows"] = static_cast<int>(summary.totalRows);
-        resp["importedCount"] = static_cast<int>(summary.importedCount);
-        resp["failedCount"] = static_cast<int>(summary.failedCount);
-
-        core::json::Value errs(core::json::Array{});
-        for (const auto& err : summary.errorMessages) {
-            errs.push_back(err);
-        }
-        resp["errors"] = errs;
-
         return HttpResponse::ok(resp);
     });
 

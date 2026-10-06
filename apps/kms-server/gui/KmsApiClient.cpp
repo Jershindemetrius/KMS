@@ -960,7 +960,8 @@ core::Result<std::vector<UserModel>> KmsApiClient::getUsersByRole(core::UserRole
     std::vector<UserModel> users;
     auto json = core::json::Value::parse(r.body);
     if (json.isArray()) {
-        for (size_t i = 0; i < json.arraySize(); ++i) {
+        const auto& arr = json.asArray();
+        for (size_t i = 0; i < arr.size(); ++i) {
             UserModel u;
             const auto& obj = json[i];
             u.userId = obj.hasKey("userId") && obj["userId"].isString() ? obj["userId"].asString() : "";

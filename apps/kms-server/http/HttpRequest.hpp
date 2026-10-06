@@ -43,6 +43,7 @@ struct HttpRequest {
     std::string path{"/"};
     std::string queryString{};
     std::map<std::string, std::string> queryParams{};
+    std::map<std::string, std::string> pathParams{};
     std::map<std::string, std::string> headers{};
     std::string body{};
     std::string clientIp{"127.0.0.1"};
@@ -54,6 +55,16 @@ struct HttpRequest {
             }
         }
         return def;
+    }
+
+    [[nodiscard]] std::string getPathParam(const std::string& name, const std::string& def = "") const {
+        auto it = pathParams.find(name);
+        return (it != pathParams.end()) ? it->second : def;
+    }
+
+    [[nodiscard]] std::string getQueryParam(const std::string& name, const std::string& def = "") const {
+        auto it = queryParams.find(name);
+        return (it != queryParams.end()) ? it->second : def;
     }
 
     [[nodiscard]] std::string getBearerToken() const {
