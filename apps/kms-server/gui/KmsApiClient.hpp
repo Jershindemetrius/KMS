@@ -153,22 +153,35 @@ public:
 
     // Devices
     [[nodiscard]] core::Result<std::vector<DeviceModel>> fetchDevices();
+    [[nodiscard]] core::Result<std::vector<DeviceModel>> getAllDevices();
+    [[nodiscard]] core::Result<DeviceModel> getDevice(const std::string& deviceId);
     [[nodiscard]] core::Result<void> lockDevice(const std::string& deviceId);
     [[nodiscard]] core::Result<void> unlockDevice(const std::string& deviceId);
     [[nodiscard]] core::Result<void> deleteDevice(const std::string& deviceId);
+    [[nodiscard]] core::Result<void> registerOrUpdateDevice(const DeviceModel& device);
+    [[nodiscard]] core::Result<void> updateDevice(const std::string& deviceId, const DeviceModel& device);
+    [[nodiscard]] core::Result<void> setDeviceStatus(const std::string& deviceId, core::DeviceStatus status);
 
     // Users
     [[nodiscard]] core::Result<std::vector<UserModel>> fetchUsers();
+    [[nodiscard]] core::Result<std::vector<UserModel>> getUsersByRole(core::UserRole role);
+    [[nodiscard]] core::Result<UserModel> getUserById(const std::string& userId);
+    [[nodiscard]] core::Result<UserModel> getUserByEmail(const std::string& email);
     [[nodiscard]] core::Result<UserModel> createUser(const UserModel& user, const std::string& password);
     [[nodiscard]] core::Result<void> updateUser(const std::string& userId, const UserModel& user);
     [[nodiscard]] core::Result<void> deleteUser(const std::string& userId);
+    [[nodiscard]] core::Result<void> changePasswordByEmail(const std::string& email, const std::string& oldPassword, const std::string& newPassword);
     [[nodiscard]] core::Result<void> importUsersCsv(const std::string& csvContent);
+    [[nodiscard]] core::Result<void> assignStudentToClass(const std::string& classId, const std::string& studentId);
 
     // Classes
     [[nodiscard]] core::Result<std::vector<ClassModel>> fetchClasses();
+    [[nodiscard]] core::Result<std::vector<ClassModel>> getAllClasses();
+    [[nodiscard]] core::Result<ClassModel> getClassById(const std::string& classId);
     [[nodiscard]] core::Result<ClassModel> createClass(const ClassModel& cl);
     [[nodiscard]] core::Result<void> updateClass(const std::string& classId, const ClassModel& cl);
     [[nodiscard]] core::Result<void> deleteClass(const std::string& classId);
+    [[nodiscard]] core::Result<void> assignFacultyToClass(const std::string& classId, const std::string& facultyEmail, const std::string& facultyId, const std::string& facultyName);
 
     // Sessions
     [[nodiscard]] core::Result<std::vector<SessionModel>> fetchSessions();
@@ -178,6 +191,12 @@ public:
 
     // Audit
     [[nodiscard]] core::Result<std::vector<AuditModel>> fetchAuditLogs(size_t limit = 100);
+    [[nodiscard]] core::Result<std::vector<AuditModel>> getRecentEvents(size_t count = 15);
+    [[nodiscard]] core::Result<void> recordEvent(const std::string& userId, core::UserRole role, const std::string& action, const std::string& status, const std::string& details, const std::string& resourceId, const std::string& clientIp);
+    
+    // Bulk Import
+    [[nodiscard]] core::Result<void> importFacultyCsv(const std::string& filePath);
+    [[nodiscard]] core::Result<void> importStudentsCsv(const std::string& filePath);
 
     // Remote Actions
     [[nodiscard]] core::Result<void> remoteLockAll();

@@ -324,6 +324,68 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
+    // 7c. Academic Classes: Assign Faculty to Class
+    router.post("/api/v1/classes/:id/faculty", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
+
+        std::string classId = req.getPathParam("id");
+        auto body = req.json();
+        std::string facultyEmail = body["facultyEmail"].isString() ? body["facultyEmail"].asString() : "";
+        std::string facultyId = body["facultyId"].isString() ? body["facultyId"].asString() : "";
+        std::string facultyName = body["facultyName"].isString() ? body["facultyName"].asString() : "";
+
+        if (facultyEmail.empty()) {
+            return HttpResponse::error(400, "facultyEmail is required");
+        }
+
+        auto assignRes = SessionCoordinatorService::instance().assignFacultyToClass(classId, facultyEmail, facultyId, facultyName);
+        if (!assignRes.isOk()) {
+            return HttpResponse::error(400, "Failed to assign faculty: " + assignRes.error());
+        }
+
+        AuditService::instance().recordEvent(sess->userId, sess->role, "FACULTY_ASSIGNED", "SUCCESS", facultyEmail, classId, req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["classId"] = classId;
+        resp["facultyEmail"] = facultyEmail;
+        return HttpResponse::ok(resp);
+    });
+
+    // 7d. Academic Classes: Assign Students to Class
+    router.post("/api/v1/classes/:id/students", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
+            return HttpResponse::error(403, "Forbidden");
+        }
+
+        std::string classId = req.getPathParam("id");
+        auto body = req.json();
+        std::string studentId = body["studentId"].isString() ? body["studentId"].asString() : "";
+
+        if (studentId.empty()) {
+            return HttpResponse::error(400, "studentId is required");
+        }
+
+        auto assignRes = SessionCoordinatorService::instance().assignStudentToClass(classId, studentId);
+        if (!assignRes.isOk()) {
+            return HttpResponse::error(400, "Failed to assign student: " + assignRes.error());
+        }
+
+        AuditService::instance().recordEvent(sess->userId, sess->role, "STUDENT_ASSIGNED", "SUCCESS", studentId, classId, req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["classId"] = classId;
+        resp["studentId"] = studentId;
+        return HttpResponse::ok(resp);
+    });
+
     // 8. Monitoring Sessions: List & Active
     router.get("/api/v1/sessions", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
@@ -433,7 +495,41 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 12. User Management: List Users
+    // 11b. Audit Logs: Record Event (GUI endpoint for recording audit events)
+    router.post("/api/v1/audit/events", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
+
+        auto body = req.json();
+        std::string userId = body["userId"].isString() ? body["userId"].asString() : sess->userId;
+        std::string roleStr = body["role"].isString() ? body["role"].asString() : std::string(core::roleToString(sess->role));
+        std::string action = body["action"].isString() ? body["action"].asString() : "";
+        std::string outcome = body["outcome"].isString() ? body["outcome"].asString() : "SUCCESS";
+        std::string details = body["details"].isString() ? body["details"].asString() : "";
+        std::string resourceId = body["resourceId"].isString() ? body["resourceId"].asString() : "";
+        std::string clientIp = body["clientIp"].isString() ? body["clientIp"].asString() : req.clientIp;
+
+        if (action.empty()) {
+            return HttpResponse::error(400, "action is required for audit event");
+        }
+
+        core::UserRole actorRole = core::UserRole::Unknown;
+        if (core::iequals(roleStr, "Admin")) actorRole = core::UserRole::Admin;
+        else if (core::iequals(roleStr, "Faculty")) actorRole = core::UserRole::Faculty;
+        else if (core::iequals(roleStr, "Student")) actorRole = core::UserRole::Student;
+
+        AuditService::instance().recordEvent(userId, actorRole, action, outcome, details, resourceId, clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["message"] = "Audit event recorded successfully";
+        return HttpResponse::ok(resp);
+    });
+
+    // 12. User Management: List Users (with optional role filter)
     router.get("/api/v1/users", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
@@ -441,10 +537,20 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
+        // Support ?role=Admin|Faculty|Student filter
+        std::string roleFilter = req.getQueryParam("role");
+        core::UserRole filterRole = core::UserRole::Unknown;
+        if (!roleFilter.empty()) {
+            if (core::iequals(roleFilter, "Admin")) filterRole = core::UserRole::Admin;
+            else if (core::iequals(roleFilter, "Faculty")) filterRole = core::UserRole::Faculty;
+            else if (core::iequals(roleFilter, "Student")) filterRole = core::UserRole::Student;
+        }
+
         auto users = AuthService::instance().getAllUsers();
         core::json::Value arr(core::json::Array{});
         for (const auto& u : users) {
             if (u.deleted) continue;
+            if (filterRole != core::UserRole::Unknown && u.role != filterRole) continue;
 
             auto dto = core::UserResponseDto::fromRecord(u);
             core::json::Value obj(core::json::Object{});
@@ -469,6 +575,66 @@ void ApiController::registerRoutes(HttpRouter& router) {
         core::json::Value resp(core::json::Object{});
         resp["users"] = arr;
         return HttpResponse::ok(resp);
+    });
+
+    // 12a. User Management: Get Single User by ID
+    router.get("/api/v1/users/:id", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
+
+        std::string userId = req.getPathParam("id");
+        auto userOpt = AuthService::instance().getUserById(userId);
+        if (!userOpt) {
+            return HttpResponse::error(404, "User not found");
+        }
+
+        auto u = userOpt.value();
+        auto dto = core::UserResponseDto::fromRecord(u);
+        core::json::Value obj(core::json::Object{});
+        obj["userId"] = dto.userId;
+        obj["username"] = dto.username;
+        obj["fullName"] = dto.fullName;
+        obj["email"] = dto.email;
+        obj["role"] = std::string(core::roleToString(dto.role));
+        obj["department"] = dto.department;
+        obj["registrationNumber"] = dto.registrationNumber;
+        obj["employeeId"] = dto.employeeId;
+        obj["isActive"] = dto.isActive;
+
+        return HttpResponse::ok(obj);
+    });
+
+    // 12c. User Management: Get User by Email
+    router.get("/api/v1/users/email/:email", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
+
+        std::string email = req.getPathParam("email");
+        auto userOpt = AuthService::instance().getUserByEmail(email);
+        if (!userOpt) {
+            return HttpResponse::error(404, "User not found");
+        }
+
+        auto u = userOpt.value();
+        auto dto = core::UserResponseDto::fromRecord(u);
+        core::json::Value obj(core::json::Object{});
+        obj["userId"] = dto.userId;
+        obj["username"] = dto.username;
+        obj["fullName"] = dto.fullName;
+        obj["email"] = dto.email;
+        obj["role"] = std::string(core::roleToString(dto.role));
+        obj["department"] = dto.department;
+        obj["registrationNumber"] = dto.registrationNumber;
+        obj["employeeId"] = dto.employeeId;
+        obj["isActive"] = dto.isActive;
+
+        return HttpResponse::ok(obj);
     });
 
     // 12b. User Management: Create User
@@ -707,6 +873,86 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
+    // 17b. Device Control: Set Device Status
+    router.put("/api/v1/devices/:id/status", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+            return HttpResponse::error(403, "Forbidden");
+        }
+
+        std::string deviceId = req.getPathParam("id");
+        auto body = req.json();
+        std::string statusStr = body["status"].isString() ? body["status"].asString() : "";
+
+        if (statusStr.empty()) {
+            return HttpResponse::error(400, "status field is required");
+        }
+
+        core::DeviceStatus status = core::DeviceStatus::Online;
+        if (core::iequals(statusStr, "Online")) status = core::DeviceStatus::Online;
+        else if (core::iequals(statusStr, "Offline")) status = core::DeviceStatus::Offline;
+        else if (core::iequals(statusStr, "Approved")) status = core::DeviceStatus::Approved;
+        else if (core::iequals(statusStr, "Disabled")) status = core::DeviceStatus::Disabled;
+        else {
+            return HttpResponse::error(400, "Invalid status. Allowed: Online, Offline, Approved, Disabled");
+        }
+
+        auto setRes = services::DeviceRegistryService::instance().setDeviceStatus(deviceId, status);
+        if (!setRes.isOk()) {
+            return HttpResponse::error(500, "Failed to set device status: " + setRes.error());
+        }
+
+        AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_STATUS_CHANGED", "SUCCESS", statusStr, deviceId, req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["deviceId"] = deviceId;
+        resp["status"] = statusStr;
+        return HttpResponse::ok(resp);
+    });
+
+    // 16b. Device Management: Update Device (Full update)
+    router.put("/api/v1/devices/:id", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+            return HttpResponse::error(403, "Forbidden");
+        }
+
+        std::string deviceId = req.getPathParam("id");
+        auto body = req.json();
+
+        auto devOpt = services::DeviceRegistryService::instance().getDevice(deviceId);
+        if (!devOpt) {
+            return HttpResponse::error(404, "Device not found");
+        }
+
+        core::DeviceInfo dev = devOpt.value();
+        if (body.hasKey("hostname")) dev.hostname = body["hostname"].asString();
+        if (body.hasKey("macAddress")) dev.macAddresses.clear(); dev.macAddresses.push_back(body["macAddress"].asString());
+        if (body.hasKey("currentIp")) dev.currentIpAddress = body["currentIp"].asString();
+        if (body.hasKey("os")) dev.operatingSystem = body["os"].asString();
+        if (body.hasKey("osVersion")) dev.osVersion = body["osVersion"].asString();
+        if (body.hasKey("cpuArch")) dev.cpuArchitecture = body["cpuArch"].asString();
+        if (body.hasKey("agentVersion")) dev.agentVersion = body["agentVersion"].asString();
+        if (body.hasKey("status")) dev.status = body["status"].asString();
+        if (body.hasKey("assignedSeat")) dev.assignedSeat = body["assignedSeat"].asString();
+
+        auto upRes = services::DeviceRegistryService::instance().updateDevice(dev);
+        if (!upRes.isOk()) {
+            return HttpResponse::error(500, "Failed to update device: " + upRes.error());
+        }
+
+        AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UPDATED", "SUCCESS", "Device updated", deviceId, req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["deviceId"] = deviceId;
+        resp["message"] = "Device updated successfully";
+        return HttpResponse::ok(resp);
+    });
+
     // 18. User Management: Bulk CSV Import
     router.post("/api/v1/users/import", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
@@ -736,6 +982,73 @@ void ApiController::registerRoutes(HttpRouter& router) {
         core::json::Value auditVal(core::json::Object{});
         auditVal["imported"] = static_cast<int>(summary.importedCount);
         AuditService::instance().recordEvent(sess->userId, sess->role, "BULK_USER_IMPORT", "SUCCESS", auditVal.serialize(), "", req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["importedCount"] = static_cast<int>(summary.importedCount);
+        resp["failedCount"] = static_cast<int>(summary.failedCount);
+        return HttpResponse::ok(resp);
+    });
+
+    // 18a. Import Faculty CSV
+    router.post("/api/v1/import/faculty-csv", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
+
+        auto body = req.json();
+        std::string csvData = body["csv"].isString() ? body["csv"].asString() : "";
+
+        if (csvData.empty()) {
+            return HttpResponse::error(400, "CSV content cannot be empty");
+        }
+
+        auto res = BulkImportService::instance().importUsersFromCsv(csvData);
+        if (!res.isOk()) {
+            return HttpResponse::error(400, res.error());
+        }
+
+        auto summary = res.value();
+        AuditService::instance().recordEvent(sess->userId, sess->role, "FACULTY_CSV_IMPORT", "SUCCESS", std::to_string(summary.importedCount), "", req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["importedCount"] = static_cast<int>(summary.importedCount);
+        resp["failedCount"] = static_cast<int>(summary.failedCount);
+        return HttpResponse::ok(resp);
+    });
+
+    // 18b. Import Students CSV
+    router.post("/api/v1/import/students-csv", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
+
+        auto body = req.json();
+        std::string csvData = body["csv"].isString() ? body["csv"].asString() : "";
+
+        if (csvData.empty()) {
+            return HttpResponse::error(400, "CSV content cannot be empty");
+        }
+
+        auto res = BulkImportService::instance().importUsersFromCsv(csvData);
+        if (!res.isOk()) {
+            return HttpResponse::error(400, res.error());
+        }
+
+        auto summary = res.value();
+        AuditService::instance().recordEvent(sess->userId, sess->role, "STUDENTS_CSV_IMPORT", "SUCCESS", std::to_string(summary.importedCount), "", req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["importedCount"] = static_cast<int>(summary.importedCount);
+        resp["failedCount"] = static_cast<int>(summary.failedCount);
+        return HttpResponse::ok(resp);
+    });
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
@@ -1512,6 +1825,43 @@ void ApiController::registerRoutes(HttpRouter& router) {
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["deletedUserId"] = userId;
+        return HttpResponse::ok(resp);
+    });
+
+    // 28b. Admin User Management: Change User Password by Email (Admin-only)
+    router.post("/api/v1/users/change-password-by-email", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
+
+        auto body = req.json();
+        std::string email = body["email"].isString() ? body["email"].asString() : "";
+        std::string oldPassword = body["oldPassword"].isString() ? body["oldPassword"].asString() : "";
+        std::string newPassword = body["newPassword"].isString() ? body["newPassword"].asString() : "";
+
+        if (email.empty() || newPassword.empty()) {
+            return HttpResponse::error(400, "email and newPassword are required");
+        }
+
+        // For admin-only password reset (old password not required)
+        auto userOpt = AuthService::instance().getUserByEmail(email);
+        if (!userOpt) {
+            return HttpResponse::error(404, "User not found");
+        }
+
+        auto pwdRes = AuthService::instance().changePassword(userOpt->userId, oldPassword, newPassword);
+        if (!pwdRes.isOk()) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "PASSWORD_RESET_FAILED", "FAILURE", "Failed to reset password for " + email, userOpt->userId, req.clientIp);
+            return HttpResponse::error(400, pwdRes.error());
+        }
+
+        AuditService::instance().recordEvent(sess->userId, sess->role, "PASSWORD_RESET", "SUCCESS", "Admin reset password for " + email, userOpt->userId, req.clientIp);
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["message"] = "Password reset successfully";
+        resp["userId"] = userOpt->userId;
         return HttpResponse::ok(resp);
     });
 

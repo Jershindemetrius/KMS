@@ -2,11 +2,12 @@
 
 #include <cstdint>
 
-namespace kms::gui {
+namespace kms::server::gui {
 
 class LinuxNativeApp {
 public:
-    static int run(uint16_t serverPort);
+    static int run(uint16_t httpPort);
+    static void stop();
 };
 
-}  // namespace kms::gui
+} // namespace kms::server::gui

@@ -8,6 +8,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <algorithm>
+#include <fstream>
 
 namespace kms::server::gui {
 
@@ -598,6 +599,19 @@ core::Result<void> KmsApiClient::deleteUser(const std::string& userId) {
     return (r.statusCode == 200 || r.statusCode == 204) ? core::Result<void>::ok() : core::Result<void>::err("Failed to delete user");
 }
 
+core::Result<void> KmsApiClient::changePasswordByEmail(const std::string& email, const std::string& oldPassword, const std::string& newPassword) {
+    core::json::Value body(core::json::Object{});
+    body["email"] = email;
+    body["oldPassword"] = oldPassword;
+    body["newPassword"] = newPassword;
+    
+    auto r = request("POST", "/api/v1/users/change-password-by-email", body.serialize());
+    if (r.statusCode != 200) {
+        return core::Result<void>::err("Failed to change password: " + extractErrorMessage(r));
+    }
+    return core::Result<void>::ok();
+}
+
 core::Result<void> KmsApiClient::importUsersCsv(const std::string& csvContent) {
     core::json::Value body(core::json::Object{});
     body["csv"] = csvContent;
@@ -666,6 +680,20 @@ core::Result<ClassModel> KmsApiClient::createClass(const ClassModel& cl) {
     ClassModel res = cl;
     if (json.isObject() && json.hasKey("classId")) res.classId = json["classId"].asString();
     return core::Result<ClassModel>::ok(res);
+}
+
+core::Result<ClassModel> KmsApiClient::getClassById(const std::string& classId) {
+    auto allClasses = getAllClasses();
+    if (!allClasses.isOk()) {
+        return core::Result<ClassModel>::err(allClasses.error());
+    }
+    
+    for (const auto& cl : allClasses.value()) {
+        if (cl.classId == classId) {
+            return core::Result<ClassModel>::ok(cl);
+        }
+    }
+    return core::Result<ClassModel>::err("Class not found: " + classId);
 }
 
 core::Result<void> KmsApiClient::updateClass(const std::string& classId, const ClassModel& cl) {
@@ -913,6 +941,240 @@ KmsApiClient::ScreenFrameResult KmsApiClient::fetchScreenFrame(const std::string
         }
     }
     return result;
+}
+
+// NEW METHODS - Added for GUI API migration
+
+core::Result<std::vector<UserModel>> KmsApiClient::getUsersByRole(core::UserRole role) {
+    std::string roleStr;
+    if (role == core::UserRole::Admin) roleStr = "Admin";
+    else if (role == core::UserRole::Faculty) roleStr = "Faculty";
+    else if (role == core::UserRole::Student) roleStr = "Student";
+    else roleStr = "Unknown";
+    
+    auto r = request("GET", "/api/v1/users?role=" + roleStr);
+    if (r.statusCode != 200) {
+        return core::Result<std::vector<UserModel>>::err("Failed to fetch users by role: " + extractErrorMessage(r));
+    }
+    
+    std::vector<UserModel> users;
+    auto json = core::json::Value::parse(r.body);
+    if (json.isArray()) {
+        for (size_t i = 0; i < json.arraySize(); ++i) {
+            UserModel u;
+            const auto& obj = json[i];
+            u.userId = obj.hasKey("userId") && obj["userId"].isString() ? obj["userId"].asString() : "";
+            u.username = obj.hasKey("username") && obj["username"].isString() ? obj["username"].asString() : "";
+            u.email = obj.hasKey("email") && obj["email"].isString() ? obj["email"].asString() : "";
+            u.fullName = obj.hasKey("fullName") && obj["fullName"].isString() ? obj["fullName"].asString() : "";
+            u.role = role;
+            users.push_back(u);
+        }
+    }
+    return core::Result<std::vector<UserModel>>::ok(users);
+}
+
+core::Result<UserModel> KmsApiClient::getUserById(const std::string& userId) {
+    auto r = request("GET", "/api/v1/users/" + userId);
+    if (r.statusCode != 200) {
+        return core::Result<UserModel>::err("Failed to fetch user: " + extractErrorMessage(r));
+    }
+    
+    UserModel u;
+    auto json = core::json::Value::parse(r.body);
+    if (json.isObject()) {
+        u.userId = json.hasKey("userId") && json["userId"].isString() ? json["userId"].asString() : "";
+        u.username = json.hasKey("username") && json["username"].isString() ? json["username"].asString() : "";
+        u.email = json.hasKey("email") && json["email"].isString() ? json["email"].asString() : "";
+        u.fullName = json.hasKey("fullName") && json["fullName"].isString() ? json["fullName"].asString() : "";
+        std::string roleStr = json.hasKey("role") && json["role"].isString() ? json["role"].asString() : "Unknown";
+        if (roleStr == "Admin") u.role = core::UserRole::Admin;
+        else if (roleStr == "Faculty") u.role = core::UserRole::Faculty;
+        else if (roleStr == "Student") u.role = core::UserRole::Student;
+    }
+    return core::Result<UserModel>::ok(u);
+}
+
+core::Result<UserModel> KmsApiClient::getUserByEmail(const std::string& email) {
+    auto r = request("GET", "/api/v1/users/email/" + email);
+    if (r.statusCode != 200) {
+        return core::Result<UserModel>::err("Failed to fetch user: " + extractErrorMessage(r));
+    }
+    
+    UserModel u;
+    auto json = core::json::Value::parse(r.body);
+    if (json.isObject()) {
+        u.userId = json.hasKey("userId") && json["userId"].isString() ? json["userId"].asString() : "";
+        u.username = json.hasKey("username") && json["username"].isString() ? json["username"].asString() : "";
+        u.email = json.hasKey("email") && json["email"].isString() ? json["email"].asString() : "";
+        u.fullName = json.hasKey("fullName") && json["fullName"].isString() ? json["fullName"].asString() : "";
+    }
+    return core::Result<UserModel>::ok(u);
+}
+
+core::Result<void> KmsApiClient::assignStudentToClass(const std::string& classId, const std::string& studentId) {
+    core::json::Value body(core::json::Object{});
+    body["classId"] = classId;
+    body["studentId"] = studentId;
+    
+    auto r = request("POST", "/api/v1/classes/" + classId + "/students", body.serialize());
+    if (r.statusCode != 200 && r.statusCode != 201) {
+        return core::Result<void>::err("Failed to assign student to class: " + extractErrorMessage(r));
+    }
+    return core::Result<void>::ok();
+}
+
+core::Result<std::vector<DeviceModel>> KmsApiClient::getAllDevices() {
+    return fetchDevices();
+}
+
+core::Result<void> KmsApiClient::registerOrUpdateDevice(const DeviceModel& device) {
+    core::json::Value body(core::json::Object{});
+    body["deviceId"] = device.deviceId;
+    body["hostname"] = device.hostname;
+    body["macAddress"] = device.macAddress;
+    body["currentIp"] = device.currentIp;
+    body["os"] = device.os;
+    body["status"] = device.status;
+    
+    auto r = request("POST", "/api/v1/devices/register", body.serialize());
+    if (r.statusCode != 200 && r.statusCode != 201) {
+        return core::Result<void>::err("Failed to register device: " + extractErrorMessage(r));
+    }
+    return core::Result<void>::ok();
+}
+
+core::Result<void> KmsApiClient::setDeviceStatus(const std::string& deviceId, core::DeviceStatus status) {
+    core::json::Value body(core::json::Object{});
+    std::string statusStr;
+    if (status == core::DeviceStatus::Online) statusStr = "Online";
+    else if (status == core::DeviceStatus::Offline) statusStr = "Offline";
+    else if (status == core::DeviceStatus::Approved) statusStr = "Approved";
+    else if (status == core::DeviceStatus::Disabled) statusStr = "Disabled";
+    else statusStr = "Unknown";
+    body["status"] = statusStr;
+    
+    auto r = request("PUT", "/api/v1/devices/" + deviceId + "/status", body.serialize());
+    if (r.statusCode != 200) {
+        return core::Result<void>::err("Failed to set device status: " + extractErrorMessage(r));
+    }
+    return core::Result<void>::ok();
+}
+
+core::Result<DeviceModel> KmsApiClient::getDevice(const std::string& deviceId) {
+    auto allDevices = getAllDevices();
+    if (!allDevices.isOk()) {
+        return core::Result<DeviceModel>::err(allDevices.error());
+    }
+    
+    for (const auto& dev : allDevices.value()) {
+        if (dev.deviceId == deviceId) {
+            return core::Result<DeviceModel>::ok(dev);
+        }
+    }
+    return core::Result<DeviceModel>::err("Device not found: " + deviceId);
+}
+
+core::Result<void> KmsApiClient::updateDevice(const std::string& deviceId, const DeviceModel& device) {
+    core::json::Value body(core::json::Object{});
+    body["deviceId"] = device.deviceId;
+    body["hostname"] = device.hostname;
+    body["macAddress"] = device.macAddress;
+    body["currentIp"] = device.currentIp;
+    body["os"] = device.os;
+    body["osVersion"] = device.osVersion;
+    body["cpuArch"] = device.cpuArch;
+    body["agentVersion"] = device.agentVersion;
+    body["status"] = device.status;
+    body["assignedSeat"] = device.assignedSeat;
+    
+    auto r = request("PUT", "/api/v1/devices/" + deviceId, body.serialize());
+    if (r.statusCode != 200) {
+        return core::Result<void>::err("Failed to update device: " + extractErrorMessage(r));
+    }
+    return core::Result<void>::ok();
+}
+
+core::Result<std::vector<ClassModel>> KmsApiClient::getAllClasses() {
+    return fetchClasses();
+}
+
+core::Result<void> KmsApiClient::assignFacultyToClass(const std::string& classId, const std::string& facultyEmail, const std::string& facultyId, const std::string& facultyName) {
+    core::json::Value body(core::json::Object{});
+    body["classId"] = classId;
+    body["facultyEmail"] = facultyEmail;
+    body["facultyId"] = facultyId;
+    body["facultyName"] = facultyName;
+    
+    auto r = request("POST", "/api/v1/classes/" + classId + "/faculty", body.serialize());
+    if (r.statusCode != 200 && r.statusCode != 201) {
+        return core::Result<void>::err("Failed to assign faculty to class: " + extractErrorMessage(r));
+    }
+    return core::Result<void>::ok();
+}
+
+core::Result<std::vector<AuditModel>> KmsApiClient::getRecentEvents(size_t count) {
+    return fetchAuditLogs(count);
+}
+
+core::Result<void> KmsApiClient::recordEvent(const std::string& userId, core::UserRole role, const std::string& action, const std::string& status, const std::string& details, const std::string& resourceId, const std::string& clientIp) {
+    core::json::Value body(core::json::Object{});
+    body["userId"] = userId;
+    std::string roleStr;
+    if (role == core::UserRole::Admin) roleStr = "Admin";
+    else if (role == core::UserRole::Faculty) roleStr = "Faculty";
+    else if (role == core::UserRole::Student) roleStr = "Student";
+    else roleStr = "Unknown";
+    body["role"] = roleStr;
+    body["action"] = action;
+    body["status"] = status;
+    body["details"] = details;
+    body["resourceId"] = resourceId;
+    body["clientIp"] = clientIp;
+    
+    auto r = request("POST", "/api/v1/audit/events", body.serialize());
+    if (r.statusCode != 200 && r.statusCode != 201) {
+        return core::Result<void>::err("Failed to record event: " + extractErrorMessage(r));
+    }
+    return core::Result<void>::ok();
+}
+
+core::Result<void> KmsApiClient::importFacultyCsv(const std::string& filePath) {
+    // Read file
+    std::ifstream file(filePath);
+    if (!file.is_open()) {
+        return core::Result<void>::err("Failed to open CSV file: " + filePath);
+    }
+    std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    file.close();
+    
+    core::json::Value body(core::json::Object{});
+    body["csv"] = content;
+    
+    auto r = request("POST", "/api/v1/import/faculty-csv", body.serialize());
+    if (r.statusCode != 200 && r.statusCode != 201) {
+        return core::Result<void>::err("Failed to import faculty CSV: " + extractErrorMessage(r));
+    }
+    return core::Result<void>::ok();
+}
+
+core::Result<void> KmsApiClient::importStudentsCsv(const std::string& filePath) {
+    // Read file
+    std::ifstream file(filePath);
+    if (!file.is_open()) {
+        return core::Result<void>::err("Failed to open CSV file: " + filePath);
+    }
+    std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    file.close();
+    
+    core::json::Value body(core::json::Object{});
+    body["csv"] = content;
+    
+    auto r = request("POST", "/api/v1/import/students-csv", body.serialize());
+    if (r.statusCode != 200 && r.statusCode != 201) {
+        return core::Result<void>::err("Failed to import students CSV: " + extractErrorMessage(r));
+    }
+    return core::Result<void>::ok();
 }
 
 } // namespace kms::server::gui
