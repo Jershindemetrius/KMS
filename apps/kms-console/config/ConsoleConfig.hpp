@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/common/Constants.hpp"
 #include <string>
 #include <cstdint>
 
@@ -7,7 +8,7 @@ namespace kms::console::config {
 
 struct NetworkConfig {
     std::string serverHost = "127.0.0.1";
-    uint16_t serverPort = 8080;
+    uint16_t serverPort = core::constants::DEFAULT_HTTP_PORT;
     bool enableTls = false;
     std::string tlsCertPath;
     std::string tlsKeyPath;

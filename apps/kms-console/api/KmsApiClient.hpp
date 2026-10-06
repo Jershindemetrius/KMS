@@ -1,0 +1,237 @@
+#pragma once
+
+#include "core/common/Result.hpp"
+#include "core/common/Types.hpp"
+#include "core/common/Constants.hpp"
+#include <string>
+#include <vector>
+#include <map>
+#include <optional>
+#include <cstdint>
+#include <mutex>
+
+namespace kms::console::api {
+
+// ================= SHARED UI CONTRACT MODELS (RULE 19) =================
+
+struct AuthModel {
+    std::string token;
+    std::string userId;
+    std::string username;
+    std::string email;
+    std::string fullName;
+    core::UserRole role{core::UserRole::Unknown};
+    bool mustChangePassword{false};
+};
+
+struct UserModel {
+    std::string userId;
+    std::string username;
+    std::string email;
+    std::string fullName;
+    core::UserRole role{core::UserRole::Unknown};
+    std::string department;
+    std::string courseCoordinator;
+    std::string registrationNumber;
+    std::string assignedClassName;
+    std::string assignedClassId;
+    std::string macAddress;
+    std::string ipOrHostname;
+    bool isActive{true};
+};
+
+struct DeviceModel {
+    std::string deviceId;
+    std::string hostname;
+    std::string currentIp;
+    std::string macAddress;
+    std::string assignedSeat;
+    std::string os;
+    std::string osVersion;
+    std::string cpuArch;
+    std::string agentVersion;
+    std::string status;
+    std::string lastSeen;
+    bool isOnline{false};
+    bool isLocked{false};
+    bool canCaptureScreen{false};
+    bool canInjectKeyboard{false};
+    bool canInjectMouse{false};
+    bool canLockScreen{false};
+};
+
+struct ClassModel {
+    std::string classId;
+    std::string courseCode;
+    std::string courseName;
+    std::string section;
+    std::string academicYear;
+    std::string semester;
+    std::string assignedFacultyId;
+    std::string assignedFacultyEmail;
+    std::string assignedFacultyName;
+    std::string labRoom;
+    std::string scheduleTiming;
+    std::vector<std::string> enrolledStudentIds;
+};
+
+struct SessionModel {
+    std::string sessionId;
+    std::string classId;
+    std::string courseCode;
+    std::string courseName;
+    std::string section;
+    std::string facultyEmail;
+    std::string status;
+    std::string startTime;
+};
+
+struct PolicyModel {
+    bool lockScreens{false};
+    bool blockUsb{false};
+    bool restrictInternet{false};
+    std::vector<std::string> allowedDomains;
+    std::vector<std::string> blockedApps;
+};
+
+struct AuditModel {
+    std::string eventId;
+    std::string timestamp;
+    std::string userId;
+    std::string role;
+    std::string action;
+    std::string status;
+    std::string details;
+    std::string clientIp;
+};
+
+struct HealthModel {
+    std::string status;
+    std::string app;
+    std::string version;
+    int onlineDevices{0};
+    int activeSessions{0};
+    bool requiresSetup{false};
+};
+
+/**
+ * KmsApiClient: HTTP REST API client for KMS Console (Windows, Linux, macOS).
+ * Pure API client - connects to remote KMS Server.
+ * Owns ZERO databases and performs ZERO peer synchronization.
+ */
+class KmsApiClient {
+public:
+    static KmsApiClient& instance();
+
+    KmsApiClient();
+    explicit KmsApiClient(const std::string& baseUrl);
+    KmsApiClient(std::string host, uint16_t port);
+    ~KmsApiClient() = default;
+
+    void setServerEndpoint(std::string host, uint16_t port);
+    [[nodiscard]] const std::string& getServerHost() const;
+    [[nodiscard]] uint16_t getServerPort() const;
+    [[nodiscard]] std::string getBaseUrl() const;
+    [[nodiscard]] const std::string& getAuthToken() const;
+    [[nodiscard]] bool isAuthenticated() const;
+    [[nodiscard]] const AuthModel& getCurrentUser() const;
+    void clearAuth();
+
+    // Health
+    [[nodiscard]] core::Result<HealthModel> checkHealth();
+
+    // Get connection status (useful for UI to show "Server Offline" state)
+    [[nodiscard]] bool isServerOnline() const;
+    [[nodiscard]] std::string getLastConnectionError() const;
+
+    // Authentication & Setup
+    [[nodiscard]] core::Result<void> setupAdmin(const std::string& email, const std::string& username, const std::string& password, const std::string& fullName);
+    [[nodiscard]] core::Result<AuthModel> login(const std::string& emailOrUser, const std::string& password);
+    [[nodiscard]] core::Result<AuthModel> getMe();
+    [[nodiscard]] core::Result<void> logout();
+    [[nodiscard]] core::Result<void> changePassword(const std::string& oldPass, const std::string& newPass);
+
+    // Devices
+    [[nodiscard]] core::Result<std::vector<DeviceModel>> fetchDevices();
+    [[nodiscard]] core::Result<std::vector<DeviceModel>> getAllDevices();
+    [[nodiscard]] core::Result<DeviceModel> getDevice(const std::string& deviceId);
+    [[nodiscard]] core::Result<void> lockDevice(const std::string& deviceId);
+    [[nodiscard]] core::Result<void> unlockDevice(const std::string& deviceId);
+    [[nodiscard]] core::Result<void> deleteDevice(const std::string& deviceId);
+    [[nodiscard]] core::Result<void> registerOrUpdateDevice(const DeviceModel& device);
+    [[nodiscard]] core::Result<void> updateDevice(const std::string& deviceId, const DeviceModel& device);
+    [[nodiscard]] core::Result<void> setDeviceStatus(const std::string& deviceId, core::DeviceStatus status);
+
+    // Users
+    [[nodiscard]] core::Result<std::vector<UserModel>> fetchUsers();
+    [[nodiscard]] core::Result<std::vector<UserModel>> getUsersByRole(core::UserRole role);
+    [[nodiscard]] core::Result<UserModel> getUserById(const std::string& userId);
+    [[nodiscard]] core::Result<UserModel> getUserByEmail(const std::string& email);
+    [[nodiscard]] core::Result<UserModel> createUser(const UserModel& user, const std::string& password);
+    [[nodiscard]] core::Result<void> updateUser(const std::string& userId, const UserModel& user);
+    [[nodiscard]] core::Result<void> deleteUser(const std::string& userId);
+    [[nodiscard]] core::Result<void> changePasswordByEmail(const std::string& email, const std::string& oldPassword, const std::string& newPassword);
+    [[nodiscard]] core::Result<void> importUsersCsv(const std::string& csvContent);
+    [[nodiscard]] core::Result<void> assignStudentToClass(const std::string& classId, const std::string& studentId);
+
+    // Classes
+    [[nodiscard]] core::Result<std::vector<ClassModel>> fetchClasses();
+    [[nodiscard]] core::Result<std::vector<ClassModel>> getAllClasses();
+    [[nodiscard]] core::Result<ClassModel> getClassById(const std::string& classId);
+    [[nodiscard]] core::Result<ClassModel> createClass(const ClassModel& cl);
+    [[nodiscard]] core::Result<void> updateClass(const std::string& classId, const ClassModel& cl);
+    [[nodiscard]] core::Result<void> deleteClass(const std::string& classId);
+    [[nodiscard]] core::Result<void> assignFacultyToClass(const std::string& classId, const std::string& facultyEmail, const std::string& facultyId, const std::string& facultyName);
+
+    // Sessions
+    [[nodiscard]] core::Result<std::vector<SessionModel>> fetchSessions();
+    [[nodiscard]] core::Result<SessionModel> startSession(const std::string& classId, const std::string& title);
+    [[nodiscard]] core::Result<void> endSession(const std::string& sessionId);
+    [[nodiscard]] core::Result<void> configureActiveTiming(const std::string& courseCode, const std::string& courseName, const std::string& section, const std::string& timing, const std::string& room, const std::string& facultyEmail, const std::string& facultyName);
+
+    // Audit
+    [[nodiscard]] core::Result<std::vector<AuditModel>> fetchAuditLogs(size_t limit = 100);
+    [[nodiscard]] core::Result<std::vector<AuditModel>> getRecentEvents(size_t count = 15);
+    [[nodiscard]] core::Result<void> recordEvent(const std::string& userId, core::UserRole role, const std::string& action, const std::string& status, const std::string& details, const std::string& resourceId, const std::string& clientIp);
+    
+    // Bulk Import
+    [[nodiscard]] core::Result<void> importFacultyCsv(const std::string& filePath);
+    [[nodiscard]] core::Result<void> importStudentsCsv(const std::string& filePath);
+
+    // Remote Actions
+    [[nodiscard]] core::Result<void> remoteLockAll();
+    [[nodiscard]] core::Result<void> remoteUnlockAll();
+    [[nodiscard]] core::Result<void> remoteSendMessage(const std::string& message, const std::string& target = "");
+    [[nodiscard]] core::Result<void> remoteOpenUrl(const std::string& url, const std::string& target = "");
+    [[nodiscard]] core::Result<void> remotePowerAction(const std::string& action, const std::string& target = "");
+    [[nodiscard]] core::Result<void> remoteEnforceRules(const PolicyModel& rules);
+    [[nodiscard]] core::Result<void> setStudentHandRaised(bool raised);
+
+    struct ScreenFrameResult {
+        int statusCode{0};
+        std::vector<uint8_t> data;
+        int64_t timestampMs{0};
+        int width{0};
+        int height{0};
+    };
+    [[nodiscard]] ScreenFrameResult fetchScreenFrame(const std::string& macOrId, bool thumb = false, int64_t sinceMs = 0);
+
+    struct HttpResponseRaw {
+        int statusCode{0};
+        std::string body;
+        std::map<std::string, std::string> headers;
+    };
+
+private:
+    [[nodiscard]] HttpResponseRaw request(const std::string& method, const std::string& path, const std::string& jsonBody = "") const;
+
+    mutable std::mutex m_mutex;
+    mutable std::string m_serverHost{"127.0.0.1"};
+    mutable uint16_t m_serverPort{core::constants::DEFAULT_HTTP_PORT};
+    std::string m_authToken;
+    AuthModel m_currentUser;
+    mutable bool m_serverOnline{false};
+    mutable std::string m_lastConnectionError;
+};
+
+} // namespace kms::console::api

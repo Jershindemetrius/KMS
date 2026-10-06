@@ -24,7 +24,7 @@
 #include "core/common/DateTime.hpp"
 #include "core/logging/Logger.hpp"
 
-namespace kms::server::gui {
+namespace kms::console::gui {
 
 static std::atomic<bool> s_appStopRequested{false};
 
@@ -1560,7 +1560,7 @@ void LinuxNativeApp::stop() {
 
 #else
 
-namespace kms::server::gui {
+namespace kms::console::gui {
 
 int LinuxNativeApp::run(uint16_t /*httpPort*/) {
     return 0;

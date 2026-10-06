@@ -29,7 +29,7 @@
 #include <winhttp.h>
 #pragma comment(lib, "winhttp.lib")
 
-namespace kms::server::gui {
+namespace kms::console::gui {
 
 static constexpr UINT_PTR TIMER_REFRESH_ID = 1001;
 static constexpr UINT_PTR TIMER_ANIMATION_ID = 1002;

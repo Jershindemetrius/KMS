@@ -253,6 +253,30 @@ config/ServerConfig.cpp.s:
 	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-clean && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/config/ServerConfig.cpp.s
 .PHONY : config/ServerConfig.cpp.s
 
+gui/KmsApiClient.o: gui/KmsApiClient.cpp.o
+.PHONY : gui/KmsApiClient.o
+
+# target to build an object file
+gui/KmsApiClient.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-clean && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/gui/KmsApiClient.cpp.o
+.PHONY : gui/KmsApiClient.cpp.o
+
+gui/KmsApiClient.i: gui/KmsApiClient.cpp.i
+.PHONY : gui/KmsApiClient.i
+
+# target to preprocess a source file
+gui/KmsApiClient.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-clean && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/gui/KmsApiClient.cpp.i
+.PHONY : gui/KmsApiClient.cpp.i
+
+gui/KmsApiClient.s: gui/KmsApiClient.cpp.s
+.PHONY : gui/KmsApiClient.s
+
+# target to generate assembly for a file
+gui/KmsApiClient.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-clean && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/gui/KmsApiClient.cpp.s
+.PHONY : gui/KmsApiClient.cpp.s
+
 http/HttpRouter.o: http/HttpRouter.cpp.o
 .PHONY : http/HttpRouter.o
 
@@ -300,54 +324,6 @@ http/HttpServer.s: http/HttpServer.cpp.s
 http/HttpServer.cpp.s:
 	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-clean && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/http/HttpServer.cpp.s
 .PHONY : http/HttpServer.cpp.s
-
-http/StaticFileHandler.o: http/StaticFileHandler.cpp.o
-.PHONY : http/StaticFileHandler.o
-
-# target to build an object file
-http/StaticFileHandler.cpp.o:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-clean && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/http/StaticFileHandler.cpp.o
-.PHONY : http/StaticFileHandler.cpp.o
-
-http/StaticFileHandler.i: http/StaticFileHandler.cpp.i
-.PHONY : http/StaticFileHandler.i
-
-# target to preprocess a source file
-http/StaticFileHandler.cpp.i:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-clean && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/http/StaticFileHandler.cpp.i
-.PHONY : http/StaticFileHandler.cpp.i
-
-http/StaticFileHandler.s: http/StaticFileHandler.cpp.s
-.PHONY : http/StaticFileHandler.s
-
-# target to generate assembly for a file
-http/StaticFileHandler.cpp.s:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-clean && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/http/StaticFileHandler.cpp.s
-.PHONY : http/StaticFileHandler.cpp.s
-
-http/WebPortalController.o: http/WebPortalController.cpp.o
-.PHONY : http/WebPortalController.o
-
-# target to build an object file
-http/WebPortalController.cpp.o:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-clean && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/http/WebPortalController.cpp.o
-.PHONY : http/WebPortalController.cpp.o
-
-http/WebPortalController.i: http/WebPortalController.cpp.i
-.PHONY : http/WebPortalController.i
-
-# target to preprocess a source file
-http/WebPortalController.cpp.i:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-clean && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/http/WebPortalController.cpp.i
-.PHONY : http/WebPortalController.cpp.i
-
-http/WebPortalController.s: http/WebPortalController.cpp.s
-.PHONY : http/WebPortalController.s
-
-# target to generate assembly for a file
-http/WebPortalController.cpp.s:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-clean && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/http/WebPortalController.cpp.s
-.PHONY : http/WebPortalController.cpp.s
 
 services/AuditService.o: services/AuditService.cpp.o
 .PHONY : services/AuditService.o
@@ -445,54 +421,6 @@ services/DeviceRegistryService.cpp.s:
 	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-clean && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/services/DeviceRegistryService.cpp.s
 .PHONY : services/DeviceRegistryService.cpp.s
 
-services/MasterDiscoveryBroadcaster.o: services/MasterDiscoveryBroadcaster.cpp.o
-.PHONY : services/MasterDiscoveryBroadcaster.o
-
-# target to build an object file
-services/MasterDiscoveryBroadcaster.cpp.o:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-clean && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/services/MasterDiscoveryBroadcaster.cpp.o
-.PHONY : services/MasterDiscoveryBroadcaster.cpp.o
-
-services/MasterDiscoveryBroadcaster.i: services/MasterDiscoveryBroadcaster.cpp.i
-.PHONY : services/MasterDiscoveryBroadcaster.i
-
-# target to preprocess a source file
-services/MasterDiscoveryBroadcaster.cpp.i:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-clean && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/services/MasterDiscoveryBroadcaster.cpp.i
-.PHONY : services/MasterDiscoveryBroadcaster.cpp.i
-
-services/MasterDiscoveryBroadcaster.s: services/MasterDiscoveryBroadcaster.cpp.s
-.PHONY : services/MasterDiscoveryBroadcaster.s
-
-# target to generate assembly for a file
-services/MasterDiscoveryBroadcaster.cpp.s:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-clean && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/services/MasterDiscoveryBroadcaster.cpp.s
-.PHONY : services/MasterDiscoveryBroadcaster.cpp.s
-
-services/PeerSyncService.o: services/PeerSyncService.cpp.o
-.PHONY : services/PeerSyncService.o
-
-# target to build an object file
-services/PeerSyncService.cpp.o:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-clean && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/services/PeerSyncService.cpp.o
-.PHONY : services/PeerSyncService.cpp.o
-
-services/PeerSyncService.i: services/PeerSyncService.cpp.i
-.PHONY : services/PeerSyncService.i
-
-# target to preprocess a source file
-services/PeerSyncService.cpp.i:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-clean && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/services/PeerSyncService.cpp.i
-.PHONY : services/PeerSyncService.cpp.i
-
-services/PeerSyncService.s: services/PeerSyncService.cpp.s
-.PHONY : services/PeerSyncService.s
-
-# target to generate assembly for a file
-services/PeerSyncService.cpp.s:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-clean && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/services/PeerSyncService.cpp.s
-.PHONY : services/PeerSyncService.cpp.s
-
 services/SessionCoordinatorService.o: services/SessionCoordinatorService.cpp.o
 .PHONY : services/SessionCoordinatorService.o
 
@@ -587,18 +515,15 @@ help:
 	@echo "... config/ServerConfig.o"
 	@echo "... config/ServerConfig.i"
 	@echo "... config/ServerConfig.s"
+	@echo "... gui/KmsApiClient.o"
+	@echo "... gui/KmsApiClient.i"
+	@echo "... gui/KmsApiClient.s"
 	@echo "... http/HttpRouter.o"
 	@echo "... http/HttpRouter.i"
 	@echo "... http/HttpRouter.s"
 	@echo "... http/HttpServer.o"
 	@echo "... http/HttpServer.i"
 	@echo "... http/HttpServer.s"
-	@echo "... http/StaticFileHandler.o"
-	@echo "... http/StaticFileHandler.i"
-	@echo "... http/StaticFileHandler.s"
-	@echo "... http/WebPortalController.o"
-	@echo "... http/WebPortalController.i"
-	@echo "... http/WebPortalController.s"
 	@echo "... services/AuditService.o"
 	@echo "... services/AuditService.i"
 	@echo "... services/AuditService.s"
@@ -611,12 +536,6 @@ help:
 	@echo "... services/DeviceRegistryService.o"
 	@echo "... services/DeviceRegistryService.i"
 	@echo "... services/DeviceRegistryService.s"
-	@echo "... services/MasterDiscoveryBroadcaster.o"
-	@echo "... services/MasterDiscoveryBroadcaster.i"
-	@echo "... services/MasterDiscoveryBroadcaster.s"
-	@echo "... services/PeerSyncService.o"
-	@echo "... services/PeerSyncService.i"
-	@echo "... services/PeerSyncService.s"
 	@echo "... services/SessionCoordinatorService.o"
 	@echo "... services/SessionCoordinatorService.i"
 	@echo "... services/SessionCoordinatorService.s"

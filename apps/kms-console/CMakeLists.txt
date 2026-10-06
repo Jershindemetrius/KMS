@@ -11,9 +11,9 @@ set(CONSOLE_SOURCES
     src/ConsoleApplication.cpp
     config/ConsoleConfig.hpp
     config/ConsoleConfig.cpp
-    # Compile KmsApiClient locally for console (shared GUI code)
-    ../kms-server/gui/KmsApiClient.hpp
-    ../kms-server/gui/KmsApiClient.cpp
+    # Console API client (no server GUI dependency)
+    api/KmsApiClient.hpp
+    api/KmsApiClient.cpp
 )
 
 if(WIN32)
@@ -61,9 +61,8 @@ target_include_directories(kms-console PRIVATE
     ${CMAKE_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/src
-    # Shared GUI code from server (KmsApiClient)
-    ${CMAKE_SOURCE_DIR}/apps/kms-server/gui
-    ${CMAKE_SOURCE_DIR}/apps/kms-server/config
+    # Console API located locally
+    ${CMAKE_CURRENT_SOURCE_DIR}/api
 )
 
 target_link_libraries(kms-console PRIVATE

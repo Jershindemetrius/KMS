@@ -30,7 +30,7 @@
 #import <Foundation/NSGeometry.h>
 #endif
 
-namespace kms::server::gui {
+namespace kms::console::gui {
 
 enum class AdminTab {
     FacultyData,
@@ -261,4 +261,4 @@ private:
 #endif
 };
 
-} // namespace kms::server::gui
+} // namespace kms::console::gui

@@ -10,7 +10,8 @@
 #include <memory>
 #include <chrono>
 
-using namespace kms::server::gui;
+using namespace kms::console::gui;
+using kms::console::api::KmsApiClient;
 
 static inline std::string nsToStdString(id val, const char *defaultVal = "") {
     if (!val || val == [NSNull null]) return defaultVal;
@@ -3044,7 +3045,7 @@ static void setupApplicationMenu() {
     [NSApp setMainMenu:mainMenu];
 }
 
-namespace kms::server::gui {
+namespace kms::console::gui {
 
 int NativeDesktopApp::run(uint16_t httpPort) {
     return runMacOS(httpPort);
@@ -3069,16 +3070,16 @@ int NativeDesktopApp::runMacOS(uint16_t httpPort) {
     return 0;
 }
 
-} // namespace kms::server::gui
+} // namespace kms::console::gui
 
 #else
 
-namespace kms::server::gui {
+namespace kms::console::gui {
 
 int NativeDesktopApp::run(uint16_t /*httpPort*/) {
     return 0;
 }
 
-} // namespace kms::server::gui
+} // namespace kms::console::gui
 
 #endif

@@ -1,6 +1,6 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include "ConsoleApplication.hpp"
-#include "apps/kms-server/gui/KmsApiClient.hpp"
+#include "api/KmsApiClient.hpp"
 #include "core/common/PathManager.hpp"
 #include "core/logging/Logger.hpp"
 #include <iostream>
@@ -22,10 +22,10 @@
 #endif
 
 namespace kms::console {
-using kms::server::gui::KmsApiClient;
-using kms::server::gui::NativeDesktopApp;
+using kms::console::api::KmsApiClient;
+using kms::console::gui::NativeDesktopApp;
 #ifdef __linux__
-using kms::server::gui::LinuxNativeApp;
+using kms::console::gui::LinuxNativeApp;
 #endif
 
 ConsoleApplication::ConsoleApplication() = default;

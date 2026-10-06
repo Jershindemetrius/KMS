@@ -260,8 +260,12 @@ core::Result<void> LinuxClipboardControl::unlockClipboard() {
 bool LinuxClipboardControl::isClipboardLocked() const noexcept { return m_isLocked; }
 
 core::Result<void> LinuxClipboardControl::clearClipboard() {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_clipboardText.clear();
+    pid_t pidToWait = -1;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_clipboardText.clear();
+    }
+
 #if defined(__linux__) && !defined(__APPLE__)
     pid_t pid = fork();
     if (pid == 0) {
@@ -274,7 +278,11 @@ core::Result<void> LinuxClipboardControl::clearClipboard() {
         execlp("xclip", "xclip", "-selection", "clipboard", "/dev/null", (char*)nullptr);
         _exit(1);
     } else if (pid > 0) {
-        waitpid(pid, nullptr, 0);
+        pidToWait = pid;
+    }
+    
+    if (pidToWait > 0) {
+        waitpid(pidToWait, nullptr, 0);
     }
 #endif
     return core::Result<void>::ok();
@@ -322,8 +330,14 @@ core::Result<std::string> LinuxClipboardControl::getText() {
 
 core::Result<void> LinuxClipboardControl::setText(std::string_view text) {
     if (m_isLocked) return core::Result<void>::err("Clipboard is locked by policy");
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_clipboardText = std::string(text);
+    
+    std::string textCopy;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_clipboardText = std::string(text);
+        textCopy = m_clipboardText;
+    }
+
 #if defined(__linux__) && !defined(__APPLE__)
     int pipefd[2];
     if (pipe(pipefd) == 0) {
@@ -342,8 +356,10 @@ core::Result<void> LinuxClipboardControl::setText(std::string_view text) {
             _exit(1);
         }
         close(pipefd[0]);
-        write(pipefd[1], text.data(), text.size());
+        write(pipefd[1], textCopy.data(), textCopy.size());
         close(pipefd[1]);
+        
+        // CRITICAL: Join OUTSIDE the lock to prevent deadlock
         waitpid(pid, nullptr, 0);
     }
 #endif
@@ -746,9 +762,14 @@ core::Result<void> LinuxPermissions::requestPermissions() {
 // 8. Session Manager
 // -------------------------------------------------------------------------------------------------
 core::Result<void> LinuxSessionManager::lockScreen(std::string_view lockMessage) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_lockMessage = lockMessage.empty() ? "Workstation locked by instructor" : std::string(lockMessage);
-    m_isLocked = true;
+    std::string sMessage;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_lockMessage = lockMessage.empty() ? "Workstation locked by instructor" : std::string(lockMessage);
+        m_isLocked = true;
+        sMessage = m_lockMessage;
+    }
+    
 #if defined(__linux__) && !defined(__APPLE__)
     pid_t pid = fork();
     if (pid == 0) {
@@ -761,16 +782,20 @@ core::Result<void> LinuxSessionManager::lockScreen(std::string_view lockMessage)
         execlp("loginctl", "loginctl", "lock-session", (char*)nullptr);
         _exit(1);
     } else if (pid > 0) {
+        // CRITICAL: Join OUTSIDE the lock to prevent deadlock
         waitpid(pid, nullptr, 0);
     }
 #endif
-    core::Logger::instance().info("Linux Session locked: " + m_lockMessage);
+    core::Logger::instance().info("Linux Session locked: " + sMessage);
     return core::Result<void>::ok();
 }
 
 core::Result<void> LinuxSessionManager::unlockScreen() {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_isLocked = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_isLocked = false;
+    }
+    
 #if defined(__linux__) && !defined(__APPLE__)
     pid_t pid = fork();
     if (pid == 0) {
@@ -783,6 +808,7 @@ core::Result<void> LinuxSessionManager::unlockScreen() {
         execlp("loginctl", "loginctl", "unlock-session", (char*)nullptr);
         _exit(1);
     } else if (pid > 0) {
+        // CRITICAL: Join OUTSIDE the lock to prevent deadlock
         waitpid(pid, nullptr, 0);
     }
 #endif

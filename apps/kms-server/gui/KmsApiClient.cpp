@@ -169,46 +169,6 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
     }
     freeaddrinfo(addrResult);
 
-    // Fallback: If connecting to server failed, probe the alternate standard port (8080 <-> 8443)
-    if (sock == INVALID_SOCK && (port == 8080 || port == 8443)) {
-        uint16_t altPort = (port == 8443) ? 8080 : ((port == 8080) ? 8443 : 0);
-        if (altPort != 0) {
-            std::string altPortStr = std::to_string(altPort);
-            addrinfo* altResult = nullptr;
-            if (getaddrinfo(resolveHost.c_str(), altPortStr.c_str(), &hints, &altResult) == 0 && altResult) {
-                for (addrinfo* ptr = altResult; ptr != nullptr; ptr = ptr->ai_next) {
-                    sock = socket(ptr->ai_family, ptr->ai_socktype, ptr->ai_protocol);
-                    if (sock == INVALID_SOCK) continue;
-
-#ifdef _WIN32
-                    DWORD timeout = 2500;
-                    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-                    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-#else
-                    struct timeval tv;
-                    tv.tv_sec = 2;
-                    tv.tv_usec = 500000;
-                    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-                    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-#endif
-
-                    if (connect(sock, ptr->ai_addr, static_cast<int>(ptr->ai_addrlen)) != SOCK_ERR) {
-                        port = altPort;
-                        {
-                            std::lock_guard<std::mutex> lock(m_mutex);
-                            m_serverPort = altPort;
-                        }
-                        break;
-                    }
-
-                    CLOSE_SOCK(sock);
-                    sock = INVALID_SOCK;
-                }
-                freeaddrinfo(altResult);
-            }
-        }
-    }
-
     if (sock == INVALID_SOCK) {
         res.statusCode = 0;
         res.body = "Failed to connect to server at " + host + ":" + std::to_string(port);

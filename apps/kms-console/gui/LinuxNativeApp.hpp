@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace kms::server::gui {
+namespace kms::console::gui {
 
 class LinuxNativeApp {
 public:
@@ -10,4 +10,4 @@ public:
     static void stop();
 };
 
-} // namespace kms::server::gui
+} // namespace kms::console::gui

@@ -428,10 +428,26 @@ void MacOSAppRestriction::monitorWorker() {
                 std::string bundleStr = bundleId ? [bundleId UTF8String] : "";
 
                 bool terminate = false;
+                
+                // Check explicit blacklist first (highest priority)
                 for (const auto& b : blocked) {
                     if (appNameStr.find(b) != std::string::npos || (!bundleStr.empty() && bundleStr.find(b) != std::string::npos)) {
                         terminate = true;
                         break;
+                    }
+                }
+
+                // Check whitelist if not blocked and whitelist is configured
+                if (!terminate && !allowed.empty()) {
+                    bool isAllowed = false;
+                    for (const auto& a : allowed) {
+                        if (appNameStr.find(a) != std::string::npos || (!bundleStr.empty() && bundleStr.find(a) != std::string::npos)) {
+                            isAllowed = true;
+                            break;
+                        }
+                    }
+                    if (!isAllowed) {
+                        terminate = true;
                     }
                 }
 
@@ -637,18 +653,31 @@ core::Result<void> MacOSPermissions::requestPermissions() {
 // 8. Session Manager
 // -------------------------------------------------------------------------------------------------
 core::Result<void> MacOSSessionManager::lockScreen(std::string_view lockMessage) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_lockMessage = lockMessage.empty() ? "Workstation locked by instructor" : std::string(lockMessage);
-    m_isLocked = true;
-    core::Logger::instance().info("macOS Session locked: " + m_lockMessage);
+    std::string lockMsg;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        lockMsg = lockMessage.empty() ? "Workstation locked by instructor" : std::string(lockMessage);
+        m_lockMessage = lockMsg;
+        m_isLocked = true;
+    }
+    
+    core::Logger::instance().info("macOS Session locked: " + lockMsg);
 #ifdef __APPLE__
-    // 1. Display AppKit topmost fullscreen Lock Curtain
+    // 1. Display AppKit topmost fullscreen Lock Curtain (on main thread)
+    // Capture lockMsg by value to avoid lambda capture issues
+    std::string capturedMsg = lockMsg;
+    MacOSSessionManager* selfPtr = this;
+    
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (m_curtainWindow) {
-            NSWindow *oldCurtain = (__bridge_transfer NSWindow*)m_curtainWindow;
-            [oldCurtain orderOut:nil];
-            [oldCurtain close];
-            m_curtainWindow = nullptr;
+        // Synchronize access to m_curtainWindow
+        {
+            std::lock_guard<std::mutex> lock(selfPtr->m_mutex);
+            if (selfPtr->m_curtainWindow) {
+                NSWindow *oldCurtain = (__bridge_transfer NSWindow*)selfPtr->m_curtainWindow;
+                [oldCurtain orderOut:nil];
+                [oldCurtain close];
+                selfPtr->m_curtainWindow = nullptr;
+            }
         }
 
         NSRect screenRect = [[NSScreen mainScreen] frame];
@@ -682,7 +711,7 @@ core::Result<void> MacOSSessionManager::lockScreen(std::string_view lockMessage)
         [subField setSelectable:NO];
 
         NSTextField *msgField = [[NSTextField alloc] initWithFrame:NSMakeRect(80, screenRect.size.height / 2 - 80, screenRect.size.width - 160, 60)];
-        [msgField setStringValue:[NSString stringWithUTF8String:m_lockMessage.c_str()]];
+        [msgField setStringValue:[NSString stringWithUTF8String:capturedMsg.c_str()]];
         [msgField setFont:[NSFont systemFontOfSize:18]];
         [msgField setTextColor:[NSColor colorWithRed:203.0/255.0 green:213.0/255.0 blue:225.0/255.0 alpha:1.0]]; // Slate 300
         [msgField setAlignment:NSTextAlignmentCenter];
@@ -696,10 +725,15 @@ core::Result<void> MacOSSessionManager::lockScreen(std::string_view lockMessage)
         [[curtain contentView] addSubview:msgField];
 
         [curtain makeKeyAndOrderFront:nil];
-        m_curtainWindow = (void*)CFBridgingRetain(curtain);
+        
+        {
+            std::lock_guard<std::mutex> lock(selfPtr->m_mutex);
+            selfPtr->m_curtainWindow = (void*)CFBridgingRetain(curtain);
+        }
     });
 
-    // 2. Invoke macOS display sleep
+    // 2. Invoke macOS display sleep (fork outside lock to prevent deadlock)
+#endif
     pid_t pid = fork();
     if (pid == 0) {
         int devNull = open("/dev/null", O_RDWR);
@@ -713,22 +747,27 @@ core::Result<void> MacOSSessionManager::lockScreen(std::string_view lockMessage)
     } else if (pid > 0) {
         waitpid(pid, nullptr, 0);
     }
-#endif
     return core::Result<void>::ok();
 }
 
 core::Result<void> MacOSSessionManager::unlockScreen() {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_isLocked = false;
-#ifdef __APPLE__
-    if (m_curtainWindow) {
-        NSWindow *curtain = (__bridge_transfer NSWindow*)m_curtainWindow;
-        m_curtainWindow = nullptr;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [curtain orderOut:nil];
-            [curtain close];
-        });
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_isLocked = false;
     }
+    
+#ifdef __APPLE__
+    // Move curtainWindow on main thread to prevent races
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @synchronized(self) {
+            if (m_curtainWindow) {
+                NSWindow *curtain = (__bridge_transfer NSWindow*)m_curtainWindow;
+                m_curtainWindow = nullptr;
+                [curtain orderOut:nil];
+                [curtain close];
+            }
+        }
+    });
 #endif
     core::Logger::instance().info("macOS Session unlocked.");
     return core::Result<void>::ok();
@@ -740,12 +779,20 @@ core::Result<void> MacOSSessionManager::displayBroadcastMessage(std::string_view
     core::Logger::instance().info("[macOS Broadcast Alert] " + std::string(title) + ": " + std::string(body));
 #ifdef __APPLE__
     @autoreleasepool {
-        NSAlert *alert = [[NSAlert alloc] init];
-        [alert setMessageText:[NSString stringWithUTF8String:std::string(title).c_str()]];
-        [alert setInformativeText:[NSString stringWithUTF8String:std::string(body).c_str()]];
-        [alert addButtonWithTitle:@"Dismiss"];
+        NSString *titleStr = [NSString stringWithUTF8String:std::string(title).c_str()];
+        NSString *bodyStr = [NSString stringWithUTF8String:std::string(body).c_str()];
+        
         dispatch_async(dispatch_get_main_queue(), ^{
-            [alert runModal];
+            NSAlert *alert = [[NSAlert alloc] init];
+            [alert setMessageText:titleStr];
+            [alert setInformativeText:bodyStr];
+            [alert addButtonWithTitle:@"Dismiss"];
+            
+            // Use non-blocking completion handler instead of runModal to prevent main queue blockage
+            [alert beginSheetModalForWindow:nil completionHandler:^(NSModalResponse response) {
+                (void)response;
+                [alert release];
+            }];
         });
     }
 #endif
