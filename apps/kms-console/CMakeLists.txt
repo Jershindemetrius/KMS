@@ -11,6 +11,9 @@ set(CONSOLE_SOURCES
     src/ConsoleApplication.cpp
     config/ConsoleConfig.hpp
     config/ConsoleConfig.cpp
+    # Compile KmsApiClient locally for console (shared GUI code)
+    ../kms-server/gui/KmsApiClient.hpp
+    ../kms-server/gui/KmsApiClient.cpp
 )
 
 if(WIN32)

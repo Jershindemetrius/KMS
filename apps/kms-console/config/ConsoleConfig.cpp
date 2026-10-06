@@ -1,6 +1,5 @@
 #include "ConsoleConfig.hpp"
 #include "core/logging/Logger.hpp"
-#include "core/common/JsonUtil.hpp"
 #include <filesystem>
 #include <fstream>
 #include <cstdlib>

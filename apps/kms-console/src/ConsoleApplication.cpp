@@ -15,13 +15,18 @@
 
 #ifndef KMS_TEST_NO_GUI
 #if defined(_WIN32) || defined(__APPLE__)
-#include "apps/kms-server/gui/NativeDesktopApp.hpp"
+#include "apps/kms-console/gui/NativeDesktopApp.hpp"
 #elif defined(__linux__) || (defined(__unix__) && !defined(__APPLE__))
-#include "apps/kms-server/gui/LinuxNativeApp.hpp"
+#include "apps/kms-console/gui/LinuxNativeApp.hpp"
 #endif
 #endif
 
 namespace kms::console {
+using kms::server::gui::KmsApiClient;
+using kms::server::gui::NativeDesktopApp;
+#ifdef __linux__
+using kms::server::gui::LinuxNativeApp;
+#endif
 
 ConsoleApplication::ConsoleApplication() = default;
 
@@ -77,7 +82,7 @@ bool ConsoleApplication::initialize() {
     // Configuration already loaded in run() - just validate and log it
 
     // Initialize KmsApiClient with configured server endpoint
-    gui::KmsApiClient::instance().setServerEndpoint(
+    KmsApiClient::instance().setServerEndpoint(
         m_config.network.serverHost,
         m_config.network.serverPort
     );
@@ -96,16 +101,16 @@ bool ConsoleApplication::initialize() {
 
 void ConsoleApplication::shutdown() {
     m_running = false;
-    gui::KmsApiClient::instance().logout();
+    KmsApiClient::instance().logout();
 }
 
 bool ConsoleApplication::launchGui() {
 #ifndef KMS_TEST_NO_GUI
 #if defined(_WIN32) || defined(__APPLE__)
-    int exitCode = gui::NativeDesktopApp::run(m_config.network.serverPort);
+    int exitCode = NativeDesktopApp::run(m_config.network.serverPort);
     (void)exitCode;
 #elif defined(__linux__) || (defined(__unix__) && !defined(__APPLE__))
-    int exitCode = gui::LinuxNativeApp::run(m_config.network.serverPort);
+    int exitCode = LinuxNativeApp::run(m_config.network.serverPort);
     (void)exitCode;
 #endif
 #endif

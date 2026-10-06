@@ -15,6 +15,8 @@ struct NetworkConfig {
 
 class ConsoleConfig {
 public:
+    ConsoleConfig() = default;
+    
     static ConsoleConfig loadFromFileOrDefault(const std::string& configPath);
 
     NetworkConfig network;
@@ -26,9 +28,6 @@ public:
     // User can configure server endpoint via environment or config file
     // KMS_SERVER_HOST environment variable overrides config
     // KMS_SERVER_PORT environment variable overrides config
-
-private:
-    ConsoleConfig() = default;
 };
 
 }  // namespace kms::console::config

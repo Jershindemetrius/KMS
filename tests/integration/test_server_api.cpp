@@ -53,14 +53,14 @@ void testServerAuthorityLockAndRefusal() {
 
     // 1. First server instance acquires lock and starts successfully
     ServerApplication app1;
-    bool started1 = app1.start(&cfg, false);
+    bool started1 = app1.start(&cfg);
     KMS_TEST_CHECK(started1, "First ServerApplication must acquire authority lock and start");
     KMS_TEST_CHECK(app1.isRunning(), "First ServerApplication must be running");
     KMS_TEST_CHECK(fs::exists(lockFile), "Authority lock file must exist on disk");
 
     // 2. Second server instance attempts to start against same data directory -> MUST BE REFUSED
     ServerApplication app2;
-    bool started2 = app2.start(&cfg, false);
+    bool started2 = app2.start(&cfg);
     KMS_TEST_CHECK(!started2, "Second ServerApplication MUST be refused due to authority lock");
     KMS_TEST_CHECK(!app2.isRunning(), "Second ServerApplication must not be running");
 
@@ -69,7 +69,7 @@ void testServerAuthorityLockAndRefusal() {
     KMS_TEST_CHECK(!app1.isRunning(), "First ServerApplication must be stopped after shutdown");
 
     // 4. After shutdown, second server can now start
-    bool started2After = app2.start(&cfg, false);
+    bool started2After = app2.start(&cfg);
     KMS_TEST_CHECK(started2After, "ServerApplication can start once first instance released lock");
     app2.shutdown();
 
