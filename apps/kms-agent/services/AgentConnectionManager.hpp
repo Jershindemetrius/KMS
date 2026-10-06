@@ -41,6 +41,7 @@ public:
     AgentConnectionManager();
     ~AgentConnectionManager();
 
+    void setServerEndpoint(const std::string& host, uint16_t port);
     void start();
     void stop();
     void triggerReconnect();

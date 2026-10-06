@@ -235,15 +235,28 @@ core::Result<void> WindowsSessionManager::lockScreen(std::string_view lockMessag
     }
 
     // Launch fullscreen topmost Lock Curtain window
+    // NOTE: Join outside lock to avoid deadlock
     {
-        std::unique_lock<std::mutex> lock(m_curtainMutex);
-        m_curtainReady = false;
-        m_curtainHwnd = nullptr;
-        if (m_curtainThread.joinable()) {
-            m_curtainThread.join();
+        std::thread old_curtain_thread;
+        {
+            std::unique_lock<std::mutex> lock(m_curtainMutex);
+            m_curtainReady = false;
+            m_curtainHwnd = nullptr;
+            if (m_curtainThread.joinable()) {
+                old_curtain_thread = std::move(m_curtainThread);
+            }
         }
-        m_curtainThread = std::thread(&WindowsSessionManager::curtainWindowThread, this, sMsg);
-        m_curtainCv.wait(lock, [this] { return m_curtainReady; });
+        // Join outside lock
+        if (old_curtain_thread.joinable()) {
+            old_curtain_thread.join();
+        }
+        
+        // Now launch new thread
+        {
+            std::unique_lock<std::mutex> lock(m_curtainMutex);
+            m_curtainThread = std::thread(&WindowsSessionManager::curtainWindowThread, this, sMsg);
+            m_curtainCv.wait(lock, [this] { return m_curtainReady; });
+        }
 
         if (!m_curtainHwnd) {
             core::Logger::instance().warn("WindowsSessionManager: Failed to initialize curtain window, falling back to LockWorkStation.");
@@ -304,55 +317,64 @@ core::Result<void> WindowsSessionManager::displayBroadcastMessage(std::string_vi
     std::string sTitle = std::string(title);
     std::string sBody = std::string(body);
 
-    std::lock_guard<std::mutex> lock(m_mutex);
-
-    // Clean up finished dialog tasks
-    for (auto it = m_dialogTasks.begin(); it != m_dialogTasks.end(); ) {
-        if (*(it->done) && it->thread.joinable()) {
-            it->thread.join();
-            it = m_dialogTasks.erase(it);
-        } else {
-            ++it;
+    // Clean up finished dialog tasks OUTSIDE the lock
+    std::vector<std::thread> threads_to_join;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (auto it = m_dialogTasks.begin(); it != m_dialogTasks.end(); ) {
+            if (*(it->done) && it->thread.joinable()) {
+                threads_to_join.push_back(std::move(it->thread));
+                it = m_dialogTasks.erase(it);
+            } else {
+                ++it;
+            }
         }
+    }
+    // Join outside lock
+    for (auto& t : threads_to_join) {
+        if (t.joinable()) t.join();
     }
 
     // Limit maximum concurrent dialogs (max 5) to prevent spam DoS
-    if (m_dialogTasks.size() >= 5) {
-        return core::Result<void>::err("Too many active alert dialogs displayed");
-    }
-
-    auto doneFlag = std::make_shared<std::atomic<bool>>(false);
-    DialogTask task;
-    task.done = doneFlag;
-
-    task.thread = std::thread([sTitle, sBody, doneFlag]() {
-        int wideTitleLen = MultiByteToWideChar(CP_UTF8, 0, sTitle.data(), static_cast<int>(sTitle.size()), nullptr, 0);
-        std::wstring wTitle(wideTitleLen, 0);
-        MultiByteToWideChar(CP_UTF8, 0, sTitle.data(), static_cast<int>(sTitle.size()), wTitle.data(), wideTitleLen);
-
-        int wideBodyLen = MultiByteToWideChar(CP_UTF8, 0, sBody.data(), static_cast<int>(sBody.size()), nullptr, 0);
-        std::wstring wBody(wideBodyLen, 0);
-        MultiByteToWideChar(CP_UTF8, 0, sBody.data(), static_cast<int>(sBody.size()), wBody.data(), wideBodyLen);
-
-        // Attempt MessageBoxTimeoutW (auto-dismiss after 45 seconds to prevent hung threads)
-        HMODULE hUser32 = GetModuleHandleW(L"user32.dll");
-        MessageBoxTimeoutWFn pfnMsgBoxTimeout = nullptr;
-        if (hUser32) {
-            pfnMsgBoxTimeout = reinterpret_cast<MessageBoxTimeoutWFn>(GetProcAddress(hUser32, "MessageBoxTimeoutW"));
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_dialogTasks.size() >= 5) {
+            return core::Result<void>::err("Too many active alert dialogs displayed");
         }
 
-        if (pfnMsgBoxTimeout) {
-            pfnMsgBoxTimeout(nullptr, wBody.c_str(), wTitle.c_str(),
-                             MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND, 0, 45000);
-        } else {
-            MessageBoxW(nullptr, wBody.c_str(), wTitle.c_str(),
-                        MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
+        auto doneFlag = std::make_shared<std::atomic<bool>>(false);
+        DialogTask task;
+        task.done = doneFlag;
+
+        task.thread = std::thread([sTitle, sBody, doneFlag]() {
+            int wideTitleLen = MultiByteToWideChar(CP_UTF8, 0, sTitle.data(), static_cast<int>(sTitle.size()), nullptr, 0);
+            std::wstring wTitle(wideTitleLen, 0);
+            MultiByteToWideChar(CP_UTF8, 0, sTitle.data(), static_cast<int>(sTitle.size()), wTitle.data(), wideTitleLen);
+
+            int wideBodyLen = MultiByteToWideChar(CP_UTF8, 0, sBody.data(), static_cast<int>(sBody.size()), nullptr, 0);
+            std::wstring wBody(wideBodyLen, 0);
+            MultiByteToWideChar(CP_UTF8, 0, sBody.data(), static_cast<int>(sBody.size()), wBody.data(), wideBodyLen);
+
+            // Attempt MessageBoxTimeoutW (auto-dismiss after 45 seconds to prevent hung threads)
+            HMODULE hUser32 = GetModuleHandleW(L"user32.dll");
+            MessageBoxTimeoutWFn pfnMsgBoxTimeout = nullptr;
+            if (hUser32) {
+                pfnMsgBoxTimeout = reinterpret_cast<MessageBoxTimeoutWFn>(GetProcAddress(hUser32, "MessageBoxTimeoutW"));
+            }
+
+            if (pfnMsgBoxTimeout) {
+                pfnMsgBoxTimeout(nullptr, wBody.c_str(), wTitle.c_str(),
+                                 MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND, 0, 45000);
+            } else {
+                MessageBoxW(nullptr, wBody.c_str(), wTitle.c_str(),
+                            MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
         }
 
         *doneFlag = true;
     });
 
-    m_dialogTasks.push_back(std::move(task));
+        m_dialogTasks.push_back(std::move(task));
+    }
     return core::Result<void>::ok();
 }
 

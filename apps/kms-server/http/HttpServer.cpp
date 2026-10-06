@@ -106,14 +106,23 @@ void HttpServer::stop() {
     }
 
     // Join all in-flight client threads deterministically before Winsock cleanup
+    // NOTE: Must collect threads OUTSIDE lock, then join OUTSIDE lock
+    // to avoid deadlock: lock -> join (thread holds mutex inside) = deadlock
+    std::vector<std::thread> threads_to_join;
     {
         std::lock_guard<std::mutex> lock(m_clientMutex);
         for (auto& task : m_clientWorkers) {
             if (task.thread.joinable()) {
-                task.thread.join();
+                threads_to_join.push_back(std::move(task.thread));
             }
         }
         m_clientWorkers.clear();
+    }
+    // Now join OUTSIDE the lock
+    for (auto& t : threads_to_join) {
+        if (t.joinable()) {
+            t.join();
+        }
     }
     KMS_LOG_INFO("HTTP server stopped.");
 }
@@ -126,13 +135,23 @@ void HttpServer::serverLoop() {
     socket_t listenSock = static_cast<socket_t>(m_listenSocket);
 
     auto cleanupFinishedWorkers = [this]() {
-        std::lock_guard<std::mutex> lock(m_clientMutex);
-        for (auto it = m_clientWorkers.begin(); it != m_clientWorkers.end(); ) {
-            if (*(it->done) && it->thread.joinable()) {
-                it->thread.join();
-                it = m_clientWorkers.erase(it);
-            } else {
-                ++it;
+        // Collect finished threads outside lock, join outside lock
+        std::vector<std::thread> threads_to_join;
+        {
+            std::lock_guard<std::mutex> lock(m_clientMutex);
+            for (auto it = m_clientWorkers.begin(); it != m_clientWorkers.end(); ) {
+                if (*(it->done) && it->thread.joinable()) {
+                    threads_to_join.push_back(std::move(it->thread));
+                    it = m_clientWorkers.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        // Join OUTSIDE the lock
+        for (auto& t : threads_to_join) {
+            if (t.joinable()) {
+                t.join();
             }
         }
     };

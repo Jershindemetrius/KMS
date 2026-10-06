@@ -88,11 +88,20 @@ core::Result<void> MacOSScreenCapture::startCapture(int targetFps, int targetWid
     m_targetHeight = (targetHeight > 0) ? targetHeight : 720;
     m_stopRequested = false;
 
+    // Use semaphore to synchronize async SCStream setup
+    dispatch_semaphore_t setupSem = dispatch_semaphore_create(0);
     __block MacOSScreenCapture* owner = this;
+    __block core::Result<void> setupResult = core::Result<void>::ok();
+    
     [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES completionHandler:^(SCShareableContent* content, NSError* error) {
-        if (owner->m_stopRequested) return;
+        if (owner->m_stopRequested) {
+            dispatch_semaphore_signal(setupSem);
+            return;
+        }
         if (error || content.displays.count == 0) {
-            core::Logger::instance().error("ScreenCaptureKit could not enumerate displays: " + (error ? std::string(error.localizedDescription.UTF8String) : "no display available"));
+            setupResult = core::Result<void>::err("ScreenCaptureKit could not enumerate displays: " + (error ? std::string(error.localizedDescription.UTF8String) : "no display available"));
+            core::Logger::instance().error(setupResult.error());
+            dispatch_semaphore_signal(setupSem);
             return;
         }
 
@@ -111,7 +120,9 @@ core::Result<void> MacOSScreenCapture::startCapture(int targetFps, int targetWid
         SCStream* stream = [[SCStream alloc] initWithFilter:filter configuration:configuration delegate:nil];
         NSError* outputError = nil;
         if (![stream addStreamOutput:output type:SCStreamOutputTypeScreen sampleHandlerQueue:queue error:&outputError]) {
-            core::Logger::instance().error("ScreenCaptureKit output setup failed: " + (outputError ? std::string(outputError.localizedDescription.UTF8String) : "unknown error"));
+            setupResult = core::Result<void>::err("ScreenCaptureKit output setup failed: " + (outputError ? std::string(outputError.localizedDescription.UTF8String) : "unknown error"));
+            core::Logger::instance().error(setupResult.error());
+            dispatch_semaphore_signal(setupSem);
             return;
         }
 
@@ -124,9 +135,22 @@ core::Result<void> MacOSScreenCapture::startCapture(int targetFps, int targetWid
                 owner->m_isCapturing = false;
                 core::Logger::instance().error("ScreenCaptureKit start failed: " + std::string(startError.localizedDescription.UTF8String));
             }
+            dispatch_semaphore_signal(setupSem);
         }];
     }];
-    return core::Result<void>::ok();
+    
+    // Wait for async setup to complete (5 second timeout)
+    dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, 5LL * NSEC_PER_SEC);
+    long waitResult = dispatch_semaphore_wait(setupSem, deadline);
+    
+    // Return actual setup result, not optimistic "ok"
+    if (waitResult != 0) {
+        // Timeout occurred
+        owner->m_isCapturing = false;
+        return core::Result<void>::err("ScreenCaptureKit setup timed out");
+    }
+    
+    return setupResult;
 #else
     (void)targetFps; (void)targetWidth; (void)targetHeight;
     return core::Result<void>::err("ScreenCaptureKit is only available on macOS");

@@ -550,6 +550,7 @@ std::vector<std::string> LinuxSystemInfo::getIpAddresses() {
         }
         freeifaddrs(ifap);
     }
+#endif
     return ips;
 }
 

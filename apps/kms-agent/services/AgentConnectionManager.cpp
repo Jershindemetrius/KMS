@@ -376,11 +376,32 @@ AgentConnectionManager::~AgentConnectionManager() {
     AgentPolicyWatchdog::instance().setFrameHandler(nullptr);
 }
 
+void AgentConnectionManager::setServerEndpoint(const std::string& host, uint16_t port) {
+    std::lock_guard<std::mutex> lock(m_serverMutex);
+    m_activeServer.ipAddress = host;
+    m_activeServer.hostname = host;
+    m_activeServer.port = port;
+    m_activeServer.isSecure = false;  // HTTP by default (TLS support is future work)
+    KMS_LOG_INFO("Agent server endpoint configured: " + host + ":" + std::to_string(port));
+}
+
 void AgentConnectionManager::start() {
     if (m_running) return;
 
     m_running = true;
-    setState(AgentConnectionState::Discovering);
+    
+    // PHASE 5 FIX: Check if server was explicitly configured. If not, FAIL loudly.
+    {
+        std::lock_guard<std::mutex> lock(m_serverMutex);
+        if (m_activeServer.ipAddress.empty()) {
+            KMS_LOG_ERROR("FATAL: Agent not configured with explicit server endpoint. Call setServerEndpoint() before start().");
+            m_running = false;
+            return;
+        }
+    }
+    
+    // Start with Connecting (NOT Discovering - discovery is DISABLED in production)
+    setState(AgentConnectionState::Connecting);
     m_loopThread = std::make_unique<std::thread>(&AgentConnectionManager::stateMachineLoop, this);
     KMS_LOG_INFO("Agent Connection Lifecycle Manager started.");
 }

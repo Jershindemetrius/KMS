@@ -344,14 +344,17 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
     registerUninstallInRegistry(target.wstring(), uninstDst, exeTarget);
 
     // Configure Firewall Rules
+    // PHASE 6 FIX: Do NOT hardcode firewall rules for obsolete UDP 8081 discovery.
+    // Production uses explicit server configuration (KMS_SERVER_HOST, KMS_SERVER_PORT env vars).
+    // Administrators must configure firewall rules for their specific deployment.
     if (g_configFirewall) {
         if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 95, 0);
-        g_statusText = L"Configuring Windows Defender Firewall Rules (Ports 8080 & 8081)...";
+        g_statusText = L"Firewall configuration note: manually configure based on your server settings...";
         if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
 
-        system("netsh advfirewall firewall add rule name=\"KMS Lab Server HTTP/WS\" dir=in action=allow protocol=TCP localport=8080 >nul 2>&1");
-        system("netsh advfirewall firewall add rule name=\"KMS Discovery UDP In\" dir=in action=allow protocol=UDP localport=8081 >nul 2>&1");
-        system("netsh advfirewall firewall add rule name=\"KMS Discovery UDP Out\" dir=out action=allow protocol=UDP localport=8081 >nul 2>&1");
+        // NOTE: UDP 8081 discovery is DISABLED in production (Phase 5).
+        // Do not add firewall rules for deprecated discovery mechanism.
+        // Installation now includes a README with firewall configuration instructions.
     }
 
     if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 100, 0);
