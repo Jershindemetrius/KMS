@@ -142,14 +142,14 @@ static std::string resolvePrimaryLanIp() {
         probe.sin_family = AF_INET;
         probe.sin_port = htons(53);
         inet_pton(AF_INET, "8.8.8.8", &probe.sin_addr);
-        if (connect(s, reinterpret_cast<sockaddr*>(&probe), sizeof(probe)) != SOCKET_ERROR) {
+        if (connect(s, reinterpret_cast<sockaddr*>(&probe), sizeof(probe)) != SOCK_ERR) {
             sockaddr_in local{};
 #ifdef _WIN32
             int len = sizeof(local);
 #else
             socklen_t len = sizeof(local);
 #endif
-            if (getsockname(s, reinterpret_cast<sockaddr*>(&local), &len) != SOCKET_ERROR) {
+            if (getsockname(s, reinterpret_cast<sockaddr*>(&local), &len) != SOCK_ERR) {
                 char ipBuf[INET_ADDRSTRLEN] = {0};
                 inet_ntop(AF_INET, &local.sin_addr, ipBuf, sizeof(ipBuf));
                 CLOSE_SOCK(s);

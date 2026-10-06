@@ -162,6 +162,10 @@ void WindowsAppRestriction::monitorWorker() {
 
                             // Terminate process to eliminate Alt-Tab bypass (protect critical system processes)
                             if (!isCriticalSystem) {
+                                // Give process grace period to close gracefully (500ms)
+                                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                                
+                                // Force terminate if still running
                                 HANDLE killHandle = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
                                 if (killHandle) {
                                     TerminateProcess(killHandle, 1);
