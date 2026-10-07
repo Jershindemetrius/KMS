@@ -311,7 +311,7 @@ bool NativeDesktopApp::initialize(int nCmdShow) {
     UpdateWindow(m_hwnd);
 
     SetTimer(m_hwnd, TIMER_REFRESH_ID, 2000, nullptr);
-    SetTimer(m_hwnd, TIMER_ANIMATION_ID, 33, nullptr); // ~30 FPS live stream
+    SetTimer(m_hwnd, TIMER_ANIMATION_ID, 200, nullptr); // HTTP focus polling at up to 5 FPS
 
     return true;
 }
@@ -1766,9 +1766,9 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
 
         RECT thumbRc = {x + 2, y + 2, x + tileW - 2, y + 2 + cardThumbH};
 
-        // Render Ultra-Clear Live Screen Feed
-        auto frameBuf = KmsApiClient::instance().getLatestScreenFrame(st.deviceId);
-        if (frameBuf.data.empty()) {
+        // Render the latest HTTP-polled screen frame.
+        KmsApiClient::ScreenFrameResult frameBuf;
+        {
             static std::unordered_map<std::string, std::pair<std::vector<uint8_t>, int64_t>> s_thumbCache;
             std::string fetchKey = !st.macAddress.empty() ? st.macAddress : st.deviceId;
             if (!fetchKey.empty()) {
@@ -2147,7 +2147,7 @@ void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
     } else if (m_isRemoteControlActive) {
         drawPillBadge(hdc, streamBadgeRc, L"🟢 Interactive Takeover Active", RGB(236, 253, 245), RGB(5, 150, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 12);
     } else {
-        drawPillBadge(hdc, streamBadgeRc, L"● Live Screen Stream (30 FPS)", RGB(236, 253, 245), RGB(5, 150, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 12);
+        drawPillBadge(hdc, streamBadgeRc, L"● Live Monitor (5 FPS)", RGB(236, 253, 245), RGB(5, 150, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 12);
     }
 
     // Close Button "✕"
@@ -2173,8 +2173,8 @@ void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
     std::string focusDevId = (m_focusStationIndex >= 0 && m_focusStationIndex < (int)m_stations.size())
                                  ? m_stations[m_focusStationIndex].deviceId
                                  : "";
-    auto frameBuf = KmsApiClient::instance().getLatestScreenFrame(focusDevId);
-    if (frameBuf.data.empty() && !focusDevId.empty()) {
+    KmsApiClient::ScreenFrameResult frameBuf;
+    if (!focusDevId.empty()) {
         static std::string s_lastFocusKey;
         static int64_t s_lastFocusTs = 0;
         static std::vector<uint8_t> s_focusCache;
@@ -2484,7 +2484,7 @@ void NativeDesktopApp::renderStudentTelemetryTab(HDC hdc, int width, int /*heigh
 
     SetTextColor(hdc, RGB(148, 163, 184));
     SelectObject(hdc, m_fontSmall);
-    TextOutW(hdc, cardX + 30, cardY + 325, L"Telemetry Engine: KMS High-Performance Agent Daemon (30 FPS Live Stream Sync)", 78);
+    TextOutW(hdc, cardX + 30, cardY + 325, L"Telemetry Engine: KMS HTTP latest-frame monitor (5 FPS focus polling)", 66);
 }
 
 void NativeDesktopApp::renderStudentProfileTab(HDC hdc, int width, int /*height*/) {

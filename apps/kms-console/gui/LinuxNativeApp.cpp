@@ -362,8 +362,8 @@ private:
 
     void drawScreenFrame(int x, int y, int w, int h, const std::string& deviceId) {
         if (w <= 0 || h <= 0) return;
-        auto frameBuf = KmsApiClient::instance().getLatestScreenFrame(deviceId);
-        if (frameBuf.data.empty() && !deviceId.empty()) {
+        KmsApiClient::ScreenFrameResult frameBuf;
+        if (!deviceId.empty()) {
             static std::unordered_map<std::string, std::pair<std::vector<uint8_t>, int64_t>> s_linuxScreenCache;
             auto& entry = s_linuxScreenCache[deviceId];
             bool isThumb = (w <= 400 && h <= 250);
@@ -380,7 +380,7 @@ private:
         }
         if (frameBuf.data.empty() || frameBuf.width <= 0 || frameBuf.height <= 0) {
             drawRect(x, y, w, h, getColor(15, 23, 42));
-            drawString(x + w / 2 - 35, y + h / 2, "Live Stream", getColor(148, 163, 184));
+            drawString(x + w / 2 - 35, y + h / 2, "Live Monitor", getColor(148, 163, 184));
             return;
         }
 
@@ -398,7 +398,7 @@ private:
 
         if (!pPixels) {
             drawRect(x, y, w, h, getColor(15, 23, 42));
-            drawString(x + w / 2 - 35, y + h / 2, "Live Stream", getColor(148, 163, 184));
+            drawString(x + w / 2 - 35, y + h / 2, "Live Monitor", getColor(148, 163, 184));
             return;
         }
 

@@ -759,13 +759,12 @@ core::Result<void> MacOSSessionManager::unlockScreen() {
 #ifdef __APPLE__
     // Move curtainWindow on main thread to prevent races
     dispatch_async(dispatch_get_main_queue(), ^{
-        @synchronized(self) {
-            if (m_curtainWindow) {
-                NSWindow *curtain = (__bridge_transfer NSWindow*)m_curtainWindow;
-                m_curtainWindow = nullptr;
-                [curtain orderOut:nil];
-                [curtain close];
-            }
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_curtainWindow) {
+            NSWindow *curtain = (__bridge_transfer NSWindow*)m_curtainWindow;
+            m_curtainWindow = nullptr;
+            [curtain orderOut:nil];
+            [curtain close];
         }
     });
 #endif

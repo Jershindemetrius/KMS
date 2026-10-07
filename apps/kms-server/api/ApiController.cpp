@@ -1316,7 +1316,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
     // 22. Screen Streaming: Ingest Frame from Authenticated Agent (QOI compressed or raw)
     auto ingestScreenHandler = [](const HttpRequest& req) {
-        std::string deviceId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
+        std::string deviceId = req.getPathParam("id");
         if (deviceId.empty()) {
             return HttpResponse::error(400, "deviceId is required");
         }
@@ -1337,19 +1337,34 @@ void ApiController::registerRoutes(HttpRouter& router) {
             }
         }
 
+        constexpr size_t kMaxFrameBytes = 16 * 1024 * 1024;
+        if (req.body.empty()) {
+            return HttpResponse::error(400, "Screen frame payload is empty");
+        }
+        if (req.body.size() > kMaxFrameBytes) {
+            return HttpResponse::error(413, "Screen frame payload exceeds the 16 MB limit");
+        }
+
         std::vector<uint8_t> frameData(req.body.begin(), req.body.end());
         int w = 1280;
         int h = 720;
         if (core::media::isQoi(frameData.data(), frameData.size())) {
             int qoiW = 0, qoiH = 0;
             auto decoded = core::media::decodeQoi(frameData.data(), frameData.size(), qoiW, qoiH, true);
-            if (!decoded.empty()) {
-                frameData = std::move(decoded);
-                w = qoiW;
-                h = qoiH;
+            if (decoded.empty()) {
+                return HttpResponse::error(400, "Invalid QOI screen frame");
             }
+            frameData = std::move(decoded);
+            w = qoiW;
+            h = qoiH;
+        } else if (frameData.size() < 4 || !core::media::isBmp(frameData.data(), frameData.size())) {
+            return HttpResponse::error(415, "Screen frame must be a valid QOI or BMP payload");
         }
-        (void)DeviceRegistryService::instance().updateScreenFrame(devOpt->deviceId, std::move(frameData), w, h);
+        auto updateResult = DeviceRegistryService::instance().updateScreenFrame(
+            devOpt->deviceId, std::move(frameData), w, h);
+        if (!updateResult.isOk()) {
+            return HttpResponse::error(400, updateResult.error());
+        }
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
@@ -1441,7 +1456,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
     // 23. Screen Streaming: Fetch Latest Remote Frame (by UUID)
     auto getScreenByIdHandler = [serveScreenFrame](const HttpRequest& req) {
-        std::string deviceId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
+        std::string deviceId = req.getPathParam("id");
         if (deviceId.empty()) {
             return HttpResponse::error(400, "deviceId is required");
         }

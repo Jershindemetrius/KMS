@@ -12,6 +12,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <algorithm>
+#include <cctype>
 #include <fstream>
 
 namespace kms::console::api {
@@ -954,17 +955,31 @@ core::Result<void> KmsApiClient::setStudentHandRaised(bool raised) {
 
 KmsApiClient::ScreenFrameResult KmsApiClient::fetchScreenFrame(const std::string& macOrId, bool thumb, int64_t sinceMs) {
     ScreenFrameResult result;
-    std::string path = "/api/v1/screen/capture/" + macOrId;
+    const auto hexDigits = std::count_if(macOrId.begin(), macOrId.end(), [](unsigned char c) {
+        return std::isxdigit(c) != 0;
+    });
+    const bool isMac = hexDigits == 12 &&
+                       (macOrId.find(':') != std::string::npos ||
+                        macOrId.find('-') != std::string::npos ||
+                        macOrId.size() == 12);
+    std::string path = isMac
+        ? "/api/v1/devices/by-mac/" + macOrId + "/screen"
+        : "/api/v1/devices/" + macOrId + "/screen";
     if (thumb) path += "?thumb=true";
-    if (sinceMs > 0) path += (thumb ? "&" : "?") + std::string("since=") + std::to_string(sinceMs);
+    if (sinceMs > 0) path += (thumb ? "&" : "?") + std::string("sinceMs=") + std::to_string(sinceMs);
 
     auto r = request("GET", path);
     result.statusCode = r.statusCode;
     
     if (r.statusCode == 200) {
-        if (r.headers.count("x-frame-width")) result.width = std::stoi(r.headers["x-frame-width"]);
-        if (r.headers.count("x-frame-height")) result.height = std::stoi(r.headers["x-frame-height"]);
-        if (r.headers.count("x-frame-timestamp")) result.timestampMs = std::stoll(r.headers["x-frame-timestamp"]);
+        try {
+            if (r.headers.count("x-frame-width")) result.width = std::stoi(r.headers["x-frame-width"]);
+            if (r.headers.count("x-frame-height")) result.height = std::stoi(r.headers["x-frame-height"]);
+            if (r.headers.count("x-frame-timestamp")) result.timestampMs = std::stoll(r.headers["x-frame-timestamp"]);
+        } catch (const std::exception&) {
+            result.statusCode = 502;
+            return result;
+        }
         result.data.assign(r.body.begin(), r.body.end());
     }
     
