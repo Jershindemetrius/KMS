@@ -423,6 +423,7 @@ core::Result<void> DatabaseManager::loadFromDisk_locked() {
             u.courseCoordinator = uVal["courseCoordinator"].asString();
             u.assignedClassId = uVal["assignedClassId"].asString();
             u.assignedClassName = uVal["assignedClassName"].asString();
+            u.assignedDeviceId = uVal["assignedDeviceId"].asStringOr("");
             u.dobPassword.clear();
             u.mustChangePassword = uVal["mustChangePassword"].asBool(false);
             u.revision = static_cast<uint64_t>(uVal["revision"].asInt64(1));
@@ -467,27 +468,38 @@ core::Result<void> DatabaseManager::loadFromDisk_locked() {
         }
     }
 
-
     // 3. Parse Devices
     if (root.hasKey("devices") && root["devices"].isArray()) {
         for (const auto& dVal : root["devices"].asArray()) {
             if (!dVal.isObject()) continue;
             core::DeviceInfo d;
             d.deviceId = dVal["deviceId"].asString();
+            d.deviceUuid = dVal["deviceUuid"].asStringOr(d.deviceId);
             d.hostname = dVal["hostname"].asString();
             d.currentIpAddress = dVal["currentIpAddress"].asString();
             d.osType = stringToOsType(dVal["osType"].asString());
+            d.platform = dVal["platform"].asStringOr(std::string(core::osTypeToString(d.osType)));
             d.osVersion = dVal["osVersion"].asString();
             d.cpuArchitecture = dVal["cpuArchitecture"].asString();
             d.agentVersion = dVal["agentVersion"].asString();
             d.status = stringToDeviceStatus(dVal["status"].asString());
-            d.assignedSeat = dVal["assignedSeat"].asString();
+            d.assignedLab = dVal["assignedLab"].asStringOr("");
+            d.assignedSeat = dVal["assignedSeat"].asStringOr("");
+            d.assignedUserId = dVal["assignedUserId"].asStringOr(dVal["currentUserId"].asStringOr(""));
+            d.currentUserId = d.assignedUserId;
+            d.assignedUserRole = dVal["assignedUserRole"].asStringOr("");
             d.authToken = dVal["authToken"].asStringOr("");
+            d.registeredAtMs = dVal["registeredAtMs"].asInt64(0);
+            d.lastSeenAtMs = dVal["lastSeenAtMs"].asInt64(0);
+            d.revision = static_cast<uint64_t>(dVal["revision"].asInt64(1));
+            d.updatedAtMs = dVal["updatedAtMs"].asInt64(0);
+            d.deleted = dVal["deleted"].asBool(false);
 
             if (dVal.hasKey("lastSeenEpochMs")) {
                 int64_t ms = dVal["lastSeenEpochMs"].asInt64(0);
                 if (ms > 0) {
                     d.lastSeen = std::chrono::system_clock::time_point(std::chrono::milliseconds(ms));
+                    d.lastSeenAtMs = ms;
                 }
             }
 
@@ -510,6 +522,10 @@ core::Result<void> DatabaseManager::loadFromDisk_locked() {
                         d.macAddresses.push_back(mVal.asString());
                     }
                 }
+            }
+            d.macAddress = dVal["macAddress"].asStringOr("");
+            if (d.macAddress.empty() && !d.macAddresses.empty()) {
+                d.macAddress = d.macAddresses.front();
             }
             if (!d.deviceId.empty()) {
                 m_devices[d.deviceId] = d;
@@ -691,6 +707,7 @@ core::Result<void> DatabaseManager::commitCandidateState_locked(
         uObj["courseCoordinator"] = u.courseCoordinator;
         uObj["assignedClassId"] = u.assignedClassId;
         uObj["assignedClassName"] = u.assignedClassName;
+        uObj["assignedDeviceId"] = u.assignedDeviceId;
         uObj["mustChangePassword"] = u.mustChangePassword;
         uObj["revision"] = static_cast<int64_t>(u.revision);
         uObj["updatedAtMs"] = u.updatedAtMs;
@@ -733,16 +750,27 @@ core::Result<void> DatabaseManager::commitCandidateState_locked(
     for (const auto& [_, d] : devices) {
         core::json::Value dObj(core::json::Object{});
         dObj["deviceId"] = d.deviceId;
+        dObj["deviceUuid"] = d.deviceUuid.empty() ? d.deviceId : d.deviceUuid;
         dObj["hostname"] = d.hostname;
         dObj["currentIpAddress"] = d.currentIpAddress;
         dObj["osType"] = std::string(core::osTypeToString(d.osType));
+        dObj["platform"] = d.platform.empty() ? std::string(core::osTypeToString(d.osType)) : d.platform;
         dObj["osVersion"] = d.osVersion;
         dObj["cpuArchitecture"] = d.cpuArchitecture;
         dObj["agentVersion"] = d.agentVersion;
         dObj["status"] = std::string(core::deviceStatusToString(d.status));
+        dObj["assignedLab"] = d.assignedLab;
         dObj["assignedSeat"] = d.assignedSeat;
+        dObj["assignedUserId"] = d.currentUserId;
+        dObj["currentUserId"] = d.currentUserId;
+        dObj["assignedUserRole"] = d.assignedUserRole;
         dObj["authToken"] = d.authToken;
+        dObj["registeredAtMs"] = d.registeredAtMs;
         dObj["lastSeenEpochMs"] = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(d.lastSeen.time_since_epoch()).count());
+        dObj["lastSeenAtMs"] = dObj["lastSeenEpochMs"];
+        dObj["revision"] = static_cast<int64_t>(d.revision);
+        dObj["updatedAtMs"] = d.updatedAtMs;
+        dObj["deleted"] = d.deleted;
 
         core::json::Value caps(core::json::Object{});
         caps["canCaptureScreen"] = d.capabilities.canCaptureScreen;
@@ -761,6 +789,7 @@ core::Result<void> DatabaseManager::commitCandidateState_locked(
             macArr.push_back(core::json::Value(m));
         }
         dObj["macAddresses"] = macArr;
+        dObj["macAddress"] = d.macAddress.empty() && !d.macAddresses.empty() ? d.macAddresses.front() : d.macAddress;
         devArr.push_back(dObj);
     }
     root["devices"] = devArr;
@@ -1361,6 +1390,7 @@ std::string DatabaseManager::createSyncSnapshot() const {
         obj["courseCoordinator"] = u.courseCoordinator;
         obj["assignedClassId"] = u.assignedClassId;
         obj["assignedClassName"] = u.assignedClassName;
+        obj["assignedDeviceId"] = u.assignedDeviceId;
         obj["mustChangePassword"] = u.mustChangePassword;
         obj["revision"] = static_cast<int64_t>(u.revision);
         obj["updatedAtMs"] = static_cast<int64_t>(u.updatedAtMs);
@@ -1399,10 +1429,23 @@ std::string DatabaseManager::createSyncSnapshot() const {
     for (const auto& [_, d] : m_devices) {
         core::json::Value obj(core::json::Object{});
         obj["deviceId"] = d.deviceId;
+        obj["deviceUuid"] = d.deviceUuid.empty() ? d.deviceId : d.deviceUuid;
         obj["hostname"] = d.hostname;
         obj["assignedLab"] = d.assignedLab;
         obj["assignedSeat"] = d.assignedSeat;
         obj["currentIpAddress"] = d.currentIpAddress;
+        obj["osType"] = std::string(core::osTypeToString(d.osType));
+        obj["platform"] = d.platform.empty() ? std::string(core::osTypeToString(d.osType)) : d.platform;
+        obj["status"] = std::string(core::deviceStatusToString(d.status));
+        obj["assignedUserId"] = d.currentUserId;
+        obj["assignedUserRole"] = d.assignedUserRole;
+        obj["macAddress"] = d.macAddress.empty() && !d.macAddresses.empty() ? d.macAddresses.front() : d.macAddress;
+        core::json::Value macs(core::json::Array{});
+        for (const auto& m : d.macAddresses) macs.push_back(core::json::Value(m));
+        obj["macAddresses"] = macs;
+        obj["revision"] = static_cast<int64_t>(d.revision);
+        obj["updatedAtMs"] = d.updatedAtMs;
+        obj["deleted"] = d.deleted;
         dArr.push_back(obj);
     }
     root["devices"] = std::move(dArr);
@@ -1446,6 +1489,7 @@ core::Result<void> DatabaseManager::applySyncSnapshot(const std::string& snapsho
                 it->second.courseCoordinator = uVal["courseCoordinator"].asStringOr(it->second.courseCoordinator);
                 it->second.assignedClassId = uVal["assignedClassId"].asStringOr("");
                 it->second.assignedClassName = uVal["assignedClassName"].asStringOr("");
+                it->second.assignedDeviceId = uVal["assignedDeviceId"].asStringOr("");
                 it->second.revision = incomingRev;
                 it->second.updatedAtMs = uVal["updatedAtMs"].asInt64(0);
                 it->second.deleted = uVal["deleted"].asBool(false);
@@ -1466,6 +1510,7 @@ core::Result<void> DatabaseManager::applySyncSnapshot(const std::string& snapsho
                 u.courseCoordinator = uVal["courseCoordinator"].asString();
                 u.assignedClassId = uVal["assignedClassId"].asString();
                 u.assignedClassName = uVal["assignedClassName"].asString();
+                u.assignedDeviceId = uVal["assignedDeviceId"].asStringOr("");
                 u.revision = incomingRev;
                 u.updatedAtMs = uVal["updatedAtMs"].asInt64(0);
                 u.deleted = uVal["deleted"].asBool(false);
@@ -1534,7 +1579,51 @@ core::Result<void> DatabaseManager::applySyncSnapshot(const std::string& snapsho
         }
     }
 
-    // 3. User <-> Class Roster Consistency Reconciliation
+    // 3. Process Devices
+    if (parsed.hasKey("devices") && parsed["devices"].isArray()) {
+        for (const auto& dVal : parsed["devices"].asArray()) {
+            if (!dVal.isObject()) continue;
+            std::string did = dVal["deviceId"].asString();
+            if (did.empty()) continue;
+
+            uint64_t incomingRev = static_cast<uint64_t>(dVal["revision"].asInt64(1));
+            auto it = m_devices.find(did);
+            if (it != m_devices.end()) {
+                if (incomingRev <= it->second.revision) {
+                    continue; // Stale incoming device
+                }
+                it->second.hostname = dVal["hostname"].asStringOr(it->second.hostname);
+                it->second.assignedLab = dVal["assignedLab"].asStringOr(it->second.assignedLab);
+                it->second.assignedSeat = dVal["assignedSeat"].asStringOr(it->second.assignedSeat);
+                it->second.currentIpAddress = dVal["currentIpAddress"].asStringOr(it->second.currentIpAddress);
+                it->second.assignedUserId = dVal["assignedUserId"].asStringOr(it->second.assignedUserId);
+                it->second.currentUserId = it->second.assignedUserId;
+                it->second.assignedUserRole = dVal["assignedUserRole"].asStringOr(it->second.assignedUserRole);
+                it->second.status = stringToDeviceStatus(dVal["status"].asString());
+                it->second.revision = incomingRev;
+                it->second.updatedAtMs = dVal["updatedAtMs"].asInt64(0);
+                it->second.deleted = dVal["deleted"].asBool(false);
+            } else {
+                core::DeviceInfo d;
+                d.deviceId = did;
+                d.deviceUuid = dVal["deviceUuid"].asStringOr(did);
+                d.hostname = dVal["hostname"].asString();
+                d.assignedLab = dVal["assignedLab"].asStringOr("");
+                d.assignedSeat = dVal["assignedSeat"].asStringOr("");
+                d.currentIpAddress = dVal["currentIpAddress"].asStringOr("");
+                d.assignedUserId = dVal["assignedUserId"].asStringOr("");
+                d.currentUserId = d.assignedUserId;
+                d.assignedUserRole = dVal["assignedUserRole"].asStringOr("");
+                d.status = stringToDeviceStatus(dVal["status"].asString());
+                d.revision = incomingRev;
+                d.updatedAtMs = dVal["updatedAtMs"].asInt64(0);
+                d.deleted = dVal["deleted"].asBool(false);
+                m_devices[did] = d;
+            }
+        }
+    }
+
+    // 4. User <-> Class Roster Consistency Reconciliation
     for (auto& [cid, cl] : m_classes) {
         if (cl.deleted) {
             for (auto& [_, u] : m_users) {
@@ -1559,6 +1648,26 @@ core::Result<void> DatabaseManager::applySyncSnapshot(const std::string& snapsho
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // 5. User <-> Device Dual Representation Reconciliation
+    for (auto& [did, d] : m_devices) {
+        if (!d.currentUserId.empty()) {
+            auto uIt = m_users.find(d.currentUserId);
+            if (uIt != m_users.end()) {
+                uIt->second.assignedDeviceId = d.deviceId;
+            }
+        }
+    }
+    for (auto& [uid, u] : m_users) {
+        if (!u.assignedDeviceId.empty()) {
+            auto dIt = m_devices.find(u.assignedDeviceId);
+            if (dIt != m_devices.end()) {
+                dIt->second.currentUserId = u.userId;
+                dIt->second.assignedUserId = u.userId;
+                dIt->second.assignedUserRole = std::string(core::roleToString(u.role));
             }
         }
     }

@@ -1,4 +1,5 @@
 #include "DeviceRegistryService.hpp"
+#include "AuditService.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "core/logging/Logger.hpp"
 #include "core/common/Uuid.hpp"
@@ -315,6 +316,282 @@ core::Result<void> DeviceRegistryService::setDeviceStatus(const core::DeviceId& 
 
     it->second = updatedDev;
     return core::Result<void>::ok();
+}
+
+core::Result<void> DeviceRegistryService::assignDeviceToUser(const core::DeviceId& deviceId, const core::UserId& userId, const std::string& actorId) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    // 1. Validate User
+    auto userOpt = db::DatabaseManager::instance().getUserById(userId);
+    if (!userOpt.has_value()) {
+        userOpt = db::DatabaseManager::instance().getUserByEmail(userId);
+    }
+    if (!userOpt.has_value()) {
+        userOpt = db::DatabaseManager::instance().getUserByRegistrationNumber(userId);
+    }
+    if (!userOpt.has_value()) {
+        return core::Result<void>::err("User not found: " + userId);
+    }
+    if (!userOpt->isActive || userOpt->deleted) {
+        return core::Result<void>::err("Cannot assign device to inactive or deleted user");
+    }
+
+    // 2. Validate Device
+    auto devIt = m_devices.find(deviceId);
+    if (devIt == m_devices.end()) {
+        return core::Result<void>::err("Device not found: " + deviceId);
+    }
+    if (devIt->second.status == core::DeviceStatus::Disabled) {
+        return core::Result<void>::err("Cannot assign disabled device");
+    }
+
+    // Idempotent check
+    if (devIt->second.currentUserId == userOpt->userId && userOpt->assignedDeviceId == deviceId) {
+        return core::Result<void>::ok();
+    }
+
+    // 3. Conflict Check: Is device already assigned to another active user?
+    if (!devIt->second.currentUserId.empty() && devIt->second.currentUserId != userOpt->userId) {
+        auto existingUserOpt = db::DatabaseManager::instance().getUserById(devIt->second.currentUserId);
+        if (existingUserOpt && existingUserOpt->isActive && !existingUserOpt->deleted) {
+            return core::Result<void>::err("Conflict: Device " + deviceId + " is already assigned to user " + existingUserOpt->email);
+        }
+    }
+
+    // 4. If user was previously assigned to a different device, unassign old device
+    if (!userOpt->assignedDeviceId.empty() && userOpt->assignedDeviceId != deviceId) {
+        auto oldDevIt = m_devices.find(userOpt->assignedDeviceId);
+        if (oldDevIt != m_devices.end()) {
+            oldDevIt->second.currentUserId.clear();
+            oldDevIt->second.assignedUserId.clear();
+            oldDevIt->second.assignedUserRole.clear();
+            oldDevIt->second.revision++;
+            (void)db::DatabaseManager::instance().saveDevice(oldDevIt->second);
+        }
+    }
+
+    // 5. Apply Assignment
+    core::DeviceInfo updatedDev = devIt->second;
+    updatedDev.currentUserId = userOpt->userId;
+    updatedDev.assignedUserId = userOpt->userId;
+    updatedDev.assignedUserRole = std::string(core::roleToString(userOpt->role));
+    if (updatedDev.status == core::DeviceStatus::PendingApproval || updatedDev.status == core::DeviceStatus::Unregistered) {
+        updatedDev.status = core::DeviceStatus::Approved;
+    }
+    updatedDev.updatedAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    updatedDev.revision++;
+
+    core::UserRecord updatedUser = *userOpt;
+    updatedUser.assignedDeviceId = deviceId;
+    updatedUser.updatedAtMs = updatedDev.updatedAtMs;
+    updatedUser.revision++;
+
+    // 6. Atomically persist both to DatabaseManager
+    auto devDbRes = db::DatabaseManager::instance().saveDevice(updatedDev);
+    if (!devDbRes.isOk()) {
+        return devDbRes;
+    }
+    auto userDbRes = db::DatabaseManager::instance().saveUser(updatedUser);
+    if (!userDbRes.isOk()) {
+        return userDbRes;
+    }
+
+    devIt->second = updatedDev;
+    AuditService::instance().recordEvent(actorId.empty() ? "admin" : actorId, core::UserRole::Admin, "DEVICE_ASSIGNED", "SUCCESS", "Assigned device " + deviceId + " to user " + updatedUser.email, deviceId);
+    KMS_LOG_INFO("Assigned device " + updatedDev.hostname + " (" + deviceId + ") to user " + updatedUser.email + " (" + updatedUser.userId + ")");
+    return core::Result<void>::ok();
+}
+
+core::Result<void> DeviceRegistryService::unassignDevice(const core::DeviceId& deviceId, const std::string& actorId) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto devIt = m_devices.find(deviceId);
+    if (devIt == m_devices.end()) {
+        return core::Result<void>::err("Device not found: " + deviceId);
+    }
+
+    std::string previousUserId = devIt->second.currentUserId;
+    if (!previousUserId.empty()) {
+        auto userOpt = db::DatabaseManager::instance().getUserById(previousUserId);
+        if (userOpt) {
+            core::UserRecord u = *userOpt;
+            u.assignedDeviceId.clear();
+            u.updatedAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+            u.revision++;
+            (void)db::DatabaseManager::instance().saveUser(u);
+        }
+    }
+
+    core::DeviceInfo updatedDev = devIt->second;
+    updatedDev.currentUserId.clear();
+    updatedDev.assignedUserId.clear();
+    updatedDev.assignedUserRole.clear();
+    updatedDev.updatedAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    updatedDev.revision++;
+
+    auto dbRes = db::DatabaseManager::instance().saveDevice(updatedDev);
+    if (!dbRes.isOk()) return dbRes;
+
+    devIt->second = updatedDev;
+    AuditService::instance().recordEvent(actorId.empty() ? "admin" : actorId, core::UserRole::Admin, "DEVICE_UNASSIGNED", "SUCCESS", "Unassigned device " + deviceId, deviceId);
+    KMS_LOG_INFO("Unassigned device " + updatedDev.hostname + " (" + deviceId + ")");
+    return core::Result<void>::ok();
+}
+
+core::Result<void> DeviceRegistryService::unassignUser(const core::UserId& userId, const std::string& actorId) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto userOpt = db::DatabaseManager::instance().getUserById(userId);
+    if (userOpt) {
+        core::UserRecord u = *userOpt;
+        if (!u.assignedDeviceId.empty()) {
+            auto devIt = m_devices.find(u.assignedDeviceId);
+            if (devIt != m_devices.end()) {
+                devIt->second.currentUserId.clear();
+                devIt->second.assignedUserId.clear();
+                devIt->second.assignedUserRole.clear();
+                devIt->second.revision++;
+                (void)db::DatabaseManager::instance().saveDevice(devIt->second);
+            }
+            u.assignedDeviceId.clear();
+            u.revision++;
+            (void)db::DatabaseManager::instance().saveUser(u);
+        }
+    }
+    for (auto& [did, d] : m_devices) {
+        if (d.currentUserId == userId) {
+            d.currentUserId.clear();
+            d.assignedUserId.clear();
+            d.assignedUserRole.clear();
+            d.revision++;
+            (void)db::DatabaseManager::instance().saveDevice(d);
+        }
+    }
+    AuditService::instance().recordEvent(actorId.empty() ? "admin" : actorId, core::UserRole::Admin, "USER_DEVICE_UNASSIGNED", "SUCCESS", "Unassigned device for user " + userId);
+    return core::Result<void>::ok();
+}
+
+core::Result<void> DeviceRegistryService::transferDevice(const core::UserId& userId, const core::DeviceId& fromDeviceId, const core::DeviceId& toDeviceId, const std::string& actorId) {
+    auto unassignRes = unassignDevice(fromDeviceId, actorId);
+    if (!unassignRes.isOk()) return unassignRes;
+
+    auto assignRes = assignDeviceToUser(toDeviceId, userId, actorId);
+    if (!assignRes.isOk()) {
+        (void)assignDeviceToUser(fromDeviceId, userId, actorId);
+        return assignRes;
+    }
+
+    AuditService::instance().recordEvent(actorId.empty() ? "admin" : actorId, core::UserRole::Admin, "DEVICE_TRANSFERRED", "SUCCESS", "Transferred user " + userId + " from device " + fromDeviceId + " to " + toDeviceId, toDeviceId);
+    return core::Result<void>::ok();
+}
+
+core::Result<void> DeviceRegistryService::disableDevice(const core::DeviceId& deviceId, const std::string& actorId) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_devices.find(deviceId);
+    if (it == m_devices.end()) {
+        return core::Result<void>::err("Device not found: " + deviceId);
+    }
+    core::DeviceInfo updatedDev = it->second;
+    updatedDev.status = core::DeviceStatus::Disabled;
+    updatedDev.revision++;
+    auto dbRes = db::DatabaseManager::instance().saveDevice(updatedDev);
+    if (!dbRes.isOk()) return dbRes;
+    it->second = updatedDev;
+    AuditService::instance().recordEvent(actorId.empty() ? "admin" : actorId, core::UserRole::Admin, "DEVICE_DISABLED", "SUCCESS", "Disabled device " + deviceId, deviceId);
+    return core::Result<void>::ok();
+}
+
+core::Result<void> DeviceRegistryService::enableDevice(const core::DeviceId& deviceId, const std::string& actorId) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_devices.find(deviceId);
+    if (it == m_devices.end()) {
+        return core::Result<void>::err("Device not found: " + deviceId);
+    }
+    core::DeviceInfo updatedDev = it->second;
+    updatedDev.status = core::DeviceStatus::Approved;
+    updatedDev.revision++;
+    auto dbRes = db::DatabaseManager::instance().saveDevice(updatedDev);
+    if (!dbRes.isOk()) return dbRes;
+    it->second = updatedDev;
+    AuditService::instance().recordEvent(actorId.empty() ? "admin" : actorId, core::UserRole::Admin, "DEVICE_ENABLED", "SUCCESS", "Enabled device " + deviceId, deviceId);
+    return core::Result<void>::ok();
+}
+
+core::Result<void> DeviceRegistryService::revokeDevice(const core::DeviceId& deviceId, const std::string& actorId) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_devices.find(deviceId);
+    if (it == m_devices.end()) {
+        return core::Result<void>::err("Device not found: " + deviceId);
+    }
+    core::DeviceInfo updatedDev = it->second;
+    updatedDev.authToken.clear();
+    updatedDev.status = core::DeviceStatus::PendingApproval;
+    std::string prevUser = updatedDev.currentUserId;
+    updatedDev.currentUserId.clear();
+    updatedDev.assignedUserId.clear();
+    updatedDev.assignedUserRole.clear();
+    updatedDev.revision++;
+    auto dbRes = db::DatabaseManager::instance().saveDevice(updatedDev);
+    if (!dbRes.isOk()) return dbRes;
+    it->second = updatedDev;
+
+    if (!prevUser.empty()) {
+        auto userOpt = db::DatabaseManager::instance().getUserById(prevUser);
+        if (userOpt) {
+            core::UserRecord u = *userOpt;
+            u.assignedDeviceId.clear();
+            (void)db::DatabaseManager::instance().saveUser(u);
+        }
+    }
+
+    AuditService::instance().recordEvent(actorId.empty() ? "admin" : actorId, core::UserRole::Admin, "DEVICE_REVOKED", "SUCCESS", "Revoked credentials for device " + deviceId, deviceId);
+    return core::Result<void>::ok();
+}
+
+std::optional<core::DeviceInfo> DeviceRegistryService::getUserDevice(const core::UserId& userId) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const auto& [_, dev] : m_devices) {
+        if (dev.currentUserId == userId || dev.assignedUserId == userId) {
+            return dev;
+        }
+    }
+    auto userOpt = db::DatabaseManager::instance().getUserById(userId);
+    if (userOpt && !userOpt->assignedDeviceId.empty()) {
+        auto devIt = m_devices.find(userOpt->assignedDeviceId);
+        if (devIt != m_devices.end()) {
+            return devIt->second;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<core::UserRecord> DeviceRegistryService::getDeviceUser(const core::DeviceId& deviceId) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_devices.find(deviceId);
+    if (it != m_devices.end() && !it->second.currentUserId.empty()) {
+        return db::DatabaseManager::instance().getUserById(it->second.currentUserId);
+    }
+    return std::nullopt;
+}
+
+std::vector<core::DeviceInfo> DeviceRegistryService::getAvailableDevices() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<core::DeviceInfo> list;
+    for (const auto& [_, dev] : m_devices) {
+        if (dev.currentUserId.empty() && dev.status != core::DeviceStatus::Disabled && dev.status != core::DeviceStatus::Unregistered) {
+            list.push_back(dev);
+        }
+    }
+    return list;
+}
+
+std::vector<core::DeviceInfo> DeviceRegistryService::getAssignedDevices() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<core::DeviceInfo> list;
+    for (const auto& [_, dev] : m_devices) {
+        if (!dev.currentUserId.empty()) {
+            list.push_back(dev);
+        }
+    }
+    return list;
 }
 
 std::optional<core::DeviceInfo> DeviceRegistryService::getByMac(const std::string& mac) const {

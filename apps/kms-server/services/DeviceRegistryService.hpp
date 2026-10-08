@@ -23,11 +23,24 @@ public:
     [[nodiscard]] core::Result<void> updateHeartbeat(const core::DeviceId& deviceId, const std::string& currentIp);
     [[nodiscard]] core::Result<void> setDeviceStatus(const core::DeviceId& deviceId, core::DeviceStatus status);
 
+    // User <-> Physical Device Binding & Management
+    [[nodiscard]] core::Result<void> assignDeviceToUser(const core::DeviceId& deviceId, const core::UserId& userId, const std::string& actorId = "");
+    [[nodiscard]] core::Result<void> unassignDevice(const core::DeviceId& deviceId, const std::string& actorId = "");
+    [[nodiscard]] core::Result<void> unassignUser(const core::UserId& userId, const std::string& actorId = "");
+    [[nodiscard]] core::Result<void> transferDevice(const core::UserId& userId, const core::DeviceId& fromDeviceId, const core::DeviceId& toDeviceId, const std::string& actorId = "");
+    [[nodiscard]] core::Result<void> disableDevice(const core::DeviceId& deviceId, const std::string& actorId = "");
+    [[nodiscard]] core::Result<void> enableDevice(const core::DeviceId& deviceId, const std::string& actorId = "");
+    [[nodiscard]] core::Result<void> revokeDevice(const core::DeviceId& deviceId, const std::string& actorId = "");
+
     [[nodiscard]] std::optional<core::DeviceInfo> getDevice(const core::DeviceId& deviceId) const;
     [[nodiscard]] std::optional<core::DeviceInfo> getByMac(const std::string& mac) const;
+    [[nodiscard]] std::optional<core::DeviceInfo> getUserDevice(const core::UserId& userId) const;
+    [[nodiscard]] std::optional<core::UserRecord> getDeviceUser(const core::DeviceId& deviceId) const;
     [[nodiscard]] std::vector<core::DeviceInfo> getAllDevices() const;
     [[nodiscard]] std::vector<core::DeviceInfo> getPendingDevices() const;
     [[nodiscard]] std::vector<core::DeviceInfo> getOnlineDevices() const;
+    [[nodiscard]] std::vector<core::DeviceInfo> getAvailableDevices() const;
+    [[nodiscard]] std::vector<core::DeviceInfo> getAssignedDevices() const;
     [[nodiscard]] size_t getOnlineDeviceCount() const;
 
 struct ScreenFrameBuffer {

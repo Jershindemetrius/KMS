@@ -101,7 +101,113 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         auto sess = res.value();
-        AuditService::instance().recordEvent(sess.userId, sess.role, "LOGIN_SUCCESS", "SUCCESS", "{}", "", req.clientIp);
+
+        // Physical Device Binding & Authentication Verification
+        std::string reqDeviceId = req.getHeader("x-device-id");
+        if (reqDeviceId.empty() && body.hasKey("deviceId") && body["deviceId"].isString()) {
+            reqDeviceId = body["deviceId"].asString();
+        }
+        if (reqDeviceId.empty() && body.hasKey("deviceUuid") && body["deviceUuid"].isString()) {
+            reqDeviceId = body["deviceUuid"].asString();
+        }
+        std::string reqDeviceToken = req.getHeader("x-device-token");
+        if (reqDeviceToken.empty() && body.hasKey("deviceToken") && body["deviceToken"].isString()) {
+            reqDeviceToken = body["deviceToken"].asString();
+        }
+
+        // If the device token was supplied without deviceId, look up device by token
+        if (reqDeviceId.empty() && !reqDeviceToken.empty()) {
+            auto allDevs = DeviceRegistryService::instance().getAllDevices();
+            for (const auto& d : allDevs) {
+                if (!d.authToken.empty() && core::security::CryptoUtils::constantTimeCompare(d.authToken, reqDeviceToken)) {
+                    reqDeviceId = d.deviceId;
+                    break;
+                }
+            }
+        }
+
+        auto userOpt = AuthService::instance().getUserById(sess.userId);
+        if (userOpt) {
+            // 1. If device ID is provided, check device existence, active status, and token validity
+            if (!reqDeviceId.empty()) {
+                auto devOpt = DeviceRegistryService::instance().getDevice(reqDeviceId);
+                if (!devOpt.has_value()) {
+                    AuditService::instance().recordEvent(sess.userId, sess.role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Unknown device: " + reqDeviceId, reqDeviceId, req.clientIp);
+                    core::json::Value errObj(core::json::Object{});
+                    errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
+                    errObj["message"] = "Unknown device: " + reqDeviceId;
+                    return HttpResponse::json(403, errObj);
+                }
+                if (devOpt->status == core::DeviceStatus::Disabled) {
+                    AuditService::instance().recordEvent(sess.userId, sess.role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Disabled device: " + reqDeviceId, reqDeviceId, req.clientIp);
+                    core::json::Value errObj(core::json::Object{});
+                    errObj["error"] = "DEVICE_DISABLED";
+                    errObj["message"] = "Forbidden: Workstation is disabled by administrator.";
+                    return HttpResponse::json(403, errObj);
+                }
+                if (!devOpt->authToken.empty() && !reqDeviceToken.empty()) {
+                    if (!core::security::CryptoUtils::constantTimeCompare(devOpt->authToken, reqDeviceToken)) {
+                        AuditService::instance().recordEvent(sess.userId, sess.role, "INVALID_DEVICE_CREDENTIAL", "FAILURE", "Device token mismatch: " + reqDeviceId, reqDeviceId, req.clientIp);
+                        return HttpResponse::error(401, "Unauthorized: Invalid device authentication token");
+                    }
+                }
+            }
+
+            // 2. Student Role Enforcements
+            if (sess.role == core::UserRole::Student) {
+                // If user is bound to a specific physical device:
+                if (!userOpt->assignedDeviceId.empty()) {
+                    if (reqDeviceId.empty() || reqDeviceId != userOpt->assignedDeviceId) {
+                        AuditService::instance().recordEvent(sess.userId, sess.role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Student " + userOpt->email + " attempted login from unauthorized device " + reqDeviceId + " (bound to " + userOpt->assignedDeviceId + ")", reqDeviceId, req.clientIp);
+                        core::json::Value errObj(core::json::Object{});
+                        errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
+                        errObj["message"] = "This student account is bound to workstation " + userOpt->assignedDeviceId + " and is not authorized to log in from this machine.";
+                        errObj["assignedDeviceId"] = userOpt->assignedDeviceId;
+                        errObj["attemptedDeviceId"] = reqDeviceId;
+                        return HttpResponse::json(403, errObj);
+                    }
+                } else if (!reqDeviceId.empty()) {
+                    // Check if this physical workstation is assigned to ANOTHER active student
+                    auto devOpt = DeviceRegistryService::instance().getDevice(reqDeviceId);
+                    if (devOpt && !devOpt->currentUserId.empty() && devOpt->currentUserId != sess.userId) {
+                        auto otherUser = db::DatabaseManager::instance().getUserById(devOpt->currentUserId);
+                        if (otherUser && otherUser->isActive && !otherUser->deleted && otherUser->role == core::UserRole::Student) {
+                            AuditService::instance().recordEvent(sess.userId, sess.role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Workstation " + reqDeviceId + " is assigned to student " + otherUser->email, reqDeviceId, req.clientIp);
+                            core::json::Value errObj(core::json::Object{});
+                            errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
+                            errObj["message"] = "This workstation is assigned to another student (" + otherUser->registrationNumber + ").";
+                            return HttpResponse::json(403, errObj);
+                        }
+                    }
+                }
+            }
+
+            // 3. Faculty Role Enforcements
+            if (sess.role == core::UserRole::Faculty) {
+                if (!userOpt->assignedDeviceId.empty() && !reqDeviceId.empty() && reqDeviceId != userOpt->assignedDeviceId) {
+                    AuditService::instance().recordEvent(sess.userId, sess.role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Faculty " + userOpt->email + " attempted login from unauthorized device " + reqDeviceId, reqDeviceId, req.clientIp);
+                    core::json::Value errObj(core::json::Object{});
+                    errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
+                    errObj["message"] = "This faculty account is restricted to an authorized workstation.";
+                    return HttpResponse::json(403, errObj);
+                }
+                if (!reqDeviceId.empty()) {
+                    auto devOpt = DeviceRegistryService::instance().getDevice(reqDeviceId);
+                    if (devOpt && !devOpt->currentUserId.empty() && devOpt->currentUserId != sess.userId) {
+                        auto otherUser = db::DatabaseManager::instance().getUserById(devOpt->currentUserId);
+                        if (otherUser && otherUser->isActive && !otherUser->deleted && otherUser->userId != sess.userId) {
+                            AuditService::instance().recordEvent(sess.userId, sess.role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Workstation assigned to another user", reqDeviceId, req.clientIp);
+                            core::json::Value errObj(core::json::Object{});
+                            errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
+                            errObj["message"] = "This workstation is assigned to another user.";
+                            return HttpResponse::json(403, errObj);
+                        }
+                    }
+                }
+            }
+        }
+
+        AuditService::instance().recordEvent(sess.userId, sess.role, "LOGIN_SUCCESS", "SUCCESS", "{}", reqDeviceId, req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["token"] = sess.token;
@@ -110,6 +216,9 @@ void ApiController::registerRoutes(HttpRouter& router) {
         resp["role"] = std::string(core::roleToString(sess.role));
         resp["fullName"] = sess.fullName;
         resp["mustChangePassword"] = sess.mustChangePassword;
+        if (userOpt && !userOpt->assignedDeviceId.empty()) {
+            resp["assignedDeviceId"] = userOpt->assignedDeviceId;
+        }
         return HttpResponse::ok(resp);
     });
 
