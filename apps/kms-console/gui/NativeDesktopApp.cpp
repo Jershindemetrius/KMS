@@ -527,6 +527,14 @@ void NativeDesktopApp::refreshDataFromServices() {
             m_stations.push_back(card);
         }
 
+        std::vector<std::string> gridDeviceIds;
+        for (const auto& st : m_stations) {
+            if (!st.deviceId.empty()) {
+                gridDeviceIds.push_back(st.deviceId);
+            }
+        }
+        api::FrameRefreshManager::instance().setGridDevices(gridDeviceIds);
+
         // Sort viewer grid by assignedSeat, then MAC
         std::sort(m_stations.begin(), m_stations.end(), [](const UiStationCard& a, const UiStationCard& b) {
             bool aHasSeat = !a.studentName.empty() && a.studentName != "Unassigned";

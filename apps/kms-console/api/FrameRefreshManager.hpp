@@ -4,9 +4,12 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <set>
+#include <queue>
 #include <mutex>
 #include <atomic>
 #include <thread>
+#include <condition_variable>
 #include <optional>
 #include <cstdint>
 #include <chrono>
@@ -41,10 +44,17 @@ struct CachedFrame {
     int64_t ageMs{0};
 };
 
+struct FrameRequest {
+    std::string deviceId;
+    bool isThumb{true};
+    uint64_t focusGeneration{0};
+    int64_t lastTimestampMs{0};
+};
+
 /**
  * FrameRefreshManager: Asynchronous, non-blocking frame refresh engine for KMS Console.
- * Owns bounded worker thread pool to fetch thumbnails (1-2 FPS) and focus frames (5-10 FPS).
- * GUI rendering threads read exclusively from local FrameCache (ZERO network I/O in render calls).
+ * Uses a fixed bounded worker pool (MAX 6 threads) with task queue and deduplication.
+ * ZERO detached threads. Safe start/stop lifecycle with deterministic thread joining.
  */
 class FrameRefreshManager {
 public:
@@ -58,15 +68,15 @@ public:
     [[nodiscard]] bool isRunning() const noexcept;
 
     // Configure visible devices for grid monitoring (1-2 FPS)
-    void setGridDevices(const std::vector<std::string>& deviceIdsOrMacs);
+    void setGridDevices(const std::vector<std::string>& deviceIds);
 
     // Set currently focused device for focus view monitoring (5-10 FPS)
-    void setFocusedDevice(const std::string& deviceIdOrMac);
+    void setFocusedDevice(const std::string& deviceId);
     void clearFocusedDevice();
     [[nodiscard]] std::string getFocusedDevice() const;
 
     // Non-blocking query of cached frame for GUI rendering
-    [[nodiscard]] std::optional<CachedFrame> getCachedFrame(const std::string& deviceIdOrMac) const;
+    [[nodiscard]] std::optional<CachedFrame> getCachedFrame(const std::string& deviceId) const;
     [[nodiscard]] std::vector<CachedFrame> getAllCachedFrames() const;
 
     // Check if new frames arrived since last check
@@ -77,23 +87,30 @@ public:
     void triggerRefresh();
 
 private:
-    void workerLoop();
-    void refreshDeviceFrame(const std::string& key, bool isThumb);
+    void schedulerLoop();
+    void workerLoop(size_t workerIndex);
+    void processRequest(const FrameRequest& req);
 
     mutable std::mutex m_mutex;
+    std::condition_variable m_cvQueue;
     std::atomic<bool> m_running{false};
-    std::unique_ptr<std::thread> m_workerThread;
+
+    std::unique_ptr<std::thread> m_schedulerThread;
+    std::vector<std::thread> m_workers;
+
+    static constexpr size_t MAX_WORKERS = 6;
+
+    std::queue<FrameRequest> m_requestQueue;
+    std::set<std::string> m_pendingKeys; // Deduplication set for queued keys
 
     std::map<std::string, CachedFrame> m_cache;
     std::vector<std::string> m_gridDevices;
     std::string m_focusedDevice;
+    uint64_t m_focusGeneration{1};
 
     mutable std::atomic<bool> m_hasNewFrames{false};
     int64_t m_lastGridRefreshMs{0};
     int64_t m_lastFocusRefreshMs{0};
-    
-    static constexpr int MAX_CONCURRENT_FETCHES = 6;
-    std::atomic<int> m_activeFetchCount{0};
 };
 
 } // namespace kms::console::api

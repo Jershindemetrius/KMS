@@ -2,6 +2,7 @@
 #include "core/logging/Logger.hpp"
 #include <chrono>
 #include <algorithm>
+#include <cstdio>
 
 namespace kms::console::api {
 
@@ -22,35 +23,87 @@ FrameRefreshManager::~FrameRefreshManager() {
 }
 
 void FrameRefreshManager::start() {
+    std::lock_guard<std::mutex> lock(m_mutex);
     if (m_running) return;
+
     m_running = true;
-    m_workerThread = std::make_unique<std::thread>(&FrameRefreshManager::workerLoop, this);
-    KMS_LOG_INFO("FrameRefreshManager background refresh engine started.");
+    m_focusGeneration = 1;
+    m_lastGridRefreshMs = 0;
+    m_lastFocusRefreshMs = 0;
+
+    // Launch scheduler thread
+    m_schedulerThread = std::make_unique<std::thread>(&FrameRefreshManager::schedulerLoop, this);
+
+    // Launch bounded worker thread pool (MAX 6 workers, zero detached threads)
+    m_workers.clear();
+    for (size_t i = 0; i < MAX_WORKERS; ++i) {
+        m_workers.emplace_back(&FrameRefreshManager::workerLoop, this, i);
+    }
+
+    KMS_LOG_INFO("FrameRefreshManager started with " + std::to_string(MAX_WORKERS) + " bounded worker threads.");
 }
 
 void FrameRefreshManager::stop() {
-    if (!m_running) return;
-    m_running = false;
-    if (m_workerThread && m_workerThread->joinable()) {
-        m_workerThread->join();
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!m_running) return;
+        m_running = false;
     }
-    m_workerThread.reset();
-    KMS_LOG_INFO("FrameRefreshManager background refresh engine stopped.");
+
+    m_cvQueue.notify_all();
+
+    // 1. Join scheduler thread
+    if (m_schedulerThread && m_schedulerThread->joinable()) {
+        m_schedulerThread->join();
+    }
+    m_schedulerThread.reset();
+
+    // 2. Join ALL worker threads deterministically
+    for (auto& worker : m_workers) {
+        if (worker.joinable()) {
+            worker.join();
+        }
+    }
+    m_workers.clear();
+
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        std::queue<FrameRequest> emptyQueue;
+        std::swap(m_requestQueue, emptyQueue);
+        m_pendingKeys.clear();
+    }
+
+    KMS_LOG_INFO("FrameRefreshManager stopped safely; all worker threads joined.");
 }
 
 bool FrameRefreshManager::isRunning() const noexcept {
     return m_running;
 }
 
-void FrameRefreshManager::setGridDevices(const std::vector<std::string>& deviceIdsOrMacs) {
+void FrameRefreshManager::setGridDevices(const std::vector<std::string>& deviceIds) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_gridDevices = deviceIdsOrMacs;
+    m_gridDevices = deviceIds;
+
+    // Purge cache entries for devices no longer in grid (unless currently focused)
+    std::set<std::string> validKeys(deviceIds.begin(), deviceIds.end());
+    if (!m_focusedDevice.empty()) {
+        validKeys.insert(m_focusedDevice);
+    }
+
+    for (auto it = m_cache.begin(); it != m_cache.end();) {
+        if (validKeys.find(it->first) == validKeys.end()) {
+            it = m_cache.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
-void FrameRefreshManager::setFocusedDevice(const std::string& deviceIdOrMac) {
+void FrameRefreshManager::setFocusedDevice(const std::string& deviceId) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (m_focusedDevice != deviceIdOrMac) {
-        m_focusedDevice = deviceIdOrMac;
+    if (m_focusedDevice != deviceId) {
+        m_focusedDevice = deviceId;
+        m_focusGeneration++; // Increment focus generation ID to invalidate old responses
         m_lastFocusRefreshMs = 0; // Trigger immediate focus fetch
     }
 }
@@ -58,6 +111,7 @@ void FrameRefreshManager::setFocusedDevice(const std::string& deviceIdOrMac) {
 void FrameRefreshManager::clearFocusedDevice() {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_focusedDevice.clear();
+    m_focusGeneration++;
 }
 
 std::string FrameRefreshManager::getFocusedDevice() const {
@@ -65,15 +119,14 @@ std::string FrameRefreshManager::getFocusedDevice() const {
     return m_focusedDevice;
 }
 
-std::optional<CachedFrame> FrameRefreshManager::getCachedFrame(const std::string& deviceIdOrMac) const {
+std::optional<CachedFrame> FrameRefreshManager::getCachedFrame(const std::string& deviceId) const {
     std::lock_guard<std::mutex> lock(m_mutex);
-    auto it = m_cache.find(deviceIdOrMac);
+    auto it = m_cache.find(deviceId);
     if (it != m_cache.end()) {
         CachedFrame frame = it->second;
         int64_t now = getCurrentTimeMs();
         frame.ageMs = (frame.timestampMs > 0) ? (now - frame.timestampMs) : 999999;
-        
-        // Update frame state based on age
+
         if (frame.timestampMs == 0 || frame.data.empty()) {
             frame.state = FrameState::Offline;
             frame.statusText = "OFFLINE";
@@ -131,34 +184,106 @@ void FrameRefreshManager::triggerRefresh() {
     m_lastFocusRefreshMs = 0;
 }
 
-void FrameRefreshManager::refreshDeviceFrame(const std::string& key, bool isThumb) {
-    if (key.empty()) return;
-    
-    int64_t lastTs = 0;
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        auto it = m_cache.find(key);
-        if (it != m_cache.end()) {
-            if (it->second.requestInFlight) return; // Request already in flight
-            it->second.requestInFlight = true;
-            lastTs = it->second.timestampMs;
-        } else {
-            m_cache[key].deviceId = key;
-            m_cache[key].requestInFlight = true;
-        }
-    }
+void FrameRefreshManager::schedulerLoop() {
+    while (m_running) {
+        int64_t now = getCurrentTimeMs();
+        std::vector<FrameRequest> newRequests;
 
-    m_activeFetchCount++;
-    
-    // Asynchronously call KmsApiClient on worker thread
-    auto res = KmsApiClient::instance().fetchScreenFrame(key, isThumb, lastTs);
-    
-    m_activeFetchCount--;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+
+            // 1. Schedule Focus Request (5-10 FPS / every 100ms)
+            if (!m_focusedDevice.empty() && (now - m_lastFocusRefreshMs >= 100)) {
+                m_lastFocusRefreshMs = now;
+                std::string key = m_focusedDevice;
+                if (m_pendingKeys.find(key) == m_pendingKeys.end()) {
+                    auto it = m_cache.find(key);
+                    int64_t lastTs = (it != m_cache.end()) ? it->second.timestampMs : 0;
+                    if (it == m_cache.end() || !it->second.requestInFlight) {
+                        FrameRequest req;
+                        req.deviceId = key;
+                        req.isThumb = false;
+                        req.focusGeneration = m_focusGeneration;
+                        req.lastTimestampMs = lastTs;
+                        newRequests.push_back(req);
+                        m_pendingKeys.insert(key);
+                    }
+                }
+            }
+
+            // 2. Schedule Grid Requests (1-2 FPS / every 600ms)
+            if (now - m_lastGridRefreshMs >= 600) {
+                m_lastGridRefreshMs = now;
+                for (const auto& key : m_gridDevices) {
+                    if (key.empty() || key == m_focusedDevice) continue;
+                    if (m_pendingKeys.find(key) != m_pendingKeys.end()) continue; // Deduplicate
+
+                    auto it = m_cache.find(key);
+                    int64_t lastTs = (it != m_cache.end()) ? it->second.timestampMs : 0;
+                    if (it == m_cache.end() || !it->second.requestInFlight) {
+                        FrameRequest req;
+                        req.deviceId = key;
+                        req.isThumb = true;
+                        req.focusGeneration = 0;
+                        req.lastTimestampMs = lastTs;
+                        newRequests.push_back(req);
+                        m_pendingKeys.insert(key);
+                    }
+                }
+            }
+
+            for (auto& req : newRequests) {
+                m_requestQueue.push(req);
+                m_cache[req.deviceId].deviceId = req.deviceId;
+                m_cache[req.deviceId].requestInFlight = true;
+            }
+        }
+
+        if (!newRequests.empty()) {
+            m_cvQueue.notify_all();
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+}
+
+void FrameRefreshManager::workerLoop(size_t /*workerIndex*/) {
+    while (m_running) {
+        FrameRequest req;
+        {
+            std::unique_lock<std::mutex> lock(m_mutex);
+            m_cvQueue.wait(lock, [this]() {
+                return !m_running || !m_requestQueue.empty();
+            });
+
+            if (!m_running) break;
+
+            if (m_requestQueue.empty()) continue;
+
+            req = m_requestQueue.front();
+            m_requestQueue.pop();
+        }
+
+        processRequest(req);
+    }
+}
+
+void FrameRefreshManager::processRequest(const FrameRequest& req) {
+    // Perform non-blocking HTTP fetch on worker thread
+    auto res = KmsApiClient::instance().fetchScreenFrame(req.deviceId, req.isThumb, req.lastTimestampMs);
 
     std::lock_guard<std::mutex> lock(m_mutex);
-    auto it = m_cache.find(key);
+    m_pendingKeys.erase(req.deviceId);
+
+    auto it = m_cache.find(req.deviceId);
     if (it != m_cache.end()) {
         it->second.requestInFlight = false;
+
+        // If focus request, verify focus generation match to prevent stale overwrites
+        if (!req.isThumb && req.focusGeneration != m_focusGeneration) {
+            return;
+        }
+
         if (res.statusCode == 200 && !res.data.empty()) {
             it->second.data = std::move(res.data);
             it->second.timestampMs = res.timestampMs;
@@ -169,58 +294,11 @@ void FrameRefreshManager::refreshDeviceFrame(const std::string& key, bool isThum
             it->second.statusText = "LIVE";
             m_hasNewFrames = true;
         } else if (res.statusCode == 304) {
-            // Not modified - frame is still current!
             it->second.lastFetchedMs = getCurrentTimeMs();
         } else if (res.statusCode == 404) {
             it->second.state = FrameState::Offline;
             it->second.statusText = "OFFLINE";
         }
-    }
-}
-
-void FrameRefreshManager::workerLoop() {
-    while (m_running) {
-        int64_t now = getCurrentTimeMs();
-
-        std::string focusKey;
-        std::vector<std::string> gridKeys;
-        {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            focusKey = m_focusedDevice;
-            gridKeys = m_gridDevices;
-        }
-
-        // 1. Focus Refresh: Target 5-10 FPS (every 100ms)
-        if (!focusKey.empty() && (now - m_lastFocusRefreshMs >= 100)) {
-            m_lastFocusRefreshMs = now;
-            if (m_activeFetchCount < MAX_CONCURRENT_FETCHES) {
-                std::thread([this, focusKey]() {
-                    refreshDeviceFrame(focusKey, false);
-                }).detach();
-            }
-        }
-
-        // 2. Grid Refresh: Target 1-2 FPS (every 500ms - 1000ms)
-        if (now - m_lastGridRefreshMs >= 600) {
-            m_lastGridRefreshMs = now;
-            for (const auto& key : gridKeys) {
-                if (!m_running) break;
-                if (key == focusKey) continue; // Focus handled separately
-
-                // Bounded concurrency check
-                while (m_activeFetchCount >= MAX_CONCURRENT_FETCHES && m_running) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                }
-
-                if (!m_running) break;
-
-                std::thread([this, key]() {
-                    refreshDeviceFrame(key, true);
-                }).detach();
-            }
-        }
-
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
 }
 

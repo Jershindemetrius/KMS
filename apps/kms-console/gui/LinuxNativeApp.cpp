@@ -1,10 +1,22 @@
 #include "LinuxNativeApp.hpp"
 
 #if defined(__linux__) || (defined(__unix__) && !defined(__APPLE__))
+#pragma push_macro("index")
+#pragma push_macro("Status")
+#pragma push_macro("None")
+#undef index
+#undef Status
+#undef None
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/Xos.h>
 #include <X11/keysym.h>
+#undef index
+#undef Status
+#undef None
+#pragma pop_macro("Status")
+#pragma pop_macro("None")
+#pragma pop_macro("index")
 
 #include <string>
 #include <vector>
@@ -25,6 +37,7 @@
 #include "core/logging/Logger.hpp"
 
 namespace kms::console::gui {
+using kms::console::api::KmsApiClient;
 
 static std::atomic<bool> s_appStopRequested{false};
 

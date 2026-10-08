@@ -444,6 +444,14 @@ enum class ServerState {
 
                 self->m_stations.push_back(card);
             }
+
+            std::vector<std::string> gridDeviceIds;
+            for (const auto& st : self->m_stations) {
+                if (!st.deviceId.empty()) {
+                    gridDeviceIds.push_back(st.deviceId);
+                }
+            }
+            kms::console::api::FrameRefreshManager::instance().setGridDevices(gridDeviceIds);
         }
         [self setNeedsDisplay:YES];
     }];
