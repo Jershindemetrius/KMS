@@ -36,6 +36,7 @@ struct UserModel {
     std::string registrationNumber;
     std::string assignedClassName;
     std::string assignedClassId;
+    std::string assignedDeviceId;
     std::string macAddress;
     std::string ipOrHostname;
     bool isActive{true};
@@ -47,6 +48,8 @@ struct DeviceModel {
     std::string currentIp;
     std::string macAddress;
     std::string assignedSeat;
+    std::string assignedUserId;
+    std::string assignedUserRole;
     std::string os;
     std::string osVersion;
     std::string cpuArch;
@@ -201,7 +204,7 @@ public:
     [[nodiscard]] core::Result<void> logout();
     [[nodiscard]] core::Result<void> changePassword(const std::string& oldPass, const std::string& newPass);
 
-    // Devices
+    // Devices & Binding (Parts 4, 8, 13, 14, 17)
     [[nodiscard]] core::Result<std::vector<DeviceModel>> fetchDevices();
     [[nodiscard]] core::Result<std::vector<DeviceModel>> getAllDevices();
     [[nodiscard]] core::Result<DeviceModel> getDevice(const std::string& deviceId);
@@ -211,6 +214,18 @@ public:
     [[nodiscard]] core::Result<void> registerOrUpdateDevice(const DeviceModel& device);
     [[nodiscard]] core::Result<void> updateDevice(const std::string& deviceId, const DeviceModel& device);
     [[nodiscard]] core::Result<void> setDeviceStatus(const std::string& deviceId, core::DeviceStatus status);
+    [[nodiscard]] core::Result<void> assignDevice(const std::string& deviceId, const std::string& userId);
+    [[nodiscard]] core::Result<void> unassignDevice(const std::string& deviceId);
+    [[nodiscard]] core::Result<void> unassignUser(const std::string& userId);
+    [[nodiscard]] core::Result<void> transferDevice(const std::string& userId, const std::string& fromDeviceId, const std::string& toDeviceId);
+    [[nodiscard]] core::Result<void> approveDevice(const std::string& deviceId);
+    [[nodiscard]] core::Result<void> rejectDevice(const std::string& deviceId);
+    [[nodiscard]] core::Result<void> disableDevice(const std::string& deviceId);
+    [[nodiscard]] core::Result<void> enableDevice(const std::string& deviceId);
+    [[nodiscard]] core::Result<void> revokeDevice(const std::string& deviceId);
+    [[nodiscard]] core::Result<std::vector<DeviceModel>> fetchAvailableDevices();
+    [[nodiscard]] core::Result<std::vector<DeviceModel>> fetchAssignedDevices();
+    [[nodiscard]] core::Result<DeviceModel> fetchUserDevice(const std::string& userId);
 
     // Users
     [[nodiscard]] core::Result<std::vector<UserModel>> fetchUsers();

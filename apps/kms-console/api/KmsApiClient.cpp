@@ -675,6 +675,8 @@ core::Result<std::vector<DeviceModel>> KmsApiClient::fetchDevices() {
         d.currentIp = item["currentIp"].asStringOr("");
         d.macAddress = item["macAddress"].asStringOr("");
         d.assignedSeat = item["assignedSeat"].asStringOr("");
+        d.assignedUserId = item["assignedUserId"].asStringOr(item["currentUserId"].asStringOr(""));
+        d.assignedUserRole = item["assignedUserRole"].asStringOr("");
         d.os = item["os"].asStringOr("");
         d.osVersion = item["osVersion"].asStringOr("");
         d.cpuArch = item["cpuArch"].asStringOr("");
@@ -715,6 +717,8 @@ core::Result<DeviceModel> KmsApiClient::getDevice(const std::string& deviceId) {
     d.currentIp = json["currentIp"].asStringOr("");
     d.macAddress = json["macAddress"].asStringOr("");
     d.assignedSeat = json["assignedSeat"].asStringOr("");
+    d.assignedUserId = json["assignedUserId"].asStringOr(json["currentUserId"].asStringOr(""));
+    d.assignedUserRole = json["assignedUserRole"].asStringOr("");
     d.os = json["os"].asStringOr("");
     d.osVersion = json["osVersion"].asStringOr("");
     d.cpuArch = json["cpuArch"].asStringOr("");
@@ -788,6 +792,161 @@ core::Result<void> KmsApiClient::setDeviceStatus(const std::string& deviceId, co
     return (r.statusCode == 200 || r.statusCode == 204) ? core::Result<void>::ok() : core::Result<void>::err("Failed to update device status");
 }
 
+core::Result<void> KmsApiClient::assignDevice(const std::string& deviceId, const std::string& userId) {
+    core::json::Value body(core::json::Object{});
+    body["userId"] = userId;
+    auto r = request("POST", "/api/v1/devices/" + deviceId + "/assign", body.serialize());
+    if (r.statusCode == 200 || r.statusCode == 204) {
+        return core::Result<void>::ok();
+    }
+    return core::Result<void>::err(extractErrorMessage(r));
+}
+
+core::Result<void> KmsApiClient::unassignDevice(const std::string& deviceId) {
+    auto r = request("POST", "/api/v1/devices/" + deviceId + "/unassign");
+    if (r.statusCode == 200 || r.statusCode == 204) {
+        return core::Result<void>::ok();
+    }
+    return core::Result<void>::err(extractErrorMessage(r));
+}
+
+core::Result<void> KmsApiClient::unassignUser(const std::string& userId) {
+    auto r = request("POST", "/api/v1/users/" + userId + "/device/unassign");
+    if (r.statusCode == 200 || r.statusCode == 204) {
+        return core::Result<void>::ok();
+    }
+    return core::Result<void>::err(extractErrorMessage(r));
+}
+
+core::Result<void> KmsApiClient::transferDevice(const std::string& userId, const std::string& fromDeviceId, const std::string& toDeviceId) {
+    core::json::Value body(core::json::Object{});
+    body["userId"] = userId;
+    body["toDeviceId"] = toDeviceId;
+    auto r = request("POST", "/api/v1/devices/" + fromDeviceId + "/transfer", body.serialize());
+    if (r.statusCode == 200 || r.statusCode == 204) {
+        return core::Result<void>::ok();
+    }
+    return core::Result<void>::err(extractErrorMessage(r));
+}
+
+core::Result<void> KmsApiClient::approveDevice(const std::string& deviceId) {
+    auto r = request("POST", "/api/v1/devices/" + deviceId + "/approve");
+    if (r.statusCode == 200 || r.statusCode == 204) {
+        return core::Result<void>::ok();
+    }
+    return core::Result<void>::err(extractErrorMessage(r));
+}
+
+core::Result<void> KmsApiClient::rejectDevice(const std::string& deviceId) {
+    auto r = request("POST", "/api/v1/devices/" + deviceId + "/reject");
+    if (r.statusCode == 200 || r.statusCode == 204) {
+        return core::Result<void>::ok();
+    }
+    return core::Result<void>::err(extractErrorMessage(r));
+}
+
+core::Result<void> KmsApiClient::disableDevice(const std::string& deviceId) {
+    auto r = request("POST", "/api/v1/devices/" + deviceId + "/disable");
+    if (r.statusCode == 200 || r.statusCode == 204) {
+        return core::Result<void>::ok();
+    }
+    return core::Result<void>::err(extractErrorMessage(r));
+}
+
+core::Result<void> KmsApiClient::enableDevice(const std::string& deviceId) {
+    auto r = request("POST", "/api/v1/devices/" + deviceId + "/enable");
+    if (r.statusCode == 200 || r.statusCode == 204) {
+        return core::Result<void>::ok();
+    }
+    return core::Result<void>::err(extractErrorMessage(r));
+}
+
+core::Result<void> KmsApiClient::revokeDevice(const std::string& deviceId) {
+    auto r = request("POST", "/api/v1/devices/" + deviceId + "/revoke");
+    if (r.statusCode == 200 || r.statusCode == 204) {
+        return core::Result<void>::ok();
+    }
+    return core::Result<void>::err(extractErrorMessage(r));
+}
+
+static std::vector<DeviceModel> parseDeviceListJson(const std::string& jsonStr) {
+    auto json = core::json::Value::parse(jsonStr);
+    core::json::Array items;
+    if (json.isObject() && json.hasKey("devices") && json["devices"].isArray()) {
+        items = json["devices"].asArray();
+    } else if (json.isArray()) {
+        items = json.asArray();
+    }
+    std::vector<DeviceModel> list;
+    for (const auto& item : items) {
+        if (!item.isObject()) continue;
+        DeviceModel d;
+        d.deviceId = item["deviceId"].asStringOr("");
+        d.hostname = item["hostname"].asStringOr("");
+        d.currentIp = item["currentIp"].asStringOr("");
+        d.macAddress = item["macAddress"].asStringOr("");
+        d.assignedSeat = item["assignedSeat"].asStringOr("");
+        d.assignedUserId = item["assignedUserId"].asStringOr(item["currentUserId"].asStringOr(""));
+        d.assignedUserRole = item["assignedUserRole"].asStringOr("");
+        d.os = item["os"].asStringOr("");
+        d.osVersion = item["osVersion"].asStringOr("");
+        d.cpuArch = item["cpuArch"].asStringOr("");
+        d.agentVersion = item["agentVersion"].asStringOr("");
+        d.status = item["status"].asStringOr("PendingApproval");
+        d.lastSeen = item["lastSeen"].asStringOr("");
+        d.isOnline = (d.status == "Online" || d.status == "InSession" || d.status == "Approved");
+        d.isLocked = (d.status == "Disabled");
+
+        if (item.hasKey("capabilities") && item["capabilities"].isObject()) {
+            const auto& caps = item["capabilities"];
+            d.canCaptureScreen = caps["canCaptureScreen"].asBool(false);
+            d.canInjectKeyboard = caps["canInjectKeyboard"].asBool(false);
+            d.canInjectMouse = caps["canInjectMouse"].asBool(false);
+            d.canLockScreen = caps["canLockScreen"].asBool(false);
+        }
+        list.push_back(d);
+    }
+    return list;
+}
+
+core::Result<std::vector<DeviceModel>> KmsApiClient::fetchAvailableDevices() {
+    auto r = request("GET", "/api/v1/devices/available");
+    if (r.statusCode != 200) {
+        return core::Result<std::vector<DeviceModel>>::err("Failed to fetch available devices: HTTP " + std::to_string(r.statusCode));
+    }
+    return core::Result<std::vector<DeviceModel>>::ok(parseDeviceListJson(r.body));
+}
+
+core::Result<std::vector<DeviceModel>> KmsApiClient::fetchAssignedDevices() {
+    auto r = request("GET", "/api/v1/devices/assigned");
+    if (r.statusCode != 200) {
+        return core::Result<std::vector<DeviceModel>>::err("Failed to fetch assigned devices: HTTP " + std::to_string(r.statusCode));
+    }
+    return core::Result<std::vector<DeviceModel>>::ok(parseDeviceListJson(r.body));
+}
+
+core::Result<DeviceModel> KmsApiClient::fetchUserDevice(const std::string& userId) {
+    auto r = request("GET", "/api/v1/users/" + userId + "/device");
+    if (r.statusCode != 200) {
+        return core::Result<DeviceModel>::err("User has no assigned device or not found (HTTP " + std::to_string(r.statusCode) + ")");
+    }
+    auto json = core::json::Value::parse(r.body);
+    if (!json.isObject()) {
+        return core::Result<DeviceModel>::err("Malformed server response");
+    }
+    DeviceModel d;
+    d.deviceId = json["deviceId"].asStringOr("");
+    d.hostname = json["hostname"].asStringOr("");
+    d.currentIp = json["currentIp"].asStringOr("");
+    d.macAddress = json["macAddress"].asStringOr("");
+    d.assignedUserId = json["assignedUserId"].asStringOr(json["currentUserId"].asStringOr(""));
+    d.assignedUserRole = json["assignedUserRole"].asStringOr("");
+    d.os = json["os"].asStringOr("");
+    d.status = json["status"].asStringOr("Approved");
+    d.isOnline = (d.status == "Online" || d.status == "InSession" || d.status == "Approved");
+    return core::Result<DeviceModel>::ok(d);
+}
+
 core::Result<std::vector<UserModel>> KmsApiClient::fetchUsers() {
     auto r = request("GET", "/api/v1/users");
     if (r.statusCode != 200) {
@@ -817,6 +976,7 @@ core::Result<std::vector<UserModel>> KmsApiClient::fetchUsers() {
         u.registrationNumber = item["registrationNumber"].asStringOr("");
         u.assignedClassName = item["assignedClassName"].asStringOr("");
         u.assignedClassId = item["assignedClassId"].asStringOr("");
+        u.assignedDeviceId = item["assignedDeviceId"].asStringOr("");
         u.macAddress = item["macAddress"].asStringOr("");
         u.ipOrHostname = item["ipOrHostname"].asStringOr("");
         u.isActive = item["isActive"].asBool(true);
@@ -855,6 +1015,7 @@ core::Result<std::vector<UserModel>> KmsApiClient::getUsersByRole(core::UserRole
         u.registrationNumber = item["registrationNumber"].asStringOr("");
         u.assignedClassName = item["assignedClassName"].asStringOr("");
         u.assignedClassId = item["assignedClassId"].asStringOr("");
+        u.assignedDeviceId = item["assignedDeviceId"].asStringOr("");
         u.macAddress = item["macAddress"].asStringOr("");
         u.ipOrHostname = item["ipOrHostname"].asStringOr("");
         u.isActive = item["isActive"].asBool(true);
@@ -877,6 +1038,11 @@ core::Result<UserModel> KmsApiClient::getUserById(const std::string& userId) {
     u.email = json["email"].asStringOr("");
     u.fullName = json["fullName"].asStringOr("");
     u.role = core::stringToRole(json["role"].asStringOr("Student"));
+    u.department = json["department"].asStringOr("");
+    u.registrationNumber = json["registrationNumber"].asStringOr("");
+    u.assignedClassName = json["assignedClassName"].asStringOr("");
+    u.assignedClassId = json["assignedClassId"].asStringOr("");
+    u.assignedDeviceId = json["assignedDeviceId"].asStringOr("");
     return core::Result<UserModel>::ok(u);
 }
 
@@ -892,6 +1058,11 @@ core::Result<UserModel> KmsApiClient::getUserByEmail(const std::string& email) {
     u.email = json["email"].asStringOr("");
     u.fullName = json["fullName"].asStringOr("");
     u.role = core::stringToRole(json["role"].asStringOr("Student"));
+    u.department = json["department"].asStringOr("");
+    u.registrationNumber = json["registrationNumber"].asStringOr("");
+    u.assignedClassName = json["assignedClassName"].asStringOr("");
+    u.assignedClassId = json["assignedClassId"].asStringOr("");
+    u.assignedDeviceId = json["assignedDeviceId"].asStringOr("");
     return core::Result<UserModel>::ok(u);
 }
 
@@ -907,6 +1078,7 @@ core::Result<UserModel> KmsApiClient::createUser(const UserModel& user, const st
     body["registrationNumber"] = user.registrationNumber;
     body["assignedClassName"] = user.assignedClassName;
     body["assignedClassId"] = user.assignedClassId;
+    body["assignedDeviceId"] = user.assignedDeviceId;
     body["macAddress"] = user.macAddress;
     body["ipOrHostname"] = user.ipOrHostname;
 
@@ -917,6 +1089,7 @@ core::Result<UserModel> KmsApiClient::createUser(const UserModel& user, const st
     auto json = core::json::Value::parse(r.body);
     UserModel res = user;
     if (json.isObject() && json.hasKey("userId")) res.userId = json["userId"].asString();
+    if (json.isObject() && json.hasKey("assignedDeviceId")) res.assignedDeviceId = json["assignedDeviceId"].asString();
     return core::Result<UserModel>::ok(res);
 }
 
@@ -929,10 +1102,12 @@ core::Result<void> KmsApiClient::updateUser(const std::string& userId, const Use
     body["registrationNumber"] = user.registrationNumber;
     body["assignedClassName"] = user.assignedClassName;
     body["assignedClassId"] = user.assignedClassId;
+    body["assignedDeviceId"] = user.assignedDeviceId;
     body["macAddress"] = user.macAddress;
     body["ipOrHostname"] = user.ipOrHostname;
 
     auto r = request("PUT", "/api/v1/users/" + userId, body.serialize());
+    return (r.statusCode == 200 || r.statusCode == 204) ? core::Result<void>::ok() : core::Result<void>::err("Failed to update user");
     return (r.statusCode == 200 || r.statusCode == 204) ? core::Result<void>::ok() : core::Result<void>::err("Failed to update user");
 }
 
