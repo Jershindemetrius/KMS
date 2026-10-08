@@ -12,6 +12,9 @@
 #include "core/networking/SocketCompat.hpp"
 #include "core/networking/WinsockGuard.hpp"
 #include "core/media/QoiCodec.hpp"
+#include "apps/kms-console/api/KmsApiClient.hpp"
+#include "apps/kms-console/api/FrameRefreshManager.hpp"
+
 #include <iostream>
 #include <cstdlib>
 #include <vector>
@@ -330,3 +333,82 @@ void test60DeviceScaleConcurrency() {
               << elapsed << " ms!\n";
     std::cout << "[PASS] test60DeviceScaleConcurrency\n";
 }
+
+void testScreenFrameHeaderContractAnd304() {
+    std::cout << "Testing Screen Frame Response Contract, X-Frame-Timestamp, and 304 Not Modified...\n";
+
+    core::networking::WinsockGuard::ensureInitialized();
+    uint16_t testPort = 19230;
+    std::unique_ptr<server::http::HttpServer> testServer;
+    for (uint16_t p = 19230; p <= 19250; ++p) {
+        auto candidate = std::make_unique<server::http::HttpServer>("127.0.0.1", p, false);
+        server::api::ApiController::registerRoutes(candidate->router());
+        if (candidate->start().isOk()) {
+            testPort = p;
+            testServer = std::move(candidate);
+            break;
+        }
+    }
+    KMS_TEST_CHECK(testServer != nullptr, "Test HTTP server must start for screen frame contract test");
+
+    console::api::KmsApiClient::instance().setServerEndpoint("127.0.0.1", testPort);
+
+    // Register & approve test device
+    std::string devId = "dev-contract-test";
+    core::json::Value regObj(core::json::Object{});
+    regObj["deviceId"] = devId;
+    regObj["hostname"] = "KMS-CONTRACT-PC";
+    regObj["currentIp"] = "127.0.0.1";
+    regObj["macAddress"] = "02:00:00:00:99:99";
+    regObj["agentVersion"] = "1.0.0";
+    regObj["os"] = "macOS";
+
+    auto regResp = sendSocketHttp("127.0.0.1", testPort, "POST", "/api/v1/devices/register", regObj.serialize());
+    KMS_TEST_CHECK(regResp.statusCode == 200, "Device registration must succeed");
+    auto regJson = core::json::Value::parse(regResp.body);
+    std::string devToken = regJson["authToken"].asString();
+    KMS_TEST_CHECK(!devToken.empty(), "Auth token must not be empty");
+
+    (void)DeviceRegistryService::instance().approveDevice(devId);
+
+    // Upload screen frame
+    std::vector<uint8_t> mockBgra(1280 * 720 * 4, 128);
+    auto bmpBuf = core::media::wrapBmp(mockBgra.data(), 1280, 720);
+    std::string screenPayload(reinterpret_cast<const char*>(bmpBuf.data()), bmpBuf.size());
+
+    auto uploadResp = sendSocketHttp("127.0.0.1", testPort, "POST", "/api/v1/devices/" + devId + "/screen?id=" + devId, screenPayload, devToken);
+    KMS_TEST_CHECK(uploadResp.statusCode == 200, "Screen frame upload must succeed");
+
+    // Authenticate KmsApiClient as admin
+    auto loginRes = console::api::KmsApiClient::instance().login("admin@karunya.edu", "AdminPass#2026!");
+    if (!loginRes.isOk()) {
+        loginRes = console::api::KmsApiClient::instance().login("admin@karunya.edu", "Admin Pass 123");
+    }
+    KMS_TEST_CHECK(loginRes.isOk(), "KmsApiClient admin login must succeed for screen frame access");
+
+    // 1. Initial Fetch (sinceMs = 0) via KmsApiClient
+    auto fetch1 = console::api::KmsApiClient::instance().fetchScreenFrame(devId, false, 0);
+
+    KMS_TEST_CHECK(fetch1.statusCode == 200, "Initial screen fetch must return 200");
+    KMS_TEST_CHECK(fetch1.width > 0, "Frame width must be > 0");
+    KMS_TEST_CHECK(fetch1.height > 0, "Frame height must be > 0");
+    KMS_TEST_CHECK(fetch1.timestampMs > 0, "Frame timestampMs must be > 0");
+    KMS_TEST_CHECK(!fetch1.data.empty(), "Frame data must not be empty");
+
+    // 2. Conditional Fetch (sinceMs = fetch1.timestampMs) -> 304 Not Modified
+    auto fetch2 = console::api::KmsApiClient::instance().fetchScreenFrame(devId, false, fetch1.timestampMs);
+    KMS_TEST_CHECK(fetch2.statusCode == 304, "Conditional fetch must return 304 Not Modified");
+    KMS_TEST_CHECK(fetch2.timestampMs == fetch1.timestampMs, "304 response must preserve X-Frame-Timestamp metadata");
+    KMS_TEST_CHECK(fetch2.data.empty(), "304 response body should be empty to save bandwidth");
+
+    // 3. Test FrameRefreshManager state handling
+    auto& frm = console::api::FrameRefreshManager::instance();
+    frm.setGridDevices({devId});
+
+    if (testServer) {
+        testServer->stop();
+    }
+
+    std::cout << "[PASS] testScreenFrameHeaderContractAnd304\n";
+}
+

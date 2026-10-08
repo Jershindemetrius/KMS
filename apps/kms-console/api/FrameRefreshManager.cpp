@@ -127,9 +127,11 @@ std::optional<CachedFrame> FrameRefreshManager::getCachedFrame(const std::string
         int64_t now = getCurrentTimeMs();
         frame.ageMs = (frame.timestampMs > 0) ? (now - frame.timestampMs) : 999999;
 
-        if (frame.timestampMs == 0 || frame.data.empty()) {
+        if (frame.data.empty()) {
             frame.state = FrameState::Offline;
-            frame.statusText = "OFFLINE";
+            if (frame.statusText.empty()) {
+                frame.statusText = "NO FRAME YET";
+            }
         } else if (frame.ageMs > 3000) {
             frame.state = FrameState::Stale;
             double ageSec = static_cast<double>(frame.ageMs) / 1000.0;
@@ -151,10 +153,14 @@ std::vector<CachedFrame> FrameRefreshManager::getAllCachedFrames() const {
     int64_t now = getCurrentTimeMs();
     for (const auto& kv : m_cache) {
         CachedFrame frame = kv.second;
-        frame.ageMs = (frame.timestampMs > 0) ? (now - frame.timestampMs) : 999999;
-        if (frame.timestampMs == 0 || frame.data.empty()) {
+        int64_t refTime = (frame.timestampMs > 0) ? frame.timestampMs : frame.lastFetchedMs;
+        frame.ageMs = (refTime > 0) ? (now - refTime) : 999999;
+
+        if (frame.data.empty()) {
             frame.state = FrameState::Offline;
-            frame.statusText = "OFFLINE";
+            if (frame.statusText.empty()) {
+                frame.statusText = "NO FRAME YET";
+            }
         } else if (frame.ageMs > 3000) {
             frame.state = FrameState::Stale;
             double ageSec = static_cast<double>(frame.ageMs) / 1000.0;
@@ -298,7 +304,7 @@ void FrameRefreshManager::processRequest(const FrameRequest& req) {
 
         if (res.statusCode == 200 && !res.data.empty()) {
             it->second.data = std::move(res.data);
-            it->second.timestampMs = res.timestampMs;
+            it->second.timestampMs = (res.timestampMs > 0) ? res.timestampMs : getCurrentTimeMs();
             it->second.width = res.width;
             it->second.height = res.height;
             it->second.lastFetchedMs = getCurrentTimeMs();
@@ -307,17 +313,33 @@ void FrameRefreshManager::processRequest(const FrameRequest& req) {
             m_hasNewFrames = true;
         } else if (res.statusCode == 304) {
             it->second.lastFetchedMs = getCurrentTimeMs();
+            if (res.timestampMs > 0) {
+                it->second.timestampMs = res.timestampMs;
+            }
+            if (!it->second.data.empty()) {
+                it->second.state = FrameState::Live;
+                it->second.statusText = "LIVE";
+            }
+        } else if (res.statusCode == 401) {
+            it->second.state = FrameState::Error;
+            it->second.statusText = "UNAUTHORIZED (401)";
         } else if (res.statusCode == 403) {
-            it->second.state = FrameState::PermissionRequired;
-            it->second.statusText = "SCREEN CAPTURE PERMISSION REQUIRED";
-        } else if (res.statusCode == 404 || res.statusCode == 0) {
+            it->second.state = FrameState::Error;
+            it->second.statusText = "FORBIDDEN (403)";
+        } else if (res.statusCode == 404) {
+            if (it->second.data.empty()) {
+                it->second.state = FrameState::Offline;
+                it->second.statusText = "NO FRAME YET";
+            }
+        } else if (res.statusCode == 0) {
             it->second.state = FrameState::Offline;
             it->second.statusText = "OFFLINE";
         } else {
             it->second.state = FrameState::Error;
-            it->second.statusText = "ERROR";
+            it->second.statusText = "ERROR (" + std::to_string(res.statusCode) + ")";
         }
     }
 }
+
 
 } // namespace kms::console::api

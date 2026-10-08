@@ -1420,7 +1420,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
             HttpResponse notMod;
             notMod.statusCode = 304;
             notMod.statusText = "Not Modified";
+            notMod.headers["X-Frame-Timestamp"] = std::to_string(frame.timestampMs);
             notMod.headers["X-Timestamp-Ms"] = std::to_string(frame.timestampMs);
+            notMod.headers["X-Frame-Width"] = std::to_string(frame.width > 0 ? frame.width : 1280);
+            notMod.headers["X-Frame-Height"] = std::to_string(frame.height > 0 ? frame.height : 720);
             return notMod;
         }
 
@@ -1440,9 +1443,13 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         std::vector<uint8_t> bmp;
+        int outW = frameW;
+        int outH = frameH;
         if (isThumb && frameW == 1280 && frameH == 720 && rawSize >= 1280 * 720 * 4) {
             auto thumbBgra = core::media::downsampleBgra4x(rawPixels, 1280, 720);
             bmp = core::media::wrapBmp(thumbBgra.data(), 320, 180);
+            outW = 320;
+            outH = 180;
         } else {
             if (frame.data.size() >= 54 && frame.data[0] == 'B' && frame.data[1] == 'M') {
                 bmp = frame.data;
@@ -1453,8 +1460,12 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         auto resp = HttpResponse::raw(200, "image/bmp", std::string(reinterpret_cast<const char*>(bmp.data()), bmp.size()));
         resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate";
+        resp.headers["X-Frame-Width"] = std::to_string(outW);
+        resp.headers["X-Frame-Height"] = std::to_string(outH);
+        resp.headers["X-Frame-Timestamp"] = std::to_string(frame.timestampMs);
         resp.headers["X-Timestamp-Ms"] = std::to_string(frame.timestampMs);
         return resp;
+
     };
 
     // 23. Screen Streaming: Fetch Latest Remote Frame (by UUID)

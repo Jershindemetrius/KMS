@@ -1049,17 +1049,37 @@ KmsApiClient::ScreenFrameResult KmsApiClient::fetchScreenFrame(const std::string
     auto r = request("GET", path);
     result.statusCode = r.statusCode;
     
-    if (r.statusCode == 200) {
+    if (r.statusCode == 200 || r.statusCode == 304) {
         try {
-            if (r.headers.count("x-frame-width")) result.width = std::stoi(r.headers["x-frame-width"]);
-            if (r.headers.count("x-frame-height")) result.height = std::stoi(r.headers["x-frame-height"]);
-            if (r.headers.count("x-frame-timestamp")) result.timestampMs = std::stoll(r.headers["x-frame-timestamp"]);
+            if (r.headers.count("x-frame-width")) {
+                result.width = std::stoi(r.headers["x-frame-width"]);
+            }
+            if (r.headers.count("x-frame-height")) {
+                result.height = std::stoi(r.headers["x-frame-height"]);
+            }
+            if (r.headers.count("x-frame-timestamp")) {
+                result.timestampMs = std::stoll(r.headers["x-frame-timestamp"]);
+            } else if (r.headers.count("x-timestamp-ms")) {
+                result.timestampMs = std::stoll(r.headers["x-timestamp-ms"]);
+            }
         } catch (const std::exception&) {
             result.statusCode = 502;
             return result;
         }
-        result.data.assign(r.body.begin(), r.body.end());
+
+        if (r.statusCode == 200) {
+            result.data.assign(r.body.begin(), r.body.end());
+            // BMP header dimension extraction fallback if headers missing/zero
+            if ((result.width <= 0 || result.height <= 0) && result.data.size() >= 26 && result.data[0] == 'B' && result.data[1] == 'M') {
+                int32_t w = 0, h = 0;
+                std::memcpy(&w, &result.data[18], 4);
+                std::memcpy(&h, &result.data[22], 4);
+                if (w > 0) result.width = w;
+                if (h > 0) result.height = std::abs(h);
+            }
+        }
     }
+
     
     return result;
 }
