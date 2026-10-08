@@ -233,6 +233,18 @@ void FrameRefreshManager::schedulerLoop() {
             }
 
             for (auto& req : newRequests) {
+                if (m_requestQueue.size() >= MAX_QUEUE_SIZE) {
+                    if (!req.isThumb) {
+                        if (!m_requestQueue.empty()) {
+                            auto popped = m_requestQueue.front();
+                            m_requestQueue.pop();
+                            m_pendingKeys.erase(popped.deviceId);
+                        }
+                    } else {
+                        m_pendingKeys.erase(req.deviceId);
+                        continue;
+                    }
+                }
                 m_requestQueue.push(req);
                 m_cache[req.deviceId].deviceId = req.deviceId;
                 m_cache[req.deviceId].requestInFlight = true;
@@ -295,9 +307,15 @@ void FrameRefreshManager::processRequest(const FrameRequest& req) {
             m_hasNewFrames = true;
         } else if (res.statusCode == 304) {
             it->second.lastFetchedMs = getCurrentTimeMs();
-        } else if (res.statusCode == 404) {
+        } else if (res.statusCode == 403) {
+            it->second.state = FrameState::PermissionRequired;
+            it->second.statusText = "SCREEN CAPTURE PERMISSION REQUIRED";
+        } else if (res.statusCode == 404 || res.statusCode == 0) {
             it->second.state = FrameState::Offline;
             it->second.statusText = "OFFLINE";
+        } else {
+            it->second.state = FrameState::Error;
+            it->second.statusText = "ERROR";
         }
     }
 }

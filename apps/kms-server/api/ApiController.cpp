@@ -930,7 +930,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         core::DeviceInfo dev = devOpt.value();
         if (body.hasKey("hostname")) dev.hostname = body["hostname"].asString();
-        if (body.hasKey("macAddress")) dev.macAddresses.clear(); dev.macAddresses.push_back(body["macAddress"].asString());
+        if (body.hasKey("macAddress")) {
+            dev.macAddresses.clear();
+            dev.macAddresses.push_back(body["macAddress"].asString());
+        }
         if (body.hasKey("currentIp")) dev.currentIpAddress = body["currentIp"].asString();
         if (body.hasKey("os")) {
             std::string osStr = body["os"].asString();

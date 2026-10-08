@@ -501,6 +501,7 @@ void NativeDesktopApp::performLogout() {
     m_loginErrorMessage.clear();
     m_focusModalActive = false;
     m_stations.clear();
+    api::FrameRefreshManager::instance().clearFocusedDevice();
 
     showLoginControls(true);
     onSize(m_windowWidth, m_windowHeight);
@@ -601,6 +602,7 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
         if (x >= modalX + modalW - 40 && x <= modalX + modalW - 10 && y >= modalY + 10 && y <= modalY + 40) {
             m_focusModalActive = false;
             m_isRemoteControlActive = false;
+            api::FrameRefreshManager::instance().clearFocusedDevice();
             InvalidateRect(m_hwnd, nullptr, FALSE);
             return;
         }
@@ -827,6 +829,7 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
                 if (PtInRect(&card.btnFocusRect, POINT{x, y})) {
                     m_focusModalActive = true;
                     m_focusStationIndex = static_cast<int>(i);
+                    api::FrameRefreshManager::instance().setFocusedDevice(card.deviceId);
                     InvalidateRect(m_hwnd, nullptr, FALSE);
                     return;
                 }
@@ -845,6 +848,7 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
                 if (PtInRect(&card.cardRect, POINT{x, y})) {
                     m_focusModalActive = true;
                     m_focusStationIndex = static_cast<int>(i);
+                    api::FrameRefreshManager::instance().setFocusedDevice(card.deviceId);
                     InvalidateRect(m_hwnd, nullptr, FALSE);
                     return;
                 }
@@ -1775,8 +1779,7 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
 
         RECT thumbRc = {x + 2, y + 2, x + tileW - 2, y + 2 + cardThumbH};
 
-        KmsApiClient::ScreenFrameResult frameBuf;
-        std::string fetchKey = !st.macAddress.empty() ? st.macAddress : st.deviceId;
+        const std::string& fetchKey = st.deviceId;
         if (!fetchKey.empty()) {
             auto cachedOpt = api::FrameRefreshManager::instance().getCachedFrame(fetchKey);
             if (cachedOpt && !cachedOpt->data.empty()) {
@@ -2181,13 +2184,7 @@ void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
         static int s_focusW = 1280;
         static int s_focusH = 720;
 
-        std::string focusMac;
-        if (m_focusStationIndex >= 0 && m_focusStationIndex < (int)m_stations.size()) {
-            focusMac = m_stations[m_focusStationIndex].macAddress;
-        }
-        std::string fetchKey = !focusMac.empty() ? focusMac : focusDevId;
-        api::FrameRefreshManager::instance().setFocusedDevice(fetchKey);
-
+        const std::string& fetchKey = focusDevId;
         auto cachedOpt = api::FrameRefreshManager::instance().getCachedFrame(fetchKey);
         if (cachedOpt && !cachedOpt->data.empty()) {
             frameBuf.data = cachedOpt->data;
@@ -3948,6 +3945,7 @@ void NativeDesktopApp::promptVeyonRemoteControl(int stationIdx) {
     auto& st = m_stations[stationIdx];
     m_focusStationIndex = stationIdx;
     m_focusModalActive = true;
+    api::FrameRefreshManager::instance().setFocusedDevice(st.deviceId);
     m_isRemoteControlActive = !m_isRemoteControlActive;
 
     std::string action = m_isRemoteControlActive ? "REMOTE_TAKEOVER_START" : "REMOTE_TAKEOVER_END";

@@ -1443,7 +1443,7 @@ enum class ServerState {
         } else if (st.isOnline) {
             bool rendered = false;
             KmsApiClient::ScreenFrameResult frameBuf;
-            std::string fetchKey = !st.macAddress.empty() ? st.macAddress : st.deviceId;
+            std::string fetchKey = st.deviceId;
             auto cachedOpt = kms::console::api::FrameRefreshManager::instance().getCachedFrame(fetchKey);
             if (cachedOpt && !cachedOpt->data.empty()) {
                 frameBuf.data = cachedOpt->data;
@@ -1748,9 +1748,7 @@ enum class ServerState {
     } else {
         bool rendered = false;
         KmsApiClient::ScreenFrameResult frameBuf;
-        std::string fetchKey = !st.macAddress.empty() ? st.macAddress : st.deviceId;
-        kms::console::api::FrameRefreshManager::instance().setFocusedDevice(fetchKey);
-
+        std::string fetchKey = st.deviceId;
         auto cachedOpt = kms::console::api::FrameRefreshManager::instance().getCachedFrame(fetchKey);
         if (cachedOpt && !cachedOpt->data.empty()) {
             frameBuf.data = cachedOpt->data;
@@ -1834,6 +1832,7 @@ enum class ServerState {
         // Close Button
         if (x >= modalX + modalW - 40 && x <= modalX + modalW - 12 && y >= modalY + 14 && y <= modalY + 42) {
             m_focusModalActive = NO;
+            kms::console::api::FrameRefreshManager::instance().clearFocusedDevice();
             [self setNeedsDisplay:YES];
             return;
         }
@@ -2044,6 +2043,7 @@ enum class ServerState {
                 if (NSPointInRect(pt, m_stations[i].cardRect)) {
                     m_focusStationIndex = static_cast<int>(i);
                     m_focusModalActive = YES;
+                    kms::console::api::FrameRefreshManager::instance().setFocusedDevice(m_stations[i].deviceId);
                     [self setNeedsDisplay:YES];
                     return;
                 }

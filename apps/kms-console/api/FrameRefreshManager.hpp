@@ -99,6 +99,7 @@ private:
     std::vector<std::thread> m_workers;
 
     static constexpr size_t MAX_WORKERS = 6;
+    static constexpr size_t MAX_QUEUE_SIZE = 120;
 
     std::queue<FrameRequest> m_requestQueue;
     std::set<std::string> m_pendingKeys; // Deduplication set for queued keys

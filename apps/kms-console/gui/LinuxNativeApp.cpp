@@ -31,6 +31,7 @@
 #include <csignal>
 
 #include "KmsApiClient.hpp"
+#include "FrameRefreshManager.hpp"
 #include "core/security/CryptoUtils.hpp"
 #include "core/common/Uuid.hpp"
 #include "core/common/DateTime.hpp"
@@ -167,6 +168,7 @@ public:
         XMapWindow(m_display, m_window);
 
         // Real initial data populate
+        kms::console::api::FrameRefreshManager::instance().start();
         refreshData();
 
         bool running = true;
@@ -255,6 +257,7 @@ public:
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
 
+        kms::console::api::FrameRefreshManager::instance().stop();
         if (m_backBuffer) {
             XFreePixmap(m_display, m_backBuffer);
             m_backBuffer = 0;
@@ -375,20 +378,18 @@ private:
 
     void drawScreenFrame(int x, int y, int w, int h, const std::string& deviceId) {
         if (w <= 0 || h <= 0) return;
-        KmsApiClient::ScreenFrameResult frameBuf;
+        struct FrameData {
+            std::vector<uint8_t> data;
+            int width{0};
+            int height{0};
+        } frameBuf;
+
         if (!deviceId.empty()) {
-            static std::unordered_map<std::string, std::pair<std::vector<uint8_t>, int64_t>> s_linuxScreenCache;
-            auto& entry = s_linuxScreenCache[deviceId];
-            bool isThumb = (w <= 400 && h <= 250);
-            auto res = KmsApiClient::instance().fetchScreenFrame(deviceId, isThumb, entry.second);
-            if (res.statusCode == 200 && !res.data.empty()) {
-                entry.first = std::move(res.data);
-                entry.second = res.timestampMs;
-            }
-            if (!entry.first.empty()) {
-                frameBuf.data = entry.first;
-                frameBuf.width = isThumb ? 320 : 1280;
-                frameBuf.height = isThumb ? 180 : 720;
+            auto frameOpt = kms::console::api::FrameRefreshManager::instance().getCachedFrame(deviceId);
+            if (frameOpt.has_value() && !frameOpt->data.empty()) {
+                frameBuf.data = frameOpt->data;
+                frameBuf.width = frameOpt->width > 0 ? frameOpt->width : (w <= 400 ? 320 : 1280);
+                frameBuf.height = frameOpt->height > 0 ? frameOpt->height : (h <= 250 ? 180 : 720);
             }
         }
         if (frameBuf.data.empty() || frameBuf.width <= 0 || frameBuf.height <= 0) {
@@ -463,26 +464,26 @@ private:
         std::vector<kms::console::api::DeviceModel> devices;
         if (devRes.isOk()) devices = devRes.value();
         m_stations.clear();
-        auto now = std::chrono::system_clock::now();
+        std::vector<std::string> gridDeviceIds;
 
         for (const auto& d : devices) {
             UiStationCard card;
             card.deviceId = d.deviceId;
             card.hostname = d.hostname;
-            card.ipAddress = d.currentIpAddress;
-            card.macAddress = d.macAddresses.empty() ? "" : core::normalizeMac(d.macAddresses[0]);
-            card.osInfo = std::string(kms::core::osTypeToString(d.osType));
-            card.studentName = d.assignedSeat.empty() ? (d.currentUserId.empty() ? "Unassigned" : d.currentUserId) : d.assignedSeat;
+            card.ipAddress = d.currentIp;
+            card.macAddress = core::normalizeMac(d.macAddress);
+            card.osInfo = d.os.empty() ? "Linux" : d.os;
+            card.studentName = d.assignedSeat.empty() ? "Unassigned" : d.assignedSeat;
             card.studentReg = d.assignedSeat.empty() ? "Unassigned" : d.assignedSeat;
 
-            auto elapsedSec = std::chrono::duration_cast<std::chrono::seconds>(now - d.lastSeen).count();
-            bool isOffline = (elapsedSec > core::constants::HEARTBEAT_TIMEOUT_SECONDS && d.status != kms::core::DeviceStatus::Disabled && d.status != kms::core::DeviceStatus::Unregistered);
-
-            card.isOnline = !isOffline && (d.status == kms::core::DeviceStatus::Online || d.status == kms::core::DeviceStatus::InSession || d.status == kms::core::DeviceStatus::Approved);
-            card.isLocked = (d.status == kms::core::DeviceStatus::Disabled);
+            card.isOnline = d.isOnline;
+            card.isLocked = d.isLocked;
             card.handRaised = m_studentHandRaised;
             m_stations.push_back(card);
+            gridDeviceIds.push_back(d.deviceId);
         }
+
+        kms::console::api::FrameRefreshManager::instance().setGridDevices(gridDeviceIds);
 
         std::sort(m_stations.begin(), m_stations.end(), [](const UiStationCard& a, const UiStationCard& b) {
             bool aHasSeat = !a.studentName.empty() && a.studentName != "Unassigned";
@@ -535,6 +536,7 @@ private:
         m_authFullName.clear();
         m_stations.clear();
         m_focusModalActive = false;
+        kms::console::api::FrameRefreshManager::instance().clearFocusedDevice();
     }
 
     void render() {
@@ -923,7 +925,7 @@ private:
         unsigned long cDark = getColor(15, 23, 42);
 
         auto eventsRes = KmsApiClient::instance().getRecentEvents(15);
-        std::vector<kms::core::AuditEvent> events;
+        std::vector<kms::console::api::AuditModel> events;
         if (eventsRes.isOk()) events = eventsRes.value();
         int tableY = 160;
         int tableH = 40 + (events.empty() ? 1 : static_cast<int>(events.size())) * 36;
@@ -939,14 +941,14 @@ private:
         int rowY = tableY + 38;
         for (size_t i = 0; i < events.size(); ++i) {
             const auto& ev = events[i];
-            std::string timeStr = kms::core::DateTime::toIso8601(ev.timestamp);
+            std::string timeStr = ev.timestamp;
             if (timeStr.length() > 19) timeStr = timeStr.substr(0, 19);
 
             drawString(35, rowY + 23, timeStr, getColor(100, 116, 139));
-            drawString(205, rowY + 23, ev.actorId, cDark);
+            drawString(205, rowY + 23, ev.userId, cDark);
             drawString(435, rowY + 23, ev.action, getColor(37, 99, 235));
-            drawString(625, rowY + 23, ev.outcome, getColor(5, 150, 105));
-            drawString(735, rowY + 23, ev.detailsJson, getColor(51, 65, 85));
+            drawString(625, rowY + 23, ev.status, getColor(5, 150, 105));
+            drawString(735, rowY + 23, ev.details, getColor(51, 65, 85));
 
             rowY += 36;
         }
@@ -1236,6 +1238,7 @@ private:
 
             if (x >= modalX + modalW - 40 && x <= modalX + modalW - 12 && y >= modalY + 14 && y <= modalY + 42) {
                 m_focusModalActive = false;
+                kms::console::api::FrameRefreshManager::instance().clearFocusedDevice();
                 render();
                 return;
             }
@@ -1399,6 +1402,7 @@ private:
                     if (x >= card.btnFocusX && x <= card.btnFocusX + card.btnFocusW && y >= card.btnFocusY && y <= card.btnFocusY + card.btnFocusH) {
                         m_focusStationIndex = static_cast<int>(i);
                         m_focusModalActive = true;
+                        kms::console::api::FrameRefreshManager::instance().setFocusedDevice(card.deviceId);
                         render();
                         return;
                     }
@@ -1416,12 +1420,14 @@ private:
                     if (x >= card.btnMsgX && x <= card.btnMsgX + card.btnMsgW && y >= card.btnMsgY && y <= card.btnMsgY + card.btnMsgH) {
                         m_focusStationIndex = static_cast<int>(i);
                         m_focusModalActive = true;
+                        kms::console::api::FrameRefreshManager::instance().setFocusedDevice(card.deviceId);
                         render();
                         return;
                     }
                     if (x >= card.x && x <= card.x + card.w && y >= card.y && y <= card.y + card.h) {
                         m_focusStationIndex = static_cast<int>(i);
                         m_focusModalActive = true;
+                        kms::console::api::FrameRefreshManager::instance().setFocusedDevice(card.deviceId);
                         render();
                         return;
                     }
