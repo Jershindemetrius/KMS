@@ -466,6 +466,44 @@ core::Result<std::vector<DeviceModel>> KmsApiClient::fetchDevices() {
     return core::Result<std::vector<DeviceModel>>::ok(list);
 }
 
+core::Result<std::vector<DeviceModel>> KmsApiClient::getAllDevices() {
+    return fetchDevices();
+}
+
+core::Result<DeviceModel> KmsApiClient::getDevice(const std::string& deviceId) {
+    auto r = request("GET", "/api/v1/devices/" + deviceId);
+    if (r.statusCode != 200) {
+        return core::Result<DeviceModel>::err("Failed to fetch device: HTTP " + std::to_string(r.statusCode));
+    }
+    auto json = core::json::Value::parse(r.body);
+    if (!json.isObject()) {
+        return core::Result<DeviceModel>::err("Malformed server response");
+    }
+    DeviceModel d;
+    d.deviceId = json["deviceId"].asStringOr("");
+    d.hostname = json["hostname"].asStringOr("");
+    d.currentIp = json["currentIp"].asStringOr("");
+    d.macAddress = json["macAddress"].asStringOr("");
+    d.assignedSeat = json["assignedSeat"].asStringOr("");
+    d.os = json["os"].asStringOr("");
+    d.osVersion = json["osVersion"].asStringOr("");
+    d.cpuArch = json["cpuArch"].asStringOr("");
+    d.agentVersion = json["agentVersion"].asStringOr("");
+    d.status = json["status"].asStringOr("PendingApproval");
+    d.lastSeen = json["lastSeen"].asStringOr("");
+    d.isOnline = (d.status == "Online" || d.status == "InSession" || d.status == "Approved");
+    d.isLocked = (d.status == "Disabled");
+
+    if (json.hasKey("capabilities") && json["capabilities"].isObject()) {
+        const auto& caps = json["capabilities"];
+        d.canCaptureScreen = caps["canCaptureScreen"].asBool(false);
+        d.canInjectKeyboard = caps["canInjectKeyboard"].asBool(false);
+        d.canInjectMouse = caps["canInjectMouse"].asBool(false);
+        d.canLockScreen = caps["canLockScreen"].asBool(false);
+    }
+    return core::Result<DeviceModel>::ok(d);
+}
+
 core::Result<void> KmsApiClient::lockDevice(const std::string& deviceId) {
     auto r = request("POST", "/api/v1/devices/" + deviceId + "/lock");
     return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to lock device");
@@ -553,6 +591,46 @@ core::Result<std::vector<UserModel>> KmsApiClient::fetchUsers() {
         u.ipOrHostname = item["ipOrHostname"].asStringOr("");
         u.isActive = item["isActive"].asBool(true);
         list.push_back(u);
+    }
+    return core::Result<std::vector<UserModel>>::ok(list);
+}
+
+core::Result<std::vector<UserModel>> KmsApiClient::getUsersByRole(core::UserRole role) {
+    std::string roleStr = std::string(core::roleToString(role));
+    auto r = request("GET", "/api/v1/users?role=" + roleStr);
+    if (r.statusCode != 200) {
+        return core::Result<std::vector<UserModel>>::err("Failed to fetch users by role: HTTP " + std::to_string(r.statusCode));
+    }
+    auto json = core::json::Value::parse(r.body);
+    core::json::Array items;
+    if (json.isObject() && json.hasKey("users") && json["users"].isArray()) {
+        items = json["users"].asArray();
+    } else if (json.isArray()) {
+        items = json.asArray();
+    } else {
+        return core::Result<std::vector<UserModel>>::err("Expected array of users");
+    }
+
+    std::vector<UserModel> list;
+    for (const auto& item : items) {
+        if (!item.isObject()) continue;
+        UserModel u;
+        u.userId = item["userId"].asStringOr("");
+        u.username = item["username"].asStringOr("");
+        u.email = item["email"].asStringOr("");
+        u.fullName = item["fullName"].asStringOr("");
+        u.role = core::stringToRole(item["role"].asStringOr("Student"));
+        u.department = item["department"].asStringOr("");
+        u.courseCoordinator = item["courseCoordinator"].asStringOr("");
+        u.registrationNumber = item["registrationNumber"].asStringOr("");
+        u.assignedClassName = item["assignedClassName"].asStringOr("");
+        u.assignedClassId = item["assignedClassId"].asStringOr("");
+        u.macAddress = item["macAddress"].asStringOr("");
+        u.ipOrHostname = item["ipOrHostname"].asStringOr("");
+        u.isActive = item["isActive"].asBool(true);
+        if (role == core::UserRole::Unknown || u.role == role) {
+            list.push_back(u);
+        }
     }
     return core::Result<std::vector<UserModel>>::ok(list);
 }

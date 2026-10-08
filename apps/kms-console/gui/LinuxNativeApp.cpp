@@ -1333,11 +1333,11 @@ private:
             if (m_activeFacultyTab == FacultyTab::LiveGrid) {
                 // Toolbar Lock All
                 if (x >= 20 && x <= 150 && y >= 112 && y <= 146) {
-                    for (const auto& d : m_stations) {
-                        (void)KmsApiClient::instance().setDeviceStatus(d.deviceId, kms::core::DeviceStatus::Disabled);
-                    }
-                    KmsApiClient::instance().recordEvent(
-                        m_authEmail, m_userRole, "LOCK_ALL", "SUCCESS", "All lab workstations locked by instructor", "", ""
+                    auto res = KmsApiClient::instance().remoteLockAll();
+                    std::string statusStr = res.isOk() ? "SUCCESS" : "FAILURE";
+                    std::string detailsStr = res.isOk() ? "All lab workstations locked by instructor" : ("Lock All failed: " + res.error());
+                    (void)KmsApiClient::instance().recordEvent(
+                        m_authEmail, m_userRole, "LOCK_ALL", statusStr, detailsStr, "", ""
                     );
                     refreshData();
                     render();
@@ -1345,11 +1345,11 @@ private:
                 }
                 // Toolbar Unlock All
                 if (x >= 160 && x <= 290 && y >= 112 && y <= 146) {
-                    for (const auto& d : m_stations) {
-                        (void)KmsApiClient::instance().setDeviceStatus(d.deviceId, kms::core::DeviceStatus::Online);
-                    }
-                    KmsApiClient::instance().recordEvent(
-                        m_authEmail, m_userRole, "UNLOCK_ALL", "SUCCESS", "All lab workstations unlocked by instructor", "", ""
+                    auto res = KmsApiClient::instance().remoteUnlockAll();
+                    std::string statusStr = res.isOk() ? "SUCCESS" : "FAILURE";
+                    std::string detailsStr = res.isOk() ? "All lab workstations unlocked by instructor" : ("Unlock All failed: " + res.error());
+                    (void)KmsApiClient::instance().recordEvent(
+                        m_authEmail, m_userRole, "UNLOCK_ALL", statusStr, detailsStr, "", ""
                     );
                     refreshData();
                     render();
@@ -1357,7 +1357,7 @@ private:
                 }
                 // Broadcast
                 if (x >= 300 && x <= 430 && y >= 112 && y <= 146) {
-                    KmsApiClient::instance().recordEvent(
+                    (void)KmsApiClient::instance().recordEvent(
                         m_authEmail, m_userRole, "BROADCAST_START", "SUCCESS", "Instructor screen broadcast initiated", "", ""
                     );
                     render();
@@ -1365,32 +1365,44 @@ private:
                 }
                 // Enforce Rules
                 if (x >= 440 && x <= 580 && y >= 112 && y <= 146) {
-                    KmsApiClient::instance().recordEvent(
-                        m_authEmail, m_userRole, "POLICY_ENFORCE", "SUCCESS", "Lab security rules pushed to all workstations", "", ""
+                    kms::console::api::PolicyModel policy;
+                    policy.lockScreens = true;
+                    policy.blockUsb = true;
+                    policy.restrictInternet = true;
+                    auto res = KmsApiClient::instance().remoteEnforceRules(policy);
+                    std::string statusStr = res.isOk() ? "SUCCESS" : "FAILURE";
+                    (void)KmsApiClient::instance().recordEvent(
+                        m_authEmail, m_userRole, "POLICY_ENFORCE", statusStr, res.isOk() ? "Lab security rules pushed to all workstations" : ("Enforce rules failed: " + res.error()), "", ""
                     );
                     render();
                     return;
                 }
                 // Announcement
                 if (x >= 590 && x <= 730 && y >= 112 && y <= 146) {
-                    KmsApiClient::instance().recordEvent(
-                        m_authEmail, m_userRole, "ANNOUNCEMENT_PUSHED", "SUCCESS", "Classroom announcement broadcasted", "", ""
+                    auto res = KmsApiClient::instance().remoteSendMessage("Classroom announcement broadcasted");
+                    std::string statusStr = res.isOk() ? "SUCCESS" : "FAILURE";
+                    (void)KmsApiClient::instance().recordEvent(
+                        m_authEmail, m_userRole, "ANNOUNCEMENT_PUSHED", statusStr, res.isOk() ? "Classroom announcement broadcasted" : ("Announcement failed: " + res.error()), "", ""
                     );
                     render();
                     return;
                 }
                 // Remote URL
                 if (x >= 740 && x <= 870 && y >= 112 && y <= 146) {
-                    KmsApiClient::instance().recordEvent(
-                        m_authEmail, m_userRole, "URL_PUSHED", "SUCCESS", "Course URL sent to all workstations", "", ""
+                    auto res = KmsApiClient::instance().remoteOpenUrl("https://kms.edu");
+                    std::string statusStr = res.isOk() ? "SUCCESS" : "FAILURE";
+                    (void)KmsApiClient::instance().recordEvent(
+                        m_authEmail, m_userRole, "URL_PUSHED", statusStr, res.isOk() ? "Course URL sent to all workstations" : ("URL push failed: " + res.error()), "", ""
                     );
                     render();
                     return;
                 }
                 // Reboot Lab
                 if (x >= 880 && x <= 1010 && y >= 112 && y <= 146) {
-                    KmsApiClient::instance().recordEvent(
-                        m_authEmail, m_userRole, "REBOOT_ALL", "SUCCESS", "Lab reboot signal sent to all workstations", "", ""
+                    auto res = KmsApiClient::instance().remotePowerAction("reboot");
+                    std::string statusStr = res.isOk() ? "SUCCESS" : "FAILURE";
+                    (void)KmsApiClient::instance().recordEvent(
+                        m_authEmail, m_userRole, "REBOOT_ALL", statusStr, res.isOk() ? "Lab reboot signal sent to all workstations" : ("Reboot lab failed: " + res.error()), "", ""
                     );
                     render();
                     return;
@@ -1407,16 +1419,18 @@ private:
                         return;
                     }
                     if (x >= card.btnLockX && x <= card.btnLockX + card.btnLockW && y >= card.btnLockY && y <= card.btnLockY + card.btnLockH) {
-                        kms::core::DeviceStatus newSt = card.isLocked ? kms::core::DeviceStatus::Online : kms::core::DeviceStatus::Disabled;
-                        (void)KmsApiClient::instance().setDeviceStatus(card.deviceId, newSt);
-                        KmsApiClient::instance().recordEvent(
-                            m_authEmail, m_userRole, card.isLocked ? "UNLOCK_STATION" : "LOCK_STATION", "SUCCESS",
-                            "Toggled lock state for " + card.hostname, card.deviceId, card.ipAddress
+                        auto res = card.isLocked ? KmsApiClient::instance().unlockDevice(card.deviceId) : KmsApiClient::instance().lockDevice(card.deviceId);
+                        std::string statusStr = res.isOk() ? "SUCCESS" : "FAILURE";
+                        std::string detailsStr = res.isOk() ? ("Toggled lock state for " + card.hostname) : ("Lock toggle failed: " + res.error());
+                        (void)KmsApiClient::instance().recordEvent(
+                            m_authEmail, m_userRole, card.isLocked ? "UNLOCK_STATION" : "LOCK_STATION", statusStr,
+                            detailsStr, card.deviceId, card.ipAddress
                         );
                         refreshData();
                         render();
                         return;
                     }
+
                     if (x >= card.btnMsgX && x <= card.btnMsgX + card.btnMsgW && y >= card.btnMsgY && y <= card.btnMsgY + card.btnMsgH) {
                         m_focusStationIndex = static_cast<int>(i);
                         m_focusModalActive = true;
