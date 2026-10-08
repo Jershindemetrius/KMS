@@ -84,4 +84,9 @@ endif()
 
 target_compile_features(kms_unit_tests PRIVATE cxx_std_20)
 
+# Enable parallel PDB writes for MSVC to handle multiple compilation units
+if(MSVC)
+    target_compile_options(kms_unit_tests PRIVATE /FS)
+endif()
+
 add_test(NAME KMS_UnitTests COMMAND kms_unit_tests)

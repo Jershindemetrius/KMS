@@ -38,7 +38,7 @@ if(WIN32)
 endif()
 
 if(WIN32)
-    add_executable(kms-server ${SERVER_SOURCES})
+    add_executable(kms-server WIN32 ${SERVER_SOURCES})
 else()
     add_executable(kms-server ${SERVER_SOURCES})
 endif()
