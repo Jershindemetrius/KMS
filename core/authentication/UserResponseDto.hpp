@@ -16,6 +16,7 @@ struct UserResponseDto {
     std::string employeeId;
     std::string assignedClassId;
     std::string assignedClassName;
+    std::string assignedDeviceId;
     bool isActive;
     bool mustChangePassword{false};
 

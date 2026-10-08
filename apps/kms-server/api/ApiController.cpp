@@ -1322,6 +1322,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             obj["employeeId"] = dto.employeeId;
             obj["assignedClassId"] = dto.assignedClassId;
             obj["assignedClassName"] = dto.assignedClassName;
+            obj["assignedDeviceId"] = dto.assignedDeviceId;
             obj["courseCoordinator"] = u.courseCoordinator;
             obj["macAddress"] = u.macAddress;
             obj["ipOrHostname"] = u.ipOrHostname;
@@ -1360,6 +1361,9 @@ void ApiController::registerRoutes(HttpRouter& router) {
         obj["department"] = dto.department;
         obj["registrationNumber"] = dto.registrationNumber;
         obj["employeeId"] = dto.employeeId;
+        obj["assignedClassId"] = dto.assignedClassId;
+        obj["assignedClassName"] = dto.assignedClassName;
+        obj["assignedDeviceId"] = dto.assignedDeviceId;
         obj["isActive"] = dto.isActive;
 
         return HttpResponse::ok(obj);
@@ -1459,13 +1463,22 @@ void ApiController::registerRoutes(HttpRouter& router) {
         u.macAddress = body.hasKey("macAddress") ? body["macAddress"].asString() : "";
         u.ipOrHostname = body.hasKey("ipOrHostname") ? body["ipOrHostname"].asString() : "";
         std::string requestedClassId = body.hasKey("assignedClassId") ? body["assignedClassId"].asString() : "";
+        std::string requestedDeviceId = body.hasKey("assignedDeviceId") ? body["assignedDeviceId"].asString() : (body.hasKey("deviceId") ? body["deviceId"].asString() : "");
         u.assignedClassId.clear();
         u.assignedClassName.clear();
+        u.assignedDeviceId = requestedDeviceId;
         u.isActive = body.hasKey("isActive") ? body["isActive"].asBool(true) : true;
 
         auto createRes = AuthService::instance().createUser(u);
         if (!createRes.isOk()) {
             return HttpResponse::error(400, createRes.error());
+        }
+
+        if (!requestedDeviceId.empty()) {
+            auto devAssignRes = DeviceRegistryService::instance().assignDeviceToUser(requestedDeviceId, u.userId, sess->userId);
+            if (!devAssignRes.isOk()) {
+                KMS_LOG_WARN("Could not assign device on user creation: " + devAssignRes.error());
+            }
         }
 
         if (!requestedClassId.empty() && u.role == core::UserRole::Student) {
@@ -1479,7 +1492,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
         core::json::Value auditVal(core::json::Object{});
         auditVal["createdUserId"] = u.userId;
         auditVal["role"] = roleStr;
-        AuditService::instance().recordEvent(sess->userId, sess->role, "USER_CREATED", "SUCCESS", auditVal.serialize(), "", req.clientIp);
+        if (!u.assignedDeviceId.empty()) {
+            auditVal["assignedDeviceId"] = u.assignedDeviceId;
+        }
+        AuditService::instance().recordEvent(sess->userId, sess->role, "USER_CREATED", "SUCCESS", auditVal.serialize(), u.assignedDeviceId, req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
@@ -1493,6 +1509,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         resp["employeeId"] = u.employeeId;
         resp["assignedClassId"] = u.assignedClassId;
         resp["assignedClassName"] = u.assignedClassName;
+        resp["assignedDeviceId"] = u.assignedDeviceId;
         resp["isActive"] = u.isActive;
         if (!temporaryPassword.empty()) {
             resp["temporaryPassword"] = temporaryPassword;
