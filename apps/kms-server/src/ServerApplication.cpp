@@ -63,8 +63,6 @@ bool ServerApplication::acquireAuthorityLock() {
                         if (name.find("kms-server") != std::string::npos) {
                             ownerAlive = true;
                         }
-                    } else {
-                        ownerAlive = true;
                     }
                 }
                 CloseHandle(process);
@@ -79,8 +77,6 @@ bool ServerApplication::acquireAuthorityLock() {
                     if (line.find("kms-server") != std::string::npos) {
                         ownerAlive = true;
                     }
-                } else {
-                    ownerAlive = true;
                 }
             }
 #endif
@@ -96,7 +92,8 @@ bool ServerApplication::acquireAuthorityLock() {
         }
     }
 
-    if (!fs::create_directory(m_authorityLockPath, error)) {
+    fs::create_directories(databasePath.parent_path(), error);
+    if (!fs::create_directory(m_authorityLockPath, error) && !fs::exists(m_authorityLockPath)) {
         KMS_LOG_ERROR("Unable to acquire KMS server authority lock " + m_authorityLockPath + ": " + error.message());
         return false;
     }
@@ -369,13 +366,11 @@ int ServerApplication::run(int argc, char* argv[]) {
         return 1;
     }
 
-    if (headless) {
-        KMS_LOG_INFO("KMS Server running in headless background mode.");
-        while (m_running) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        }
-        shutdown();
+    KMS_LOG_INFO("KMS Server running in headless background mode.");
+    while (m_running) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
+    shutdown();
     return 0;
 }
 

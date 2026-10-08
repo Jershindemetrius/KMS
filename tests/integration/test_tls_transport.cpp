@@ -6,6 +6,7 @@
 #include "core/networking/SocketCompat.hpp"
 #include <iostream>
 #include <cassert>
+#include <cstring>
 #include <filesystem>
 
 namespace fs = std::filesystem;

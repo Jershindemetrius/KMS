@@ -32,6 +32,8 @@
 
 namespace kms::console::gui {
 
+using namespace kms::console::api;
+
 enum class AdminTab {
     FacultyData,
     StudentData,

@@ -712,7 +712,7 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
                 return;
             }
             auto facultiesRes = KmsApiClient::instance().getUsersByRole(core::UserRole::Faculty);
-            auto faculties = facultiesRes.isOk() ? facultiesRes.value() : std::vector<KmsApiClient::UserModel>{};
+            auto faculties = facultiesRes.valueOr({});
             int rowY = 165 + 38;
             for (size_t i = 0; i < faculties.size(); ++i) {
                 if (y >= rowY && y <= rowY + 36) {
@@ -736,7 +736,8 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
                 promptBulkImportStudentModal();
                 return;
             }
-            auto students = KmsApiClient::instance().getUsersByRole(core::UserRole::Student);
+            auto studentsRes = KmsApiClient::instance().getUsersByRole(core::UserRole::Student);
+            auto students = studentsRes.valueOr({});
             int rowY = 165 + 38;
             for (size_t i = 0; i < students.size(); ++i) {
                 if (y >= rowY && y <= rowY + 36) {
@@ -764,7 +765,8 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
                 promptAssignStudentModal();
                 return;
             }
-            auto classes = KmsApiClient::instance().getAllClasses();
+            auto classesRes = KmsApiClient::instance().getAllClasses();
+            auto classes = classesRes.valueOr({});
             int rowY = 165 + 38;
             for (size_t i = 0; i < classes.size(); ++i) {
                 if (y >= rowY && y <= rowY + 40) {
@@ -1142,7 +1144,8 @@ void NativeDesktopApp::renderStatusBar(HDC hdc, int width, int height) {
     SetTextColor(hdc, RGB(71, 85, 105));
     SelectObject(hdc, m_fontSmall);
 
-    auto classes = KmsApiClient::instance().getAllClasses();
+    auto classesRes = KmsApiClient::instance().getAllClasses();
+    auto classes = classesRes.valueOr({});
     std::wstring sessionInfo = classes.empty() ? L"Standby (No Active Class)" : (std::wstring(classes[0].courseCode.begin(), classes[0].courseCode.end()) + L" — " + std::wstring(classes[0].section.begin(), classes[0].section.end()));
 
     std::wstring statusText = L"KMS Core Online  |  Transport: TCP/IP (Native C++20)  |  Registered Workstations: " +
@@ -1185,7 +1188,8 @@ void NativeDesktopApp::renderAdminFacultyTab(HDC hdc, int width, int /*height*/)
     RECT btnCsvRc = {190, 115, 390, 150};
     drawModernButton(hdc, btnCsvRc, L"📁 Bulk Import Faculty (CSV)", RGB(5, 150, 105), RGB(255, 255, 255), m_fontBold, 8);
 
-    auto faculties = KmsApiClient::instance().getUsersByRole(core::UserRole::Faculty);
+    auto facultiesRes = KmsApiClient::instance().getUsersByRole(core::UserRole::Faculty);
+    auto faculties = facultiesRes.valueOr({});
 
     // Summary Tag
     RECT statPillRc = {width - 200, 118, width - 20, 146};
@@ -1262,7 +1266,8 @@ void NativeDesktopApp::renderAdminStudentTab(HDC hdc, int width, int /*height*/)
     RECT btnCsvRc = {190, 115, 390, 150};
     drawModernButton(hdc, btnCsvRc, L"📁 Bulk Import Student (CSV)", RGB(5, 150, 105), RGB(255, 255, 255), m_fontBold, 8);
 
-    auto students = KmsApiClient::instance().getUsersByRole(core::UserRole::Student);
+    auto studentsRes = KmsApiClient::instance().getUsersByRole(core::UserRole::Student);
+    auto students = studentsRes.valueOr({});
 
     RECT statPillRc = {width - 200, 118, width - 20, 146};
     drawPillBadge(hdc, statPillRc, L"Enrolled: " + std::to_wstring(students.size()) + L" Students", RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
@@ -1344,7 +1349,8 @@ void NativeDesktopApp::renderAdminClassesTab(HDC hdc, int width, int /*height*/)
     RECT btnAssignStudentRc = {350, 115, 520, 150};
     drawModernButton(hdc, btnAssignStudentRc, L"👥 Assign Students", RGB(217, 119, 6), RGB(255, 255, 255), m_fontBold, 8);
 
-    auto classes = KmsApiClient::instance().getAllClasses();
+    auto classesRes = KmsApiClient::instance().getAllClasses();
+    auto classes = classesRes.valueOr({});
 
     RECT statPillRc = {width - 200, 118, width - 20, 146};
     drawPillBadge(hdc, statPillRc, L"Active Classes: " + std::to_wstring(classes.size()), RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
@@ -1502,7 +1508,8 @@ void NativeDesktopApp::renderAdminDevicesTab(HDC hdc, int width, int /*height*/)
 
 void NativeDesktopApp::renderAdminAuditTab(HDC hdc, int width, int /*height*/) {
     int tableY = 120;
-    auto events = KmsApiClient::instance().getRecentEvents(12);
+    auto eventsRes = KmsApiClient::instance().getRecentEvents(12);
+    auto events = eventsRes.valueOr({});
 
     int tableH = 40 + static_cast<int>(events.empty() ? 1 : events.size()) * 36;
     RECT tableCardRc = {20, tableY, width - 20, tableY + tableH};
@@ -1532,8 +1539,7 @@ void NativeDesktopApp::renderAdminAuditTab(HDC hdc, int width, int /*height*/) {
 
         SetTextColor(hdc, RGB(15, 23, 42));
         SelectObject(hdc, m_fontCode);
-        std::string timeStr = core::DateTime::toIso8601(ev.timestamp);
-        std::wstring wTime(timeStr.begin(), timeStr.end());
+        std::wstring wTime(ev.timestamp.begin(), ev.timestamp.end());
         TextOutW(hdc, 35, rowY + 8, wTime.c_str(), static_cast<int>(wTime.size()));
 
         SelectObject(hdc, m_fontBold);
@@ -1541,13 +1547,13 @@ void NativeDesktopApp::renderAdminAuditTab(HDC hdc, int width, int /*height*/) {
         TextOutW(hdc, 220, rowY + 8, wType.c_str(), static_cast<int>(wType.size()));
 
         SelectObject(hdc, m_fontRegular);
-        std::wstring wUser(ev.actorId.begin(), ev.actorId.end());
-        std::wstring wDetails(ev.detailsJson.begin(), ev.detailsJson.end());
+        std::wstring wUser(ev.userId.begin(), ev.userId.end());
+        std::wstring wDetails(ev.details.begin(), ev.details.end());
         TextOutW(hdc, 420, rowY + 8, wUser.c_str(), static_cast<int>(wUser.size()));
         TextOutW(hdc, 680, rowY + 8, wDetails.c_str(), static_cast<int>(wDetails.size()));
 
         RECT outcomePillRc = {1080, rowY + 6, 1170, rowY + 28};
-        if (ev.outcome == "SUCCESS") {
+        if (ev.status == "SUCCESS") {
             drawPillBadge(hdc, outcomePillRc, L"● SUCCESS", RGB(236, 253, 245), RGB(5, 150, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 10);
         } else {
             drawPillBadge(hdc, outcomePillRc, L"● FAILED", RGB(254, 242, 242), RGB(220, 38, 38), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 10);
@@ -1779,6 +1785,7 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
 
         RECT thumbRc = {x + 2, y + 2, x + tileW - 2, y + 2 + cardThumbH};
 
+        KmsApiClient::ScreenFrameResult frameBuf;
         const std::string& fetchKey = st.deviceId;
         if (!fetchKey.empty()) {
             auto cachedOpt = api::FrameRefreshManager::instance().getCachedFrame(fetchKey);
@@ -1877,7 +1884,8 @@ void NativeDesktopApp::renderFacultySectionTimingTab(HDC hdc, int width, int /*h
     SelectObject(hdc, m_fontHeader);
     TextOutW(hdc, cardX + 30, cardY + 24, L"Active Laboratory Section & Timing Configuration", 48);
 
-    auto classes = KmsApiClient::instance().getAllClasses();
+    auto classesRes = KmsApiClient::instance().getAllClasses();
+    auto classes = classesRes.valueOr({});
     if (classes.empty()) {
         SetTextColor(hdc, RGB(100, 116, 139));
         SelectObject(hdc, m_fontRegular);
@@ -2335,7 +2343,8 @@ void NativeDesktopApp::renderStudentSessionTab(HDC hdc, int width, int /*height*
     RECT activeBadgeRc = {cardX + cardW - 260, cardY + 22, cardX + cardW - 30, cardY + 48};
     drawPillBadge(hdc, activeBadgeRc, L"● LIVE SESSION MONITORED", RGB(236, 253, 245), RGB(5, 150, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 12);
 
-    auto classes = KmsApiClient::instance().getAllClasses();
+    auto classesRes = KmsApiClient::instance().getAllClasses();
+    auto classes = classesRes.valueOr({});
     if (classes.empty()) {
         SetTextColor(hdc, RGB(100, 116, 139));
         SelectObject(hdc, m_fontRegular);
@@ -2452,9 +2461,9 @@ void NativeDesktopApp::renderStudentTelemetryTab(HDC hdc, int width, int /*heigh
     TextOutW(hdc, cardX + 30, cardY + 24, L"Local Workstation Telemetry & Network Identity", 46);
 
     auto studentOpt = KmsApiClient::instance().getUserByEmail(m_authEmail);
-    std::string regNo = studentOpt ? studentOpt->registrationNumber : "URK20CS101";
-    std::string mac = studentOpt && !studentOpt->macAddress.empty() ? studentOpt->macAddress : "00:1A:2B:3C:4D:01";
-    std::string ip = studentOpt && !studentOpt->ipOrHostname.empty() ? studentOpt->ipOrHostname : "192.168.10.101 / LAB-PC01";
+    std::string regNo = studentOpt.isOk() ? studentOpt.value().registrationNumber : "URK20CS101";
+    std::string mac = studentOpt.isOk() && !studentOpt.value().macAddress.empty() ? studentOpt.value().macAddress : "00:1A:2B:3C:4D:01";
+    std::string ip = studentOpt.isOk() && !studentOpt.value().ipOrHostname.empty() ? studentOpt.value().ipOrHostname : "192.168.10.101 / LAB-PC01";
 
     // 4 Metric Stat Cards
     int statW = (cardW - 80) / 2;
@@ -2493,10 +2502,10 @@ void NativeDesktopApp::renderStudentProfileTab(HDC hdc, int width, int /*height*
     drawModernButton(hdc, avRc, L"ST", RGB(5, 150, 105), RGB(255, 255, 255), m_fontHeader, 28);
 
     auto studentOpt = KmsApiClient::instance().getUserByEmail(m_authEmail);
-    std::string regNo = studentOpt ? studentOpt->registrationNumber : "URK20CS101";
-    std::string mac = studentOpt && !studentOpt->macAddress.empty() ? studentOpt->macAddress : "-";
-    std::string ip = studentOpt && !studentOpt->ipOrHostname.empty() ? studentOpt->ipOrHostname : "-";
-    std::string assignedClass = studentOpt && !studentOpt->assignedClassName.empty() ? studentOpt->assignedClassName : "Unassigned";
+    std::string regNo = studentOpt.isOk() ? studentOpt.value().registrationNumber : "URK20CS101";
+    std::string mac = studentOpt.isOk() && !studentOpt.value().macAddress.empty() ? studentOpt.value().macAddress : "-";
+    std::string ip = studentOpt.isOk() && !studentOpt.value().ipOrHostname.empty() ? studentOpt.value().ipOrHostname : "-";
+    std::string assignedClass = studentOpt.isOk() && !studentOpt.value().assignedClassName.empty() ? studentOpt.value().assignedClassName : "Unassigned";
 
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, RGB(15, 23, 42));
@@ -2787,18 +2796,17 @@ void NativeDesktopApp::promptAddFacultyModal() {
             return false;
         }
 
-        services::UserRecord u;
+        UserModel u;
         u.userId = core::Uuid::generateV4();
         u.email = sMail;
         u.username = sMail;
-        u.passwordHash = core::security::CryptoUtils::hashPassword(sP);
         u.fullName = bufC[0] ? bufC : sMail;
         u.courseCoordinator = bufC;
         u.department = bufD[0] ? bufD : "Computer Science & Engineering";
         u.role = core::UserRole::Faculty;
         u.isActive = true;
 
-        auto res = KmsApiClient::instance().createUser(u);
+        auto res = KmsApiClient::instance().createUser(u, sP);
         if (res.isOk()) {
             MessageBoxW(hDlg, L"Faculty member successfully registered in KMS.", L"Success", MB_OK | MB_ICONINFORMATION);
             return true;
@@ -2893,11 +2901,7 @@ void NativeDesktopApp::promptBulkImportFacultyModal() {
 
         auto res = KmsApiClient::instance().importFacultyCsv(bufPath);
         if (res.isOk()) {
-            auto sum = res.value();
-            std::wstring wMsg = L"Faculty CSV File Upload & Import Completed!\n\n• Total Rows Processed: " + std::to_wstring(sum.totalRows) +
-                                L"\n• Imported Successfully: " + std::to_wstring(sum.importedCount) +
-                                L"\n• Failed Rows: " + std::to_wstring(sum.failedCount);
-            MessageBoxW(hDlg, wMsg.c_str(), L"KMS Faculty Bulk Import", MB_OK | MB_ICONINFORMATION);
+            MessageBoxW(hDlg, L"Faculty CSV File Upload & Import Completed Successfully!", L"KMS Faculty Bulk Import", MB_OK | MB_ICONINFORMATION);
             return true;
         } else {
             std::wstring wErr(res.error().begin(), res.error().end());
@@ -2967,29 +2971,28 @@ void NativeDesktopApp::promptAddStudentModal() {
             return false;
         }
 
-        services::UserRecord u;
+        UserModel u;
         u.userId = core::Uuid::generateV4();
         u.email = sMail;
         u.username = sMail;
         u.registrationNumber = sR;
         u.fullName = sR + " (" + sMail.substr(0, sMail.find('@')) + ")";
-        u.passwordHash = core::security::CryptoUtils::hashPassword(sP);
         u.macAddress = bufM;
         u.ipOrHostname = bufIp;
         u.role = core::UserRole::Student;
         u.department = "Computer Science & Engineering";
         u.isActive = true;
 
-        auto res = KmsApiClient::instance().createUser(u);
+        auto res = KmsApiClient::instance().createUser(u, sP);
         if (res.isOk()) {
             if (bufIp[0]) {
-                core::DeviceInfo dev;
+                DeviceModel dev;
                 dev.deviceId = core::Uuid::generateV4();
                 dev.hostname = (strchr(bufIp, '.') == nullptr) ? bufIp : ("LAB-" + sR);
-                dev.currentIpAddress = (strchr(bufIp, '.') != nullptr) ? bufIp : "192.168.10.101";
-                dev.macAddresses = {bufM[0] ? bufM : "00:1A:2B:3C:4D:01"};
-                dev.osType = core::OperatingSystemType::Windows;
-                dev.status = core::DeviceStatus::Approved;
+                dev.currentIp = (strchr(bufIp, '.') != nullptr) ? bufIp : "192.168.10.101";
+                dev.macAddress = bufM[0] ? bufM : "00:1A:2B:3C:4D:01";
+                dev.os = "Windows";
+                dev.status = "Approved";
                 dev.assignedSeat = sR;
                 (void)KmsApiClient::instance().registerOrUpdateDevice(dev);
             }
@@ -3086,11 +3089,7 @@ void NativeDesktopApp::promptBulkImportStudentModal() {
 
         auto res = KmsApiClient::instance().importStudentsCsv(bufPath);
         if (res.isOk()) {
-            auto sum = res.value();
-            std::wstring wMsg = L"Student CSV File Upload & Import Completed!\n\n• Total Rows Processed: " + std::to_wstring(sum.totalRows) +
-                                L"\n• Imported Successfully: " + std::to_wstring(sum.importedCount) +
-                                L"\n• Failed Rows: " + std::to_wstring(sum.failedCount);
-            MessageBoxW(hDlg, wMsg.c_str(), L"KMS Student Bulk Import", MB_OK | MB_ICONINFORMATION);
+            MessageBoxW(hDlg, L"Student CSV File Upload & Import Completed Successfully!", L"KMS Student Bulk Import", MB_OK | MB_ICONINFORMATION);
             return true;
         } else {
             std::wstring wErr(res.error().begin(), res.error().end());
@@ -3164,7 +3163,7 @@ void NativeDesktopApp::promptCreateClassModal() {
             return false;
         }
 
-        services::ClassRecord rec;
+        ClassModel rec;
         rec.classId = core::Uuid::generateV4();
         rec.courseCode = bufC;
         rec.courseName = bufN;
@@ -3222,7 +3221,8 @@ void NativeDesktopApp::promptAssignFacultyModal() {
         WideCharToMultiByte(CP_UTF8, 0, szF, -1, bufF, 256, nullptr, nullptr);
         WideCharToMultiByte(CP_UTF8, 0, szN, -1, bufN, 256, nullptr, nullptr);
 
-        auto classes = KmsApiClient::instance().getAllClasses();
+        auto classesRes = KmsApiClient::instance().getAllClasses();
+        auto classes = classesRes.valueOr({});
         std::string targetClassId = "";
         for (const auto& c : classes) {
             if (core::iequals(c.courseCode, bufC) || core::iequals(c.classId, bufC)) {
@@ -3279,13 +3279,12 @@ void NativeDesktopApp::promptAssignStudentModal() {
         WideCharToMultiByte(CP_UTF8, 0, szC, -1, bufC, 128, nullptr, nullptr);
         WideCharToMultiByte(CP_UTF8, 0, szS, -1, bufS, 256, nullptr, nullptr);
 
-        auto classes = KmsApiClient::instance().getAllClasses();
+        auto classesRes = KmsApiClient::instance().getAllClasses();
+        auto classes = classesRes.valueOr({});
         std::string targetClassId = "";
-        std::string className = bufC;
         for (const auto& c : classes) {
             if (core::iequals(c.courseCode, bufC) || core::iequals(c.classId, bufC)) {
                 targetClassId = c.classId;
-                className = c.courseCode + " - " + c.section;
                 break;
             }
         }
@@ -3296,7 +3295,6 @@ void NativeDesktopApp::promptAssignStudentModal() {
         }
 
         (void)KmsApiClient::instance().assignStudentToClass(targetClassId, bufS);
-        (void)KmsApiClient::instance().assignStudentToClass(bufS, targetClassId, className);
         MessageBoxW(hDlg, L"Student assigned to class successfully.", L"Success", MB_OK | MB_ICONINFORMATION);
         return true;
     };
@@ -3312,11 +3310,11 @@ void NativeDesktopApp::promptAssignStudentModal() {
 
 void NativeDesktopApp::promptEditFacultyModal(const std::string& userId) {
     auto uOpt = KmsApiClient::instance().getUserById(userId);
-    if (!uOpt) {
+    if (!uOpt.isOk()) {
         MessageBoxW(m_hwnd, L"Faculty member not found.", L"Error", MB_OK | MB_ICONERROR);
         return;
     }
-    services::UserRecord u = uOpt.value();
+    UserModel u = uOpt.value();
 
     HWND hEmail = nullptr, hCoord = nullptr, hDept = nullptr, hClass = nullptr, hPass = nullptr;
 
@@ -3374,12 +3372,12 @@ void NativeDesktopApp::promptEditFacultyModal(const std::string& userId) {
         }
         if (bufD[0]) u.department = bufD;
         if (bufCl[0]) u.assignedClassName = bufCl;
-        if (bufP[0]) {
-            u.passwordHash = core::security::CryptoUtils::hashPassword(bufP);
-        }
 
-        auto res = KmsApiClient::instance().updateUser(u);
+        auto res = KmsApiClient::instance().updateUser(userId, u);
         if (res.isOk()) {
+            if (bufP[0]) {
+                (void)KmsApiClient::instance().changePasswordByEmail(u.email, "", bufP);
+            }
             MessageBoxW(hDlg, L"Faculty details updated successfully and synchronized across campus network.", L"Success", MB_OK | MB_ICONINFORMATION);
             return true;
         } else {
@@ -3396,12 +3394,12 @@ void NativeDesktopApp::promptEditFacultyModal(const std::string& userId) {
 
 void NativeDesktopApp::promptDeleteFacultyModal(const std::string& userId) {
     auto uOpt = KmsApiClient::instance().getUserById(userId);
-    if (!uOpt) {
+    if (!uOpt.isOk()) {
         MessageBoxW(m_hwnd, L"Faculty member not found.", L"Error", MB_OK | MB_ICONERROR);
         return;
     }
-    std::wstring wEmail(uOpt->email.begin(), uOpt->email.end());
-    std::wstring wName(uOpt->fullName.begin(), uOpt->fullName.end());
+    std::wstring wEmail(uOpt.value().email.begin(), uOpt.value().email.end());
+    std::wstring wName(uOpt.value().fullName.begin(), uOpt.value().fullName.end());
     std::wstring msg = L"Are you sure you want to permanently delete faculty member:\n\n" + wName + L" (" + wEmail + L")\n\nThis will remove the account from the database and replicate the deletion to all connected systems.";
 
     if (MessageBoxW(m_hwnd, msg.c_str(), L"Confirm Delete Faculty", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES) {
@@ -3419,11 +3417,11 @@ void NativeDesktopApp::promptDeleteFacultyModal(const std::string& userId) {
 
 void NativeDesktopApp::promptEditStudentModal(const std::string& userId) {
     auto uOpt = KmsApiClient::instance().getUserById(userId);
-    if (!uOpt) {
+    if (!uOpt.isOk()) {
         MessageBoxW(m_hwnd, L"Student not found.", L"Error", MB_OK | MB_ICONERROR);
         return;
     }
-    services::UserRecord u = uOpt.value();
+    UserModel u = uOpt.value();
 
     HWND hEmail = nullptr, hReg = nullptr, hClass = nullptr, hMac = nullptr, hIp = nullptr, hPass = nullptr;
 
@@ -3494,12 +3492,12 @@ void NativeDesktopApp::promptEditStudentModal(const std::string& userId) {
         if (bufCl[0]) u.assignedClassName = bufCl;
         if (bufM[0]) u.macAddress = bufM;
         if (bufIp[0]) u.ipOrHostname = bufIp;
-        if (bufP[0]) {
-            u.passwordHash = core::security::CryptoUtils::hashPassword(bufP);
-        }
 
-        auto res = KmsApiClient::instance().updateUser(u);
+        auto res = KmsApiClient::instance().updateUser(userId, u);
         if (res.isOk()) {
+            if (bufP[0]) {
+                (void)KmsApiClient::instance().changePasswordByEmail(u.email, "", bufP);
+            }
             MessageBoxW(hDlg, L"Student record updated successfully and synchronized across campus network.", L"Success", MB_OK | MB_ICONINFORMATION);
             return true;
         } else {
@@ -3516,12 +3514,12 @@ void NativeDesktopApp::promptEditStudentModal(const std::string& userId) {
 
 void NativeDesktopApp::promptDeleteStudentModal(const std::string& userId) {
     auto uOpt = KmsApiClient::instance().getUserById(userId);
-    if (!uOpt) {
+    if (!uOpt.isOk()) {
         MessageBoxW(m_hwnd, L"Student not found.", L"Error", MB_OK | MB_ICONERROR);
         return;
     }
-    std::wstring wEmail(uOpt->email.begin(), uOpt->email.end());
-    std::wstring wReg(uOpt->registrationNumber.begin(), uOpt->registrationNumber.end());
+    std::wstring wEmail(uOpt.value().email.begin(), uOpt.value().email.end());
+    std::wstring wReg(uOpt.value().registrationNumber.begin(), uOpt.value().registrationNumber.end());
     std::wstring msg = L"Are you sure you want to permanently delete student:\n\n" + wReg + L" — " + wEmail + L"\n\nThis will delete the student profile from the database and replicate across all connected systems.";
 
     if (MessageBoxW(m_hwnd, msg.c_str(), L"Confirm Delete Student", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES) {
@@ -3539,11 +3537,11 @@ void NativeDesktopApp::promptDeleteStudentModal(const std::string& userId) {
 
 void NativeDesktopApp::promptEditClassModal(const std::string& classId) {
     auto cOpt = KmsApiClient::instance().getClassById(classId);
-    if (!cOpt) {
+    if (!cOpt.isOk()) {
         MessageBoxW(m_hwnd, L"Academic class not found.", L"Error", MB_OK | MB_ICONERROR);
         return;
     }
-    services::ClassRecord c = cOpt.value();
+    ClassModel c = cOpt.value();
 
     HWND hCode = nullptr, hName = nullptr, hSec = nullptr, hFac = nullptr, hRoom = nullptr, hTime = nullptr;
 
@@ -3616,7 +3614,7 @@ void NativeDesktopApp::promptEditClassModal(const std::string& classId) {
         c.labRoom = bufR[0] ? bufR : "Main Lab";
         c.scheduleTiming = bufT[0] ? bufT : "08:30 AM - 11:00 AM";
 
-        auto res = KmsApiClient::instance().updateClass(c);
+        auto res = KmsApiClient::instance().updateClass(classId, c);
         if (res.isOk()) {
             MessageBoxW(hDlg, L"Class details updated successfully and synchronized across network.", L"Success", MB_OK | MB_ICONINFORMATION);
             return true;
@@ -3634,13 +3632,13 @@ void NativeDesktopApp::promptEditClassModal(const std::string& classId) {
 
 void NativeDesktopApp::promptDeleteClassModal(const std::string& classId) {
     auto cOpt = KmsApiClient::instance().getClassById(classId);
-    if (!cOpt) {
+    if (!cOpt.isOk()) {
         MessageBoxW(m_hwnd, L"Academic class not found.", L"Error", MB_OK | MB_ICONERROR);
         return;
     }
-    std::wstring wCode(cOpt->courseCode.begin(), cOpt->courseCode.end());
-    std::wstring wName(cOpt->courseName.begin(), cOpt->courseName.end());
-    std::wstring wSec(cOpt->section.begin(), cOpt->section.end());
+    std::wstring wCode(cOpt.value().courseCode.begin(), cOpt.value().courseCode.end());
+    std::wstring wName(cOpt.value().courseName.begin(), cOpt.value().courseName.end());
+    std::wstring wSec(cOpt.value().section.begin(), cOpt.value().section.end());
     std::wstring msg = L"Are you sure you want to permanently delete class:\n\n" + wCode + L" — " + wName + L" (" + wSec + L")\n\nThis will delete the class registry from the database and synchronize with all systems.";
 
     if (MessageBoxW(m_hwnd, msg.c_str(), L"Confirm Delete Class", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES) {
@@ -3658,11 +3656,11 @@ void NativeDesktopApp::promptDeleteClassModal(const std::string& classId) {
 
 void NativeDesktopApp::promptEditDeviceModal(const std::string& deviceId) {
     auto dOpt = KmsApiClient::instance().getDevice(deviceId);
-    if (!dOpt) {
+    if (!dOpt.isOk()) {
         MessageBoxW(m_hwnd, L"Workstation system not found.", L"Error", MB_OK | MB_ICONERROR);
         return;
     }
-    core::DeviceInfo dev = dOpt.value();
+    DeviceModel dev = dOpt.value();
 
     HWND hHost = nullptr, hIp = nullptr, hSeat = nullptr, hOs = nullptr;
 
@@ -3681,7 +3679,7 @@ void NativeDesktopApp::promptEditDeviceModal(const std::string& deviceId) {
         hHost = createModernEdit(hDlg, 30, 40, 460, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"Workstation Hostname", wHost.c_str());
 
         createModernLabel(hDlg, 30, 80, 460, 18, L"IP Address:", m_hInstance, m_fontBold);
-        std::wstring wIp(dev.currentIpAddress.begin(), dev.currentIpAddress.end());
+        std::wstring wIp(dev.currentIp.begin(), dev.currentIp.end());
         hIp = createModernEdit(hDlg, 30, 100, 460, 34, IDD_EDIT_2, m_hInstance, m_fontRegular, L"IP Address", wIp.c_str());
 
         createModernLabel(hDlg, 30, 140, 460, 18, L"Assigned Student / Lab Seat (e.g. URK20CS101):", m_hInstance, m_fontBold);
@@ -3711,22 +3709,14 @@ void NativeDesktopApp::promptEditDeviceModal(const std::string& deviceId) {
         WideCharToMultiByte(CP_UTF8, 0, szOs, -1, bufOs, 256, nullptr, nullptr);
 
         if (bufH[0]) dev.hostname = bufH;
-        if (bufIp[0]) dev.currentIpAddress = bufIp;
+        if (bufIp[0]) dev.currentIp = bufIp;
         if (bufS[0]) dev.assignedSeat = bufS;
         if (bufOs[0]) {
             dev.osVersion = bufOs;
-            std::string osStr = bufOs;
-            std::transform(osStr.begin(), osStr.end(), osStr.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            if (osStr.find("mac") != std::string::npos || osStr.find("darwin") != std::string::npos) {
-                dev.osType = core::OperatingSystemType::MacOS;
-            } else if (osStr.find("linux") != std::string::npos || osStr.find("ubuntu") != std::string::npos) {
-                dev.osType = core::OperatingSystemType::Linux;
-            } else {
-                dev.osType = core::OperatingSystemType::Windows;
-            }
+            dev.os = bufOs;
         }
 
-        auto res = KmsApiClient::instance().updateDevice(dev);
+        auto res = KmsApiClient::instance().updateDevice(deviceId, dev);
         if (res.isOk()) {
             MessageBoxW(hDlg, L"Workstation details updated successfully and synchronized.", L"Success", MB_OK | MB_ICONINFORMATION);
             return true;
@@ -3744,7 +3734,7 @@ void NativeDesktopApp::promptEditDeviceModal(const std::string& deviceId) {
 
 void NativeDesktopApp::promptDeleteDeviceModal(const std::string& deviceId) {
     auto dOpt = KmsApiClient::instance().getDevice(deviceId);
-    std::wstring wName = dOpt ? std::wstring(dOpt->hostname.begin(), dOpt->hostname.end()) : std::wstring(deviceId.begin(), deviceId.end());
+    std::wstring wName = dOpt.isOk() ? std::wstring(dOpt.value().hostname.begin(), dOpt.value().hostname.end()) : std::wstring(deviceId.begin(), deviceId.end());
     std::wstring msg = L"Are you sure you want to delete and unregister workstation:\n\n" + wName + L"\n\nThis will remove the device from the database and replicate to all nodes.";
 
     if (MessageBoxW(m_hwnd, msg.c_str(), L"Confirm Delete Workstation", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES) {
@@ -3809,11 +3799,12 @@ void NativeDesktopApp::promptConfigureSectionTimingModal() {
         m_activeTiming = bufT;
         m_activeRoom = bufR;
 
-        auto classes = KmsApiClient::instance().getAllClasses();
+        auto classesRes = KmsApiClient::instance().getAllClasses();
+        auto classes = classesRes.valueOr({});
         if (!classes.empty()) {
-            (void)KmsApiClient::instance().configureActiveTiming(classes[0].classId, bufS, bufT, bufR);
+            (void)KmsApiClient::instance().configureActiveTiming(classes[0].courseCode, classes[0].courseName, bufS, bufT, bufR, m_authEmail, m_authFullName);
         } else {
-            services::ClassRecord rec;
+            ClassModel rec;
             rec.classId = core::Uuid::generateV4();
             rec.courseCode = bufC;
             rec.courseName = "Operating Systems Lab";
@@ -4154,24 +4145,17 @@ void NativeDesktopApp::promptRegisterDeviceModal() {
             return false;
         }
 
-        core::DeviceInfo newDev;
+        DeviceModel newDev;
         newDev.deviceId = core::Uuid::generateV4();
         newDev.hostname = bufH;
-        newDev.currentIpAddress = bufIp[0] ? bufIp : "127.0.0.1";
-        if (bufMac[0]) newDev.macAddresses.push_back(bufMac);
+        newDev.currentIp = bufIp[0] ? bufIp : "127.0.0.1";
+        newDev.macAddress = bufMac[0] ? bufMac : "00:1A:2B:3C:4D:01";
         newDev.assignedSeat = bufS[0] ? bufS : "Seat 02";
         std::string osStr = bufOs[0] ? bufOs : "Windows 11";
-        std::string osLower = osStr;
-        std::transform(osLower.begin(), osLower.end(), osLower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (osLower.find("mac") != std::string::npos || osLower.find("darwin") != std::string::npos) {
-            newDev.osType = core::OperatingSystemType::MacOS;
-        } else if (osLower.find("linux") != std::string::npos || osLower.find("ubuntu") != std::string::npos) {
-            newDev.osType = core::OperatingSystemType::Linux;
-        } else {
-            newDev.osType = core::OperatingSystemType::Windows;
-        }
+        newDev.os = osStr;
         newDev.osVersion = osStr;
-        newDev.status = core::DeviceStatus::Online;
+        newDev.status = "Online";
+        newDev.isOnline = true;
 
         auto res = KmsApiClient::instance().registerOrUpdateDevice(newDev);
         if (res.isOk()) {
@@ -4190,19 +4174,14 @@ void NativeDesktopApp::promptRegisterDeviceModal() {
 }
 
 void NativeDesktopApp::promptStartSession() {
-    auto classes = KmsApiClient::instance().getAllClasses();
+    auto classesRes = KmsApiClient::instance().getAllClasses();
+    auto classes = classesRes.valueOr({});
     if (classes.empty()) {
         MessageBoxW(m_hwnd, L"No academic lab classes created yet. Please create a class first.", L"KMS Session Coordinator", MB_OK | MB_ICONWARNING);
         return;
     }
 
-    core::LabSessionPolicy policy;
-    policy.policyName = classes[0].courseCode + " Lab Policy";
-    policy.appSwitching = core::PolicyPermission::Deny;
-    policy.clipboardAccess = core::PolicyPermission::Deny;
-    policy.screenLock = core::PolicyPermission::Allow;
-
-    (void)KmsApiClient::instance().startSession(classes[0].classId, "faculty-001", classes[0].courseCode + " — " + classes[0].section + " Lab Session", policy);
+    (void)KmsApiClient::instance().startSession(classes[0].classId, classes[0].courseCode + " — " + classes[0].section + " Lab Session");
     std::wstring wCourse(classes[0].courseCode.begin(), classes[0].courseCode.end());
     std::wstring wSec(classes[0].section.begin(), classes[0].section.end());
     MessageBoxW(m_hwnd, (L"Laboratory Session Active:\n\n• Course: " + wCourse + L" (" + wSec + L")\n• Status: Active\n\nSession policies and real-time monitoring active across all workstations.").c_str(), L"KMS Session Coordinator", MB_OK | MB_ICONINFORMATION);

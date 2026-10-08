@@ -236,10 +236,10 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
         return res;
     }
 
+#ifdef OPENSSL_FOUND
     SSL* ssl = nullptr;
     SSL_CTX* sslCtx = nullptr;
     if (useTls) {
-#ifdef OPENSSL_FOUND
         SSL_library_init();
         OpenSSL_add_all_algorithms();
         SSL_load_error_strings();
@@ -311,17 +311,6 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
             }
             return res;
         }
-#else
-        CLOSE_SOCK(sock);
-        res.statusCode = 0;
-        res.body = "OpenSSL not available - TLS cannot be used";
-        {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            m_serverOnline = false;
-            m_lastConnectionError = res.body;
-        }
-        return res;
-#endif
     }
 
     auto doSend = [sock, ssl](const char* buf, int len) -> int {
@@ -333,6 +322,27 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
         if (ssl) return SSL_read(ssl, buf, len);
         return recv(sock, buf, len, 0);
     };
+#else
+    if (useTls) {
+        CLOSE_SOCK(sock);
+        res.statusCode = 0;
+        res.body = "OpenSSL not available - TLS cannot be used";
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_serverOnline = false;
+            m_lastConnectionError = res.body;
+        }
+        return res;
+    }
+
+    auto doSend = [sock](const char* buf, int len) -> int {
+        return send(sock, buf, len, 0);
+    };
+
+    auto doRecv = [sock](char* buf, int len) -> int {
+        return recv(sock, buf, len, 0);
+    };
+#endif
 
     std::stringstream reqStream;
     reqStream << method << " " << path << " HTTP/1.1\r\n";
@@ -367,11 +377,13 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
     }
 
     if (!sendOk) {
+#ifdef OPENSSL_FOUND
         if (ssl) {
             SSL_shutdown(ssl);
             SSL_free(ssl);
         }
         if (sslCtx) SSL_CTX_free(sslCtx);
+#endif
         CLOSE_SOCK(sock);
         res.statusCode = 0;
         res.body = "Failed to send request";
@@ -391,11 +403,13 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
         rawResponse.append(buffer, r);
     }
 
+#ifdef OPENSSL_FOUND
     if (ssl) {
         SSL_shutdown(ssl);
         SSL_free(ssl);
     }
     if (sslCtx) SSL_CTX_free(sslCtx);
+#endif
     CLOSE_SOCK(sock);
 
     if (rawResponse.empty()) {

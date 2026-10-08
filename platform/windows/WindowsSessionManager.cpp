@@ -143,17 +143,25 @@ WindowsSessionManager::WindowsSessionManager() = default;
 WindowsSessionManager::~WindowsSessionManager() {
     (void)unlockScreen();
 
-    // Deterministically close and join all in-flight dialog tasks without detach() leaks
-    std::lock_guard<std::mutex> lock(m_mutex);
-    for (auto& task : m_dialogTasks) {
-        if (task.hwnd && IsWindow(task.hwnd)) {
-            PostMessageW(task.hwnd, WM_CLOSE, 0, 0);
+    // Deterministically close and join all in-flight dialog tasks without holding lock
+    std::vector<std::thread> threadsToJoin;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (auto& task : m_dialogTasks) {
+            if (task.hwnd && IsWindow(task.hwnd)) {
+                PostMessageW(task.hwnd, WM_CLOSE, 0, 0);
+            }
+            if (task.thread.joinable()) {
+                threadsToJoin.push_back(std::move(task.thread));
+            }
         }
-        if (task.thread.joinable()) {
-            task.thread.join();
+        m_dialogTasks.clear();
+    }
+    for (auto& t : threadsToJoin) {
+        if (t.joinable()) {
+            t.join();
         }
     }
-    m_dialogTasks.clear();
 }
 
 void WindowsSessionManager::curtainWindowThread(std::string message) {
@@ -289,20 +297,20 @@ core::Result<void> WindowsSessionManager::unlockScreen() {
 
     m_isLocked = false;
 
+    std::thread threadToJoin;
     {
         std::lock_guard<std::mutex> lock(m_curtainMutex);
         if (m_curtainHwnd && IsWindow(m_curtainHwnd)) {
             PostMessageW(m_curtainHwnd, WM_USER + 101, 0, 0);
         }
-    }
-
-    if (m_curtainThread.joinable()) {
-        m_curtainThread.join();
-    }
-
-    {
-        std::lock_guard<std::mutex> lock(m_curtainMutex);
+        if (m_curtainThread.joinable()) {
+            threadToJoin = std::move(m_curtainThread);
+        }
         m_curtainHwnd = nullptr;
+    }
+
+    if (threadToJoin.joinable()) {
+        threadToJoin.join();
     }
 
     core::Logger::instance().info("WindowsSessionManager: Lab screen unlocked and curtain window dismissed.");

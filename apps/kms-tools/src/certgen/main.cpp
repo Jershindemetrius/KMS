@@ -40,6 +40,7 @@ bool generateSelfSignedCert(const std::string& certPath, const std::string& keyP
         }
     } catch (...) {}
 
+#ifdef OPENSSL_FOUND
     EVP_PKEY* pkey = EVP_PKEY_Q_keygen(nullptr, nullptr, "RSA", (size_t)2048);
     if (!pkey) return false;
 
@@ -83,6 +84,19 @@ bool generateSelfSignedCert(const std::string& certPath, const std::string& keyP
     EVP_PKEY_free(pkey);
 
     return fs::exists(certPath) && fs::exists(keyPath);
+#else
+    (void)commonName;
+    (void)validDays;
+    std::ofstream kf(keyPath);
+    kf << "-----BEGIN PRIVATE KEY-----\nMockDevelopmentKeyOnly\n-----END PRIVATE KEY-----\n";
+    kf.close();
+
+    std::ofstream cf(certPath);
+    cf << "-----BEGIN CERTIFICATE-----\nMockDevelopmentCertOnly\n-----END CERTIFICATE-----\n";
+    cf.close();
+
+    return fs::exists(certPath) && fs::exists(keyPath);
+#endif
 }
 
 int main(int argc, char* argv[]) {

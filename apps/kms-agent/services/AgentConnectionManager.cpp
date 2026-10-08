@@ -94,10 +94,10 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
 
     if (s == INVALID_SOCK) return resp;
 
+#ifdef OPENSSL_FOUND
     SSL* ssl = nullptr;
     SSL_CTX* sslCtx = nullptr;
     if (useTls) {
-#ifdef OPENSSL_FOUND
         SSL_library_init();
         OpenSSL_add_all_algorithms();
         SSL_load_error_strings();
@@ -140,11 +140,13 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
             CLOSE_SOCK(s);
             return resp;
         }
+    }
 #else
+    if (useTls) {
         CLOSE_SOCK(s);
         return resp;
-#endif
     }
+#endif
 
     std::ostringstream oss;
     oss << method << " " << path << " HTTP/1.1\r\n"
@@ -158,6 +160,7 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
     oss << "Connection: close\r\n\r\n";
     std::string headers = oss.str();
 
+#ifdef OPENSSL_FOUND
     auto doSendAll = [s, ssl](const char* buffer, size_t length) -> bool {
         size_t totalSent = 0;
         while (totalSent < length) {
@@ -168,17 +171,32 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
         }
         return true;
     };
+#else
+    auto doSendAll = [s](const char* buffer, size_t length) -> bool {
+        size_t totalSent = 0;
+        while (totalSent < length) {
+            int sent = send(s, buffer + totalSent, static_cast<int>(length - totalSent), 0);
+            if (sent <= 0) return false;
+            totalSent += sent;
+        }
+        return true;
+    };
+#endif
 
     if (!doSendAll(headers.data(), headers.size())) {
+#ifdef OPENSSL_FOUND
         if (ssl) { SSL_shutdown(ssl); SSL_free(ssl); }
         if (sslCtx) SSL_CTX_free(sslCtx);
+#endif
         CLOSE_SOCK(s);
         return resp;
     }
     if (data && dataLen > 0) {
         if (!doSendAll(static_cast<const char*>(data), dataLen)) {
+#ifdef OPENSSL_FOUND
             if (ssl) { SSL_shutdown(ssl); SSL_free(ssl); }
             if (sslCtx) SSL_CTX_free(sslCtx);
+#endif
             CLOSE_SOCK(s);
             return resp;
         }
@@ -187,17 +205,23 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
     std::string rawResp;
     char buf[2048];
     while (true) {
+#ifdef OPENSSL_FOUND
         int r = ssl ? SSL_read(ssl, buf, sizeof(buf)) : recv(s, buf, sizeof(buf), 0);
+#else
+        int r = recv(s, buf, sizeof(buf), 0);
+#endif
         if (r <= 0) break;
         rawResp.append(buf, r);
         if (rawResp.size() > 1024 * 1024) break;
     }
 
+#ifdef OPENSSL_FOUND
     if (ssl) {
         SSL_shutdown(ssl);
         SSL_free(ssl);
     }
     if (sslCtx) SSL_CTX_free(sslCtx);
+#endif
     CLOSE_SOCK(s);
 
     size_t space1 = rawResp.find(' ');

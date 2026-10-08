@@ -23,7 +23,18 @@ namespace kms::platform::windows {
 WindowsAppRestriction::WindowsAppRestriction() = default;
 
 WindowsAppRestriction::~WindowsAppRestriction() {
-    (void)WindowsAppRestriction::clearRestrictions();
+    std::thread threadToJoin;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_isActive) {
+            m_stopRequested = true;
+            m_isActive = false;
+            threadToJoin = std::move(m_workerThread);
+        }
+    }
+    if (threadToJoin.joinable()) {
+        threadToJoin.join();
+    }
 }
 
 core::Result<void> WindowsAppRestriction::applyRestrictions(
@@ -99,46 +110,49 @@ void WindowsAppRestriction::monitorWorker() {
                             return static_cast<char>(std::tolower(c));
                         });
 
-                        std::lock_guard<std::mutex> lock(m_mutex);
+                        bool isUnauthorized = false;
+                        {
+                            std::lock_guard<std::mutex> lock(m_mutex);
 
-                        // 1. Blacklist check
-                        bool isExplicitlyBlocked = false;
-                        for (const auto& blocked : m_blockedApps) {
-                            std::string bLower = blocked;
-                            std::transform(bLower.begin(), bLower.end(), bLower.begin(), [](unsigned char c) {
-                                return static_cast<char>(std::tolower(c));
-                            });
-                            if (bLower.empty()) continue;
-
-                            std::string bStem = std::filesystem::path(bLower).stem().string();
-
-                            if (exeName == bLower || exeName == (bLower + ".exe") ||
-                                exeName.find(bLower) != std::string::npos ||
-                                (!bStem.empty() && exeName.find(bStem) != std::string::npos)) {
-                                isExplicitlyBlocked = true;
-                                break;
-                            }
-                        }
-
-                        // 2. Whitelist check (if whitelist is defined)
-                        bool isUnauthorized = isExplicitlyBlocked;
-                        if (!isUnauthorized && !m_allowedApps.empty()) {
-                            bool isAllowed = false;
-                            for (const auto& allowed : m_allowedApps) {
-                                std::string aLower = allowed;
-                                std::transform(aLower.begin(), aLower.end(), aLower.begin(), [](unsigned char c) {
+                            // 1. Blacklist check
+                            bool isExplicitlyBlocked = false;
+                            for (const auto& blocked : m_blockedApps) {
+                                std::string bLower = blocked;
+                                std::transform(bLower.begin(), bLower.end(), bLower.begin(), [](unsigned char c) {
                                     return static_cast<char>(std::tolower(c));
                                 });
-                                std::string aStem = std::filesystem::path(aLower).stem().string();
+                                if (bLower.empty()) continue;
 
-                                if (exeName == aLower || exeName == (aLower + ".exe") ||
-                                    (!aStem.empty() && exeName.find(aStem) != std::string::npos)) {
-                                    isAllowed = true;
+                                std::string bStem = std::filesystem::path(bLower).stem().string();
+
+                                if (exeName == bLower || exeName == (bLower + ".exe") ||
+                                    exeName.find(bLower) != std::string::npos ||
+                                    (!bStem.empty() && exeName.find(bStem) != std::string::npos)) {
+                                    isExplicitlyBlocked = true;
                                     break;
                                 }
                             }
-                            if (!isAllowed) {
-                                isUnauthorized = true;
+
+                            // 2. Whitelist check (if whitelist is defined)
+                            isUnauthorized = isExplicitlyBlocked;
+                            if (!isUnauthorized && !m_allowedApps.empty()) {
+                                bool isAllowed = false;
+                                for (const auto& allowed : m_allowedApps) {
+                                    std::string aLower = allowed;
+                                    std::transform(aLower.begin(), aLower.end(), aLower.begin(), [](unsigned char c) {
+                                        return static_cast<char>(std::tolower(c));
+                                    });
+                                    std::string aStem = std::filesystem::path(aLower).stem().string();
+
+                                    if (exeName == aLower || exeName == (aLower + ".exe") ||
+                                        (!aStem.empty() && exeName.find(aStem) != std::string::npos)) {
+                                        isAllowed = true;
+                                        break;
+                                    }
+                                }
+                                if (!isAllowed) {
+                                    isUnauthorized = true;
+                                }
                             }
                         }
 

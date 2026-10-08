@@ -173,7 +173,9 @@ void HttpServer::stop() {
     }
 
     if (m_sslCtx) {
+#ifdef OPENSSL_FOUND
         SSL_CTX_free(static_cast<SSL_CTX*>(m_sslCtx));
+#endif
         m_sslCtx = nullptr;
     }
     KMS_LOG_INFO("HTTP server stopped.");
@@ -341,6 +343,7 @@ static std::string urlDecode(std::string_view in) {
 void HttpServer::handleClient(uintptr_t clientSocket, std::string clientIp) {
     socket_t sock = static_cast<socket_t>(clientSocket);
 
+#ifdef OPENSSL_FOUND
     SSL* ssl = nullptr;
     if (m_enableTls && m_sslCtx != nullptr) {
         ssl = SSL_new(static_cast<SSL_CTX*>(m_sslCtx));
@@ -369,6 +372,15 @@ void HttpServer::handleClient(uintptr_t clientSocket, std::string clientIp) {
         }
         return send(sock, buf, len, 0);
     };
+#else
+    auto doRecv = [sock](char* buf, int len) -> int {
+        return recv(sock, buf, len, 0);
+    };
+
+    auto doSend = [sock](const char* buf, int len) -> int {
+        return send(sock, buf, len, 0);
+    };
+#endif
 
     std::string rawHttp;
     rawHttp.reserve(16384);
@@ -420,10 +432,12 @@ void HttpServer::handleClient(uintptr_t clientSocket, std::string clientIp) {
                         HttpResponse tooLarge = HttpResponse::error(413, "Payload Too Large: Exceeds 32MB limit");
                         std::string s = tooLarge.serializeToString();
                         doSend(s.data(), static_cast<int>(s.size()));
+#ifdef OPENSSL_FOUND
                         if (ssl) {
                             SSL_shutdown(ssl);
                             SSL_free(ssl);
                         }
+#endif
                         CLOSE_SOCK(sock);
                         return;
                     }
@@ -451,16 +465,22 @@ void HttpServer::handleClient(uintptr_t clientSocket, std::string clientIp) {
             totalSent += sent;
         }
 
+#ifdef OPENSSL_FOUND
         if (ssl) {
             SSL_shutdown(ssl);
         } else {
             shutdown(sock, SHUTDOWN_WRITE);
         }
+#else
+        shutdown(sock, SHUTDOWN_WRITE);
+#endif
     }
 
+#ifdef OPENSSL_FOUND
     if (ssl) {
         SSL_free(ssl);
     }
+#endif
     CLOSE_SOCK(sock);
 }
 
