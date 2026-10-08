@@ -4007,12 +4007,10 @@ void NativeDesktopApp::promptVeyonSendMessage(int stationIdx) {
 
         KmsApiClient::instance().recordEvent(m_authEmail, m_userRole, "SEND_MESSAGE", "SUCCESS", "Broadcast message dispatched: " + msg, "", "127.0.0.1");
 
-        // Spawn actual topmost announcement window on screen
+        // Display notification window on screen
         std::wstring wMsg = szM;
         std::wstring wTitle = L"📢 KMS Lab Announcement from " + (m_authFullName.empty() ? L"Instructor" : std::wstring(m_authFullName.begin(), m_authFullName.end()));
-        std::thread([wMsg, wTitle]() {
-            MessageBoxW(nullptr, wMsg.c_str(), wTitle.c_str(), MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
-        }).detach();
+        MessageBoxW(m_hwnd, wMsg.c_str(), wTitle.c_str(), MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
 
         std::wstring wTarget(targetDesc.begin(), targetDesc.end());
         MessageBoxW(hDlg, (L"Instant Message Dispatched:\n\nTarget: " + wTarget + L"\nMessage: " + szM + L"\n\nBroadcast successfully delivered across connected workstations.").c_str(), L"KMS Message Dispatcher", MB_OK | MB_ICONINFORMATION);
@@ -4102,9 +4100,7 @@ void NativeDesktopApp::promptVeyonEnforceRules() {
 
 void NativeDesktopApp::promptBroadcastModal() {
     KmsApiClient::instance().recordEvent(m_authEmail, m_userRole, "BROADCAST_SCREEN", "SUCCESS", "Faculty desktop broadcast active", "", "127.0.0.1");
-    std::thread([]() {
-        MessageBoxW(nullptr, L"Faculty screen broadcast is now streaming live across all student monitors.", L"📢 KMS Faculty Desktop Broadcast", MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
-    }).detach();
+    MessageBoxW(m_hwnd, L"Faculty screen broadcast is now streaming live across all student monitors.", L"📢 KMS Faculty Desktop Broadcast", MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
 }
 
 void NativeDesktopApp::promptRegisterDeviceModal() {

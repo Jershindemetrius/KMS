@@ -459,7 +459,9 @@ private:
     }
 
     void refreshData() {
-        auto devices = KmsApiClient::instance().getAllDevices();
+        auto devRes = KmsApiClient::instance().getAllDevices();
+        std::vector<kms::console::api::DeviceModel> devices;
+        if (devRes.isOk()) devices = devRes.value();
         m_stations.clear();
         auto now = std::chrono::system_clock::now();
 
@@ -723,7 +725,9 @@ private:
         drawRect(190, 115, 210, 36, cGreen);
         drawString(210, 137, "Bulk Import Faculty (CSV)", cWhite);
 
-        auto faculties = KmsApiClient::instance().getUsersByRole(kms::core::UserRole::Faculty);
+        auto facultiesRes = KmsApiClient::instance().getUsersByRole(kms::core::UserRole::Faculty);
+        std::vector<kms::console::api::UserModel> faculties;
+        if (facultiesRes.isOk()) faculties = facultiesRes.value();
         std::string statStr = "Registered: " + std::to_string(faculties.size()) + " Faculty";
         drawString(m_width - 180, 137, statStr, getColor(51, 65, 85));
 
@@ -771,7 +775,9 @@ private:
         drawRect(190, 115, 210, 36, cGreen);
         drawString(210, 137, "Bulk Import Students (CSV)", cWhite);
 
-        auto students = KmsApiClient::instance().getUsersByRole(kms::core::UserRole::Student);
+        auto studentsRes = KmsApiClient::instance().getUsersByRole(kms::core::UserRole::Student);
+        std::vector<kms::console::api::UserModel> students;
+        if (studentsRes.isOk()) students = studentsRes.value();
         std::string statStr = "Registered: " + std::to_string(students.size()) + " Students";
         drawString(m_width - 180, 137, statStr, getColor(51, 65, 85));
 
@@ -819,7 +825,9 @@ private:
         drawRect(350, 115, 170, 36, getColor(5, 150, 105));
         drawString(365, 137, "Enroll Students", cWhite);
 
-        auto classes = KmsApiClient::instance().getAllClasses();
+        auto classesRes = KmsApiClient::instance().getAllClasses();
+        std::vector<kms::console::api::ClassModel> classes;
+        if (classesRes.isOk()) classes = classesRes.value();
         int tableY = 165;
         int tableH = 40 + (classes.empty() ? 1 : static_cast<int>(classes.size())) * 42;
         drawRect(20, tableY, m_width - 40, tableH, cWhite, cBorder);
@@ -914,7 +922,9 @@ private:
         unsigned long cBorder = getColor(226, 232, 240);
         unsigned long cDark = getColor(15, 23, 42);
 
-        auto events = KmsApiClient::instance().getRecentEvents(15);
+        auto eventsRes = KmsApiClient::instance().getRecentEvents(15);
+        std::vector<kms::core::AuditEvent> events;
+        if (eventsRes.isOk()) events = eventsRes.value();
         int tableY = 160;
         int tableH = 40 + (events.empty() ? 1 : static_cast<int>(events.size())) * 36;
         drawRect(20, tableY, m_width - 40, tableH, cWhite, cBorder);
@@ -1498,44 +1508,53 @@ private:
         // Admin Tab Actions
         if (m_userRole == kms::core::UserRole::Admin) {
             if (m_activeAdminTab == AdminTab::FacultyData) {
-                auto faculties = KmsApiClient::instance().getUsersByRole(kms::core::UserRole::Faculty);
-                int tableY = 165;
-                int rowY = tableY + 38;
-                for (size_t i = 0; i < faculties.size(); ++i) {
-                    // Delete button
-                    if (x >= m_width - 105 && x <= m_width - 25 && y >= rowY + 6 && y <= rowY + 32) {
-                        (void)KmsApiClient::instance().deleteUser(faculties[i].userId);
-                        refreshData();
-                        render();
-                        return;
+                auto facultiesRes = KmsApiClient::instance().getUsersByRole(kms::core::UserRole::Faculty);
+                if (facultiesRes.isOk()) {
+                    const auto& faculties = facultiesRes.value();
+                    int tableY = 165;
+                    int rowY = tableY + 38;
+                    for (size_t i = 0; i < faculties.size(); ++i) {
+                        // Delete button
+                        if (x >= m_width - 105 && x <= m_width - 25 && y >= rowY + 6 && y <= rowY + 32) {
+                            (void)KmsApiClient::instance().deleteUser(faculties[i].userId);
+                            refreshData();
+                            render();
+                            return;
+                        }
+                        rowY += 38;
                     }
-                    rowY += 38;
                 }
             } else if (m_activeAdminTab == AdminTab::StudentData) {
-                auto students = KmsApiClient::instance().getUsersByRole(kms::core::UserRole::Student);
-                int tableY = 165;
-                int rowY = tableY + 38;
-                for (size_t i = 0; i < students.size(); ++i) {
-                    if (x >= m_width - 105 && x <= m_width - 25 && y >= rowY + 6 && y <= rowY + 32) {
-                        (void)KmsApiClient::instance().deleteUser(students[i].userId);
-                        refreshData();
-                        render();
-                        return;
+                auto studentsRes = KmsApiClient::instance().getUsersByRole(kms::core::UserRole::Student);
+                if (studentsRes.isOk()) {
+                    const auto& students = studentsRes.value();
+                    int tableY = 165;
+                    int rowY = tableY + 38;
+                    for (size_t i = 0; i < students.size(); ++i) {
+                        if (x >= m_width - 105 && x <= m_width - 25 && y >= rowY + 6 && y <= rowY + 32) {
+                            (void)KmsApiClient::instance().deleteUser(students[i].userId);
+                            refreshData();
+                            render();
+                            return;
+                        }
+                        rowY += 38;
                     }
-                    rowY += 38;
                 }
             } else if (m_activeAdminTab == AdminTab::Classes) {
-                auto classes = KmsApiClient::instance().getAllClasses();
-                int tableY = 165;
-                int rowY = tableY + 38;
-                for (size_t i = 0; i < classes.size(); ++i) {
-                    if (x >= m_width - 105 && x <= m_width - 25 && y >= rowY + 8 && y <= rowY + 34) {
-                        (void)KmsApiClient::instance().deleteClass(classes[i].classId);
-                        refreshData();
-                        render();
-                        return;
+                auto classesRes = KmsApiClient::instance().getAllClasses();
+                if (classesRes.isOk()) {
+                    const auto& classes = classesRes.value();
+                    int tableY = 165;
+                    int rowY = tableY + 38;
+                    for (size_t i = 0; i < classes.size(); ++i) {
+                        if (x >= m_width - 105 && x <= m_width - 25 && y >= rowY + 8 && y <= rowY + 34) {
+                            (void)KmsApiClient::instance().deleteClass(classes[i].classId);
+                            refreshData();
+                            render();
+                            return;
+                        }
+                        rowY += 42;
                     }
-                    rowY += 42;
                 }
             } else if (m_activeAdminTab == AdminTab::DeviceRegistry) {
                 // Refresh Status button
