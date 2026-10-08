@@ -11,6 +11,7 @@
 #include "core/common/Uuid.hpp"
 #include "core/authentication/UserResponseDto.hpp"
 #include "core/media/QoiCodec.hpp"
+#include "apps/kms-server/http/WebSocketServer.hpp"
 
 namespace kms::server::api {
 
@@ -75,20 +76,9 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
     // 2. Authentication: Login
     router.post("/api/v1/auth/login", [](const HttpRequest& req) {
-        // IP rate limiting: max 20 login attempts per minute per IP
-        static std::mutex s_loginIpMutex;
-        static std::map<std::string, std::pair<int, std::chrono::steady_clock::time_point>> s_loginIpAttempts;
-        {
-            std::lock_guard<std::mutex> lock(s_loginIpMutex);
-            auto now = std::chrono::steady_clock::now();
-            auto& entry = s_loginIpAttempts[req.clientIp];
-            if (std::chrono::duration_cast<std::chrono::seconds>(now - entry.second).count() > 60) {
-                entry.first = 0;
-                entry.second = now;
-            }
-            if (++entry.first > 20) {
-                return HttpResponse::error(429, "Too many login attempts from this IP. Please wait 1 minute.");
-            }
+        // IP rate limiting: delegate to AuthService rate limiter
+        if (!AuthService::instance().checkLoginIpRateLimit(req.clientIp)) {
+            return HttpResponse::error(429, "Too many login attempts from this IP. Please wait 1 minute.");
         }
 
         auto body = req.json();
@@ -1334,15 +1324,13 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(404, "Device not registered");
         }
 
-        // Validate agent authentication token
+        // Validate agent authentication token belongs strictly to this device
         std::string token = req.getHeader("x-device-token");
         if (token.empty()) {
             token = req.getBearerToken();
         }
-        if (!devOpt->authToken.empty()) {
-            if (token.empty() || !core::security::CryptoUtils::constantTimeCompare(token, devOpt->authToken)) {
-                return HttpResponse::error(401, "Invalid or missing device authentication token");
-            }
+        if (token.empty() || devOpt->authToken.empty() || !core::security::CryptoUtils::constantTimeCompare(token, devOpt->authToken)) {
+            return HttpResponse::error(401, "Invalid or missing device authentication token for device " + deviceId);
         }
 
         constexpr size_t kMaxFrameBytes = 16 * 1024 * 1024;
@@ -2230,6 +2218,14 @@ void ApiController::registerRoutes(HttpRouter& router) {
         HttpRequest r = req;
         r.path = "/api/v1/remote/enforce-rules";
         return router.route(r);
+    });
+
+    // 41. WebSocket Transport: RFC 6455 persistent bidirectional control channel (HIGH-7)
+    router.get("/api/v1/ws", [](const HttpRequest& req) {
+        if (WebSocketServer::isUpgradeRequest(req)) {
+            return WebSocketServer::createUpgradeResponse(req);
+        }
+        return HttpResponse::error(400, "Expected RFC 6455 WebSocket upgrade request");
     });
 
 }

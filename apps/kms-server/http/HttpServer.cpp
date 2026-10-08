@@ -2,6 +2,7 @@
 #include "HttpServer.hpp"
 #include "core/logging/Logger.hpp"
 #include "core/networking/WinsockGuard.hpp"
+#include "core/common/Constants.hpp"
 #include <cstring>
 #ifndef _WIN32
 #include <fcntl.h>
@@ -14,12 +15,13 @@
 
 namespace kms::server::http {
 
-HttpServer::HttpServer(std::string bindAddress, uint16_t port, bool enableTls, std::string certPath, std::string keyPath)
+HttpServer::HttpServer(std::string bindAddress, uint16_t port, bool enableTls, std::string certPath, std::string keyPath, std::string caPath)
     : m_bindAddress(std::move(bindAddress)),
       m_port(port),
       m_enableTls(enableTls),
       m_tlsCertPath(std::move(certPath)),
-      m_tlsKeyPath(std::move(keyPath)) {}
+      m_tlsKeyPath(std::move(keyPath)),
+      m_tlsCaPath(std::move(caPath)) {}
 
 HttpServer::~HttpServer() {
     stop();
@@ -48,7 +50,17 @@ core::Result<void> HttpServer::start() {
             return core::Result<void>::err("Failed to create OpenSSL SSL_CTX");
         }
 
-        // TODO: Consider enabling client certificate verification (mutual TLS) for production deployments
+        // Mutual TLS (Client Certificate Verification) when CA path is provided or via environment
+        const char* envCa = std::getenv("KMS_TLS_CA");
+        std::string caPath = (!m_tlsCaPath.empty()) ? m_tlsCaPath : (envCa ? std::string(envCa) : "");
+        if (!caPath.empty()) {
+            if (SSL_CTX_load_verify_locations(ctx, caPath.c_str(), nullptr) > 0) {
+                SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
+                KMS_LOG_INFO("HttpServer: Mutual TLS (mTLS) enabled with CA cert: " + caPath);
+            } else {
+                KMS_LOG_WARN("HttpServer: Failed to load TLS CA file from: " + caPath);
+            }
+        }
 
         SSL_CTX_set_options(ctx, SSL_OP_NO_SSLv2 | SSL_OP_NO_SSLv3 | SSL_OP_NO_TLSv1 | SSL_OP_NO_TLSv1_1);
 
@@ -274,10 +286,9 @@ void HttpServer::serverLoop() {
 #endif
 
             // Bound concurrent client workers without TOCTOU race condition
-            constexpr size_t MAX_CONCURRENT_CLIENT_WORKERS = 128;
             size_t current = m_activeClients.load();
             bool capacityAcquired = false;
-            while (current < MAX_CONCURRENT_CLIENT_WORKERS) {
+            while (current < core::constants::MAX_CONCURRENT_HTTP_CLIENTS) {
                 if (m_activeClients.compare_exchange_weak(current, current + 1)) {
                     capacityAcquired = true;
                     break;
@@ -427,9 +438,8 @@ void HttpServer::handleClient(uintptr_t clientSocket, std::string clientIp) {
                 std::string clStr = headersPart.substr(valStart, (valEnd != std::string::npos ? valEnd - valStart : std::string::npos));
                 try {
                     size_t contentLength = std::stoull(clStr);
-                    constexpr size_t MAX_PAYLOAD_SIZE = 32 * 1024 * 1024; // 32MB max body size (BUG-23)
-                    if (contentLength > MAX_PAYLOAD_SIZE) {
-                        HttpResponse tooLarge = HttpResponse::error(413, "Payload Too Large: Exceeds 32MB limit");
+                    if (contentLength > core::constants::MAX_REQUEST_BODY_BYTES) {
+                        HttpResponse tooLarge = HttpResponse::error(413, "Payload Too Large: Exceeds 16MB limit");
                         std::string s = tooLarge.serializeToString();
                         doSend(s.data(), static_cast<int>(s.size()));
 #ifdef OPENSSL_FOUND

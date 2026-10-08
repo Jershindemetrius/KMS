@@ -20,6 +20,8 @@ add_executable(kms_unit_tests
     ../apps/kms-server/http/HttpRouter.cpp
     ../apps/kms-server/http/HttpServer.hpp
     ../apps/kms-server/http/HttpServer.cpp
+    ../apps/kms-server/http/WebSocketServer.hpp
+    ../apps/kms-server/http/WebSocketServer.cpp
     ../apps/kms-server/services/DeviceRegistryService.hpp
     ../apps/kms-server/services/DeviceRegistryService.cpp
     ../apps/kms-server/services/AuthService.hpp

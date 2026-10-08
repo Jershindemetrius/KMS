@@ -41,92 +41,32 @@ core::Result<void> AuthService::validatePasswordStrength(std::string_view passwo
 }
 
 void AuthService::saveSessionsLocked() {
+    // HIGH-6: Sessions are maintained purely in-memory for security
+    // Remove any legacy cleartext session files from disk if present
     std::string path = getSessionsFilePath();
-    try {
-        std::filesystem::path p(path);
-        if (p.has_parent_path()) {
-            std::filesystem::create_directories(p.parent_path());
-        }
-    } catch (...) {}
-
-    core::json::Array arr;
-    auto now = std::chrono::system_clock::now();
-
-    for (const auto& [token, s] : m_activeSessions) {
-        if (s.expiresAt > now) {
-            core::json::Value obj(core::json::Object{});
-            obj["token"] = s.token;
-            obj["userId"] = s.userId;
-            obj["username"] = s.username;
-            obj["role"] = std::string(core::roleToString(s.role));
-            obj["fullName"] = s.fullName;
-            obj["email"] = s.email;
-            obj["mustChangePassword"] = s.mustChangePassword;
-            obj["tokenExpiryMinutes"] = s.tokenExpiryMinutes;
-            obj["createdAtMs"] = static_cast<int64_t>(s.createdAtMs);
-            auto expMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(s.expiresAt.time_since_epoch()).count());
-            obj["expiresAtMs"] = expMs;
-            arr.push_back(std::move(obj));
-        }
-    }
-
-    core::json::Value root(std::move(arr));
-    std::string jsonStr = root.serialize();
-    std::string tmpPath = path + ".tmp";
-    {
-        std::ofstream f(tmpPath, std::ios::out | std::ios::binary | std::ios::trunc);
-        if (f.is_open()) {
-            f.write(jsonStr.data(), static_cast<std::streamsize>(jsonStr.size()));
-            f.flush();
-        }
-    }
-
-#ifdef _WIN32
-    std::wstring wTmp = std::filesystem::path(tmpPath).wstring();
-    std::wstring wDest = std::filesystem::path(path).wstring();
-    if (!MoveFileExW(wTmp.c_str(), wDest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        std::error_code ec;
-        std::filesystem::rename(tmpPath, path, ec);
-    }
-#else
     std::error_code ec;
-    std::filesystem::rename(tmpPath, path, ec);
-#endif
+    std::filesystem::remove(path, ec);
 }
 
 void AuthService::loadSessionsLocked() {
+    // HIGH-6: In-memory session model ensures tokens are never persisted in plaintext on disk
     std::string path = getSessionsFilePath();
-    std::ifstream f(path);
-    if (!f.is_open()) return;
-    std::stringstream buf;
-    buf << f.rdbuf();
-    auto root = core::json::Value::parse(buf.str());
-    if (!root.isArray()) return;
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+}
 
-    auto now = std::chrono::system_clock::now();
-    for (const auto& item : root.asArray()) {
-        if (!item.isObject()) continue;
-        int64_t expMs = item["expiresAtMs"].isNumber() ? item["expiresAtMs"].asInt64(0) : 0;
-        auto expTime = std::chrono::system_clock::time_point(std::chrono::milliseconds(expMs));
-        if (expTime <= now) continue;
-
-        ActiveSession s;
-        s.token = item["token"].asString();
-        s.userId = item["userId"].asString();
-        s.username = item["username"].asString();
-        s.email = item["email"].asString();
-        std::string roleStr = item["role"].asString();
-        s.role = core::stringToRole(roleStr);
-
-        s.fullName = item["fullName"].asString();
-        s.mustChangePassword = item["mustChangePassword"].asBool(false);
-        s.tokenExpiryMinutes = item["tokenExpiryMinutes"].asInt(60);
-        s.createdAtMs = item["createdAtMs"].isNumber() ? item["createdAtMs"].asInt64(0) : 0;
-        s.expiresAt = expTime;
-        if (!s.token.empty() && !s.userId.empty()) {
-            m_activeSessions[s.token] = s;
-        }
+bool AuthService::checkLoginIpRateLimit(const std::string& ip) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto now = std::chrono::steady_clock::now();
+    auto& entry = m_loginIpAttempts[ip];
+    if (std::chrono::duration_cast<std::chrono::seconds>(now - entry.second).count() > 60) {
+        entry.first = 0;
+        entry.second = now;
     }
+    if (++entry.first > 20) {
+        return false;
+    }
+    return true;
 }
 
 AuthService& AuthService::instance() {

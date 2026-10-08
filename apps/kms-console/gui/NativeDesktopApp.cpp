@@ -1,4 +1,15 @@
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include "core/networking/WinsockGuard.hpp"
+#include "core/networking/SocketCompat.hpp"
+#include "core/serialization/JsonSerializer.hpp"
 #include "NativeDesktopApp.hpp"
 #include "KmsApiClient.hpp"
 #include "api/FrameRefreshManager.hpp"
@@ -120,6 +131,49 @@ NativeDesktopApp::NativeDesktopApp(HINSTANCE hInstance) : m_hInstance(hInstance)
     m_fontCode = CreateFontW(13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
 
     m_serverHost = KmsApiClient::instance().getServerHost() + ":" + std::to_string(KmsApiClient::instance().getServerPort());
+
+    // Auto-discover server on LAN via UDP beacon listener (MED-3)
+    if (m_serverHost == "127.0.0.1:8080" || m_serverHost.empty()) {
+        core::networking::WinsockGuard::ensureInitialized();
+        socket_t udpSock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (udpSock != INVALID_SOCK) {
+            int opt = 1;
+            setsockopt(udpSock, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&opt), sizeof(opt));
+            DWORD rcvTimeout = 1000; // 1 second timeout
+            setsockopt(udpSock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&rcvTimeout), sizeof(rcvTimeout));
+
+            sockaddr_in bindAddr{};
+            bindAddr.sin_family = AF_INET;
+            bindAddr.sin_port = htons(core::constants::UDP_BEACON_PORT);
+            bindAddr.sin_addr.s_addr = INADDR_ANY;
+
+            if (bind(udpSock, reinterpret_cast<sockaddr*>(&bindAddr), sizeof(bindAddr)) == 0) {
+                char buf[1024];
+                sockaddr_in senderAddr{};
+                int senderLen = sizeof(senderAddr);
+                int r = recvfrom(udpSock, buf, sizeof(buf) - 1, 0, reinterpret_cast<sockaddr*>(&senderAddr), &senderLen);
+                if (r > 0) {
+                    buf[r] = '\0';
+                    char senderIp[INET_ADDRSTRLEN] = {0};
+                    inet_ntop(AF_INET, &(senderAddr.sin_addr), senderIp, INET_ADDRSTRLEN);
+                    if (senderIp[0] != '\0') {
+                        uint16_t port = core::constants::DEFAULT_HTTP_PORT;
+                        try {
+                            auto beaconJson = core::json::Value::parse(std::string(buf, r));
+                            if (beaconJson.hasKey("port") && beaconJson["port"].isNumber()) {
+                                port = static_cast<uint16_t>(beaconJson["port"].asInt(8080));
+                            }
+                        } catch (...) {}
+                        m_serverHost = std::string(senderIp) + ":" + std::to_string(port);
+                        KmsApiClient::instance().setServerEndpoint(senderIp, port);
+                        KMS_LOG_INFO("NativeDesktopApp: Auto-discovered server at " + m_serverHost);
+                    }
+                }
+            }
+            CLOSE_SOCK(udpSock);
+        }
+    }
+
     refreshDataFromServices();
 }
 

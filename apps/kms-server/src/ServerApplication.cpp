@@ -376,9 +376,15 @@ int ServerApplication::run(int argc, char* argv[]) {
 #ifdef _WIN32
             std::string consoleDir = fs::path(consoleExe).parent_path().string();
             std::string quotedExe = "\"" + consoleExe + "\"";
-            ShellExecuteA(nullptr, "open", quotedExe.c_str(), nullptr, consoleDir.c_str(), SW_SHOWNORMAL);
-            KMS_LOG_INFO("Auto-started Native Desktop GUI Console: " + consoleExe);
+            HINSTANCE hInst = ShellExecuteA(nullptr, "open", quotedExe.c_str(), nullptr, consoleDir.c_str(), SW_SHOWNORMAL);
+            if (reinterpret_cast<INT_PTR>(hInst) <= 32) {
+                KMS_LOG_WARN("Could not auto-start Native Desktop GUI Console (ShellExecute error " + std::to_string(reinterpret_cast<INT_PTR>(hInst)) + "). Please run kms-console.exe directly.");
+            } else {
+                KMS_LOG_INFO("Auto-started Native Desktop GUI Console: " + consoleExe);
+            }
 #endif
+        } else {
+            KMS_LOG_INFO("Console executable not found at " + consoleExe + "; running server in headless mode.");
         }
     }
 

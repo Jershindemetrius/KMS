@@ -7,6 +7,13 @@
 
 
 
+#include "core/networking/WinsockGuard.hpp"
+#ifdef OPENSSL_FOUND
+#include <openssl/ssl.h>
+#include <openssl/err.h>
+#endif
+#include <mutex>
+
 namespace kms::agent {
 
 AgentApplication::AgentApplication() = default;
@@ -18,6 +25,16 @@ AgentApplication::~AgentApplication() {
 int AgentApplication::run(int argc, char* argv[]) {
     (void)argc;
     (void)argv;
+
+    core::networking::WinsockGuard::ensureInitialized();
+#ifdef OPENSSL_FOUND
+    static std::once_flag s_sslInitOnce;
+    std::call_once(s_sslInitOnce, []() {
+        SSL_library_init();
+        OpenSSL_add_all_algorithms();
+        SSL_load_error_strings();
+    });
+#endif
 
     KMS_LOG_INFO("=================================================");
     KMS_LOG_INFO(std::string(core::constants::APP_LONG_NAME) + " - Native Agent v" + std::string(core::constants::APP_VERSION));

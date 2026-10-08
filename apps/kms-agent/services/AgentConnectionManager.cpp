@@ -100,9 +100,12 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
     SSL* ssl = nullptr;
     SSL_CTX* sslCtx = nullptr;
     if (useTls) {
-        SSL_library_init();
-        OpenSSL_add_all_algorithms();
-        SSL_load_error_strings();
+        static std::once_flag s_sslInitOnce;
+        std::call_once(s_sslInitOnce, []() {
+            SSL_library_init();
+            OpenSSL_add_all_algorithms();
+            SSL_load_error_strings();
+        });
 
         sslCtx = SSL_CTX_new(TLS_client_method());
         if (!sslCtx) {
@@ -245,7 +248,7 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
 #endif
         if (r <= 0) break;
         rawResp.append(buf, r);
-        if (rawResp.size() > 1024 * 1024) break;
+        if (rawResp.size() > core::constants::MAX_AGENT_RESPONSE_BYTES) break;
     }
 
 #ifdef OPENSSL_FOUND
@@ -275,41 +278,6 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
 AgentConnectionManager::AgentConnectionManager() {
     auto& info = const_cast<core::DeviceInfo&>(m_registrationService.getDeviceInfo());
     m_heartbeatService = std::make_unique<AgentHeartbeatService>(info);
-
-    // Stream real-time compressed screen frames (QOI compressed on agent per Constants.hpp)
-    AgentPolicyWatchdog::instance().setFrameHandler([this](const platform::CapturedFrame& frame) {
-        if (m_state != AgentConnectionState::Online && m_state != AgentConnectionState::Registered) {
-            return;
-        }
-        if (frame.buffer.empty() || frame.width <= 0 || frame.height <= 0) {
-            return;
-        }
-        std::string token;
-        {
-            std::lock_guard<std::mutex> lock(m_authMutex);
-            token = m_deviceAuthToken;
-        }
-        core::DiscoveredServer activeServer;
-        {
-            std::lock_guard<std::mutex> lock(m_serverMutex);
-            activeServer = m_activeServer;
-        }
-        if (activeServer.ipAddress.empty()) {
-            return;
-        }
-
-        // Compress to QOI on agent before transmission
-        std::vector<uint8_t> compressed = core::media::encodeQoi(frame.buffer.data(), frame.width, frame.height, true);
-        if (compressed.empty()) {
-            return;
-        }
-
-        std::string deviceId = m_registrationService.getDeviceInfo().deviceId;
-        (void)sendHttpRequest(activeServer.ipAddress, activeServer.port,
-                              "/api/v1/devices/" + deviceId + "/screen",
-                              compressed.data(), compressed.size(),
-                              "image/qoi", token);
-    });
 
     m_heartbeatService->setSender([this](const core::json::Value& pingData) {
         if (m_state != AgentConnectionState::Online && m_state != AgentConnectionState::Registered) {
@@ -448,6 +416,12 @@ AgentConnectionManager::AgentConnectionManager() {
 
     // Wire frame transmission from watchdog capture pipeline to KMS Server
     AgentPolicyWatchdog::instance().setFrameHandler([this](const platform::CapturedFrame& frame) {
+        if (m_state != AgentConnectionState::Online && m_state != AgentConnectionState::Registered) {
+            return;
+        }
+        if (frame.buffer.empty() || frame.width <= 0 || frame.height <= 0) {
+            return;
+        }
         core::DiscoveredServer activeServer;
         {
             std::lock_guard<std::mutex> lock(m_serverMutex);
@@ -640,7 +614,14 @@ void AgentConnectionManager::stateMachineLoop() {
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(m_backoffMs));
                 m_backoffMs = (std::min)(m_backoffMs * 2, core::constants::RECONNECT_MAX_DELAY_MS);
-                setState(AgentConnectionState::Discovering);
+                {
+                    std::lock_guard<std::mutex> lock(m_serverMutex);
+                    if (!m_activeServer.ipAddress.empty()) {
+                        setState(AgentConnectionState::Connecting);
+                    } else {
+                        setState(AgentConnectionState::Discovering);
+                    }
+                }
                 break;
             }
 

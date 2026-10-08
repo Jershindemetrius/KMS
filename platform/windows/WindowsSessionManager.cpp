@@ -138,7 +138,28 @@ LRESULT CALLBACK WindowsSessionManager::CurtainWndProc(HWND hWnd, UINT msg, WPAR
     return DefWindowProcW(hWnd, msg, wParam, lParam);
 }
 
-WindowsSessionManager::WindowsSessionManager() = default;
+static std::once_flag s_curtainClassOnce;
+static void registerCurtainClass() {
+    HINSTANCE hInstance = GetModuleHandleW(nullptr);
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(WNDCLASSEXW);
+    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.lpfnWndProc = WindowsSessionManager::CurtainWndProc;
+    wc.hInstance = hInstance;
+    wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+    wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+    wc.lpszClassName = CURTAIN_CLASS_NAME;
+    if (!RegisterClassExW(&wc)) {
+        DWORD err = GetLastError();
+        if (err != ERROR_CLASS_ALREADY_EXISTS) {
+            core::Logger::instance().warn("WindowsSessionManager: RegisterClassExW failed (Error " + std::to_string(err) + ")");
+        }
+    }
+}
+
+WindowsSessionManager::WindowsSessionManager() {
+    std::call_once(s_curtainClassOnce, registerCurtainClass);
+}
 
 WindowsSessionManager::~WindowsSessionManager() {
     (void)unlockScreen();
@@ -162,21 +183,20 @@ WindowsSessionManager::~WindowsSessionManager() {
             t.join();
         }
     }
+
+    HINSTANCE hInstance = GetModuleHandleW(nullptr);
+    if (!UnregisterClassW(CURTAIN_CLASS_NAME, hInstance)) {
+        DWORD err = GetLastError();
+        if (err != ERROR_CLASS_DOES_NOT_EXIST) {
+            core::Logger::instance().debug("WindowsSessionManager: UnregisterClassW returned error " + std::to_string(err));
+        }
+    }
 }
 
 void WindowsSessionManager::curtainWindowThread(std::string message) {
     (void)message;
     HINSTANCE hInstance = GetModuleHandleW(nullptr);
-
-    WNDCLASSEXW wc{};
-    wc.cbSize = sizeof(WNDCLASSEXW);
-    wc.style = CS_HREDRAW | CS_VREDRAW;
-    wc.lpfnWndProc = CurtainWndProc;
-    wc.hInstance = hInstance;
-    wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
-    wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
-    wc.lpszClassName = CURTAIN_CLASS_NAME;
-    RegisterClassExW(&wc);
+    std::call_once(s_curtainClassOnce, registerCurtainClass);
 
     int vLeft = GetSystemMetrics(SM_XVIRTUALSCREEN);
     int vTop = GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -222,8 +242,6 @@ void WindowsSessionManager::curtainWindowThread(std::string message) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-
-    UnregisterClassW(CURTAIN_CLASS_NAME, hInstance);
 }
 
 core::Result<void> WindowsSessionManager::lockScreen(std::string_view lockMessage) {

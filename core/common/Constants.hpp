@@ -31,5 +31,10 @@ inline constexpr int GRID_THUMBNAIL_HEIGHT = 180;
 
 // Max Lab Scalability Target
 inline constexpr int MAX_CONCURRENT_LAB_PCS = 60;
+inline constexpr size_t MAX_CONCURRENT_HTTP_CLIENTS = 256;
+
+// Size limits (bytes)
+inline constexpr size_t MAX_REQUEST_BODY_BYTES = 16 * 1024 * 1024; // 16 MB max HTTP body
+inline constexpr size_t MAX_AGENT_RESPONSE_BYTES = 4 * 1024 * 1024; // 4 MB max agent response body
 
 } // namespace kms::core::constants

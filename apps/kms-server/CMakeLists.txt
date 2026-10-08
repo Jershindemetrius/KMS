@@ -12,6 +12,8 @@ set(SERVER_SOURCES
     http/HttpRouter.cpp
     http/HttpServer.hpp
     http/HttpServer.cpp
+    http/WebSocketServer.hpp
+    http/WebSocketServer.cpp
     services/DeviceRegistryService.hpp
     services/DeviceRegistryService.cpp
     services/AuthService.hpp

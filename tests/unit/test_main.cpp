@@ -3,6 +3,10 @@
 #include <iostream>
 #ifndef _WIN32
 #include <signal.h>
+#else
+#ifdef OPENSSL_FOUND
+#include <openssl/applink.c>
+#endif
 #endif
 
 extern "C" {

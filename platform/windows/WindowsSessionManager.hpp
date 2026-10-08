@@ -27,10 +27,13 @@ public:
     [[nodiscard]] bool isScreenLocked() const noexcept override;
     [[nodiscard]] core::Result<void> displayBroadcastMessage(std::string_view title, std::string_view body) override;
 
+#ifdef _WIN32
+    static LRESULT CALLBACK CurtainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+#endif
+
 private:
 #ifdef _WIN32
     void curtainWindowThread(std::string message);
-    static LRESULT CALLBACK CurtainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
     HWND m_curtainHwnd{nullptr};
     std::thread m_curtainThread;

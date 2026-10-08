@@ -66,6 +66,7 @@ void AgentPolicyWatchdog::stop() {
 void AgentPolicyWatchdog::recordServerHeartbeat() {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_lastServerContact = std::chrono::steady_clock::now();
+    m_failSecureLogged = false;
 }
 
 void AgentPolicyWatchdog::applyPolicy(const core::LabSessionPolicy& policy) {
@@ -143,11 +144,16 @@ void AgentPolicyWatchdog::watchdogLoop() {
             auto elapsed = std::chrono::steady_clock::now() - m_lastServerContact;
             // If disconnected for > 15 seconds, enter fail-secure state: maintain restrictions
             if (elapsed > 15s) {
-                core::Logger::instance().warn("Server heartbeat timeout (>15s) - maintaining fail-secure active restriction state.");
+                if (!m_failSecureLogged) {
+                    core::Logger::instance().warn("Server heartbeat timeout (>15s) - maintaining fail-secure active restriction state.");
+                    m_failSecureLogged = true;
+                }
                 // Re-affirm screen lock if active in policy
                 if (m_currentPolicy.screenLock == core::PolicyPermission::Deny && m_sessionManager) {
                     (void)m_sessionManager->lockScreen("Exam in progress - workstation locked in fail-secure mode");
                 }
+            } else {
+                m_failSecureLogged = false;
             }
         }
     }

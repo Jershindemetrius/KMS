@@ -239,12 +239,10 @@ core::Result<void> SessionCoordinatorService::endSession(const core::SessionId& 
 
     // Ownership check: only assigned faculty owner or administrator can end session
     bool isOwner = (!it->second.facultyId.empty() && it->second.facultyId == requestingUserId);
-    bool isAdmin = (requestingUserId == "admin" || requestingUserId == "admin-001");
-    if (!isAdmin && !isOwner) {
-        auto userOpt = AuthService::instance().getUserById(requestingUserId);
-        if (userOpt && userOpt->role == core::UserRole::Admin) {
-            isAdmin = true;
-        }
+    bool isAdmin = false;
+    auto userOpt = AuthService::instance().getUserById(requestingUserId);
+    if (userOpt && userOpt->role == core::UserRole::Admin) {
+        isAdmin = true;
     }
     if (!isOwner && !isAdmin) {
         return core::Result<void>::err("Forbidden: Only the assigned faculty or an administrator can end this session");
@@ -269,12 +267,10 @@ core::Result<void> SessionCoordinatorService::updateSessionPolicy(const core::Se
 
     // Ownership check: only assigned faculty owner or administrator can update session policy
     bool isOwner = (!it->second.facultyId.empty() && it->second.facultyId == requestingUserId);
-    bool isAdmin = (requestingUserId == "admin" || requestingUserId == "admin-001");
-    if (!isAdmin && !isOwner) {
-        auto userOpt = AuthService::instance().getUserById(requestingUserId);
-        if (userOpt && userOpt->role == core::UserRole::Admin) {
-            isAdmin = true;
-        }
+    bool isAdmin = false;
+    auto userOpt2 = AuthService::instance().getUserById(requestingUserId);
+    if (userOpt2 && userOpt2->role == core::UserRole::Admin) {
+        isAdmin = true;
     }
     if (!isOwner && !isAdmin) {
         return core::Result<void>::err("Forbidden: Only the assigned faculty or an administrator can update this session policy");

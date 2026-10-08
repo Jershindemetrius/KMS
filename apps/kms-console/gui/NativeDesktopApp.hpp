@@ -1,17 +1,12 @@
 #pragma once
 
 // ========================================================================
-// DEPRECATED: This GUI is embedded in kms-server for Phase 0 only
+// KMS Native Console Application GUI
 // 
-// ARCHITECTURE NOTE:
-// In the target architecture, this GUI code should NOT exist here.
-// The kms-server is a headless API server ONLY.
-// 
-// The proper console GUI is in: apps/kms-console/gui/
-// The console GUI uses only KmsApiClient (HTTP API), never direct
-// service access (DeviceRegistryService, AuthService, etc.)
-// 
-// This embedded GUI is a temporary compatibility layer for Phase 0.
+// Production desktop management interface for the Karunya Monitoring System.
+// Implemented natively on Win32 GDI / macOS / Linux.
+// Connects purely over HTTP/HTTPS REST and WebSocket to kms-server via KmsApiClient.
+// Owns zero database state and performs zero peer synchronization.
 // ========================================================================
 
 #include <string>

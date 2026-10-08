@@ -242,9 +242,12 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
     SSL* ssl = nullptr;
     SSL_CTX* sslCtx = nullptr;
     if (useTls) {
-        SSL_library_init();
-        OpenSSL_add_all_algorithms();
-        SSL_load_error_strings();
+        static std::once_flag s_sslInitOnce;
+        std::call_once(s_sslInitOnce, []() {
+            SSL_library_init();
+            OpenSSL_add_all_algorithms();
+            SSL_load_error_strings();
+        });
 
         sslCtx = SSL_CTX_new(TLS_client_method());
         if (!sslCtx) {

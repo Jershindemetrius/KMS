@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/networking/SocketCompat.hpp"
+#include <cstdlib>
 
 namespace kms::core::networking {
 
@@ -25,6 +26,11 @@ private:
         WSADATA wsaData;
         int res = WSAStartup(MAKEWORD(2, 2), &wsaData);
         m_initialized = (res == 0);
+        if (m_initialized) {
+            std::atexit([]() {
+                WSACleanup();
+            });
+        }
 #else
         m_initialized = true;
 #endif

@@ -42,7 +42,7 @@ core::Result<void> WindowsAppRestriction::applyRestrictions(
     const std::vector<std::string>& allowedApps,
     bool blockAppSwitching
 ) {
-    (void)clearRestrictions();
+    (void)WindowsAppRestriction::clearRestrictions();
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -51,7 +51,12 @@ core::Result<void> WindowsAppRestriction::applyRestrictions(
         m_blockAppSwitching = blockAppSwitching;
         m_stopRequested = false;
         m_isActive = true;
-        m_workerThread = std::thread(&WindowsAppRestriction::monitorWorker, this);
+    }
+
+    std::thread newThread = std::thread(&WindowsAppRestriction::monitorWorker, this);
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_workerThread = std::move(newThread);
     }
 
     core::Logger::instance().info("Application lockdown watchdog started (Blocked: " +
@@ -193,7 +198,7 @@ void WindowsAppRestriction::monitorWorker() {
             }
         }
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
 }
 

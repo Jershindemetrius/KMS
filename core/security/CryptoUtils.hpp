@@ -166,6 +166,95 @@ public:
         return out;
     }
 
+    // SHA-1 implementation returning raw 20 bytes (RFC 3174)
+    [[nodiscard]] static std::vector<uint8_t> sha1Raw(const uint8_t* data, size_t length) {
+        uint32_t H[5] = { 0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0 };
+        auto rol = [](uint32_t value, size_t bits) -> uint32_t {
+            return (value << bits) | (value >> (32 - bits));
+        };
+
+        std::vector<uint8_t> msg(data, data + length);
+        uint64_t bitLen = length * 8;
+        msg.push_back(0x80);
+        while ((msg.size() % 64) != 56) {
+            msg.push_back(0x00);
+        }
+        for (int i = 7; i >= 0; --i) {
+            msg.push_back(static_cast<uint8_t>((bitLen >> (i * 8)) & 0xFF));
+        }
+
+        for (size_t chunk = 0; chunk < msg.size(); chunk += 64) {
+            uint32_t W[80];
+            for (size_t i = 0; i < 16; ++i) {
+                W[i] = (static_cast<uint32_t>(msg[chunk + i * 4]) << 24) |
+                       (static_cast<uint32_t>(msg[chunk + i * 4 + 1]) << 16) |
+                       (static_cast<uint32_t>(msg[chunk + i * 4 + 2]) << 8) |
+                       (static_cast<uint32_t>(msg[chunk + i * 4 + 3]));
+            }
+            for (size_t i = 16; i < 80; ++i) {
+                W[i] = rol(W[i - 3] ^ W[i - 8] ^ W[i - 14] ^ W[i - 16], 1);
+            }
+
+            uint32_t a = H[0], b = H[1], c = H[2], d = H[3], e = H[4];
+
+            for (size_t i = 0; i < 80; ++i) {
+                uint32_t f = 0, k = 0;
+                if (i < 20) {
+                    f = (b & c) | ((~b) & d);
+                    k = 0x5A827999;
+                } else if (i < 40) {
+                    f = b ^ c ^ d;
+                    k = 0x6ED9EBA1;
+                } else if (i < 60) {
+                    f = (b & c) | (b & d) | (c & d);
+                    k = 0x8F1BBCDC;
+                } else {
+                    f = b ^ c ^ d;
+                    k = 0xCA62C1D6;
+                }
+                uint32_t temp = rol(a, 5) + f + e + k + W[i];
+                e = d;
+                d = c;
+                c = rol(b, 30);
+                b = a;
+                a = temp;
+            }
+
+            H[0] += a; H[1] += b; H[2] += c; H[3] += d; H[4] += e;
+        }
+
+        std::vector<uint8_t> out(20);
+        for (size_t i = 0; i < 5; ++i) {
+            out[i * 4 + 0] = static_cast<uint8_t>((H[i] >> 24) & 0xFF);
+            out[i * 4 + 1] = static_cast<uint8_t>((H[i] >> 16) & 0xFF);
+            out[i * 4 + 2] = static_cast<uint8_t>((H[i] >> 8) & 0xFF);
+            out[i * 4 + 3] = static_cast<uint8_t>(H[i] & 0xFF);
+        }
+        return out;
+    }
+
+    // Base64 encoding (RFC 4648)
+    [[nodiscard]] static std::string base64Encode(const uint8_t* data, size_t length) {
+        static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        std::string ret;
+        ret.reserve(((length + 2) / 3) * 4);
+        for (size_t i = 0; i < length; i += 3) {
+            uint32_t val = (static_cast<uint32_t>(data[i])) << 16;
+            if (i + 1 < length) val |= (static_cast<uint32_t>(data[i + 1])) << 8;
+            if (i + 2 < length) val |= (static_cast<uint32_t>(data[i + 2]));
+
+            ret.push_back(b64[(val >> 18) & 0x3F]);
+            ret.push_back(b64[(val >> 12) & 0x3F]);
+            ret.push_back((i + 1 < length) ? b64[(val >> 6) & 0x3F] : '=');
+            ret.push_back((i + 2 < length) ? b64[val & 0x3F] : '=');
+        }
+        return ret;
+    }
+
+    [[nodiscard]] static std::string base64Encode(std::string_view input) {
+        return base64Encode(reinterpret_cast<const uint8_t*>(input.data()), input.size());
+    }
+
     // SHA-256 implementation returning hex string
     [[nodiscard]] static std::string sha256(std::string_view input) {
         auto raw = sha256Raw(reinterpret_cast<const uint8_t*>(input.data()), input.size());

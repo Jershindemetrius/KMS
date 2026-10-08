@@ -53,6 +53,8 @@ public:
     [[nodiscard]] std::optional<UserRecord> getUserByRegistrationNumber(const std::string& regNo) const;
     void invalidateUserSessions(const core::UserId& userId);
 
+    [[nodiscard]] bool checkLoginIpRateLimit(const std::string& ip);
+
     void reloadFromDatabase();
 
 private:
@@ -74,6 +76,7 @@ private:
     std::map<core::UserId, UserRecord> m_users;
     std::map<std::string, ActiveSession> m_activeSessions; // Token -> Session
     std::map<std::string, LoginAttempt> m_loginAttempts;   // key -> attempt record
+    std::map<std::string, std::pair<int, std::chrono::steady_clock::time_point>> m_loginIpAttempts;
 
     // BUG-21: Secondary index maps for O(1) lookups and uniqueness validation
     std::map<std::string, core::UserId> m_emailIndex;
