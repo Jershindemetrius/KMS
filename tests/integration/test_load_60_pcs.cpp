@@ -437,3 +437,81 @@ void testScreenFrameHeaderContractAnd304() {
     std::cout << "[PASS] testScreenFrameHeaderContractAnd304\n";
 }
 
+void testReconnectAndServerRestartRecovery() {
+    std::cout << "Testing Reconnect and Server Restart Recovery...\n";
+
+    core::networking::WinsockGuard::ensureInitialized();
+    uint16_t testPort = 19260;
+    auto testServer = std::make_unique<server::http::HttpServer>("127.0.0.1", testPort, false);
+    server::api::ApiController::registerRoutes(testServer->router());
+    KMS_TEST_CHECK(testServer->start().isOk(), "HTTP server must start for reconnect test");
+
+    console::api::KmsApiClient::instance().setServerEndpoint("127.0.0.1", testPort);
+
+    // Register & approve test device
+    std::string devId = "dev-reconnect-test";
+    core::json::Value regObj(core::json::Object{});
+    regObj["deviceId"] = devId;
+    regObj["hostname"] = "KMS-RECONNECT-PC";
+    regObj["currentIp"] = "127.0.0.1";
+    regObj["macAddress"] = "02:00:00:00:88:88";
+    regObj["agentVersion"] = "1.0.0";
+    regObj["os"] = "Linux";
+
+    auto regResp = sendSocketHttp("127.0.0.1", testPort, "POST", "/api/v1/devices/register", regObj.serialize());
+    KMS_TEST_CHECK(regResp.statusCode == 200, "Device registration must succeed");
+    auto regJson = core::json::Value::parse(regResp.body);
+    std::string devToken = regJson["authToken"].asString();
+
+    (void)DeviceRegistryService::instance().approveDevice(devId);
+
+    // 1. Initial Frame Upload & Fetch
+    std::vector<uint8_t> mockBgra(320 * 180 * 4, 200);
+    auto bmpBuf = core::media::wrapBmp(mockBgra.data(), 320, 180);
+    std::string screenPayload(reinterpret_cast<const char*>(bmpBuf.data()), bmpBuf.size());
+
+    auto uploadResp = sendSocketHttp("127.0.0.1", testPort, "POST", "/api/v1/devices/" + devId + "/screen?id=" + devId, screenPayload, devToken);
+    KMS_TEST_CHECK(uploadResp.statusCode == 200, "Screen upload must succeed");
+
+    auto loginRes = console::api::KmsApiClient::instance().login("admin@karunya.edu", "AdminPass#2026!");
+    if (!loginRes.isOk()) {
+        loginRes = console::api::KmsApiClient::instance().login("admin@karunya.edu", "Admin Pass 123");
+    }
+    KMS_TEST_CHECK(loginRes.isOk(), "Admin login must succeed");
+
+    auto f1 = console::api::KmsApiClient::instance().fetchScreenFrame(devId, false, 0);
+    KMS_TEST_CHECK(f1.statusCode == 200, "Fetch before outage must succeed (200)");
+
+    // 2. Simulate Server Restart (Stop Server)
+    testServer->stop();
+
+    // Query server while offline -> returns 0 (Connection refused / network drop)
+    auto fOffline = console::api::KmsApiClient::instance().fetchScreenFrame(devId, false, f1.timestampMs);
+    KMS_TEST_CHECK(fOffline.statusCode == 0, "Fetch during server restart/outage must return 0 (network error)");
+
+    // 3. Restart Server on same port
+    testServer = std::make_unique<server::http::HttpServer>("127.0.0.1", testPort, false);
+    server::api::ApiController::registerRoutes(testServer->router());
+    KMS_TEST_CHECK(testServer->start().isOk(), "Server must restart successfully on same port");
+
+    // Re-authenticate & resume telemetry
+    loginRes = console::api::KmsApiClient::instance().login("admin@karunya.edu", "AdminPass#2026!");
+    if (!loginRes.isOk()) {
+        loginRes = console::api::KmsApiClient::instance().login("admin@karunya.edu", "Admin Pass 123");
+    }
+    KMS_TEST_CHECK(loginRes.isOk(), "Re-login after server restart must succeed");
+
+    // Upload fresh frame after restart
+    uploadResp = sendSocketHttp("127.0.0.1", testPort, "POST", "/api/v1/devices/" + devId + "/screen?id=" + devId, screenPayload, devToken);
+    KMS_TEST_CHECK(uploadResp.statusCode == 200, "Screen upload after server restart must succeed");
+
+    // Fetch frame again after server restart
+    auto f2 = console::api::KmsApiClient::instance().fetchScreenFrame(devId, false, 0);
+    KMS_TEST_CHECK(f2.statusCode == 200, "Screen fetch after server restart recovery must succeed (200)");
+    KMS_TEST_CHECK(!f2.data.empty(), "Recovered frame data must not be empty");
+
+    testServer->stop();
+    std::cout << "[PASS] testReconnectAndServerRestartRecovery\n";
+}
+
+

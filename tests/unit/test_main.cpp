@@ -55,12 +55,15 @@ int main(int argc, char* argv[]) {
     // runOfflineDatabaseTests();
     
 void testScreenFrameHeaderContractAnd304();
+void testReconnectAndServerRestartRecovery();
 
     // Scale & Advanced Integration Tests
     testBulkCsvImport();
     testPolicyWatchdogFailSafe();
     test60DeviceScaleConcurrency();
     testScreenFrameHeaderContractAnd304();
+    testReconnectAndServerRestartRecovery();
+
 
 
     // Clean up test database file
