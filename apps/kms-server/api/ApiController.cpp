@@ -271,11 +271,29 @@ void ApiController::registerRoutes(HttpRouter& router) {
         for (const auto& d : devices) {
             core::json::Value obj(core::json::Object{});
             obj["deviceId"] = d.deviceId;
+            obj["deviceUuid"] = d.deviceUuid.empty() ? d.deviceId : d.deviceUuid;
             obj["hostname"] = d.hostname;
             obj["currentIp"] = d.currentIpAddress;
-            obj["macAddress"] = d.macAddresses.empty() ? "" : d.macAddresses[0];
+            std::string primMac = d.macAddress;
+            if (primMac.empty() && !d.macAddresses.empty()) primMac = d.macAddresses.front();
+            obj["macAddress"] = primMac;
+            core::json::Value macs(core::json::Array{});
+            for (const auto& m : d.macAddresses) macs.push_back(core::json::Value(m));
+            obj["macAddresses"] = macs;
+            obj["assignedLab"] = d.assignedLab;
             obj["assignedSeat"] = d.assignedSeat;
+            obj["assignedUserId"] = d.currentUserId;
+            obj["assignedUserRole"] = d.assignedUserRole;
+            if (!d.currentUserId.empty()) {
+                auto uOpt = db::DatabaseManager::instance().getUserById(d.currentUserId);
+                if (uOpt) {
+                    obj["assignedUserName"] = uOpt->fullName;
+                    obj["assignedUserEmail"] = uOpt->email;
+                    obj["assignedUserRegNo"] = uOpt->registrationNumber;
+                }
+            }
             obj["os"] = std::string(core::osTypeToString(d.osType));
+            obj["platform"] = d.platform.empty() ? std::string(core::osTypeToString(d.osType)) : d.platform;
             obj["osVersion"] = d.osVersion;
             obj["cpuArch"] = d.cpuArchitecture;
             auto elapsedSec = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now() - d.lastSeen).count();
@@ -302,7 +320,6 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-
     // 6. Device Registry: Approve Device
     router.post("/api/v1/devices/:id/approve", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
@@ -321,6 +338,297 @@ void ApiController::registerRoutes(HttpRouter& router) {
         AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_APPROVED", "SUCCESS", "{}", deviceId, req.clientIp);
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
+        return HttpResponse::ok(resp);
+    });
+
+    // 6b. Device Registry: Reject Device
+    router.post("/api/v1/devices/:id/reject", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
+
+        std::string deviceId = req.getPathParam("id");
+        if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
+        auto res = DeviceRegistryService::instance().rejectDevice(deviceId);
+        if (!res.isOk()) {
+            return HttpResponse::error(404, res.error());
+        }
+
+        AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_REJECTED", "SUCCESS", "{}", deviceId, req.clientIp);
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        return HttpResponse::ok(resp);
+    });
+
+    // 6c. Device Registry: Assign Device to User
+    router.post("/api/v1/devices/:id/assign", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
+
+        std::string deviceId = req.getPathParam("id");
+        if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
+
+        auto body = req.json();
+        std::string userId = body.hasKey("userId") ? body["userId"].asString() : (body.hasKey("studentId") ? body["studentId"].asString() : "");
+        if (userId.empty()) {
+            return HttpResponse::error(400, "userId is required for device assignment");
+        }
+
+        auto res = DeviceRegistryService::instance().assignDeviceToUser(deviceId, userId, sess->userId);
+        if (!res.isOk()) {
+            int code = (res.error().find("Conflict") != std::string::npos) ? 409 : 400;
+            return HttpResponse::error(code, res.error());
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["deviceId"] = deviceId;
+        resp["userId"] = userId;
+        return HttpResponse::ok(resp);
+    });
+
+    // 6d. Device Registry: Unassign Device
+    router.post("/api/v1/devices/:id/unassign", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
+
+        std::string deviceId = req.getPathParam("id");
+        if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
+
+        auto res = DeviceRegistryService::instance().unassignDevice(deviceId, sess->userId);
+        if (!res.isOk()) {
+            return HttpResponse::error(400, res.error());
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["deviceId"] = deviceId;
+        return HttpResponse::ok(resp);
+    });
+
+    // 6e. Device Registry: Transfer Device
+    router.post("/api/v1/devices/:id/transfer", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
+
+        std::string fromDeviceId = req.getPathParam("id");
+        if (fromDeviceId.empty() && req.queryParams.count("id")) fromDeviceId = req.queryParams.at("id");
+
+        auto body = req.json();
+        std::string userId = body.hasKey("userId") ? body["userId"].asString() : "";
+        std::string targetDeviceId = body.hasKey("targetDeviceId") ? body["targetDeviceId"].asString() : (body.hasKey("toDeviceId") ? body["toDeviceId"].asString() : "");
+
+        if (targetDeviceId.empty()) {
+            return HttpResponse::error(400, "targetDeviceId is required for device transfer");
+        }
+
+        if (userId.empty()) {
+            auto devOpt = DeviceRegistryService::instance().getDevice(fromDeviceId);
+            if (devOpt && !devOpt->currentUserId.empty()) {
+                userId = devOpt->currentUserId;
+            } else {
+                return HttpResponse::error(400, "userId is required when fromDevice is not currently assigned");
+            }
+        }
+
+        auto res = DeviceRegistryService::instance().transferDevice(userId, fromDeviceId, targetDeviceId, sess->userId);
+        if (!res.isOk()) {
+            int code = (res.error().find("Conflict") != std::string::npos) ? 409 : 400;
+            return HttpResponse::error(code, res.error());
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["userId"] = userId;
+        resp["fromDeviceId"] = fromDeviceId;
+        resp["toDeviceId"] = targetDeviceId;
+        return HttpResponse::ok(resp);
+    });
+
+    // 6f. Device Registry: Disable Device
+    router.post("/api/v1/devices/:id/disable", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
+
+        std::string deviceId = req.getPathParam("id");
+        if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
+
+        auto res = DeviceRegistryService::instance().disableDevice(deviceId, sess->userId);
+        if (!res.isOk()) {
+            return HttpResponse::error(404, res.error());
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["deviceId"] = deviceId;
+        resp["status"] = "Disabled";
+        return HttpResponse::ok(resp);
+    });
+
+    // 6g. Device Registry: Enable Device
+    router.post("/api/v1/devices/:id/enable", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
+
+        std::string deviceId = req.getPathParam("id");
+        if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
+
+        auto res = DeviceRegistryService::instance().enableDevice(deviceId, sess->userId);
+        if (!res.isOk()) {
+            return HttpResponse::error(404, res.error());
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["deviceId"] = deviceId;
+        resp["status"] = "Approved";
+        return HttpResponse::ok(resp);
+    });
+
+    // 6h. Device Registry: Revoke Device Credentials
+    router.post("/api/v1/devices/:id/revoke", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
+
+        std::string deviceId = req.getPathParam("id");
+        if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
+
+        auto res = DeviceRegistryService::instance().revokeDevice(deviceId, sess->userId);
+        if (!res.isOk()) {
+            return HttpResponse::error(404, res.error());
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["deviceId"] = deviceId;
+        resp["status"] = "Revoked";
+        return HttpResponse::ok(resp);
+    });
+
+    // 6i. Device Registry: List Available / Unassigned Devices
+    auto availableDevicesHandler = [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
+            return HttpResponse::error(403, "Forbidden");
+        }
+
+        auto devs = DeviceRegistryService::instance().getAvailableDevices();
+        core::json::Value arr(core::json::Array{});
+        for (const auto& d : devs) {
+            core::json::Value obj(core::json::Object{});
+            obj["deviceId"] = d.deviceId;
+            obj["deviceUuid"] = d.deviceUuid.empty() ? d.deviceId : d.deviceUuid;
+            obj["hostname"] = d.hostname;
+            std::string primMac = d.macAddress;
+            if (primMac.empty() && !d.macAddresses.empty()) primMac = d.macAddresses.front();
+            obj["macAddress"] = primMac;
+            obj["currentIp"] = d.currentIpAddress;
+            obj["platform"] = d.platform.empty() ? std::string(core::osTypeToString(d.osType)) : d.platform;
+            obj["os"] = std::string(core::osTypeToString(d.osType));
+            obj["status"] = std::string(core::deviceStatusToString(d.status));
+            obj["assignedLab"] = d.assignedLab;
+            obj["assignedSeat"] = d.assignedSeat;
+            arr.push_back(obj);
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["devices"] = arr;
+        resp["total"] = static_cast<int>(devs.size());
+        return HttpResponse::ok(resp);
+    };
+    router.get("/api/v1/devices/available", availableDevicesHandler);
+    router.get("/api/v1/devices/unassigned", availableDevicesHandler);
+
+    // 6j. Device Registry: List Assigned Devices
+    router.get("/api/v1/devices/assigned", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
+            return HttpResponse::error(403, "Forbidden");
+        }
+
+        auto devs = DeviceRegistryService::instance().getAssignedDevices();
+        core::json::Value arr(core::json::Array{});
+        for (const auto& d : devs) {
+            core::json::Value obj(core::json::Object{});
+            obj["deviceId"] = d.deviceId;
+            obj["deviceUuid"] = d.deviceUuid.empty() ? d.deviceId : d.deviceUuid;
+            obj["hostname"] = d.hostname;
+            std::string primMac = d.macAddress;
+            if (primMac.empty() && !d.macAddresses.empty()) primMac = d.macAddresses.front();
+            obj["macAddress"] = primMac;
+            obj["currentIp"] = d.currentIpAddress;
+            obj["platform"] = d.platform.empty() ? std::string(core::osTypeToString(d.osType)) : d.platform;
+            obj["os"] = std::string(core::osTypeToString(d.osType));
+            obj["status"] = std::string(core::deviceStatusToString(d.status));
+            obj["assignedUserId"] = d.currentUserId;
+            obj["assignedUserRole"] = d.assignedUserRole;
+            auto uOpt = db::DatabaseManager::instance().getUserById(d.currentUserId);
+            if (uOpt) {
+                obj["assignedUserName"] = uOpt->fullName;
+                obj["assignedUserEmail"] = uOpt->email;
+                obj["assignedUserRegNo"] = uOpt->registrationNumber;
+            }
+            arr.push_back(obj);
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["devices"] = arr;
+        resp["total"] = static_cast<int>(devs.size());
+        return HttpResponse::ok(resp);
+    });
+
+    // 6k. User Device Lookup: GET /api/v1/users/:id/device
+    router.get("/api/v1/users/:id/device", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess) return HttpResponse::error(401, "Unauthorized");
+
+        std::string userId = req.getPathParam("id");
+        if (userId.empty() && req.queryParams.count("id")) userId = req.queryParams.at("id");
+
+        if (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty && sess->userId != userId) {
+            return HttpResponse::error(403, "Forbidden");
+        }
+
+        auto devOpt = DeviceRegistryService::instance().getUserDevice(userId);
+        if (!devOpt.has_value()) {
+            return HttpResponse::error(404, "No device assigned to user: " + userId);
+        }
+
+        const auto& d = devOpt.value();
+        core::json::Value resp(core::json::Object{});
+        resp["deviceId"] = d.deviceId;
+        resp["deviceUuid"] = d.deviceUuid.empty() ? d.deviceId : d.deviceUuid;
+        resp["hostname"] = d.hostname;
+        std::string primMac = d.macAddress;
+        if (primMac.empty() && !d.macAddresses.empty()) primMac = d.macAddresses.front();
+        resp["macAddress"] = primMac;
+        resp["currentIp"] = d.currentIpAddress;
+        resp["platform"] = d.platform.empty() ? std::string(core::osTypeToString(d.osType)) : d.platform;
+        resp["status"] = std::string(core::deviceStatusToString(d.status));
+        resp["assignedUserId"] = d.currentUserId;
         return HttpResponse::ok(resp);
     });
 
