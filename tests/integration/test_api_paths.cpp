@@ -28,6 +28,17 @@
 
 namespace kms::tests {
 
+static void authenticateClient(kms::console::api::KmsApiClient& client) {
+    auto loginRes = client.login("admin@karunya.edu", "CampusAuthority#2026!");
+    if (!loginRes.isOk()) {
+        loginRes = client.login("admin@test.local", "TestPassword123!");
+    }
+    if (!loginRes.isOk()) {
+        client.setupAdmin("admin@karunya.edu", "admin", "CampusAuthority#2026!", "Administrator");
+        client.login("admin@karunya.edu", "CampusAuthority#2026!");
+    }
+}
+
 // ============================================================================
 // Test: Users API Path
 // ============================================================================
@@ -71,11 +82,9 @@ void testUsersApiPath() {
                    "Health endpoint must be accessible via API");
     std::cout << "  ✓ Health check via API" << std::endl;
     
-    // Test 2: Admin setup (initial state)
-    auto setupResult = client.setupAdmin("admin@test.local", "admin", "TestPassword123!", "Admin User");
-    client.login("admin@test.local", "TestPassword123!");
-    // Admin setup or already configured
-    std::cout << "  ✓ Admin setup via API" << std::endl;
+    // Test 2: Admin setup / authentication
+    authenticateClient(client);
+    std::cout << "  ✓ Admin setup/auth via API" << std::endl;
     
     // Test 3: User creation via API
     UserModel newUser;
@@ -130,8 +139,7 @@ void testDevicesApiPath() {
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     
     KmsApiClient client("127.0.0.1", dynamicPort);
-    client.setupAdmin("admin@test.local", "admin", "TestPassword123!", "Admin User");
-    client.login("admin@test.local", "TestPassword123!");
+    authenticateClient(client);
     
     // Test: Register device via API
     DeviceModel dev;
@@ -189,8 +197,7 @@ void testSessionsApiPath() {
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     
     KmsApiClient client("127.0.0.1", dynamicPort);
-    client.setupAdmin("admin@test.local", "admin", "TestPassword123!", "Admin User");
-    client.login("admin@test.local", "TestPassword123!");
+    authenticateClient(client);
     
     // Test: Query sessions via API
     auto sessionsResult = client.fetchSessions();
@@ -240,8 +247,7 @@ void testAuditApiPath() {
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     
     KmsApiClient client("127.0.0.1", dynamicPort);
-    client.setupAdmin("admin@test.local", "admin", "TestPassword123!", "Admin User");
-    client.login("admin@test.local", "TestPassword123!");
+    authenticateClient(client);
     
     // Test: Query audit logs via API
     auto auditResult = client.fetchAuditLogs(50);
