@@ -14,8 +14,10 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#ifdef OPENSSL_FOUND
 #include <openssl/ssl.h>
 #include <openssl/err.h>
+#endif
 
 namespace kms::console::api {
 

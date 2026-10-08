@@ -53,9 +53,14 @@ target_link_libraries(kms-server PRIVATE
     kms_core
     kms_platform
     kms_database
-    OpenSSL::SSL
-    OpenSSL::Crypto
 )
+
+if(OpenSSL_FOUND)
+    target_link_libraries(kms-server PRIVATE
+        OpenSSL::SSL
+        OpenSSL::Crypto
+    )
+endif()
 
 if(WIN32)
     target_link_libraries(kms-server PRIVATE

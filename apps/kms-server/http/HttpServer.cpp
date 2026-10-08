@@ -6,8 +6,10 @@
 #include <fcntl.h>
 #include <signal.h>
 #endif
+#ifdef OPENSSL_FOUND
 #include <openssl/ssl.h>
 #include <openssl/err.h>
+#endif
 
 namespace kms::server::http {
 

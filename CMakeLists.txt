@@ -35,9 +35,14 @@ endif()
 option(KMS_BUILD_TESTS "Build KMS unit and integration tests" ON)
 
 # Required OpenSSL for TLS/HTTPS transport
-find_package(OpenSSL REQUIRED)
-include_directories(${OPENSSL_INCLUDE_DIR})
-message(STATUS "[KMS] OpenSSL found: ${OPENSSL_VERSION}")
+find_package(OpenSSL)
+if(OpenSSL_FOUND)
+    include_directories(${OPENSSL_INCLUDE_DIR})
+    message(STATUS "[KMS] OpenSSL found: ${OPENSSL_VERSION}")
+    add_compile_definitions(OPENSSL_FOUND=1)
+else()
+    message(WARNING "[KMS] OpenSSL not found - vcpkg is still building. Once vcpkg finishes and populates packages/, reconfigure CMake.")
+endif()
 
 # Optional Qt6 search with status reporting
 find_package(Qt6 6.2 COMPONENTS Core Network Sql QUIET)

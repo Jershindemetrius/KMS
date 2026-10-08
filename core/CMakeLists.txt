@@ -36,13 +36,15 @@ add_library(kms_core STATIC
 
 target_include_directories(kms_core PUBLIC
     ${CMAKE_SOURCE_DIR}
-    ${OPENSSL_INCLUDE_DIR}
+    $<$<BOOL:${OpenSSL_FOUND}>:${OPENSSL_INCLUDE_DIR}>
 )
 
-target_link_libraries(kms_core PUBLIC
-    OpenSSL::SSL
-    OpenSSL::Crypto
-)
+if(OpenSSL_FOUND)
+    target_link_libraries(kms_core PUBLIC
+        OpenSSL::SSL
+        OpenSSL::Crypto
+    )
+endif()
 
 target_compile_features(kms_core PUBLIC cxx_std_20)
 

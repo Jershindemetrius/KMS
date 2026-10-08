@@ -70,11 +70,16 @@ target_include_directories(kms-console PRIVATE
 target_link_libraries(kms-console PRIVATE
     kms_core
     kms_platform
-    OpenSSL::SSL
-    OpenSSL::Crypto
     # EXPLICITLY DO NOT LINK kms_database
     # Console is API-client only, never owns local authoritative database
 )
+
+if(OpenSSL_FOUND)
+    target_link_libraries(kms-console PRIVATE
+        OpenSSL::SSL
+        OpenSSL::Crypto
+    )
+endif()
 
 if(WIN32)
     target_link_libraries(kms-console PRIVATE

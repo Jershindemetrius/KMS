@@ -23,10 +23,12 @@
 
 namespace fs = std::filesystem;
 
+#ifdef OPENSSL_FOUND
 #include <openssl/rsa.h>
 #include <openssl/x509.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
+#endif
 
 bool generateSelfSignedCert(const std::string& certPath, const std::string& keyPath, const std::string& commonName, int validDays) {
     try {

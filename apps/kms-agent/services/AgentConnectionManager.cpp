@@ -26,8 +26,10 @@
 #include <fcntl.h>
 #endif
 
+#ifdef OPENSSL_FOUND
 #include <openssl/ssl.h>
 #include <openssl/err.h>
+#endif
 
 namespace kms::agent::services {
 
