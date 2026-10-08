@@ -6,6 +6,7 @@ add_executable(kms_unit_tests
     unit/test_agent_lifecycle.cpp
     unit/test_security_negative.cpp
     integration/test_load_60_pcs.cpp
+    integration/test_tls_transport.cpp
     # FIXME: integration/test_cross_platform_consistency.cpp - Temporarily commented: uses outdated API
     # FIXME: integration/test_api_paths.cpp - Temporarily commented: uses outdated KmsApiClient methods (setServerAddress, createSession, registerDevice, getDevices)
     # FIXME: integration/test_offline_database.cpp - Temporarily commented: needs review

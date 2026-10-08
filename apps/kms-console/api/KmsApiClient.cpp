@@ -14,6 +14,8 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <openssl/ssl.h>
+#include <openssl/err.h>
 
 namespace kms::console::api {
 
@@ -36,6 +38,22 @@ KmsApiClient::KmsApiClient() {
             } catch (...) {}
         }
     }
+    if (const char* envTls = std::getenv("KMS_TLS_ENABLED")) {
+        if (envTls && std::strlen(envTls) > 0) {
+            std::string tlsStr(envTls);
+            m_useTls = (tlsStr == "1" || tlsStr == "true" || tlsStr == "TRUE" || tlsStr == "yes");
+        }
+    } else if (const char* envServerTls = std::getenv("KMS_SERVER_TLS")) {
+        if (envServerTls && std::strlen(envServerTls) > 0) {
+            std::string tlsStr(envServerTls);
+            m_useTls = (tlsStr == "1" || tlsStr == "true" || tlsStr == "TRUE" || tlsStr == "yes");
+        }
+    }
+    if (const char* envCa = std::getenv("KMS_TLS_CA")) {
+        if (envCa && std::strlen(envCa) > 0) {
+            m_tlsCaPath = envCa;
+        }
+    }
 }
 
 KmsApiClient::KmsApiClient(std::string host, uint16_t port) {
@@ -48,8 +66,13 @@ KmsApiClient::KmsApiClient(const std::string& baseUrl) {
 
 void KmsApiClient::setServerEndpoint(std::string host, uint16_t port) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (host.rfind("http://", 0) == 0) host = host.substr(7);
-    if (host.rfind("https://", 0) == 0) host = host.substr(8);
+    if (host.rfind("https://", 0) == 0) {
+        m_useTls = true;
+        host = host.substr(8);
+    } else if (host.rfind("http://", 0) == 0) {
+        m_useTls = false;
+        host = host.substr(7);
+    }
     size_t colon = host.find(':');
     if (colon != std::string::npos) {
         try {
@@ -59,6 +82,26 @@ void KmsApiClient::setServerEndpoint(std::string host, uint16_t port) {
     }
     m_serverHost = host.empty() ? "127.0.0.1" : host;
     m_serverPort = (port == 0) ? core::constants::DEFAULT_HTTP_PORT : port;
+}
+
+void KmsApiClient::setTlsEnabled(bool enabled) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_useTls = enabled;
+}
+
+bool KmsApiClient::isTlsEnabled() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_useTls;
+}
+
+void KmsApiClient::setTlsCaPath(std::string caPath) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_tlsCaPath = std::move(caPath);
+}
+
+void KmsApiClient::setAllowSelfSigned(bool allow) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_allowSelfSigned = allow;
 }
 
 const std::string& KmsApiClient::getServerHost() const {
@@ -73,7 +116,7 @@ uint16_t KmsApiClient::getServerPort() const {
 
 std::string KmsApiClient::getBaseUrl() const {
     std::lock_guard<std::mutex> lock(m_mutex);
-    return "http://" + m_serverHost + ":" + std::to_string(m_serverPort);
+    return (m_useTls ? "https://" : "http://") + m_serverHost + ":" + std::to_string(m_serverPort);
 }
 
 const std::string& KmsApiClient::getAuthToken() const {
@@ -120,11 +163,17 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
     std::string host;
     uint16_t port = core::constants::DEFAULT_HTTP_PORT;
     std::string token;
+    bool useTls = false;
+    std::string caPath;
+    bool allowSelfSigned = true;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         host = m_serverHost;
         port = m_serverPort;
         token = m_authToken;
+        useTls = m_useTls;
+        caPath = m_tlsCaPath;
+        allowSelfSigned = m_allowSelfSigned;
     }
 
     std::string resolveHost = host.empty() ? "127.0.0.1" : host;
@@ -185,6 +234,89 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
         return res;
     }
 
+    SSL* ssl = nullptr;
+    SSL_CTX* sslCtx = nullptr;
+    if (useTls) {
+        SSL_library_init();
+        OpenSSL_add_all_algorithms();
+        SSL_load_error_strings();
+
+        sslCtx = SSL_CTX_new(TLS_client_method());
+        if (!sslCtx) {
+            CLOSE_SOCK(sock);
+            res.statusCode = 0;
+            res.body = "Failed to create OpenSSL client context";
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                m_serverOnline = false;
+                m_lastConnectionError = res.body;
+            }
+            return res;
+        }
+
+        if (!caPath.empty()) {
+            if (SSL_CTX_load_verify_locations(sslCtx, caPath.c_str(), nullptr) <= 0) {
+                SSL_CTX_free(sslCtx);
+                CLOSE_SOCK(sock);
+                res.statusCode = 0;
+                res.body = "Failed to load CA file: " + caPath;
+                {
+                    std::lock_guard<std::mutex> lock(m_mutex);
+                    m_serverOnline = false;
+                    m_lastConnectionError = res.body;
+                }
+                return res;
+            }
+            SSL_CTX_set_verify(sslCtx, SSL_VERIFY_PEER, nullptr);
+        } else if (allowSelfSigned) {
+            SSL_CTX_set_verify(sslCtx, SSL_VERIFY_NONE, nullptr);
+        } else {
+            SSL_CTX_set_default_verify_paths(sslCtx);
+            SSL_CTX_set_verify(sslCtx, SSL_VERIFY_PEER, nullptr);
+        }
+
+        ssl = SSL_new(sslCtx);
+        if (!ssl) {
+            SSL_CTX_free(sslCtx);
+            CLOSE_SOCK(sock);
+            res.statusCode = 0;
+            res.body = "Failed to create SSL structure";
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                m_serverOnline = false;
+                m_lastConnectionError = res.body;
+            }
+            return res;
+        }
+
+        SSL_set_tlsext_host_name(ssl, resolveHost.c_str());
+        SSL_set_fd(ssl, static_cast<int>(sock));
+
+        if (SSL_connect(ssl) <= 0) {
+            SSL_free(ssl);
+            SSL_CTX_free(sslCtx);
+            CLOSE_SOCK(sock);
+            res.statusCode = 0;
+            res.body = "TLS handshake / certificate verification failed";
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                m_serverOnline = false;
+                m_lastConnectionError = res.body;
+            }
+            return res;
+        }
+    }
+
+    auto doSend = [sock, ssl](const char* buf, int len) -> int {
+        if (ssl) return SSL_write(ssl, buf, len);
+        return send(sock, buf, len, 0);
+    };
+
+    auto doRecv = [sock, ssl](char* buf, int len) -> int {
+        if (ssl) return SSL_read(ssl, buf, len);
+        return recv(sock, buf, len, 0);
+    };
+
     std::stringstream reqStream;
     reqStream << method << " " << path << " HTTP/1.1\r\n";
     reqStream << "Host: " << host << ":" << port << "\r\n";
@@ -208,7 +340,7 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
     size_t remaining = reqStr.size();
     bool sendOk = true;
     while (remaining > 0) {
-        int sent = send(sock, sendPtr, static_cast<int>(remaining), 0);
+        int sent = doSend(sendPtr, static_cast<int>(remaining));
         if (sent <= 0) {
             sendOk = false;
             break;
@@ -218,6 +350,11 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
     }
 
     if (!sendOk) {
+        if (ssl) {
+            SSL_shutdown(ssl);
+            SSL_free(ssl);
+        }
+        if (sslCtx) SSL_CTX_free(sslCtx);
         CLOSE_SOCK(sock);
         res.statusCode = 0;
         res.body = "Failed to send request";
@@ -232,10 +369,16 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
     std::string rawResponse;
     char buffer[4096];
     while (true) {
-        int r = recv(sock, buffer, sizeof(buffer), 0);
+        int r = doRecv(buffer, sizeof(buffer));
         if (r <= 0) break;
         rawResponse.append(buffer, r);
     }
+
+    if (ssl) {
+        SSL_shutdown(ssl);
+        SSL_free(ssl);
+    }
+    if (sslCtx) SSL_CTX_free(sslCtx);
     CLOSE_SOCK(sock);
 
     if (rawResponse.empty()) {

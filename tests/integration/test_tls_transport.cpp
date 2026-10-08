@@ -1,0 +1,138 @@
+#include "apps/kms-server/http/HttpServer.hpp"
+#include "apps/kms-server/api/ApiController.hpp"
+#include "apps/kms-console/api/KmsApiClient.hpp"
+#include "apps/kms-server/services/DeviceRegistryService.hpp"
+#include "apps/kms-server/services/AuthService.hpp"
+#include "apps/kms-server/services/SessionCoordinatorService.hpp"
+#include "apps/kms-server/services/AuditService.hpp"
+#include "apps/kms-server/services/BulkImportService.hpp"
+#include "core/logging/Logger.hpp"
+#include "core/networking/WinsockGuard.hpp"
+#include "core/networking/SocketCompat.hpp"
+#include <iostream>
+#include <cassert>
+#include <thread>
+#include <chrono>
+#include <filesystem>
+
+namespace fs = std::filesystem;
+
+void testTlsTransportFullSuite() {
+    std::cout << "\n==================================================" << std::endl;
+    std::cout << "RUNNING REAL TLS/HTTPS TRANSPORT SUITE (PHASE 8)" << std::endl;
+    std::cout << "==================================================" << std::endl;
+
+    kms::core::networking::WinsockGuard::ensureInitialized();
+
+    std::string certPath = "configs/test_server.crt";
+    std::string keyPath = "configs/test_server.key";
+    if (!fs::exists(certPath) || !fs::exists(keyPath)) {
+        std::cout << "[TLS TEST] Warning: test certs not found, generating..." << std::endl;
+        std::system("./build/apps/kms-tools/kms-certgen --out-cert configs/test_server.crt --out-key configs/test_server.key --cn localhost >/dev/null 2>&1");
+    }
+
+    assert(fs::exists(certPath) && "TLS Certificate file missing");
+    assert(fs::exists(keyPath) && "TLS Key file missing");
+
+    // Initialize Server Services & Router
+    kms::server::api::ApiController controller;
+
+    constexpr uint16_t TLS_TEST_PORT = 18443;
+    kms::server::http::HttpServer tlsServer("127.0.0.1", TLS_TEST_PORT, true, certPath, keyPath);
+    controller.registerRoutes(tlsServer.router());
+
+    auto startRes = tlsServer.start();
+    assert(startRes.isOk() && "TLS Server start failed");
+    assert(tlsServer.isTlsEnabled() && "TLS status flag not enabled on HttpServer");
+    std::cout << "[TLS TEST 1/8] PASS: TLS Server started on 127.0.0.1:" << TLS_TEST_PORT << std::endl;
+
+    // Client Setup
+    kms::console::api::KmsApiClient client("127.0.0.1", TLS_TEST_PORT);
+    client.setTlsEnabled(true);
+    client.setAllowSelfSigned(true);
+    assert(client.isTlsEnabled() && "Client TLS mode not active");
+
+    // 1. TLS Handshake & Health Check
+    auto healthRes = client.checkHealth();
+    assert(healthRes.isOk() && "TLS Health check request failed");
+    std::cout << "[TLS TEST 2/8] PASS: TLS Client handshake and health check succeeded" << std::endl;
+
+    // 2. Authentication over TLS
+    auto loginRes = client.login("admin", "admin123");
+    assert(loginRes.isOk() && "TLS Login failed");
+    assert(client.isAuthenticated() && "Client auth token not stored");
+    std::cout << "[TLS TEST 3/8] PASS: REST Authentication succeeded over TLS" << std::endl;
+
+    // 3. Screen Frame GET & 304 Not Modified over TLS
+    std::string testDeviceId = "tls_dev_001";
+    kms::core::DeviceInfo devInfo{};
+    devInfo.deviceId = testDeviceId;
+    devInfo.hostname = "TLS-PC-01";
+    devInfo.macAddresses = {"AA:BB:CC:DD:EE:FF"};
+    devInfo.currentIpAddress = "127.0.0.1";
+    devInfo.osType = kms::core::OperatingSystemType::MacOS;
+    devInfo.osVersion = "14.0";
+    devInfo.cpuArchitecture = "x86_64";
+    devInfo.agentVersion = "1.0.0";
+    devInfo.status = kms::core::DeviceStatus::Online;
+    (void)kms::server::services::DeviceRegistryService::instance().registerOrUpdateDevice(devInfo);
+
+    std::vector<uint8_t> frameData = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4, 5};
+    (void)kms::server::services::DeviceRegistryService::instance().updateScreenFrame(testDeviceId, frameData, 640, 480);
+
+    auto frame200 = client.fetchScreenFrame(testDeviceId, false, 0);
+    assert(frame200.statusCode == 200 && "TLS screen frame GET should return HTTP 200");
+    assert(frame200.width == 640 && frame200.height == 480 && "TLS screen frame dimensions match");
+    assert(frame200.timestampMs > 0 && "TLS screen frame timestamp valid");
+    assert(frame200.data.size() == frameData.size() && "TLS screen frame body byte size match");
+    std::cout << "[TLS TEST 4/8] PASS: Screen frame GET over TLS returned HTTP 200 with valid headers" << std::endl;
+
+    auto frame304 = client.fetchScreenFrame(testDeviceId, false, frame200.timestampMs);
+    assert(frame304.statusCode == 304 && "TLS conditional screen frame GET should return HTTP 304");
+    assert(frame304.data.empty() && "304 response body must be empty over TLS");
+    std::cout << "[TLS TEST 5/8] PASS: Conditional 304 request succeeded over TLS" << std::endl;
+
+    // 4. Control Action over TLS
+    auto lockRes = client.lockDevice(testDeviceId);
+    assert(lockRes.isOk() && "TLS device lock control action failed");
+    auto devModel = client.getDevice(testDeviceId);
+    assert(devModel.isOk() && devModel.getValue().isLocked == true && "Device lock state not updated");
+    std::cout << "[TLS TEST 6/8] PASS: Control action (lock device) succeeded over TLS" << std::endl;
+
+    // 5. Plaintext Request to TLS Port Rejected
+    socket_t plainSock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in saddr{};
+    saddr.sin_family = AF_INET;
+    saddr.sin_port = htons(TLS_TEST_PORT);
+    inet_pton(AF_INET, "127.0.0.1", &saddr.sin_addr);
+    connect(plainSock, reinterpret_cast<sockaddr*>(&saddr), sizeof(saddr));
+
+    const char* plainReq = "GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    send(plainSock, plainReq, static_cast<int>(strlen(plainReq)), 0);
+
+    char respBuf[512] = {0};
+    int r = recv(plainSock, respBuf, sizeof(respBuf), 0);
+    // TLS server must fail SSL_accept and close socket (r <= 0) without serving plaintext HTTP response
+    assert(r <= 0 && "Plaintext request to TLS port must be rejected with socket closure");
+    CLOSE_SOCK(plainSock);
+    std::cout << "[TLS TEST 7/8] PASS: Plaintext request to TLS port was cleanly rejected" << std::endl;
+
+    // 6. Server Restart and Reconnect Recovery over TLS
+    tlsServer.stop();
+    assert(!tlsServer.isRunning() && "TLS server did not stop");
+
+    auto healthFail = client.checkHealth();
+    assert(!healthFail.isOk() && "Client request to stopped server must fail");
+
+    auto restartRes = tlsServer.start();
+    assert(restartRes.isOk() && "TLS server restart failed");
+
+    auto healthRecovered = client.checkHealth();
+    assert(healthRecovered.isOk() && "Client reconnect over TLS after server restart failed");
+    std::cout << "[TLS TEST 8/8] PASS: TLS server restart and client reconnect recovery verified" << std::endl;
+
+    tlsServer.stop();
+    std::cout << "==================================================" << std::endl;
+    std::cout << "ALL REAL TLS TRANSPORT INTEGRATION TESTS PASSED 100%" << std::endl;
+    std::cout << "==================================================\n" << std::endl;
+}

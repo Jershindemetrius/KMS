@@ -38,4 +38,11 @@ target_include_directories(kms_core PUBLIC
     ${CMAKE_SOURCE_DIR}
 )
 
+target_link_libraries(kms_core PUBLIC
+    OpenSSL::SSL
+    OpenSSL::Crypto
+)
+
 target_compile_features(kms_core PUBLIC cxx_std_20)
+
+

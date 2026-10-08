@@ -53,6 +53,8 @@ private:
     mutable std::mutex m_clientMutex;
     std::vector<uintptr_t> m_activeSockets;
     std::vector<ClientWorker> m_clientWorkers;
+    void* m_sslCtx{nullptr};
 };
+
 
 } // namespace kms::server::http

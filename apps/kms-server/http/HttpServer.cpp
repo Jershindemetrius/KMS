@@ -4,7 +4,10 @@
 #include <cstring>
 #ifndef _WIN32
 #include <fcntl.h>
+#include <signal.h>
 #endif
+#include <openssl/ssl.h>
+#include <openssl/err.h>
 
 namespace kms::server::http {
 
@@ -24,7 +27,42 @@ core::Result<void> HttpServer::start() {
         return core::Result<void>::ok();
     }
 
+#ifndef _WIN32
+    signal(SIGPIPE, SIG_IGN);
+#endif
+
     core::networking::WinsockGuard::ensureInitialized();
+
+    if (m_enableTls) {
+        SSL_library_init();
+        OpenSSL_add_all_algorithms();
+        SSL_load_error_strings();
+
+        const SSL_METHOD* method = TLS_server_method();
+        SSL_CTX* ctx = SSL_CTX_new(method);
+        if (!ctx) {
+            return core::Result<void>::err("Failed to create OpenSSL SSL_CTX");
+        }
+
+        SSL_CTX_set_options(ctx, SSL_OP_NO_SSLv2 | SSL_OP_NO_SSLv3 | SSL_OP_NO_TLSv1 | SSL_OP_NO_TLSv1_1);
+
+        if (SSL_CTX_use_certificate_file(ctx, m_tlsCertPath.c_str(), SSL_FILETYPE_PEM) <= 0) {
+            SSL_CTX_free(ctx);
+            return core::Result<void>::err("Failed to load TLS certificate from: " + m_tlsCertPath);
+        }
+
+        if (SSL_CTX_use_PrivateKey_file(ctx, m_tlsKeyPath.c_str(), SSL_FILETYPE_PEM) <= 0) {
+            SSL_CTX_free(ctx);
+            return core::Result<void>::err("Failed to load TLS private key from: " + m_tlsKeyPath);
+        }
+
+        if (!SSL_CTX_check_private_key(ctx)) {
+            SSL_CTX_free(ctx);
+            return core::Result<void>::err("TLS Private key does not match public certificate");
+        }
+
+        m_sslCtx = ctx;
+    }
 
     socket_t listenSock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (listenSock == INVALID_SOCK) {
@@ -123,6 +161,11 @@ void HttpServer::stop() {
         if (t.joinable()) {
             t.join();
         }
+    }
+
+    if (m_sslCtx) {
+        SSL_CTX_free(static_cast<SSL_CTX*>(m_sslCtx));
+        m_sslCtx = nullptr;
     }
     KMS_LOG_INFO("HTTP server stopped.");
 }
@@ -288,6 +331,36 @@ static std::string urlDecode(std::string_view in) {
 
 void HttpServer::handleClient(uintptr_t clientSocket, std::string clientIp) {
     socket_t sock = static_cast<socket_t>(clientSocket);
+
+    SSL* ssl = nullptr;
+    if (m_enableTls && m_sslCtx != nullptr) {
+        ssl = SSL_new(static_cast<SSL_CTX*>(m_sslCtx));
+        if (!ssl) {
+            CLOSE_SOCK(sock);
+            return;
+        }
+        SSL_set_fd(ssl, static_cast<int>(sock));
+        if (SSL_accept(ssl) <= 0) {
+            SSL_free(ssl);
+            CLOSE_SOCK(sock);
+            return;
+        }
+    }
+
+    auto doRecv = [sock, ssl](char* buf, int len) -> int {
+        if (ssl) {
+            return SSL_read(ssl, buf, len);
+        }
+        return recv(sock, buf, len, 0);
+    };
+
+    auto doSend = [sock, ssl](const char* buf, int len) -> int {
+        if (ssl) {
+            return SSL_write(ssl, buf, len);
+        }
+        return send(sock, buf, len, 0);
+    };
+
     std::string rawHttp;
     rawHttp.reserve(16384);
     std::vector<char> buffer(8192);
@@ -298,7 +371,7 @@ void HttpServer::handleClient(uintptr_t clientSocket, std::string clientIp) {
     // Multi-pass header accumulation loop until complete headers or max limit (BUG-08)
     constexpr size_t MAX_HEADER_BYTES = 32768; // 32KB max headers
     while (rawHttp.size() < MAX_HEADER_BYTES) {
-        int bytesRead = recv(sock, buffer.data(), static_cast<int>(buffer.size()), 0);
+        int bytesRead = doRecv(buffer.data(), static_cast<int>(buffer.size()));
         if (bytesRead <= 0) break;
         rawHttp.append(buffer.data(), bytesRead);
 
@@ -316,41 +389,45 @@ void HttpServer::handleClient(uintptr_t clientSocket, std::string clientIp) {
 
     if (!rawHttp.empty() && headerEnd != std::string::npos) {
         std::string headersPart = rawHttp.substr(0, headerEnd);
-            size_t bodyStart = headerEnd + headerDelimiterLen;
-            size_t initialBodyBytes = rawHttp.size() - bodyStart;
+        size_t bodyStart = headerEnd + headerDelimiterLen;
+        size_t initialBodyBytes = rawHttp.size() - bodyStart;
 
-            std::string headersLower = headersPart;
-            for (char& c : headersLower) {
-                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            }
-            size_t clPos = headersLower.find("content-length:");
-            size_t targetLen = (clPos != std::string::npos) ? 15 : 0;
+        std::string headersLower = headersPart;
+        for (char& c : headersLower) {
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        size_t clPos = headersLower.find("content-length:");
+        size_t targetLen = (clPos != std::string::npos) ? 15 : 0;
 
-            if (clPos != std::string::npos) {
-                size_t valStart = headersPart.find_first_not_of(" \t", clPos + targetLen);
-                size_t valEnd = headersPart.find_first_of("\r\n", valStart);
-                if (valStart != std::string::npos) {
-                    std::string clStr = headersPart.substr(valStart, (valEnd != std::string::npos ? valEnd - valStart : std::string::npos));
-                    try {
-                        size_t contentLength = std::stoull(clStr);
-                        constexpr size_t MAX_PAYLOAD_SIZE = 32 * 1024 * 1024; // 32MB max body size (BUG-23)
-                        if (contentLength > MAX_PAYLOAD_SIZE) {
-                            HttpResponse tooLarge = HttpResponse::error(413, "Payload Too Large: Exceeds 32MB limit");
-                            std::string s = tooLarge.serializeToString();
-                            send(sock, s.data(), static_cast<int>(s.size()), 0);
-                            CLOSE_SOCK(sock);
-                            return;
+        if (clPos != std::string::npos) {
+            size_t valStart = headersPart.find_first_not_of(" \t", clPos + targetLen);
+            size_t valEnd = headersPart.find_first_of("\r\n", valStart);
+            if (valStart != std::string::npos) {
+                std::string clStr = headersPart.substr(valStart, (valEnd != std::string::npos ? valEnd - valStart : std::string::npos));
+                try {
+                    size_t contentLength = std::stoull(clStr);
+                    constexpr size_t MAX_PAYLOAD_SIZE = 32 * 1024 * 1024; // 32MB max body size (BUG-23)
+                    if (contentLength > MAX_PAYLOAD_SIZE) {
+                        HttpResponse tooLarge = HttpResponse::error(413, "Payload Too Large: Exceeds 32MB limit");
+                        std::string s = tooLarge.serializeToString();
+                        doSend(s.data(), static_cast<int>(s.size()));
+                        if (ssl) {
+                            SSL_shutdown(ssl);
+                            SSL_free(ssl);
                         }
-                        while (initialBodyBytes < contentLength) {
-                            int r = recv(sock, buffer.data(), static_cast<int>(buffer.size()), 0);
-                            if (r <= 0) break;
-                            rawHttp.append(buffer.data(), r);
-                            initialBodyBytes += r;
-                        }
-                    } catch (...) {}
-                }
+                        CLOSE_SOCK(sock);
+                        return;
+                    }
+                    while (initialBodyBytes < contentLength) {
+                        int r = doRecv(buffer.data(), static_cast<int>(buffer.size()));
+                        if (r <= 0) break;
+                        rawHttp.append(buffer.data(), r);
+                        initialBodyBytes += r;
+                    }
+                } catch (...) {}
             }
         }
+    }
 
     if (!rawHttp.empty()) {
         HttpRequest req = parseRawRequest(rawHttp, std::move(clientIp));
@@ -360,14 +437,21 @@ void HttpServer::handleClient(uintptr_t clientSocket, std::string clientIp) {
         std::string responseStr = resp.serializeToString();
         size_t totalSent = 0;
         while (totalSent < responseStr.size()) {
-            int sent = send(sock, responseStr.data() + totalSent, static_cast<int>(responseStr.size() - totalSent), 0);
+            int sent = doSend(responseStr.data() + totalSent, static_cast<int>(responseStr.size() - totalSent));
             if (sent <= 0) break;
             totalSent += sent;
         }
 
-        shutdown(sock, SHUTDOWN_WRITE);
+        if (ssl) {
+            SSL_shutdown(ssl);
+        } else {
+            shutdown(sock, SHUTDOWN_WRITE);
+        }
     }
 
+    if (ssl) {
+        SSL_free(ssl);
+    }
     CLOSE_SOCK(sock);
 }
 

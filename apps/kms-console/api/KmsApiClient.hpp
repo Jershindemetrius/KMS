@@ -129,6 +129,11 @@ public:
     ~KmsApiClient() = default;
 
     void setServerEndpoint(std::string host, uint16_t port);
+    void setTlsEnabled(bool enabled);
+    [[nodiscard]] bool isTlsEnabled() const;
+    void setTlsCaPath(std::string caPath);
+    void setAllowSelfSigned(bool allow);
+
     [[nodiscard]] const std::string& getServerHost() const;
     [[nodiscard]] uint16_t getServerPort() const;
     [[nodiscard]] std::string getBaseUrl() const;
@@ -232,6 +237,9 @@ private:
     AuthModel m_currentUser;
     mutable bool m_serverOnline{false};
     mutable std::string m_lastConnectionError;
+    mutable bool m_useTls{false};
+    mutable std::string m_tlsCaPath;
+    mutable bool m_allowSelfSigned{true};
 };
 
 } // namespace kms::console::api

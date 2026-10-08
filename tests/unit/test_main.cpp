@@ -1,5 +1,8 @@
 #include "database/src/DatabaseManager.hpp"
 #include <filesystem>
+#ifndef _WIN32
+#include <signal.h>
+#endif
 
 void testBulkCsvImport();  // FIXME: Commented integration test
 void testPolicyWatchdogFailSafe();  // FIXME: Commented integration test
@@ -21,6 +24,10 @@ namespace kms::tests {
 int main(int argc, char* argv[]) {
     (void)argc;
     (void)argv;
+
+#ifndef _WIN32
+    signal(SIGPIPE, SIG_IGN);
+#endif
     
     std::string testDbPath = (std::filesystem::temp_directory_path() / "kms_unit_test_db.json").string();
     std::error_code cleanEc;
@@ -56,6 +63,7 @@ int main(int argc, char* argv[]) {
     
 void testScreenFrameHeaderContractAnd304();
 void testReconnectAndServerRestartRecovery();
+void testTlsTransportFullSuite();
 
     // Scale & Advanced Integration Tests
     testBulkCsvImport();
@@ -63,6 +71,7 @@ void testReconnectAndServerRestartRecovery();
     test60DeviceScaleConcurrency();
     testScreenFrameHeaderContractAnd304();
     testReconnectAndServerRestartRecovery();
+    testTlsTransportFullSuite();
 
 
 

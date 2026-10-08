@@ -26,6 +26,9 @@
 #include <fcntl.h>
 #endif
 
+#include <openssl/ssl.h>
+#include <openssl/err.h>
+
 namespace kms::agent::services {
 
 struct HttpAgentResponse {
@@ -39,6 +42,18 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
         return resp;
     }
     core::networking::WinsockGuard::ensureInitialized();
+
+    bool useTls = false;
+    if (const char* envTls = std::getenv("KMS_TLS_ENABLED")) {
+        std::string s(envTls);
+        useTls = (s == "1" || s == "true" || s == "TRUE" || s == "yes");
+    } else if (const char* envServerTls = std::getenv("KMS_SERVER_TLS")) {
+        std::string s(envServerTls);
+        useTls = (s == "1" || s == "true" || s == "TRUE" || s == "yes");
+    }
+    if (port == 443 || port == 8443) {
+        useTls = true;
+    }
 
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
@@ -76,6 +91,44 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
 
     if (s == INVALID_SOCK) return resp;
 
+    SSL* ssl = nullptr;
+    SSL_CTX* sslCtx = nullptr;
+    if (useTls) {
+        SSL_library_init();
+        OpenSSL_add_all_algorithms();
+        SSL_load_error_strings();
+
+        sslCtx = SSL_CTX_new(TLS_client_method());
+        if (!sslCtx) {
+            CLOSE_SOCK(s);
+            return resp;
+        }
+
+        if (const char* envCa = std::getenv("KMS_TLS_CA")) {
+            if (std::strlen(envCa) > 0) {
+                SSL_CTX_load_verify_locations(sslCtx, envCa, nullptr);
+            }
+        }
+        SSL_CTX_set_verify(sslCtx, SSL_VERIFY_NONE, nullptr);
+
+        ssl = SSL_new(sslCtx);
+        if (!ssl) {
+            SSL_CTX_free(sslCtx);
+            CLOSE_SOCK(s);
+            return resp;
+        }
+
+        SSL_set_tlsext_host_name(ssl, host.c_str());
+        SSL_set_fd(ssl, static_cast<int>(s));
+
+        if (SSL_connect(ssl) <= 0) {
+            SSL_free(ssl);
+            SSL_CTX_free(sslCtx);
+            CLOSE_SOCK(s);
+            return resp;
+        }
+    }
+
     std::ostringstream oss;
     oss << method << " " << path << " HTTP/1.1\r\n"
         << "Host: " << host << ":" << port << "\r\n"
@@ -88,22 +141,27 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
     oss << "Connection: close\r\n\r\n";
     std::string headers = oss.str();
 
-    auto sendAll = [](socket_t sock, const char* buffer, size_t length) -> bool {
+    auto doSendAll = [s, ssl](const char* buffer, size_t length) -> bool {
         size_t totalSent = 0;
         while (totalSent < length) {
-            int sent = send(sock, buffer + totalSent, static_cast<int>(length - totalSent), 0);
+            int sent = ssl ? SSL_write(ssl, buffer + totalSent, static_cast<int>(length - totalSent))
+                           : send(s, buffer + totalSent, static_cast<int>(length - totalSent), 0);
             if (sent <= 0) return false;
             totalSent += sent;
         }
         return true;
     };
 
-    if (!sendAll(s, headers.data(), headers.size())) {
+    if (!doSendAll(headers.data(), headers.size())) {
+        if (ssl) { SSL_shutdown(ssl); SSL_free(ssl); }
+        if (sslCtx) SSL_CTX_free(sslCtx);
         CLOSE_SOCK(s);
         return resp;
     }
     if (data && dataLen > 0) {
-        if (!sendAll(s, static_cast<const char*>(data), dataLen)) {
+        if (!doSendAll(static_cast<const char*>(data), dataLen)) {
+            if (ssl) { SSL_shutdown(ssl); SSL_free(ssl); }
+            if (sslCtx) SSL_CTX_free(sslCtx);
             CLOSE_SOCK(s);
             return resp;
         }
@@ -112,11 +170,17 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
     std::string rawResp;
     char buf[2048];
     while (true) {
-        int r = recv(s, buf, sizeof(buf), 0);
+        int r = ssl ? SSL_read(ssl, buf, sizeof(buf)) : recv(s, buf, sizeof(buf), 0);
         if (r <= 0) break;
         rawResp.append(buf, r);
         if (rawResp.size() > 1024 * 1024) break;
     }
+
+    if (ssl) {
+        SSL_shutdown(ssl);
+        SSL_free(ssl);
+    }
+    if (sslCtx) SSL_CTX_free(sslCtx);
     CLOSE_SOCK(s);
 
     size_t space1 = rawResp.find(' ');
