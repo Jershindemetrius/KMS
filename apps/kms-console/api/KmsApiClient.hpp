@@ -94,6 +94,50 @@ struct PolicyModel {
     std::vector<std::string> blockedApps;
 };
 
+struct EligibleStudentModel {
+    std::string userId;
+    std::string registrationNumber;
+    std::string fullName;
+    std::string email;
+    bool isAssignedToThisClass{false};
+    bool isAssignedElsewhere{false};
+    std::string currentClassId;
+    std::string currentClassName;
+};
+
+struct RosterPreviewItemModel {
+    std::string identifier;
+    std::string status; // valid, alreadyAssignedElsewhere, notFound, invalidRole, duplicate, inactive
+    std::string studentId;
+    std::string registrationNumber;
+    std::string fullName;
+    std::string email;
+    std::string currentClassId;
+    std::string currentClassName;
+    std::string message;
+};
+
+struct RosterPreviewSummaryModel {
+    size_t total{0};
+    size_t valid{0};
+    size_t alreadyAssignedElsewhere{0};
+    size_t notFound{0};
+    size_t invalidRole{0};
+    size_t duplicate{0};
+    size_t inactive{0};
+    std::vector<RosterPreviewItemModel> items;
+};
+
+struct RosterImportResultModel {
+    size_t assigned{0};
+    size_t skippedAlreadyAssigned{0};
+    size_t notFound{0};
+    size_t invalidRole{0};
+    size_t duplicates{0};
+    size_t inactive{0};
+    std::vector<std::string> assignedStudentIds;
+};
+
 struct AuditModel {
     std::string eventId;
     std::string timestamp;
@@ -177,16 +221,24 @@ public:
     [[nodiscard]] core::Result<void> deleteUser(const std::string& userId);
     [[nodiscard]] core::Result<void> changePasswordByEmail(const std::string& email, const std::string& oldPassword, const std::string& newPassword);
     [[nodiscard]] core::Result<void> importUsersCsv(const std::string& csvContent);
-    [[nodiscard]] core::Result<void> assignStudentToClass(const std::string& classId, const std::string& studentId);
 
-    // Classes
+    // Classes & Rosters (Canonical Academic APIs)
     [[nodiscard]] core::Result<std::vector<ClassModel>> fetchClasses();
     [[nodiscard]] core::Result<std::vector<ClassModel>> getAllClasses();
     [[nodiscard]] core::Result<ClassModel> getClassById(const std::string& classId);
     [[nodiscard]] core::Result<ClassModel> createClass(const ClassModel& cl);
     [[nodiscard]] core::Result<void> updateClass(const std::string& classId, const ClassModel& cl);
     [[nodiscard]] core::Result<void> deleteClass(const std::string& classId);
-    [[nodiscard]] core::Result<void> assignFacultyToClass(const std::string& classId, const std::string& facultyEmail, const std::string& facultyId, const std::string& facultyName);
+    [[nodiscard]] core::Result<void> assignFacultyToClass(const std::string& classId, const std::string& facultyId, const std::string& facultyEmail = "", const std::string& facultyName = "");
+    [[nodiscard]] core::Result<void> removeFacultyFromClass(const std::string& classId);
+    [[nodiscard]] core::Result<std::vector<UserModel>> getClassStudents(const std::string& classId);
+    [[nodiscard]] core::Result<std::vector<EligibleStudentModel>> getEligibleStudents(const std::string& classId);
+    [[nodiscard]] core::Result<void> assignStudentToClass(const std::string& classId, const std::string& studentId);
+    [[nodiscard]] core::Result<void> removeStudentFromClass(const std::string& classId, const std::string& studentId);
+    [[nodiscard]] core::Result<RosterPreviewSummaryModel> previewRosterCsv(const std::string& classId, const std::string& csvContent);
+    [[nodiscard]] core::Result<RosterImportResultModel> commitRosterCsv(const std::string& classId, const std::string& csvContent);
+    [[nodiscard]] core::Result<void> bulkAssignStudents(const std::string& classId, const std::vector<std::string>& studentIds);
+    [[nodiscard]] core::Result<void> transferStudent(const std::string& studentId, const std::string& targetClassId);
 
     // Sessions
     [[nodiscard]] core::Result<std::vector<SessionModel>> fetchSessions();

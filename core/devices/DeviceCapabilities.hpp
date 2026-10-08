@@ -1,5 +1,9 @@
 #pragma once
 
+#ifdef DeviceCapabilities
+#undef DeviceCapabilities
+#endif
+
 namespace kms::core {
 
 struct DeviceCapabilities {

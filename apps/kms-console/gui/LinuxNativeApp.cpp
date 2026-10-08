@@ -837,22 +837,28 @@ private:
         drawRect(20, tableY, m_width - 40, 38, getColor(241, 245, 249), cBorder);
         drawString(35, tableY + 24, "COURSE CODE", getColor(71, 85, 105));
         drawString(185, tableY + 24, "MODULE / NAME", getColor(71, 85, 105));
-        drawString(455, tableY + 24, "SECTION & ROOM", getColor(71, 85, 105));
-        drawString(665, tableY + 24, "TIMING", getColor(71, 85, 105));
-        drawString(835, tableY + 24, "ASSIGNED FACULTY", getColor(71, 85, 105));
-        drawString(m_width - 180, tableY + 24, "ACTIONS", getColor(71, 85, 105));
+        drawString(435, tableY + 24, "SECTION & ROOM", getColor(71, 85, 105));
+        drawString(625, tableY + 24, "TIMING", getColor(71, 85, 105));
+        drawString(775, tableY + 24, "ASSIGNED FACULTY", getColor(71, 85, 105));
+        drawString(m_width - 340, tableY + 24, "ENROLLED", getColor(71, 85, 105));
+        drawString(m_width - 240, tableY + 24, "ACTIONS", getColor(71, 85, 105));
 
         int rowY = tableY + 38;
         for (size_t i = 0; i < classes.size(); ++i) {
             const auto& c = classes[i];
             drawString(35, rowY + 26, c.courseCode, cDark);
             drawString(185, rowY + 26, c.courseName, cDark);
-            drawString(455, rowY + 26, c.section + " - " + c.labRoom, getColor(100, 116, 139));
-            drawString(665, rowY + 26, c.scheduleTiming, getColor(51, 65, 85));
-            drawString(835, rowY + 26, c.assignedFacultyEmail.empty() ? "Unassigned" : c.assignedFacultyEmail, getColor(100, 116, 139));
+            drawString(435, rowY + 26, c.section + " - " + c.labRoom, getColor(100, 116, 139));
+            drawString(625, rowY + 26, c.scheduleTiming, getColor(51, 65, 85));
+            std::string facDisplay = c.assignedFacultyName.empty() ? (c.assignedFacultyEmail.empty() ? "Unassigned" : c.assignedFacultyEmail) : (c.assignedFacultyName + " (" + c.assignedFacultyEmail + ")");
+            drawString(775, rowY + 26, facDisplay, getColor(100, 116, 139));
+            drawString(m_width - 340, rowY + 26, std::to_string(c.enrolledStudentIds.size()) + " Enrolled", getColor(5, 150, 105));
 
-            drawRect(m_width - 195, rowY + 8, 80, 26, getColor(238, 242, 255), getColor(199, 210, 254));
-            drawString(m_width - 170, rowY + 25, "Edit", cBlue);
+            drawRect(m_width - 255, rowY + 8, 65, 26, getColor(236, 253, 245), getColor(167, 243, 208));
+            drawString(m_width - 243, rowY + 25, "Roster", getColor(5, 150, 105));
+
+            drawRect(m_width - 180, rowY + 8, 65, 26, getColor(238, 242, 255), getColor(199, 210, 254));
+            drawString(m_width - 162, rowY + 25, "Edit", cBlue);
 
             drawRect(m_width - 105, rowY + 8, 80, 26, getColor(254, 242, 242), getColor(254, 202, 202));
             drawString(m_width - 85, rowY + 25, "Delete", getColor(220, 38, 38));
@@ -1567,11 +1573,20 @@ private:
                     int tableY = 165;
                     int rowY = tableY + 38;
                     for (size_t i = 0; i < classes.size(); ++i) {
-                        if (x >= m_width - 105 && x <= m_width - 25 && y >= rowY + 8 && y <= rowY + 34) {
-                            (void)KmsApiClient::instance().deleteClass(classes[i].classId);
-                            refreshData();
-                            render();
-                            return;
+                        if (y >= rowY + 8 && y <= rowY + 34) {
+                            if (x >= m_width - 255 && x <= m_width - 190) { // Roster
+                                auto rosterRes = KmsApiClient::instance().getClassStudents(classes[i].classId);
+                                KMS_LOG_INFO("Class " + classes[i].courseCode + " enrolled count: " + std::to_string(rosterRes.valueOr({}).size()));
+                                refreshData();
+                                render();
+                                return;
+                            }
+                            if (x >= m_width - 105 && x <= m_width - 25) { // Delete
+                                (void)KmsApiClient::instance().deleteClass(classes[i].classId);
+                                refreshData();
+                                render();
+                                return;
+                            }
                         }
                         rowY += 42;
                     }

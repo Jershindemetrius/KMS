@@ -13,6 +13,7 @@
 #include "core/common/PathManager.hpp"
 #include "core/serialization/JsonSerializer.hpp"
 #include "core/logging/Logger.hpp"
+#include "SessionCoordinatorService.hpp"
 #include <fstream>
 #include <sstream>
 #include <filesystem>
@@ -632,31 +633,13 @@ core::Result<void> AuthService::adminResetPassword(const core::UserId& userId, c
     return core::Result<void>::ok();
 }
 
-core::Result<void> AuthService::assignStudentToClass(const std::string& emailOrRegNo, const std::string& classId, const std::string& className) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    for (auto& [_, u] : m_users) {
-        if (core::iequals(u.email, emailOrRegNo) ||
-            core::iequals(u.registrationNumber, emailOrRegNo) ||
-            core::iequals(u.userId, emailOrRegNo)) {
-
-            // 1. Create candidate for persistence check
-            UserRecord updatedUser = u;
-            updatedUser.assignedClassId = classId;
-            updatedUser.assignedClassName = className;
-
-            // 2. Persist to Database on disk first
-            auto dbRes = db::DatabaseManager::instance().saveUser(updatedUser);
-            if (!dbRes.isOk()) {
-                KMS_LOG_WARN("Failed to persist student class assignment to database: " + dbRes.error());
-                return dbRes;
-            }
-
-            // 3. Only update memory cache on successful persistence
-            u = updatedUser;
-                    return core::Result<void>::ok();
-        }
+core::Result<void> AuthService::assignStudentToClass(const std::string& emailOrRegNo, const std::string& classId, const std::string& /*className*/) {
+    auto res = SessionCoordinatorService::instance().assignStudentToClass(classId, emailOrRegNo, "SYSTEM", core::UserRole::Admin);
+    if (res.status == AssignStudentResult::Status::Ok || res.status == AssignStudentResult::Status::IdempotentOk) {
+        reloadFromDatabase();
+        return core::Result<void>::ok();
     }
-    return core::Result<void>::err("Student record not found for assignment: " + emailOrRegNo);
+    return core::Result<void>::err(res.message);
 }
 
 std::vector<UserRecord> AuthService::getAllUsers() const {

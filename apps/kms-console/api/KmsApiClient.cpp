@@ -961,14 +961,6 @@ core::Result<void> KmsApiClient::importUsersCsv(const std::string& csvContent) {
     return (r.statusCode == 200 || r.statusCode == 201) ? core::Result<void>::ok() : core::Result<void>::err("Failed to import CSV");
 }
 
-core::Result<void> KmsApiClient::assignStudentToClass(const std::string& classId, const std::string& studentId) {
-    core::json::Value body(core::json::Object{});
-    body["classId"] = classId;
-    body["studentId"] = studentId;
-    auto r = request("POST", "/api/v1/classes/assign-student", body.serialize());
-    return (r.statusCode == 200 || r.statusCode == 204) ? core::Result<void>::ok() : core::Result<void>::err("Failed to assign student");
-}
-
 core::Result<std::vector<ClassModel>> KmsApiClient::fetchClasses() {
     auto r = request("GET", "/api/v1/classes");
     if (r.statusCode != 200) {
@@ -1014,11 +1006,36 @@ core::Result<std::vector<ClassModel>> KmsApiClient::getAllClasses() {
 }
 
 core::Result<ClassModel> KmsApiClient::getClassById(const std::string& classId) {
+    auto r = request("GET", "/api/v1/classes/" + classId);
+    if (r.statusCode == 200) {
+        auto json = core::json::Value::parse(r.body);
+        if (json.isObject() && json.hasKey("class") && json["class"].isObject()) {
+            const auto& item = json["class"];
+            ClassModel c;
+            c.classId = item["classId"].asStringOr("");
+            c.courseCode = item["courseCode"].asStringOr("");
+            c.courseName = item["courseName"].asStringOr("");
+            c.section = item["section"].asStringOr("");
+            c.academicYear = item["academicYear"].asStringOr("");
+            c.semester = item["semester"].asStringOr("");
+            c.assignedFacultyId = item["assignedFacultyId"].asStringOr("");
+            c.assignedFacultyEmail = item["assignedFacultyEmail"].asStringOr("");
+            c.assignedFacultyName = item["assignedFacultyName"].asStringOr("");
+            c.labRoom = item["labRoom"].asStringOr("");
+            c.scheduleTiming = item["scheduleTiming"].asStringOr("");
+            if (item.hasKey("enrolledStudentIds") && item["enrolledStudentIds"].isArray()) {
+                for (const auto& s : item["enrolledStudentIds"].asArray()) {
+                    if (s.isString()) c.enrolledStudentIds.push_back(s.asString());
+                }
+            }
+            return core::Result<ClassModel>::ok(c);
+        }
+    }
+
     auto allClasses = getAllClasses();
     if (!allClasses.isOk()) {
         return core::Result<ClassModel>::err(allClasses.error());
     }
-    
     for (const auto& cl : allClasses.value()) {
         if (cl.classId == classId) {
             return core::Result<ClassModel>::ok(cl);
@@ -1042,7 +1059,7 @@ core::Result<ClassModel> KmsApiClient::createClass(const ClassModel& cl) {
 
     auto r = request("POST", "/api/v1/classes", body.serialize());
     if (r.statusCode != 200 && r.statusCode != 201) {
-        return core::Result<ClassModel>::err("Failed to create class: HTTP " + std::to_string(r.statusCode));
+        return core::Result<ClassModel>::err(extractErrorMessage(r));
     }
     auto json = core::json::Value::parse(r.body);
     ClassModel res = cl;
@@ -1065,22 +1082,184 @@ core::Result<void> KmsApiClient::updateClass(const std::string& classId, const C
     body["scheduleTiming"] = cl.scheduleTiming;
 
     auto r = request("PUT", "/api/v1/classes/" + classId, body.serialize());
-    return (r.statusCode == 200 || r.statusCode == 204) ? core::Result<void>::ok() : core::Result<void>::err("Failed to update class");
+    return (r.statusCode == 200 || r.statusCode == 204) ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
 }
 
 core::Result<void> KmsApiClient::deleteClass(const std::string& classId) {
     auto r = request("DELETE", "/api/v1/classes/" + classId);
-    return (r.statusCode == 200 || r.statusCode == 204) ? core::Result<void>::ok() : core::Result<void>::err("Failed to delete class");
+    return (r.statusCode == 200 || r.statusCode == 204) ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
 }
 
-core::Result<void> KmsApiClient::assignFacultyToClass(const std::string& classId, const std::string& facultyEmail, const std::string& facultyId, const std::string& facultyName) {
+core::Result<void> KmsApiClient::assignFacultyToClass(const std::string& classId, const std::string& facultyId, const std::string& facultyEmail, const std::string& facultyName) {
     core::json::Value body(core::json::Object{});
-    body["classId"] = classId;
-    body["facultyEmail"] = facultyEmail;
     body["facultyId"] = facultyId;
-    body["facultyName"] = facultyName;
-    auto r = request("POST", "/api/v1/classes/assign-faculty", body.serialize());
-    return (r.statusCode == 200 || r.statusCode == 204) ? core::Result<void>::ok() : core::Result<void>::err("Failed to assign faculty");
+    if (!facultyEmail.empty()) body["facultyEmail"] = facultyEmail;
+    if (!facultyName.empty()) body["facultyName"] = facultyName;
+
+    auto r = request("POST", "/api/v1/classes/" + classId + "/faculty", body.serialize());
+    return (r.statusCode == 200 || r.statusCode == 204) ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
+}
+
+core::Result<void> KmsApiClient::removeFacultyFromClass(const std::string& classId) {
+    auto r = request("DELETE", "/api/v1/classes/" + classId + "/faculty");
+    return (r.statusCode == 200 || r.statusCode == 204) ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
+}
+
+core::Result<std::vector<UserModel>> KmsApiClient::getClassStudents(const std::string& classId) {
+    auto r = request("GET", "/api/v1/classes/" + classId + "/students");
+    if (r.statusCode != 200) {
+        return core::Result<std::vector<UserModel>>::err(extractErrorMessage(r));
+    }
+    auto json = core::json::Value::parse(r.body);
+    core::json::Array items;
+    if (json.isObject() && json.hasKey("students") && json["students"].isArray()) {
+        items = json["students"].asArray();
+    }
+    std::vector<UserModel> list;
+    for (const auto& item : items) {
+        if (!item.isObject()) continue;
+        UserModel u;
+        u.userId = item["userId"].asStringOr("");
+        u.registrationNumber = item["registrationNumber"].asStringOr("");
+        u.fullName = item["fullName"].asStringOr("");
+        u.email = item["email"].asStringOr("");
+        u.department = item["department"].asStringOr("");
+        u.macAddress = item["macAddress"].asStringOr("");
+        u.ipOrHostname = item["ipOrHostname"].asStringOr("");
+        u.isActive = item["isActive"].asBool(true);
+        u.role = core::UserRole::Student;
+        list.push_back(u);
+    }
+    return core::Result<std::vector<UserModel>>::ok(list);
+}
+
+core::Result<std::vector<EligibleStudentModel>> KmsApiClient::getEligibleStudents(const std::string& classId) {
+    auto r = request("GET", "/api/v1/classes/" + classId + "/eligible-students");
+    if (r.statusCode != 200) {
+        return core::Result<std::vector<EligibleStudentModel>>::err(extractErrorMessage(r));
+    }
+    auto json = core::json::Value::parse(r.body);
+    core::json::Array items;
+    if (json.isObject() && json.hasKey("eligibleStudents") && json["eligibleStudents"].isArray()) {
+        items = json["eligibleStudents"].asArray();
+    }
+    std::vector<EligibleStudentModel> list;
+    for (const auto& item : items) {
+        if (!item.isObject()) continue;
+        EligibleStudentModel s;
+        s.userId = item["userId"].asStringOr("");
+        s.registrationNumber = item["registrationNumber"].asStringOr("");
+        s.fullName = item["fullName"].asStringOr("");
+        s.email = item["email"].asStringOr("");
+        s.isAssignedToThisClass = item["isAssignedToThisClass"].asBool(false);
+        s.isAssignedElsewhere = item["isAssignedElsewhere"].asBool(false);
+        s.currentClassId = item["currentClassId"].asStringOr("");
+        s.currentClassName = item["currentClassName"].asStringOr("");
+        list.push_back(s);
+    }
+    return core::Result<std::vector<EligibleStudentModel>>::ok(list);
+}
+
+core::Result<void> KmsApiClient::assignStudentToClass(const std::string& classId, const std::string& studentId) {
+    core::json::Value body(core::json::Object{});
+    body["studentId"] = studentId;
+    auto r = request("POST", "/api/v1/classes/" + classId + "/students", body.serialize());
+    if (r.statusCode == 200 || r.statusCode == 201 || r.statusCode == 204) {
+        return core::Result<void>::ok();
+    }
+    return core::Result<void>::err(extractErrorMessage(r));
+}
+
+core::Result<void> KmsApiClient::removeStudentFromClass(const std::string& classId, const std::string& studentId) {
+    auto r = request("DELETE", "/api/v1/classes/" + classId + "/students/" + studentId);
+    if (r.statusCode == 200 || r.statusCode == 204) {
+        return core::Result<void>::ok();
+    }
+    return core::Result<void>::err(extractErrorMessage(r));
+}
+
+core::Result<RosterPreviewSummaryModel> KmsApiClient::previewRosterCsv(const std::string& classId, const std::string& csvContent) {
+    core::json::Value body(core::json::Object{});
+    body["csv"] = csvContent;
+    auto r = request("POST", "/api/v1/classes/" + classId + "/roster/preview", body.serialize());
+    if (r.statusCode != 200) {
+        return core::Result<RosterPreviewSummaryModel>::err(extractErrorMessage(r));
+    }
+    auto json = core::json::Value::parse(r.body);
+    RosterPreviewSummaryModel summary;
+    summary.total = static_cast<size_t>(json["total"].asInt(0));
+    summary.valid = static_cast<size_t>(json["valid"].asInt(0));
+    summary.alreadyAssignedElsewhere = static_cast<size_t>(json["alreadyAssignedElsewhere"].asInt(0));
+    summary.notFound = static_cast<size_t>(json["notFound"].asInt(0));
+    summary.invalidRole = static_cast<size_t>(json["invalidRole"].asInt(0));
+    summary.duplicate = static_cast<size_t>(json["duplicate"].asInt(0));
+    summary.inactive = static_cast<size_t>(json["inactive"].asInt(0));
+
+    if (json.hasKey("items") && json["items"].isArray()) {
+        for (const auto& item : json["items"].asArray()) {
+            if (!item.isObject()) continue;
+            RosterPreviewItemModel itm;
+            itm.identifier = item["identifier"].asStringOr("");
+            itm.status = item["status"].asStringOr("");
+            itm.studentId = item["studentId"].asStringOr("");
+            itm.registrationNumber = item["registrationNumber"].asStringOr("");
+            itm.fullName = item["fullName"].asStringOr("");
+            itm.email = item["email"].asStringOr("");
+            itm.currentClassId = item["currentClassId"].asStringOr("");
+            itm.currentClassName = item["currentClassName"].asStringOr("");
+            itm.message = item["message"].asStringOr("");
+            summary.items.push_back(itm);
+        }
+    }
+    return core::Result<RosterPreviewSummaryModel>::ok(summary);
+}
+
+core::Result<RosterImportResultModel> KmsApiClient::commitRosterCsv(const std::string& classId, const std::string& csvContent) {
+    core::json::Value body(core::json::Object{});
+    body["csv"] = csvContent;
+    auto r = request("POST", "/api/v1/classes/" + classId + "/roster/import", body.serialize());
+    if (r.statusCode != 200 && r.statusCode != 201) {
+        return core::Result<RosterImportResultModel>::err(extractErrorMessage(r));
+    }
+    auto json = core::json::Value::parse(r.body);
+    RosterImportResultModel result;
+    result.assigned = static_cast<size_t>(json["assigned"].asInt(0));
+    result.skippedAlreadyAssigned = static_cast<size_t>(json["skippedAlreadyAssigned"].asInt(0));
+    result.notFound = static_cast<size_t>(json["notFound"].asInt(0));
+    result.invalidRole = static_cast<size_t>(json["invalidRole"].asInt(0));
+    result.duplicates = static_cast<size_t>(json["duplicates"].asInt(0));
+    result.inactive = static_cast<size_t>(json["inactive"].asInt(0));
+
+    if (json.hasKey("assignedStudentIds") && json["assignedStudentIds"].isArray()) {
+        for (const auto& idVal : json["assignedStudentIds"].asArray()) {
+            if (idVal.isString()) result.assignedStudentIds.push_back(idVal.asString());
+        }
+    }
+    return core::Result<RosterImportResultModel>::ok(result);
+}
+
+core::Result<void> KmsApiClient::bulkAssignStudents(const std::string& classId, const std::vector<std::string>& studentIds) {
+    core::json::Value body(core::json::Object{});
+    core::json::Value arr(core::json::Array{});
+    for (const auto& id : studentIds) {
+        arr.push_back(core::json::Value(id));
+    }
+    body["studentIds"] = arr;
+    auto r = request("POST", "/api/v1/classes/" + classId + "/students/bulk", body.serialize());
+    if (r.statusCode == 200 || r.statusCode == 201 || r.statusCode == 204) {
+        return core::Result<void>::ok();
+    }
+    return core::Result<void>::err(extractErrorMessage(r));
+}
+
+core::Result<void> KmsApiClient::transferStudent(const std::string& studentId, const std::string& targetClassId) {
+    core::json::Value body(core::json::Object{});
+    body["targetClassId"] = targetClassId;
+    auto r = request("POST", "/api/v1/students/" + studentId + "/transfer", body.serialize());
+    if (r.statusCode == 200 || r.statusCode == 204) {
+        return core::Result<void>::ok();
+    }
+    return core::Result<void>::err(extractErrorMessage(r));
 }
 
 core::Result<std::vector<SessionModel>> KmsApiClient::fetchSessions() {

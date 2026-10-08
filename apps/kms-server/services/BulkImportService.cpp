@@ -459,86 +459,38 @@ core::Result<ImportSummary> BulkImportService::importUsersFromCsv(const std::str
 }
 
 core::Result<ImportSummary> BulkImportService::importClassRosterCsv(const core::ClassId& classId, const std::string& csvContent) {
-    auto classOpt = SessionCoordinatorService::instance().getClassById(classId);
-    if (!classOpt) {
-        return core::Result<ImportSummary>::err("Class ID " + classId + " not found");
-    }
-
+    auto preview = SessionCoordinatorService::instance().previewRosterImport(classId, csvContent);
     ImportSummary summary;
-    std::istringstream stream(csvContent);
-    std::string line;
-    bool isHeader = true;
-    size_t lineNumber = 0;
+    summary.totalRows = preview.totalRows;
 
-    struct StagedRosterEntry {
-        size_t lineNum;
-        std::string identifier;
-        std::string studentEmail;
-    };
-    std::vector<StagedRosterEntry> staged;
-    std::unordered_set<std::string> seenIds;
-
-    // Pass 1: Validation
-    while (std::getline(stream, line)) {
-        lineNumber++;
-        std::string trimmed = trim(line);
-        if (trimmed.empty()) continue;
-
-        auto fields = parseCsvLine(trimmed);
-        if (isHeader) {
-            isHeader = false;
-            if (!fields.empty() && (fields[0] == "username" || fields[0] == "RegistrationNumber" || fields[0] == "Karunya Mail")) {
-                continue;
-            }
-        }
-
-        summary.totalRows++;
-        std::string identifier = trim(fields[0]);
-        if (identifier.empty()) {
-            summary.failedCount++;
-            summary.errorMessages.push_back("Line " + std::to_string(lineNumber) + ": Empty student identifier");
-            continue;
-        }
-
-        std::string lowerId = identifier;
-        std::transform(lowerId.begin(), lowerId.end(), lowerId.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (!seenIds.insert(lowerId).second) {
-            summary.failedCount++;
-            summary.errorMessages.push_back("Line " + std::to_string(lineNumber) + ": Duplicate student identifier in roster CSV: " + identifier);
-            continue;
-        }
-
-        auto userOpt = AuthService::instance().getUserByUsername(identifier);
-        if (!userOpt) {
-            userOpt = AuthService::instance().getUserByRegistrationNumber(identifier);
-        }
-        if (!userOpt) {
-            userOpt = AuthService::instance().getUserByEmail(identifier);
-        }
-
-        if (userOpt) {
-            staged.push_back({lineNumber, identifier, userOpt->email});
+    std::vector<std::string> validIds;
+    for (const auto& item : preview.items) {
+        if (item.status == "VALID") {
+            validIds.push_back(item.studentId.empty() ? item.identifier : item.studentId);
         } else {
             summary.failedCount++;
-            summary.errorMessages.push_back("Line " + std::to_string(lineNumber) + ": Student '" + identifier + "' not found in directory");
+            if (item.status == "ALREADY_ASSIGNED") {
+                summary.errorMessages.push_back("Student '" + item.identifier + "' is already assigned to another class (" + item.currentClassName + ")");
+            } else if (item.status == "NOT_FOUND") {
+                summary.errorMessages.push_back("Student '" + item.identifier + "' not found in directory");
+            } else if (item.status == "INVALID_ROLE") {
+                summary.errorMessages.push_back("User '" + item.identifier + "' is not a student account");
+            } else if (item.status == "DUPLICATE") {
+                summary.errorMessages.push_back("Duplicate student identifier in CSV: " + item.identifier);
+            } else if (item.status == "INACTIVE") {
+                summary.errorMessages.push_back("Student account is inactive: " + item.identifier);
+            }
         }
     }
 
-    if (summary.failedCount > 0) {
-        core::Logger::instance().warn("Class roster validation failed (" + std::to_string(summary.failedCount) + " errors). Transaction aborted.");
-        summary.importedCount = 0;
-        return core::Result<ImportSummary>::ok(summary);
+    auto commitRes = SessionCoordinatorService::instance().commitRosterImport(classId, validIds);
+    summary.importedCount = commitRes.importedCount;
+    for (const auto& err : commitRes.errorMessages) {
+        summary.errorMessages.push_back(err);
     }
-
-    // Pass 2: Execute Assignments
-    for (const auto& entry : staged) {
-        (void)SessionCoordinatorService::instance().assignStudentToClass(classId, entry.studentEmail);
-        (void)AuthService::instance().assignStudentToClass(entry.studentEmail, classId, classOpt->courseCode + " - " + classOpt->section);
-        summary.importedCount++;
-    }
-
     return core::Result<ImportSummary>::ok(summary);
 }
+
 
 core::Result<ImportSummary> BulkImportService::importFacultyCsvFile(const std::string& filePath) {
     std::ifstream file(filePath);

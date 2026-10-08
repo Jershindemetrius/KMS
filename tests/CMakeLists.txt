@@ -14,6 +14,7 @@ add_executable(kms_unit_tests
     integration/test_stress_screen_capture.cpp
     integration/test_stress_resources.cpp
     integration/test_security_boundaries.cpp
+    integration/test_class_management.cpp
     ../apps/kms-server/http/HttpRequest.hpp
     ../apps/kms-server/http/HttpResponse.hpp
     ../apps/kms-server/http/HttpRouter.hpp

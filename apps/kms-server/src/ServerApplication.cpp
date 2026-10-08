@@ -65,7 +65,7 @@ bool ServerApplication::acquireAuthorityLock() {
         } // Ensure ownerFile is closed before any further operations
 
         bool ownerAlive = false;
-        if (ownerPid != 0 && ownerPid != static_cast<unsigned long long>(GetCurrentProcessId())) {
+        if (ownerPid != 0 && ownerPid != static_cast<unsigned long long>(core::getCurrentProcessId())) {
 #ifdef _WIN32
             HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(ownerPid));
             if (process) {
@@ -99,12 +99,9 @@ bool ServerApplication::acquireAuthorityLock() {
             KMS_LOG_ERROR("Unable to write KMS server authority lock owner.pid at " + pidPath.string());
             return false;
         }
-#ifdef _WIN32
-        ownerFile << static_cast<unsigned long long>(GetCurrentProcessId());
-#else
-        ownerFile << static_cast<unsigned long long>(getpid());
-#endif
+        ownerFile << static_cast<unsigned long long>(core::getCurrentProcessId());
     }
+
 
     s_activeServerInstances.fetch_add(1);
     m_authorityLockHeld = true;

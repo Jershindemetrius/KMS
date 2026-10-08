@@ -221,15 +221,22 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (!sess) {
             return HttpResponse::error(401, "Unauthorized");
         }
-        if (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty) {
-            return HttpResponse::error(403, "Forbidden: Admin or Faculty role required");
-        }
 
         std::vector<ClassRecord> classes;
         if (sess->role == core::UserRole::Faculty) {
             classes = SessionCoordinatorService::instance().getClassesForFaculty(sess->userId);
-        } else {
+        } else if (sess->role == core::UserRole::Admin) {
             classes = SessionCoordinatorService::instance().getAllClasses();
+        } else if (sess->role == core::UserRole::Student) {
+            auto stuOpt = AuthService::instance().getUserById(sess->userId);
+            if (stuOpt && !stuOpt->assignedClassId.empty()) {
+                auto clOpt = SessionCoordinatorService::instance().getClassById(stuOpt->assignedClassId);
+                if (clOpt.has_value()) {
+                    classes.push_back(clOpt.value());
+                }
+            }
+        } else {
+            return HttpResponse::error(403, "Forbidden: Unknown role");
         }
 
         core::json::Value arr(core::json::Array{});
@@ -248,11 +255,70 @@ void ApiController::registerRoutes(HttpRouter& router) {
             obj["assignedFacultyName"] = c.assignedFacultyName;
             obj["assignedFacultyId"] = c.assignedFacultyId;
             obj["studentCount"] = static_cast<int>(c.enrolledStudentIds.size());
+            core::json::Value stArr(core::json::Array{});
+            for (const auto& s : c.enrolledStudentIds) {
+                stArr.push_back(core::json::Value(s));
+            }
+            obj["enrolledStudentIds"] = stArr;
             arr.push_back(obj);
         }
 
         core::json::Value resp(core::json::Object{});
         resp["classes"] = arr;
+        return HttpResponse::ok(resp);
+    });
+
+    // 7a-2. Academic Classes: Get Single Class
+    router.get("/api/v1/classes/:id", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess) return HttpResponse::error(401, "Unauthorized");
+
+        std::string classId = req.getPathParam("id");
+        if (classId.empty() && req.queryParams.count("id")) classId = req.queryParams.at("id");
+
+        auto classOpt = SessionCoordinatorService::instance().getClassById(classId);
+        if (!classOpt.has_value()) {
+            return HttpResponse::error(404, "Class not found: " + classId);
+        }
+
+        const auto& c = classOpt.value();
+        if (sess->role == core::UserRole::Faculty) {
+            if (c.assignedFacultyId != sess->userId && !core::iequals(c.assignedFacultyEmail, sess->email)) {
+                return HttpResponse::error(403, "Forbidden: Cannot access another faculty's class");
+            }
+        } else if (sess->role == core::UserRole::Student) {
+            auto stuOpt = AuthService::instance().getUserById(sess->userId);
+            std::string stuClassId = stuOpt ? stuOpt->assignedClassId : "";
+            if (stuClassId != classId) {
+                return HttpResponse::error(403, "Forbidden: Cannot access another class");
+            }
+        } else if (sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden");
+        }
+
+        core::json::Value obj(core::json::Object{});
+        obj["classId"] = c.classId;
+        obj["courseCode"] = c.courseCode;
+        obj["courseName"] = c.courseName;
+        obj["section"] = c.section;
+        obj["academicYear"] = c.academicYear;
+        obj["semester"] = c.semester;
+        obj["labRoom"] = c.labRoom;
+        obj["timing"] = c.scheduleTiming;
+        obj["scheduleTiming"] = c.scheduleTiming;
+        obj["assignedFacultyEmail"] = c.assignedFacultyEmail;
+        obj["assignedFacultyName"] = c.assignedFacultyName;
+        obj["assignedFacultyId"] = c.assignedFacultyId;
+        obj["studentCount"] = static_cast<int>(c.enrolledStudentIds.size());
+        core::json::Value stArr(core::json::Array{});
+        for (const auto& s : c.enrolledStudentIds) {
+            stArr.push_back(core::json::Value(s));
+        }
+        obj["enrolledStudentIds"] = stArr;
+
+        core::json::Value resp(core::json::Object{});
+        resp["class"] = obj;
         return HttpResponse::ok(resp);
     });
 
@@ -297,17 +363,15 @@ void ApiController::registerRoutes(HttpRouter& router) {
         c.scheduleTiming = body["scheduleTiming"].isString() ? body["scheduleTiming"].asString() : (body["timing"].isString() ? body["timing"].asString() : "");
         c.academicYear = body["academicYear"].isString() ? body["academicYear"].asString() : "2026-2027";
         c.semester = body["semester"].asInt(6);
-        c.assignedFacultyEmail = body["assignedFacultyEmail"].isString() ? body["assignedFacultyEmail"].asString() : (sess->role == core::UserRole::Faculty ? sess->email : "");
-        c.assignedFacultyName = body["assignedFacultyName"].isString() ? body["assignedFacultyName"].asString() : (sess->role == core::UserRole::Faculty ? sess->fullName : "");
-        c.assignedFacultyId = body["assignedFacultyId"].isString() ? body["assignedFacultyId"].asString() : (sess->role == core::UserRole::Faculty ? sess->userId : "");
+        c.assignedFacultyEmail = body["assignedFacultyEmail"].isString() ? body["assignedFacultyEmail"].asString() : "";
+        c.assignedFacultyName = body["assignedFacultyName"].isString() ? body["assignedFacultyName"].asString() : "";
+        c.assignedFacultyId = body["assignedFacultyId"].isString() ? body["assignedFacultyId"].asString() : "";
 
-        auto res = SessionCoordinatorService::instance().createClass(c);
+        auto res = SessionCoordinatorService::instance().createClass(c, sess->userId, sess->role);
         if (!res.isOk()) {
             int code = (res.error().find("already exists") != std::string::npos) ? 409 : 400;
             return HttpResponse::error(code, res.error());
         }
-
-        AuditService::instance().recordEvent(sess->userId, sess->role, "CLASS_CREATED", "SUCCESS", body.serialize(), classId, req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
@@ -325,29 +389,134 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         std::string classId = req.getPathParam("id");
         auto body = req.json();
-        std::string facultyEmail = body["facultyEmail"].isString() ? body["facultyEmail"].asString() : "";
         std::string facultyId = body["facultyId"].isString() ? body["facultyId"].asString() : "";
-        std::string facultyName = body["facultyName"].isString() ? body["facultyName"].asString() : "";
+        std::string facultyEmail = body["facultyEmail"].isString() ? body["facultyEmail"].asString() : "";
+        std::string facultyIdentifier = !facultyId.empty() ? facultyId : facultyEmail;
 
-        if (facultyEmail.empty()) {
-            return HttpResponse::error(400, "facultyEmail is required");
+        if (facultyIdentifier.empty()) {
+            return HttpResponse::error(400, "facultyId or facultyEmail is required");
         }
 
-        auto assignRes = SessionCoordinatorService::instance().assignFacultyToClass(classId, facultyEmail, facultyId, facultyName);
+        auto assignRes = SessionCoordinatorService::instance().assignFacultyToClass(classId, facultyIdentifier, sess->userId, sess->role);
         if (!assignRes.isOk()) {
-            return HttpResponse::error(400, "Failed to assign faculty: " + assignRes.error());
+            int code = (assignRes.error().find("not found") != std::string::npos) ? 404 : 400;
+            return HttpResponse::error(code, "Failed to assign faculty: " + assignRes.error());
         }
-
-        AuditService::instance().recordEvent(sess->userId, sess->role, "FACULTY_ASSIGNED", "SUCCESS", facultyEmail, classId, req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["classId"] = classId;
-        resp["facultyEmail"] = facultyEmail;
+        resp["facultyId"] = facultyIdentifier;
         return HttpResponse::ok(resp);
     });
 
-    // 7d. Academic Classes: Assign Students to Class
+    // 7c-2. Academic Classes: Remove Faculty from Class
+    router.del("/api/v1/classes/:id/faculty", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
+
+        std::string classId = req.getPathParam("id");
+        auto remRes = SessionCoordinatorService::instance().removeFacultyFromClass(classId, sess->userId, sess->role);
+        if (!remRes.isOk()) {
+            return HttpResponse::error(400, remRes.error());
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["classId"] = classId;
+        return HttpResponse::ok(resp);
+    });
+
+    // 7d. Academic Classes: Get Enrolled Students
+    router.get("/api/v1/classes/:id/students", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess) return HttpResponse::error(401, "Unauthorized");
+
+        std::string classId = req.getPathParam("id");
+        auto classOpt = SessionCoordinatorService::instance().getClassById(classId);
+        if (!classOpt.has_value()) {
+            return HttpResponse::error(404, "Class not found: " + classId);
+        }
+
+        const auto& c = classOpt.value();
+        if (sess->role == core::UserRole::Faculty) {
+            if (c.assignedFacultyId != sess->userId && !core::iequals(c.assignedFacultyEmail, sess->email)) {
+                return HttpResponse::error(403, "Forbidden: Cannot access student roster of another faculty's class");
+            }
+        } else if (sess->role == core::UserRole::Student) {
+            auto stuOpt = AuthService::instance().getUserById(sess->userId);
+            std::string stuClassId = stuOpt ? stuOpt->assignedClassId : "";
+            if (stuClassId != classId) {
+                return HttpResponse::error(403, "Forbidden: Cannot access other student rosters");
+            }
+        } else if (sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden");
+        }
+
+        core::json::Value studentsArr(core::json::Array{});
+        for (const auto& sId : c.enrolledStudentIds) {
+            auto uOpt = db::DatabaseManager::instance().getUserById(sId);
+            if (!uOpt) uOpt = db::DatabaseManager::instance().getUserByRegistrationNumber(sId);
+            if (!uOpt) uOpt = db::DatabaseManager::instance().getUserByUsername(sId);
+            if (!uOpt) uOpt = db::DatabaseManager::instance().getUserByEmail(sId);
+
+            if (uOpt.has_value() && !uOpt->deleted) {
+                core::json::Value sObj(core::json::Object{});
+                sObj["userId"] = uOpt->userId;
+                sObj["registrationNumber"] = uOpt->registrationNumber;
+                sObj["fullName"] = uOpt->fullName;
+                sObj["email"] = uOpt->email;
+                sObj["department"] = uOpt->department;
+                sObj["macAddress"] = uOpt->macAddress;
+                sObj["ipOrHostname"] = uOpt->ipOrHostname;
+                sObj["isActive"] = uOpt->isActive;
+                studentsArr.push_back(sObj);
+            }
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["classId"] = classId;
+        resp["count"] = static_cast<int>(studentsArr.asArray().size());
+        resp["students"] = studentsArr;
+        return HttpResponse::ok(resp);
+    });
+
+    // 7e. Academic Classes: Get Eligible Students
+    router.get("/api/v1/classes/:id/eligible-students", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
+            return HttpResponse::error(403, "Forbidden: Admin or Faculty privileges required");
+        }
+
+        std::string classId = req.getPathParam("id");
+        auto list = SessionCoordinatorService::instance().getEligibleStudents(classId, sess->userId, sess->role);
+
+        core::json::Value arr(core::json::Array{});
+        for (const auto& item : list) {
+            core::json::Value obj(core::json::Object{});
+            obj["userId"] = item.userId;
+            obj["registrationNumber"] = item.registrationNumber;
+            obj["fullName"] = item.fullName;
+            obj["email"] = item.email;
+            obj["isAssignedToThisClass"] = item.isAssignedToThisClass;
+            obj["isAssignedElsewhere"] = item.isAssignedElsewhere;
+            obj["currentClassId"] = item.currentClassId;
+            obj["currentClassName"] = item.currentClassName;
+            arr.push_back(obj);
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["classId"] = classId;
+        resp["eligibleStudents"] = arr;
+        return HttpResponse::ok(resp);
+    });
+
+    // 7f. Academic Classes: Assign Student to Class (Enforcing One-Student-One-Class Rule)
     router.post("/api/v1/classes/:id/students", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
@@ -358,24 +527,203 @@ void ApiController::registerRoutes(HttpRouter& router) {
         std::string classId = req.getPathParam("id");
         auto body = req.json();
         std::string studentId = body["studentId"].isString() ? body["studentId"].asString() : "";
+        if (studentId.empty() && body["email"].isString()) studentId = body["email"].asString();
+        if (studentId.empty() && body["registrationNumber"].isString()) studentId = body["registrationNumber"].asString();
 
         if (studentId.empty()) {
             return HttpResponse::error(400, "studentId is required");
         }
 
-        auto assignRes = SessionCoordinatorService::instance().assignStudentToClass(classId, studentId);
-        if (!assignRes.isOk()) {
-            return HttpResponse::error(400, "Failed to assign student: " + assignRes.error());
+        auto assignRes = SessionCoordinatorService::instance().assignStudentToClass(classId, studentId, sess->userId, sess->role);
+        if (assignRes.status == AssignStudentResult::Status::AlreadyAssignedConflict) {
+            core::json::Value errObj(core::json::Object{});
+            errObj["error"] = "STUDENT_ALREADY_ASSIGNED";
+            errObj["message"] = "Student is already assigned to another class.";
+            errObj["studentId"] = assignRes.studentId;
+            errObj["studentEmail"] = assignRes.studentEmail;
+            errObj["currentClassId"] = assignRes.currentClassId;
+            errObj["currentClassName"] = assignRes.currentClassName;
+            return HttpResponse::json(409, errObj);
+        } else if (assignRes.status == AssignStudentResult::Status::ClassNotFound) {
+            return HttpResponse::error(404, assignRes.message);
+        } else if (assignRes.status == AssignStudentResult::Status::StudentNotFound) {
+            return HttpResponse::error(404, assignRes.message);
+        } else if (assignRes.status == AssignStudentResult::Status::InvalidRole) {
+            return HttpResponse::error(400, assignRes.message);
+        } else if (assignRes.status == AssignStudentResult::Status::Forbidden) {
+            return HttpResponse::error(403, assignRes.message);
+        } else if (assignRes.status == AssignStudentResult::Status::DatabaseError) {
+            return HttpResponse::error(500, assignRes.message);
         }
-
-        AuditService::instance().recordEvent(sess->userId, sess->role, "STUDENT_ASSIGNED", "SUCCESS", studentId, classId, req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["classId"] = classId;
-        resp["studentId"] = studentId;
+        resp["studentId"] = assignRes.studentId;
+        resp["studentEmail"] = assignRes.studentEmail;
+        resp["status"] = (assignRes.status == AssignStudentResult::Status::IdempotentOk) ? "ALREADY_ENROLLED" : "ENROLLED";
         return HttpResponse::ok(resp);
     });
+
+    // 7g. Academic Classes: Remove Student from Class
+    router.del("/api/v1/classes/:id/students/:studentId", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
+            return HttpResponse::error(403, "Forbidden");
+        }
+
+        std::string classId = req.getPathParam("id");
+        std::string studentId = req.getPathParam("studentId");
+        if (studentId.empty()) return HttpResponse::error(400, "studentId is required");
+
+        auto remRes = SessionCoordinatorService::instance().removeStudentFromClass(classId, studentId, sess->userId, sess->role);
+        if (!remRes.isOk()) {
+            return HttpResponse::error(400, remRes.error());
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["classId"] = classId;
+        resp["removedStudentId"] = studentId;
+        return HttpResponse::ok(resp);
+    });
+
+    // 7h. Academic Classes: Preview Roster Import
+    router.post("/api/v1/classes/:id/roster/preview", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
+            return HttpResponse::error(403, "Forbidden");
+        }
+
+        std::string classId = req.getPathParam("id");
+        std::string csvData;
+        if (req.headers.count("content-type") && req.headers.at("content-type").find("application/json") != std::string::npos) {
+            auto body = req.json();
+            if (body.hasKey("csv")) csvData = body["csv"].asString();
+            else if (body.hasKey("studentIds") && body["studentIds"].isArray()) {
+                for (const auto& item : body["studentIds"].asArray()) {
+                    if (item.isString()) csvData += item.asString() + "\n";
+                }
+            }
+        } else {
+            csvData = req.body;
+        }
+
+        auto preview = SessionCoordinatorService::instance().previewRosterImport(classId, csvData, sess->userId, sess->role);
+
+        core::json::Value resp(core::json::Object{});
+        resp["total"] = static_cast<int>(preview.totalRows);
+        resp["valid"] = static_cast<int>(preview.validCount);
+        resp["alreadyAssignedElsewhere"] = static_cast<int>(preview.alreadyAssignedCount);
+        resp["notFound"] = static_cast<int>(preview.notFoundCount);
+        resp["invalidRole"] = static_cast<int>(preview.invalidRoleCount);
+        resp["duplicate"] = static_cast<int>(preview.duplicateCount);
+        resp["inactive"] = static_cast<int>(preview.inactiveCount);
+
+        core::json::Value itemsArr(core::json::Array{});
+        for (const auto& item : preview.items) {
+            core::json::Value it(core::json::Object{});
+            it["identifier"] = item.identifier;
+            it["studentId"] = item.studentId;
+            it["studentName"] = item.studentName;
+            it["studentEmail"] = item.studentEmail;
+            it["registrationNumber"] = item.registrationNumber;
+            it["status"] = item.status;
+            it["currentClassId"] = item.currentClassId;
+            it["currentClassName"] = item.currentClassName;
+            itemsArr.push_back(it);
+        }
+        resp["items"] = itemsArr;
+        return HttpResponse::ok(resp);
+    });
+
+    // 7i. Academic Classes: Bulk Student Assignment / Commit
+    auto bulkStudentAssignHandler = [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
+            return HttpResponse::error(403, "Forbidden");
+        }
+
+        std::string classId = req.getPathParam("id");
+        std::vector<std::string> validIds;
+
+        if (req.headers.count("content-type") && req.headers.at("content-type").find("application/json") != std::string::npos) {
+            auto body = req.json();
+            if (body.hasKey("studentIds") && body["studentIds"].isArray()) {
+                for (const auto& s : body["studentIds"].asArray()) {
+                    if (s.isString()) validIds.push_back(s.asString());
+                }
+            } else if (body.hasKey("identifiers") && body["identifiers"].isArray()) {
+                for (const auto& s : body["identifiers"].asArray()) {
+                    if (s.isString()) validIds.push_back(s.asString());
+                }
+            } else if (body.hasKey("csv")) {
+                auto preview = SessionCoordinatorService::instance().previewRosterImport(classId, body["csv"].asString(), sess->userId, sess->role);
+                for (const auto& it : preview.items) {
+                    if (it.status == "VALID") {
+                        validIds.push_back(it.studentId.empty() ? it.identifier : it.studentId);
+                    }
+                }
+            }
+        } else {
+            auto preview = SessionCoordinatorService::instance().previewRosterImport(classId, req.body, sess->userId, sess->role);
+            for (const auto& it : preview.items) {
+                if (it.status == "VALID") {
+                    validIds.push_back(it.studentId.empty() ? it.identifier : it.studentId);
+                }
+            }
+        }
+
+        auto commitRes = SessionCoordinatorService::instance().commitRosterImport(classId, validIds, sess->userId, sess->role);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["classId"] = classId;
+        resp["totalRows"] = static_cast<int>(commitRes.totalRows);
+        resp["importedCount"] = static_cast<int>(commitRes.importedCount);
+        resp["skippedCount"] = static_cast<int>(commitRes.skippedCount);
+        resp["failedCount"] = static_cast<int>(commitRes.failedCount);
+        core::json::Value errArr(core::json::Array{});
+        for (const auto& msg : commitRes.errorMessages) {
+            errArr.push_back(core::json::Value(msg));
+        }
+        resp["errors"] = errArr;
+        return HttpResponse::ok(resp);
+    };
+
+    router.post("/api/v1/classes/:id/roster/import", bulkStudentAssignHandler);
+    router.post("/api/v1/classes/:id/students/bulk", bulkStudentAssignHandler);
+
+    // 7j. Students: Explicit Transfer between Classes
+    router.post("/api/v1/students/:id/transfer", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required to transfer students");
+        }
+
+        std::string studentId = req.getPathParam("id");
+        auto body = req.json();
+        std::string targetClassId = body["targetClassId"].isString() ? body["targetClassId"].asString() : "";
+        if (targetClassId.empty()) {
+            return HttpResponse::error(400, "targetClassId is required");
+        }
+
+        auto transferRes = SessionCoordinatorService::instance().transferStudentClass(studentId, targetClassId, sess->userId, sess->role);
+        if (!transferRes.isOk()) {
+            return HttpResponse::error(400, transferRes.error());
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["studentId"] = studentId;
+        resp["targetClassId"] = targetClassId;
+        return HttpResponse::ok(resp);
+    });
+
 
     // 8. Monitoring Sessions: List & Active
     router.get("/api/v1/sessions", [](const HttpRequest& req) {
@@ -692,13 +1040,22 @@ void ApiController::registerRoutes(HttpRouter& router) {
         u.courseCoordinator = body.hasKey("courseCoordinator") ? body["courseCoordinator"].asString() : "";
         u.macAddress = body.hasKey("macAddress") ? body["macAddress"].asString() : "";
         u.ipOrHostname = body.hasKey("ipOrHostname") ? body["ipOrHostname"].asString() : "";
-        u.assignedClassId = body["assignedClassId"].asString();
-        u.assignedClassName = body["assignedClassName"].asString();
+        std::string requestedClassId = body.hasKey("assignedClassId") ? body["assignedClassId"].asString() : "";
+        u.assignedClassId.clear();
+        u.assignedClassName.clear();
         u.isActive = body.hasKey("isActive") ? body["isActive"].asBool(true) : true;
 
         auto createRes = AuthService::instance().createUser(u);
         if (!createRes.isOk()) {
             return HttpResponse::error(400, createRes.error());
+        }
+
+        if (!requestedClassId.empty() && u.role == core::UserRole::Student) {
+            auto assignRes = SessionCoordinatorService::instance().assignStudentToClass(requestedClassId, u.userId, sess->userId, sess->role);
+            if (assignRes.status == AssignStudentResult::Status::Ok || assignRes.status == AssignStudentResult::Status::IdempotentOk) {
+                u.assignedClassId = requestedClassId;
+                u.assignedClassName = assignRes.currentClassName;
+            }
         }
 
         core::json::Value auditVal(core::json::Object{});
@@ -725,6 +1082,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         return HttpResponse::ok(resp);
     });
+
 
     // 13. Authentication: Change Password
     router.post("/api/v1/auth/change-password", [](const HttpRequest& req) {
@@ -1677,6 +2035,82 @@ void ApiController::registerRoutes(HttpRouter& router) {
             }
         }
 
+        if (body.hasKey("classes") && body["classes"].isArray()) {
+            for (const auto& cVal : body["classes"].asArray()) {
+                if (!cVal.isObject()) continue;
+                std::string classId = cVal["classId"].asString();
+                if (classId.empty()) continue;
+
+                uint64_t incomingRev = static_cast<uint64_t>(cVal["revision"].asInt64(1));
+                int64_t incomingUpdated = cVal["updatedAtMs"].asInt64(0);
+                bool incomingDeleted = cVal["deleted"].asBool(false);
+
+                auto existing = db.getClassById(classId, true);
+                if (existing) {
+                    if (existing->deleted && !incomingDeleted && incomingRev <= existing->revision) {
+                        continue; // Protect tombstone against stale resurrection
+                    }
+
+                    if (incomingRev > existing->revision ||
+                        (incomingRev == existing->revision && incomingUpdated > existing->updatedAtMs)) {
+                        core::ClassRecord rec = *existing;
+                        if (cVal.hasKey("courseCode")) rec.courseCode = cVal["courseCode"].asString();
+                        if (cVal.hasKey("courseName")) rec.courseName = cVal["courseName"].asString();
+                        if (cVal.hasKey("section")) rec.section = cVal["section"].asString();
+                        if (cVal.hasKey("academicYear")) rec.academicYear = cVal["academicYear"].asString();
+                        if (cVal.hasKey("semester")) rec.semester = cVal["semester"].asInt(6);
+                        if (cVal.hasKey("assignedFacultyId")) rec.assignedFacultyId = cVal["assignedFacultyId"].asString();
+                        if (cVal.hasKey("assignedFacultyEmail")) rec.assignedFacultyEmail = cVal["assignedFacultyEmail"].asString();
+                        if (cVal.hasKey("assignedFacultyName")) rec.assignedFacultyName = cVal["assignedFacultyName"].asString();
+                        if (cVal.hasKey("labRoom")) rec.labRoom = cVal["labRoom"].asString();
+                        if (cVal.hasKey("scheduleTiming")) rec.scheduleTiming = cVal["scheduleTiming"].asString();
+
+                        if (cVal.hasKey("enrolledStudentIds") && cVal["enrolledStudentIds"].isArray()) {
+                            rec.enrolledStudentIds.clear();
+                            for (const auto& sVal : cVal["enrolledStudentIds"].asArray()) {
+                                if (sVal.isString()) rec.enrolledStudentIds.push_back(sVal.asString());
+                            }
+                        }
+                        rec.revision = incomingRev;
+                        rec.updatedAtMs = incomingUpdated > 0 ? incomingUpdated : std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+                        rec.deleted = incomingDeleted;
+
+                        (void)db.saveClass(rec);
+                        appliedCount++;
+                    }
+                } else if (!incomingDeleted) {
+                    core::ClassRecord rec;
+                    rec.classId = classId;
+                    rec.courseCode = cVal.hasKey("courseCode") ? cVal["courseCode"].asString() : "";
+                    rec.courseName = cVal.hasKey("courseName") ? cVal["courseName"].asString() : "";
+                    rec.section = cVal.hasKey("section") ? cVal["section"].asString() : "Section A";
+                    rec.academicYear = cVal.hasKey("academicYear") ? cVal["academicYear"].asString() : "2026-2027";
+                    rec.semester = cVal.hasKey("semester") ? cVal["semester"].asInt(6) : 6;
+                    rec.assignedFacultyId = cVal.hasKey("assignedFacultyId") ? cVal["assignedFacultyId"].asString() : "";
+                    rec.assignedFacultyEmail = cVal.hasKey("assignedFacultyEmail") ? cVal["assignedFacultyEmail"].asString() : "";
+                    rec.assignedFacultyName = cVal.hasKey("assignedFacultyName") ? cVal["assignedFacultyName"].asString() : "";
+                    rec.labRoom = cVal.hasKey("labRoom") ? cVal["labRoom"].asString() : "";
+                    rec.scheduleTiming = cVal.hasKey("scheduleTiming") ? cVal["scheduleTiming"].asString() : "";
+
+                    if (cVal.hasKey("enrolledStudentIds") && cVal["enrolledStudentIds"].isArray()) {
+                        for (const auto& sVal : cVal["enrolledStudentIds"].asArray()) {
+                            if (sVal.isString()) rec.enrolledStudentIds.push_back(sVal.asString());
+                        }
+                    }
+                    rec.revision = incomingRev;
+                    rec.updatedAtMs = incomingUpdated > 0 ? incomingUpdated : std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+                    rec.deleted = false;
+
+                    (void)db.saveClass(rec);
+                    appliedCount++;
+                }
+            }
+        }
+
+        if (appliedCount > 0) {
+            SessionCoordinatorService::instance().reloadFromDatabase();
+        }
+
         core::json::Value resp(core::json::Object{});
         resp["status"] = "synced";
         resp["success"] = true;
@@ -1724,6 +2158,14 @@ void ApiController::registerRoutes(HttpRouter& router) {
             obj["assignedFacultyName"] = c.assignedFacultyName;
             obj["labRoom"] = c.labRoom;
             obj["scheduleTiming"] = c.scheduleTiming;
+            core::json::Value stArr(core::json::Array{});
+            for (const auto& s : c.enrolledStudentIds) {
+                stArr.push_back(core::json::Value(s));
+            }
+            obj["enrolledStudentIds"] = stArr;
+            obj["revision"] = static_cast<int64_t>(c.revision);
+            obj["updatedAtMs"] = static_cast<int64_t>(c.updatedAtMs);
+            obj["deleted"] = c.deleted;
             cArr.push_back(obj);
         }
         resp["classes"] = std::move(cArr);
@@ -1783,9 +2225,37 @@ void ApiController::registerRoutes(HttpRouter& router) {
             uArr.push_back(obj);
         }
         root["users"] = uArr;
+
+        core::json::Value cArr(core::json::Array{});
+        for (const auto& [_, c] : db.getClassesMap()) {
+            core::json::Value obj(core::json::Object{});
+            obj["classId"] = c.classId;
+            obj["courseCode"] = c.courseCode;
+            obj["courseName"] = c.courseName;
+            obj["section"] = c.section;
+            obj["academicYear"] = c.academicYear;
+            obj["semester"] = c.semester;
+            obj["assignedFacultyId"] = c.assignedFacultyId;
+            obj["assignedFacultyEmail"] = c.assignedFacultyEmail;
+            obj["assignedFacultyName"] = c.assignedFacultyName;
+            obj["labRoom"] = c.labRoom;
+            obj["scheduleTiming"] = c.scheduleTiming;
+            core::json::Value stArr(core::json::Array{});
+            for (const auto& s : c.enrolledStudentIds) {
+                stArr.push_back(core::json::Value(s));
+            }
+            obj["enrolledStudentIds"] = stArr;
+            obj["revision"] = static_cast<int64_t>(c.revision);
+            obj["updatedAtMs"] = static_cast<int64_t>(c.updatedAtMs);
+            obj["deleted"] = c.deleted;
+            cArr.push_back(obj);
+        }
+        root["classes"] = cArr;
+
         root["timestamp"] = core::DateTime::nowIso8601();
         return HttpResponse::ok(root);
     };
+
 
     router.post("/api/v1/sync/snapshot", syncSnapshotPostHandler);
     router.post("/sync/snapshot", syncSnapshotPostHandler);
@@ -1814,20 +2284,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (body.hasKey("department")) u.department = body["department"].asString();
         if (body.hasKey("courseCoordinator")) u.courseCoordinator = body["courseCoordinator"].asString();
         if (body.hasKey("registrationNumber")) u.registrationNumber = body["registrationNumber"].asString();
-        if (body.hasKey("assignedClassName")) u.assignedClassName = body["assignedClassName"].asString();
-        if (body.hasKey("assignedClassId")) u.assignedClassId = body["assignedClassId"].asString();
         if (body.hasKey("macAddress")) u.macAddress = body["macAddress"].asString();
         if (body.hasKey("ipOrHostname")) u.ipOrHostname = body["ipOrHostname"].asString();
         if (body.hasKey("password") && !body["password"].asString().empty()) {
             std::string newPw = body["password"].asString();
-            auto pwCheck = AuthService::validatePasswordStrength(newPw);
-            if (!pwCheck.isOk()) {
-                return HttpResponse::error(400, pwCheck.error());
-            }
-            u.passwordHash = core::security::CryptoUtils::hashPassword(newPw);
-            u.dobPassword.clear();
-        } else if (body.hasKey("dobPassword") && !body["dobPassword"].asString().empty()) {
-            std::string newPw = body["dobPassword"].asString();
             auto pwCheck = AuthService::validatePasswordStrength(newPw);
             if (!pwCheck.isOk()) {
                 return HttpResponse::error(400, pwCheck.error());
@@ -1907,8 +2367,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.put("/api/v1/classes/:id", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
-            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
+            return HttpResponse::error(403, "Forbidden: Admin or Faculty privileges required");
         }
 
         auto body = req.json();
@@ -1925,10 +2385,12 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (body.hasKey("courseName")) c.courseName = body["courseName"].asString();
         if (body.hasKey("section")) c.section = body["section"].asString();
         if (body.hasKey("assignedFacultyEmail")) c.assignedFacultyEmail = body["assignedFacultyEmail"].asString();
+        if (body.hasKey("assignedFacultyId")) c.assignedFacultyId = body["assignedFacultyId"].asString();
+        if (body.hasKey("assignedFacultyName")) c.assignedFacultyName = body["assignedFacultyName"].asString();
         if (body.hasKey("labRoom")) c.labRoom = body["labRoom"].asString();
         if (body.hasKey("scheduleTiming")) c.scheduleTiming = body["scheduleTiming"].asString();
 
-        auto saveRes = db::DatabaseManager::instance().saveClass(c);
+        auto saveRes = SessionCoordinatorService::instance().updateClass(c, sess->userId, sess->role);
         if (!saveRes.isOk()) return HttpResponse::error(400, saveRes.error());
 
         core::json::Value resp(core::json::Object{});
@@ -1949,7 +2411,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (classId.empty() && req.queryParams.count("id")) classId = req.queryParams.at("id");
         if (classId.empty()) return HttpResponse::error(400, "classId is required");
 
-        auto delRes = db::DatabaseManager::instance().deleteClass(classId);
+        auto delRes = SessionCoordinatorService::instance().deleteClass(classId, sess->userId, sess->role);
         if (!delRes.isOk()) return HttpResponse::error(400, delRes.error());
 
         core::json::Value resp(core::json::Object{});
@@ -1957,6 +2419,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         resp["deletedClassId"] = classId;
         return HttpResponse::ok(resp);
     });
+
 
     // 31. Admin Device Management: Delete/Unregister Device
     router.del("/api/v1/devices/:id", [](const HttpRequest& req) {

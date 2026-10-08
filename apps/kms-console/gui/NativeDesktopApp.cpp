@@ -826,11 +826,15 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
             int rowY = 165 + 38;
             for (size_t i = 0; i < classes.size(); ++i) {
                 if (y >= rowY && y <= rowY + 40) {
-                    if (x >= m_windowWidth - 200 && x <= m_windowWidth - 115) {
+                    if (x >= m_windowWidth - 260 && x <= m_windowWidth - 175) {
+                        promptManageClassRosterModal(classes[i].classId);
+                        return;
+                    }
+                    if (x >= m_windowWidth - 170 && x <= m_windowWidth - 95) {
                         promptEditClassModal(classes[i].classId);
                         return;
                     }
-                    if (x >= m_windowWidth - 105 && x <= m_windowWidth - 25) {
+                    if (x >= m_windowWidth - 90 && x <= m_windowWidth - 20) {
                         promptDeleteClassModal(classes[i].classId);
                         return;
                     }
@@ -1427,8 +1431,8 @@ void NativeDesktopApp::renderAdminClassesTab(HDC hdc, int width, int /*height*/)
     TextOutW(hdc, 410, tableY + 10, L"SECTION", 7);
     TextOutW(hdc, 520, tableY + 10, L"ASSIGNED FACULTY", 16);
     TextOutW(hdc, 720, tableY + 10, L"LAB ROOM & SCHEDULE", 19);
-    TextOutW(hdc, width - 300, tableY + 10, L"ENROLLED", 8);
-    TextOutW(hdc, width - 180, tableY + 10, L"ACTIONS", 7);
+    TextOutW(hdc, width - 360, tableY + 10, L"ENROLLED", 8);
+    TextOutW(hdc, width - 260, tableY + 10, L"ACTIONS", 7);
 
     int rowY = tableY + 38;
 
@@ -1455,7 +1459,7 @@ void NativeDesktopApp::renderAdminClassesTab(HDC hdc, int width, int /*height*/)
             SelectObject(hdc, m_fontRegular);
             std::wstring wName(c.courseName.begin(), c.courseName.end());
             std::wstring wSec(c.section.begin(), c.section.end());
-            std::wstring wFaculty = c.assignedFacultyEmail.empty() ? L"Unassigned" : std::wstring(c.assignedFacultyEmail.begin(), c.assignedFacultyEmail.end());
+            std::wstring wFaculty = c.assignedFacultyName.empty() ? (c.assignedFacultyEmail.empty() ? L"Unassigned" : std::wstring(c.assignedFacultyEmail.begin(), c.assignedFacultyEmail.end())) : (std::wstring(c.assignedFacultyName.begin(), c.assignedFacultyName.end()) + L" (" + std::wstring(c.assignedFacultyEmail.begin(), c.assignedFacultyEmail.end()) + L")");
             std::wstring wSchedule = std::wstring(c.labRoom.begin(), c.labRoom.end()) + L" (" + std::wstring(c.scheduleTiming.begin(), c.scheduleTiming.end()) + L")";
 
             TextOutW(hdc, 150, rowY + 10, wName.c_str(), static_cast<int>(wName.size()));
@@ -1464,15 +1468,18 @@ void NativeDesktopApp::renderAdminClassesTab(HDC hdc, int width, int /*height*/)
             TextOutW(hdc, 720, rowY + 10, wSchedule.c_str(), static_cast<int>(wSchedule.size()));
 
             std::wstring wCount = std::to_wstring(c.enrolledStudentIds.size()) + L" Students";
-            RECT enrolledPillRc = {width - 310, rowY + 8, width - 215, rowY + 32};
+            RECT enrolledPillRc = {width - 370, rowY + 8, width - 275, rowY + 32};
             drawPillBadge(hdc, enrolledPillRc, wCount, RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
 
-            // Action Buttons: Edit & Delete
-            RECT btnEditRc = {width - 200, rowY + 7, width - 115, rowY + 33};
+            // Action Buttons: Roster, Edit & Delete
+            RECT btnRosterRc = {width - 260, rowY + 7, width - 175, rowY + 33};
+            drawModernButton(hdc, btnRosterRc, L"👥 Roster", RGB(236, 253, 245), RGB(5, 150, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
+
+            RECT btnEditRc = {width - 170, rowY + 7, width - 95, rowY + 33};
             drawModernButton(hdc, btnEditRc, L"✏️ Edit", RGB(238, 242, 255), RGB(37, 99, 235), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
 
-            RECT btnDelRc = {width - 105, rowY + 7, width - 25, rowY + 33};
-            drawModernButton(hdc, btnDelRc, L"🗑️ Delete", RGB(254, 242, 242), RGB(220, 38, 38), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
+            RECT btnDelRc = {width - 90, rowY + 7, width - 20, rowY + 33};
+            drawModernButton(hdc, btnDelRc, L"🗑️ Del", RGB(254, 242, 242), RGB(220, 38, 38), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
 
             rowY += 40;
         }
@@ -3161,7 +3168,8 @@ void NativeDesktopApp::promptBulkImportStudentModal() {
 
 // 5. Create Class Modal
 void NativeDesktopApp::promptCreateClassModal() {
-    HWND hCode = nullptr, hName = nullptr, hSec = nullptr, hFac = nullptr, hRoom = nullptr, hTime = nullptr;
+    HWND hCode = nullptr, hName = nullptr, hSec = nullptr, hFacCombo = nullptr, hRoom = nullptr, hTime = nullptr;
+    std::vector<std::string> facultyIds;
 
     KmsModalConfig cfg;
     cfg.title = L"Create Academic Lab Class";
@@ -3182,8 +3190,27 @@ void NativeDesktopApp::promptCreateClassModal() {
         createModernLabel(hDlg, 30, 146, 500, 18, L"Class Section (e.g. Section A):", m_hInstance, m_fontBold);
         hSec = createModernEdit(hDlg, 30, 166, 500, 34, IDD_EDIT_3, m_hInstance, m_fontRegular, L"e.g. Section A", L"Section A");
 
-        createModernLabel(hDlg, 30, 210, 500, 18, L"Assigned Faculty (Email):", m_hInstance, m_fontBold);
-        hFac = createModernEdit(hDlg, 30, 230, 500, 34, IDD_EDIT_4, m_hInstance, m_fontRegular, L"e.g. faculty@karunya.edu");
+        createModernLabel(hDlg, 30, 210, 500, 18, L"Assigned Faculty Instructor:", m_hInstance, m_fontBold);
+        hFacCombo = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 30, 230, 500, 220, hDlg, toHMenu(IDD_EDIT_4), m_hInstance, nullptr);
+        SendMessageW(hFacCombo, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+
+        // Populate Faculty Dropdown from database
+        auto facList = KmsApiClient::instance().getUsersByRole(core::UserRole::Faculty).valueOr({});
+        facultyIds.clear();
+        SendMessageW(hFacCombo, CB_ADDSTRING, 0, (LPARAM)L"-- (Unassigned) --");
+        facultyIds.push_back("");
+
+        if (facList.empty()) {
+            SendMessageW(hFacCombo, CB_ADDSTRING, 0, (LPARAM)L"No registered faculty available");
+            facultyIds.push_back("");
+        } else {
+            for (const auto& fu : facList) {
+                std::wstring itemText = std::wstring(fu.fullName.begin(), fu.fullName.end()) + L" — " + std::wstring(fu.email.begin(), fu.email.end());
+                SendMessageW(hFacCombo, CB_ADDSTRING, 0, (LPARAM)itemText.c_str());
+                facultyIds.push_back(fu.userId);
+            }
+        }
+        SendMessageW(hFacCombo, CB_SETCURSEL, 0, 0);
 
         createModernLabel(hDlg, 30, 274, 500, 18, L"Lab Room Location:", m_hInstance, m_fontBold);
         hRoom = createModernEdit(hDlg, 30, 294, 500, 34, IDD_EDIT_5, m_hInstance, m_fontRegular, L"e.g. Euler Lab (Room 304)", L"Computer Lab (Room 304)");
@@ -3198,19 +3225,17 @@ void NativeDesktopApp::promptCreateClassModal() {
     };
 
     cfg.onSave = [&](HWND hDlg) -> bool {
-        wchar_t szC[128] = {}, szN[256] = {}, szS[128] = {}, szF[256] = {}, szR[256] = {}, szT[256] = {};
+        wchar_t szC[128] = {}, szN[256] = {}, szS[128] = {}, szR[256] = {}, szT[256] = {};
         GetWindowTextW(hCode, szC, 128);
         GetWindowTextW(hName, szN, 256);
         GetWindowTextW(hSec, szS, 128);
-        GetWindowTextW(hFac, szF, 256);
         GetWindowTextW(hRoom, szR, 256);
         GetWindowTextW(hTime, szT, 256);
 
-        char bufC[128] = {}, bufN[256] = {}, bufS[128] = {}, bufF[256] = {}, bufR[256] = {}, bufT[256] = {};
+        char bufC[128] = {}, bufN[256] = {}, bufS[128] = {}, bufR[256] = {}, bufT[256] = {};
         WideCharToMultiByte(CP_UTF8, 0, szC, -1, bufC, 128, nullptr, nullptr);
         WideCharToMultiByte(CP_UTF8, 0, szN, -1, bufN, 256, nullptr, nullptr);
         WideCharToMultiByte(CP_UTF8, 0, szS, -1, bufS, 128, nullptr, nullptr);
-        WideCharToMultiByte(CP_UTF8, 0, szF, -1, bufF, 256, nullptr, nullptr);
         WideCharToMultiByte(CP_UTF8, 0, szR, -1, bufR, 256, nullptr, nullptr);
         WideCharToMultiByte(CP_UTF8, 0, szT, -1, bufT, 256, nullptr, nullptr);
 
@@ -3219,19 +3244,27 @@ void NativeDesktopApp::promptCreateClassModal() {
             return false;
         }
 
+        int sel = static_cast<int>(SendMessageW(hFacCombo, CB_GETCURSEL, 0, 0));
+        std::string selectedFacultyId = (sel >= 0 && static_cast<size_t>(sel) < facultyIds.size()) ? facultyIds[sel] : "";
+
         ClassModel rec;
         rec.classId = core::Uuid::generateV4();
         rec.courseCode = bufC;
         rec.courseName = bufN;
         rec.section = bufS[0] ? bufS : "Section A";
-        rec.assignedFacultyEmail = bufF;
-        rec.assignedFacultyId = bufF;
+        rec.assignedFacultyId = selectedFacultyId;
         rec.labRoom = bufR[0] ? bufR : "Main Lab";
         rec.scheduleTiming = bufT[0] ? bufT : "08:30 AM - 11:00 AM";
 
-        (void)KmsApiClient::instance().createClass(rec);
-        MessageBoxW(hDlg, L"Academic class created successfully.", L"Success", MB_OK | MB_ICONINFORMATION);
-        return true;
+        auto res = KmsApiClient::instance().createClass(rec);
+        if (res.isOk()) {
+            MessageBoxW(hDlg, L"Academic class created successfully.", L"Success", MB_OK | MB_ICONINFORMATION);
+            return true;
+        } else {
+            std::wstring wErr(res.error().begin(), res.error().end());
+            MessageBoxW(hDlg, wErr.c_str(), L"Error Creating Class", MB_OK | MB_ICONERROR);
+            return false;
+        }
     };
 
     runKmsModalDialog(cfg);
@@ -3239,61 +3272,334 @@ void NativeDesktopApp::promptCreateClassModal() {
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
-// 6. Assign Faculty Modal
+// 6. Assign Faculty Modal (Class-Centric Dropdown Workflow)
 void NativeDesktopApp::promptAssignFacultyModal() {
-    HWND hClass = nullptr, hFac = nullptr, hName = nullptr;
+    HWND hClassCombo = nullptr, hFacCombo = nullptr;
+    std::vector<std::string> classIds;
+    std::vector<std::string> facultyIds;
 
     KmsModalConfig cfg;
     cfg.title = L"Assign Faculty to Class";
-    cfg.width = 520;
-    cfg.height = 340;
+    cfg.width = 540;
+    cfg.height = 320;
     cfg.parentHwnd = m_hwnd;
     cfg.hInstance = m_hInstance;
     cfg.fontRegular = m_fontRegular;
     cfg.fontBold = m_fontBold;
 
     cfg.onInit = [&](HWND hDlg) {
-        createModernLabel(hDlg, 30, 18, 460, 18, L"Course Code / Class Section:", m_hInstance, m_fontBold);
-        hClass = createModernEdit(hDlg, 30, 38, 460, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"e.g. CS3012 or CS3012 - Section A");
+        createModernLabel(hDlg, 30, 18, 480, 18, L"Select Target Academic Class / Laboratory:", m_hInstance, m_fontBold);
+        hClassCombo = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 30, 38, 480, 220, hDlg, toHMenu(IDD_EDIT_1), m_hInstance, nullptr);
+        SendMessageW(hClassCombo, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
 
-        createModernLabel(hDlg, 30, 82, 460, 18, L"Faculty Karunya Mail:", m_hInstance, m_fontBold);
-        hFac = createModernEdit(hDlg, 30, 102, 460, 34, IDD_EDIT_2, m_hInstance, m_fontRegular, L"e.g. faculty@karunya.edu");
+        auto classes = KmsApiClient::instance().getAllClasses().valueOr({});
+        classIds.clear();
+        for (const auto& c : classes) {
+            std::wstring itemText = std::wstring(c.courseCode.begin(), c.courseCode.end()) + L" — " + std::wstring(c.courseName.begin(), c.courseName.end()) + L" (" + std::wstring(c.section.begin(), c.section.end()) + L")";
+            SendMessageW(hClassCombo, CB_ADDSTRING, 0, (LPARAM)itemText.c_str());
+            classIds.push_back(c.classId);
+        }
+        if (!classIds.empty()) SendMessageW(hClassCombo, CB_SETCURSEL, 0, 0);
 
-        createModernLabel(hDlg, 30, 146, 460, 18, L"Faculty Instructor Full Name:", m_hInstance, m_fontBold);
-        hName = createModernEdit(hDlg, 30, 166, 460, 34, IDD_EDIT_3, m_hInstance, m_fontRegular, L"e.g. Dr. Faculty Instructor");
+        createModernLabel(hDlg, 30, 92, 480, 18, L"Select Registered Faculty Instructor:", m_hInstance, m_fontBold);
+        hFacCombo = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 30, 112, 480, 220, hDlg, toHMenu(IDD_EDIT_2), m_hInstance, nullptr);
+        SendMessageW(hFacCombo, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
 
-        createModernButtonControl(hDlg, 210, 235, 140, 36, IDD_BTN_OK, L"Assign Faculty", m_hInstance, m_fontBold, true);
-        createModernButtonControl(hDlg, 360, 235, 130, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
+        auto facList = KmsApiClient::instance().getUsersByRole(core::UserRole::Faculty).valueOr({});
+        facultyIds.clear();
+        SendMessageW(hFacCombo, CB_ADDSTRING, 0, (LPARAM)L"-- (Unassigned / Remove Faculty) --");
+        facultyIds.push_back("");
+
+        if (facList.empty()) {
+            SendMessageW(hFacCombo, CB_ADDSTRING, 0, (LPARAM)L"No registered faculty available");
+            facultyIds.push_back("");
+        } else {
+            for (const auto& fu : facList) {
+                std::wstring itemText = std::wstring(fu.fullName.begin(), fu.fullName.end()) + L" — " + std::wstring(fu.email.begin(), fu.email.end());
+                SendMessageW(hFacCombo, CB_ADDSTRING, 0, (LPARAM)itemText.c_str());
+                facultyIds.push_back(fu.userId);
+            }
+        }
+        SendMessageW(hFacCombo, CB_SETCURSEL, 0, 0);
+
+        createModernButtonControl(hDlg, 210, 215, 150, 36, IDD_BTN_OK, L"Assign Faculty", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 370, 215, 140, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
     };
 
     cfg.onSave = [&](HWND hDlg) -> bool {
-        wchar_t szC[128] = {}, szF[256] = {}, szN[256] = {};
-        GetWindowTextW(hClass, szC, 128);
-        GetWindowTextW(hFac, szF, 256);
-        GetWindowTextW(hName, szN, 256);
+        int selC = static_cast<int>(SendMessageW(hClassCombo, CB_GETCURSEL, 0, 0));
+        if (selC < 0 || static_cast<size_t>(selC) >= classIds.size()) {
+            MessageBoxW(hDlg, L"Please select a target class.", L"Validation Error", MB_OK | MB_ICONWARNING);
+            return false;
+        }
+        std::string selectedClassId = classIds[selC];
 
-        char bufC[128] = {}, bufF[256] = {}, bufN[256] = {};
-        WideCharToMultiByte(CP_UTF8, 0, szC, -1, bufC, 128, nullptr, nullptr);
-        WideCharToMultiByte(CP_UTF8, 0, szF, -1, bufF, 256, nullptr, nullptr);
-        WideCharToMultiByte(CP_UTF8, 0, szN, -1, bufN, 256, nullptr, nullptr);
+        int selF = static_cast<int>(SendMessageW(hFacCombo, CB_GETCURSEL, 0, 0));
+        std::string selectedFacultyId = (selF >= 0 && static_cast<size_t>(selF) < facultyIds.size()) ? facultyIds[selF] : "";
 
-        auto classesRes = KmsApiClient::instance().getAllClasses();
-        auto classes = classesRes.valueOr({});
-        std::string targetClassId = "";
-        for (const auto& c : classes) {
-            if (core::iequals(c.courseCode, bufC) || core::iequals(c.classId, bufC)) {
-                targetClassId = c.classId;
-                break;
+        if (selectedFacultyId.empty()) {
+            auto remRes = KmsApiClient::instance().removeFacultyFromClass(selectedClassId);
+            if (remRes.isOk()) {
+                MessageBoxW(hDlg, L"Faculty assignment removed from class successfully.", L"Success", MB_OK | MB_ICONINFORMATION);
+                return true;
+            } else {
+                std::wstring wErr(remRes.error().begin(), remRes.error().end());
+                MessageBoxW(hDlg, wErr.c_str(), L"Error", MB_OK | MB_ICONERROR);
+                return false;
             }
         }
 
-        if (targetClassId.empty()) {
-            MessageBoxW(hDlg, L"Course / Class not found. Please create class first.", L"Error", MB_OK | MB_ICONWARNING);
+        auto res = KmsApiClient::instance().assignFacultyToClass(selectedClassId, selectedFacultyId);
+        if (res.isOk()) {
+            MessageBoxW(hDlg, L"Faculty instructor assigned to class successfully.", L"Success", MB_OK | MB_ICONINFORMATION);
+            return true;
+        } else {
+            std::wstring wErr(res.error().begin(), res.error().end());
+            MessageBoxW(hDlg, wErr.c_str(), L"Error", MB_OK | MB_ICONERROR);
             return false;
         }
+    };
 
-        (void)KmsApiClient::instance().assignFacultyToClass(targetClassId, bufF, bufF, bufN);
-        MessageBoxW(hDlg, L"Faculty assigned to class successfully.", L"Success", MB_OK | MB_ICONINFORMATION);
+    runKmsModalDialog(cfg);
+    refreshDataFromServices();
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+// 7. Assign Student Modal (Redirect to Class-Centric Roster Management)
+void NativeDesktopApp::promptAssignStudentModal() {
+    auto classes = KmsApiClient::instance().getAllClasses().valueOr({});
+    if (classes.empty()) {
+        MessageBoxW(m_hwnd, L"No academic classes found. Please create a class first.", L"KMS Class Manager", MB_OK | MB_ICONWARNING);
+        return;
+    }
+
+    HWND hClassCombo = nullptr;
+    std::vector<std::string> classIds;
+    std::string chosenClassId;
+
+    KmsModalConfig cfg;
+    cfg.title = L"Select Class for Student Roster Management";
+    cfg.width = 520;
+    cfg.height = 240;
+    cfg.parentHwnd = m_hwnd;
+    cfg.hInstance = m_hInstance;
+    cfg.fontRegular = m_fontRegular;
+    cfg.fontBold = m_fontBold;
+
+    cfg.onInit = [&](HWND hDlg) {
+        createModernLabel(hDlg, 30, 18, 460, 18, L"Choose Academic Class / Section:", m_hInstance, m_fontBold);
+        hClassCombo = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 30, 42, 460, 220, hDlg, toHMenu(IDD_EDIT_1), m_hInstance, nullptr);
+        SendMessageW(hClassCombo, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+
+        classIds.clear();
+        for (const auto& c : classes) {
+            std::wstring itemText = std::wstring(c.courseCode.begin(), c.courseCode.end()) + L" — " + std::wstring(c.courseName.begin(), c.courseName.end()) + L" (" + std::wstring(c.section.begin(), c.section.end()) + L")";
+            SendMessageW(hClassCombo, CB_ADDSTRING, 0, (LPARAM)itemText.c_str());
+            classIds.push_back(c.classId);
+        }
+        SendMessageW(hClassCombo, CB_SETCURSEL, 0, 0);
+
+        createModernButtonControl(hDlg, 180, 130, 180, 36, IDD_BTN_OK, L"👥 Open Class Roster", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 370, 130, 120, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
+    };
+
+    cfg.onSave = [&](HWND /*hDlg*/) -> bool {
+        int sel = static_cast<int>(SendMessageW(hClassCombo, CB_GETCURSEL, 0, 0));
+        if (sel >= 0 && static_cast<size_t>(sel) < classIds.size()) {
+            chosenClassId = classIds[sel];
+            return true;
+        }
+        return false;
+    };
+
+    if (runKmsModalDialog(cfg) && !chosenClassId.empty()) {
+        promptManageClassRosterModal(chosenClassId);
+    }
+}
+
+// 7b. Manage Class Roster Modal (Complete Class-Centric UI)
+void NativeDesktopApp::promptManageClassRosterModal(const std::string& classId) {
+    auto classOpt = KmsApiClient::instance().getClassById(classId);
+    if (!classOpt.isOk()) {
+        MessageBoxW(m_hwnd, L"Class not found.", L"Error", MB_OK | MB_ICONERROR);
+        return;
+    }
+    ClassModel cl = classOpt.value();
+
+    HWND hEnrolledList = nullptr;
+    HWND hEligibleList = nullptr;
+    HWND hSearchEdit = nullptr;
+    std::vector<UserModel> enrolledStudents;
+    std::vector<EligibleStudentModel> eligibleStudents;
+    std::vector<EligibleStudentModel> filteredEligible;
+
+    auto reloadLists = [&](HWND hDlg) {
+        enrolledStudents = KmsApiClient::instance().getClassStudents(classId).valueOr({});
+        eligibleStudents = KmsApiClient::instance().getEligibleStudents(classId).valueOr({});
+
+        // Populate Enrolled ListBox
+        SendMessageW(hEnrolledList, LB_RESETCONTENT, 0, 0);
+        for (const auto& st : enrolledStudents) {
+            std::wstring item = std::wstring(st.registrationNumber.begin(), st.registrationNumber.end()) + L" — " + std::wstring(st.fullName.begin(), st.fullName.end()) + L" (" + std::wstring(st.email.begin(), st.email.end()) + L")";
+            SendMessageW(hEnrolledList, LB_ADDSTRING, 0, (LPARAM)item.c_str());
+        }
+
+        // Filter and Populate Eligible ListBox
+        wchar_t szFilter[128] = {};
+        if (hSearchEdit) GetWindowTextW(hSearchEdit, szFilter, 128);
+        char bufFilter[128] = {};
+        WideCharToMultiByte(CP_UTF8, 0, szFilter, -1, bufFilter, 128, nullptr, nullptr);
+        std::string filterStr = bufFilter;
+        std::transform(filterStr.begin(), filterStr.end(), filterStr.begin(), [](unsigned char ch){ return static_cast<char>(std::tolower(ch)); });
+
+        filteredEligible.clear();
+        SendMessageW(hEligibleList, LB_RESETCONTENT, 0, 0);
+
+        for (const auto& es : eligibleStudents) {
+            if (es.isAssignedToThisClass) continue; // Already in enrolled list
+
+            std::string fullKey = es.registrationNumber + " " + es.fullName + " " + es.email;
+            std::transform(fullKey.begin(), fullKey.end(), fullKey.begin(), [](unsigned char ch){ return static_cast<char>(std::tolower(ch)); });
+            if (!filterStr.empty() && fullKey.find(filterStr) == std::string::npos) continue;
+
+            filteredEligible.push_back(es);
+            std::wstring item;
+            if (es.isAssignedElsewhere) {
+                item = L"🔒 " + std::wstring(es.registrationNumber.begin(), es.registrationNumber.end()) + L" — " + std::wstring(es.fullName.begin(), es.fullName.end()) + L" [Assigned to " + std::wstring(es.currentClassName.begin(), es.currentClassName.end()) + L"]";
+            } else {
+                item = L"✓ " + std::wstring(es.registrationNumber.begin(), es.registrationNumber.end()) + L" — " + std::wstring(es.fullName.begin(), es.fullName.end()) + L" (" + std::wstring(es.email.begin(), es.email.end()) + L")";
+            }
+            SendMessageW(hEligibleList, LB_ADDSTRING, 0, (LPARAM)item.c_str());
+        }
+    };
+
+    KmsModalConfig cfg;
+    std::wstring wTitle = L"Manage Class Roster: " + std::wstring(cl.courseCode.begin(), cl.courseCode.end()) + L" - " + std::wstring(cl.section.begin(), cl.section.end());
+    cfg.title = wTitle.c_str();
+    cfg.width = 760;
+    cfg.height = 620;
+    cfg.parentHwnd = m_hwnd;
+    cfg.hInstance = m_hInstance;
+    cfg.fontRegular = m_fontRegular;
+    cfg.fontBold = m_fontBold;
+
+    cfg.onInit = [&](HWND hDlg) {
+        std::wstring headerInfo = L"Course: " + std::wstring(cl.courseName.begin(), cl.courseName.end()) + L" | Faculty: " + (cl.assignedFacultyName.empty() ? L"Unassigned" : std::wstring(cl.assignedFacultyName.begin(), cl.assignedFacultyName.end())) + L" | Lab: " + std::wstring(cl.labRoom.begin(), cl.labRoom.end());
+        createModernLabel(hDlg, 30, 15, 700, 18, headerInfo.c_str(), m_hInstance, m_fontRegular);
+
+        // Section 1: Enrolled Students
+        createModernLabel(hDlg, 30, 42, 340, 18, L"🎓 Enrolled Class Roster:", m_hInstance, m_fontBold);
+        hEnrolledList = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY, 30, 65, 340, 400, hDlg, toHMenu(IDD_EDIT_1), m_hInstance, nullptr);
+        SendMessageW(hEnrolledList, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+
+        createModernButtonControl(hDlg, 30, 475, 170, 34, IDD_BTN_BROWSE, L"🗑️ Remove Student", m_hInstance, m_fontBold);
+        createModernButtonControl(hDlg, 210, 475, 160, 34, IDD_EDIT_5, L"📁 Import CSV Roster", m_hInstance, m_fontRegular);
+
+        // Section 2: Eligible Students Search & Assign
+        createModernLabel(hDlg, 390, 42, 340, 18, L"👥 Search & Enroll Eligible Students:", m_hInstance, m_fontBold);
+        hSearchEdit = createModernEdit(hDlg, 390, 65, 340, 32, IDD_EDIT_2, m_hInstance, m_fontRegular, L"Type to search unassigned students...");
+
+        hEligibleList = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY | LBS_EXTENDEDSEL, 390, 105, 340, 360, hDlg, toHMenu(IDD_EDIT_3), m_hInstance, nullptr);
+        SendMessageW(hEligibleList, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+
+        createModernButtonControl(hDlg, 390, 475, 180, 34, IDD_BTN_OK, L"➕ Assign Selected", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 580, 475, 150, 34, IDD_EDIT_6, L"🔄 Transfer Student", m_hInstance, m_fontRegular);
+
+        createModernButtonControl(hDlg, 610, 530, 120, 36, IDD_BTN_CANCEL, L"Done", m_hInstance, m_fontBold);
+
+        reloadLists(hDlg);
+    };
+
+    cfg.onCommand = [&](HWND hDlg, int controlId) {
+        if (controlId == IDD_EDIT_2) { // Search box changed
+            reloadLists(hDlg);
+        } else if (controlId == IDD_BTN_BROWSE) { // Remove Student
+            int sel = static_cast<int>(SendMessageW(hEnrolledList, LB_GETCURSEL, 0, 0));
+            if (sel >= 0 && static_cast<size_t>(sel) < enrolledStudents.size()) {
+                const auto& st = enrolledStudents[sel];
+                std::wstring msg = L"Remove student " + std::wstring(st.registrationNumber.begin(), st.registrationNumber.end()) + L" (" + std::wstring(st.fullName.begin(), st.fullName.end()) + L") from this class roster?";
+                if (MessageBoxW(hDlg, msg.c_str(), L"Confirm Removal", MB_YESNO | MB_ICONQUESTION) == IDYES) {
+                    auto res = KmsApiClient::instance().removeStudentFromClass(classId, st.userId);
+                    if (res.isOk()) {
+                        reloadLists(hDlg);
+                    } else {
+                        std::wstring wErr(res.error().begin(), res.error().end());
+                        MessageBoxW(hDlg, wErr.c_str(), L"Error Removing Student", MB_OK | MB_ICONERROR);
+                    }
+                }
+            } else {
+                MessageBoxW(hDlg, L"Please select an enrolled student to remove.", L"No Selection", MB_OK | MB_ICONWARNING);
+            }
+        } else if (controlId == IDD_EDIT_5) { // Bulk CSV Import
+            promptBulkImportClassRosterModal(classId);
+            reloadLists(hDlg);
+        } else if (controlId == IDD_BTN_OK) { // Assign Selected
+            int selCount = static_cast<int>(SendMessageW(hEligibleList, LB_GETSELCOUNT, 0, 0));
+            if (selCount <= 0) {
+                MessageBoxW(hDlg, L"Please select one or more eligible students to enroll.", L"No Selection", MB_OK | MB_ICONWARNING);
+                return;
+            }
+            std::vector<int> selIndices(selCount);
+            SendMessageW(hEligibleList, LB_GETSELITEMS, (WPARAM)selCount, (LPARAM)selIndices.data());
+
+            size_t assignedCount = 0;
+            std::vector<std::string> conflictErrors;
+
+            for (int idx : selIndices) {
+                if (idx >= 0 && static_cast<size_t>(idx) < filteredEligible.size()) {
+                    const auto& es = filteredEligible[idx];
+                    if (es.isAssignedElsewhere) {
+                        conflictErrors.push_back(es.registrationNumber + " is already assigned to " + es.currentClassName);
+                        continue;
+                    }
+                    auto res = KmsApiClient::instance().assignStudentToClass(classId, es.userId);
+                    if (res.isOk()) {
+                        assignedCount++;
+                    } else {
+                        conflictErrors.push_back(es.registrationNumber + ": " + res.error());
+                    }
+                }
+            }
+
+            std::wstring resultMsg = L"Successfully enrolled " + std::to_wstring(assignedCount) + L" student(s).";
+            if (!conflictErrors.empty()) {
+                resultMsg += L"\n\nConflicts / Errors (" + std::to_wstring(conflictErrors.size()) + L"):\n";
+                for (size_t i = 0; i < std::min<size_t>(conflictErrors.size(), 5); ++i) {
+                    resultMsg += L"• " + std::wstring(conflictErrors[i].begin(), conflictErrors[i].end()) + L"\n";
+                }
+            }
+            MessageBoxW(hDlg, resultMsg.c_str(), L"Class Enrollment Result", MB_OK | MB_ICONINFORMATION);
+            reloadLists(hDlg);
+        } else if (controlId == IDD_EDIT_6) { // Transfer Student
+            int selCount = static_cast<int>(SendMessageW(hEligibleList, LB_GETSELCOUNT, 0, 0));
+            if (selCount != 1) {
+                MessageBoxW(hDlg, L"Please select exactly one student to transfer.", L"Transfer Student", MB_OK | MB_ICONWARNING);
+                return;
+            }
+            int selIdx = 0;
+            SendMessageW(hEligibleList, LB_GETSELITEMS, 1, (LPARAM)&selIdx);
+            if (selIdx >= 0 && static_cast<size_t>(selIdx) < filteredEligible.size()) {
+                const auto& es = filteredEligible[selIdx];
+                if (!es.isAssignedElsewhere) {
+                    MessageBoxW(hDlg, L"This student is currently unassigned. You can directly click 'Assign Selected'.", L"Student Unassigned", MB_OK | MB_ICONINFORMATION);
+                    return;
+                }
+                std::wstring confirmMsg = L"Student " + std::wstring(es.registrationNumber.begin(), es.registrationNumber.end()) + L" currently belongs to " + std::wstring(es.currentClassName.begin(), es.currentClassName.end()) + L".\n\nTransfer student to " + std::wstring(cl.courseCode.begin(), cl.courseCode.end()) + L" - " + std::wstring(cl.section.begin(), cl.section.end()) + L"?";
+                if (MessageBoxW(hDlg, confirmMsg.c_str(), L"Confirm Student Transfer", MB_YESNO | MB_ICONQUESTION) == IDYES) {
+                    auto trRes = KmsApiClient::instance().transferStudent(es.userId, classId);
+                    if (trRes.isOk()) {
+                        MessageBoxW(hDlg, L"Student transferred successfully.", L"Transfer Complete", MB_OK | MB_ICONINFORMATION);
+                        reloadLists(hDlg);
+                    } else {
+                        std::wstring wErr(trRes.error().begin(), trRes.error().end());
+                        MessageBoxW(hDlg, wErr.c_str(), L"Transfer Failed", MB_OK | MB_ICONERROR);
+                    }
+                }
+            }
+        }
+    };
+
+    cfg.onSave = [&](HWND /*hDlg*/) -> bool {
         return true;
     };
 
@@ -3302,57 +3608,129 @@ void NativeDesktopApp::promptAssignFacultyModal() {
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
-// 7. Assign Student Modal
-void NativeDesktopApp::promptAssignStudentModal() {
-    HWND hClass = nullptr, hStud = nullptr;
+// 7c. Bulk Import Class Roster Modal (CSV Preview & Commit)
+void NativeDesktopApp::promptBulkImportClassRosterModal(const std::string& classId) {
+    auto classOpt = KmsApiClient::instance().getClassById(classId);
+    if (!classOpt.isOk()) {
+        MessageBoxW(m_hwnd, L"Class not found.", L"Error", MB_OK | MB_ICONERROR);
+        return;
+    }
+    ClassModel cl = classOpt.value();
+
+    HWND hPathEdit = nullptr, hPreview = nullptr, hStatus = nullptr, hCommitBtn = nullptr;
+    std::wstring selectedPath;
+    std::string loadedCsvData;
+    RosterPreviewSummaryModel previewSummary;
+    bool hasValidPreview = false;
 
     KmsModalConfig cfg;
-    cfg.title = L"Assign Student to Class";
-    cfg.width = 520;
-    cfg.height = 290;
+    std::wstring title = L"Import Student Roster CSV — " + std::wstring(cl.courseCode.begin(), cl.courseCode.end()) + L" (" + std::wstring(cl.section.begin(), cl.section.end()) + L")";
+    cfg.title = title.c_str();
+    cfg.width = 660;
+    cfg.height = 510;
     cfg.parentHwnd = m_hwnd;
     cfg.hInstance = m_hInstance;
     cfg.fontRegular = m_fontRegular;
     cfg.fontBold = m_fontBold;
 
     cfg.onInit = [&](HWND hDlg) {
-        createModernLabel(hDlg, 30, 18, 460, 18, L"Course Code / Class:", m_hInstance, m_fontBold);
-        hClass = createModernEdit(hDlg, 30, 38, 460, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"e.g. CS3012");
+        createModernLabel(hDlg, 30, 18, 600, 18, L"Accepted headers: registrationNumber, email, or userId (one per line)", m_hInstance, m_fontRegular);
 
-        createModernLabel(hDlg, 30, 82, 460, 18, L"Student Register No or Karunya Mail:", m_hInstance, m_fontBold);
-        hStud = createModernEdit(hDlg, 30, 102, 460, 34, IDD_EDIT_2, m_hInstance, m_fontRegular, L"e.g. URK23CS101 or student@karunya.edu");
+        createModernButtonControl(hDlg, 30, 42, 170, 36, IDD_BTN_BROWSE, L"📁 Choose CSV File...", m_hInstance, m_fontBold);
+        hStatus = createModernLabel(hDlg, 215, 50, 410, 18, L"No file selected.", m_hInstance, m_fontRegular);
 
-        createModernButtonControl(hDlg, 210, 180, 140, 36, IDD_BTN_OK, L"Assign Student", m_hInstance, m_fontBold, true);
-        createModernButtonControl(hDlg, 360, 180, 130, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
+        createModernLabel(hDlg, 30, 92, 600, 18, L"Selected CSV File Path:", m_hInstance, m_fontBold);
+        hPathEdit = createModernEdit(hDlg, 30, 112, 600, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"Selected CSV path...", L"", false, true);
+
+        createModernLabel(hDlg, 30, 158, 600, 18, L"Parse & Validation Preview Breakdown:", m_hInstance, m_fontBold);
+        hPreview = CreateWindowExW(0, L"EDIT", L"Click 'Choose CSV File...' to select your roster file.\nThen click '🔍 Parse & Preview' to inspect assignment validation.", WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_BORDER, 30, 178, 600, 200, hDlg, toHMenu(IDD_EDIT_2), m_hInstance, nullptr);
+        SendMessageW(hPreview, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(8, 8));
+        SendMessageW(hPreview, WM_SETFONT, (WPARAM)m_fontCode, TRUE);
+
+        createModernButtonControl(hDlg, 30, 395, 170, 36, IDD_EDIT_3, L"🔍 Parse & Preview", m_hInstance, m_fontBold);
+        hCommitBtn = createModernButtonControl(hDlg, 215, 395, 230, 36, IDD_BTN_OK, L"🚀 Assign Valid Students", m_hInstance, m_fontBold, true);
+        EnableWindow(hCommitBtn, FALSE);
+        createModernButtonControl(hDlg, 460, 395, 170, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
+    };
+
+    cfg.onCommand = [&](HWND hDlg, int controlId) {
+        if (controlId == IDD_BTN_BROWSE) {
+            std::wstring file = promptOpenCsvFileDialog(hDlg, L"Select Student Roster CSV File");
+            if (!file.empty()) {
+                selectedPath = file;
+                SetWindowTextW(hPathEdit, selectedPath.c_str());
+
+                char bufPath[MAX_PATH * 2] = {};
+                WideCharToMultiByte(CP_UTF8, 0, selectedPath.c_str(), -1, bufPath, sizeof(bufPath), nullptr, nullptr);
+
+                std::ifstream ifs(bufPath);
+                if (ifs.is_open()) {
+                    loadedCsvData.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+                    SetWindowTextW(hStatus, L"✓ CSV loaded. Click '🔍 Parse & Preview' to validate.");
+                } else {
+                    SetWindowTextW(hStatus, L"Error: Unable to open CSV file.");
+                }
+            }
+        } else if (controlId == IDD_EDIT_3) { // Parse & Preview
+            if (loadedCsvData.empty()) {
+                MessageBoxW(hDlg, L"Please select a CSV file first.", L"No CSV File", MB_OK | MB_ICONWARNING);
+                return;
+            }
+
+            auto prevRes = KmsApiClient::instance().previewRosterCsv(classId, loadedCsvData);
+            if (prevRes.isOk()) {
+                previewSummary = prevRes.value();
+                hasValidPreview = true;
+
+                std::wstring report = L"═══════════════════════════════════════════════════════\n";
+                report += L"  ROSTER VALIDATION & PREVIEW SUMMARY\n";
+                report += L"═══════════════════════════════════════════════════════\n\n";
+                report += L"  Total Rows in CSV:               " + std::to_wstring(previewSummary.total) + L"\n";
+                report += L"  ✓ Valid Students (Ready to Add): " + std::to_wstring(previewSummary.valid) + L"\n";
+                report += L"  🔒 Already Assigned Elsewhere:    " + std::to_wstring(previewSummary.alreadyAssignedElsewhere) + L" (will be skipped)\n";
+                report += L"  ❓ Not Found in Database:        " + std::to_wstring(previewSummary.notFound) + L"\n";
+                report += L"  ⚠️ Invalid Role (Not a Student):  " + std::to_wstring(previewSummary.invalidRole) + L"\n";
+                report += L"  🔁 Duplicate Rows:               " + std::to_wstring(previewSummary.duplicate) + L"\n";
+                report += L"  🚫 Inactive Accounts:            " + std::to_wstring(previewSummary.inactive) + L"\n\n";
+
+                if (previewSummary.valid > 0) {
+                    report += L"Status: Ready to assign " + std::to_wstring(previewSummary.valid) + L" students. Click 'Assign Valid Students' below.";
+                    EnableWindow(hCommitBtn, TRUE);
+                } else {
+                    report += L"Status: No valid new student assignments found in this CSV.";
+                    EnableWindow(hCommitBtn, FALSE);
+                }
+
+                SetWindowTextW(hPreview, report.c_str());
+            } else {
+                std::wstring wErr(prevRes.error().begin(), prevRes.error().end());
+                MessageBoxW(hDlg, wErr.c_str(), L"Preview Error", MB_OK | MB_ICONERROR);
+            }
+        }
     };
 
     cfg.onSave = [&](HWND hDlg) -> bool {
-        wchar_t szC[128] = {}, szS[256] = {};
-        GetWindowTextW(hClass, szC, 128);
-        GetWindowTextW(hStud, szS, 256);
-
-        char bufC[128] = {}, bufS[256] = {};
-        WideCharToMultiByte(CP_UTF8, 0, szC, -1, bufC, 128, nullptr, nullptr);
-        WideCharToMultiByte(CP_UTF8, 0, szS, -1, bufS, 256, nullptr, nullptr);
-
-        auto classesRes = KmsApiClient::instance().getAllClasses();
-        auto classes = classesRes.valueOr({});
-        std::string targetClassId = "";
-        for (const auto& c : classes) {
-            if (core::iequals(c.courseCode, bufC) || core::iequals(c.classId, bufC)) {
-                targetClassId = c.classId;
-                break;
-            }
-        }
-
-        if (targetClassId.empty()) {
-            MessageBoxW(hDlg, L"Course / Class not found. Please create class first.", L"Error", MB_OK | MB_ICONWARNING);
+        if (!hasValidPreview || loadedCsvData.empty()) {
+            MessageBoxW(hDlg, L"Please preview the CSV before committing.", L"Preview Required", MB_OK | MB_ICONWARNING);
             return false;
         }
 
-        (void)KmsApiClient::instance().assignStudentToClass(targetClassId, bufS);
-        MessageBoxW(hDlg, L"Student assigned to class successfully.", L"Success", MB_OK | MB_ICONINFORMATION);
-        return true;
+        auto commitRes = KmsApiClient::instance().commitRosterCsv(classId, loadedCsvData);
+        if (commitRes.isOk()) {
+            auto res = commitRes.value();
+            std::wstring summaryMsg = L"Class Roster Import Completed!\n\n"
+                                     L"• Successfully Assigned: " + std::to_wstring(res.assigned) + L"\n"
+                                     L"• Skipped (Already Assigned): " + std::to_wstring(res.skippedAlreadyAssigned) + L"\n"
+                                     L"• Not Found: " + std::to_wstring(res.notFound) + L"\n"
+                                     L"• Invalid Role: " + std::to_wstring(res.invalidRole) + L"\n"
+                                     L"• Duplicates: " + std::to_wstring(res.duplicates);
+            MessageBoxW(hDlg, summaryMsg.c_str(), L"Roster Import Summary", MB_OK | MB_ICONINFORMATION);
+            return true;
+        } else {
+            std::wstring wErr(commitRes.error().begin(), commitRes.error().end());
+            MessageBoxW(hDlg, wErr.c_str(), L"Import Failed", MB_OK | MB_ICONERROR);
+            return false;
+        }
     };
 
     runKmsModalDialog(cfg);
@@ -3599,7 +3977,8 @@ void NativeDesktopApp::promptEditClassModal(const std::string& classId) {
     }
     ClassModel c = cOpt.value();
 
-    HWND hCode = nullptr, hName = nullptr, hSec = nullptr, hFac = nullptr, hRoom = nullptr, hTime = nullptr;
+    HWND hCode = nullptr, hName = nullptr, hSec = nullptr, hFacCombo = nullptr, hRoom = nullptr, hTime = nullptr;
+    std::vector<std::string> facultyIds;
 
     KmsModalConfig cfg;
     cfg.title = L"Edit Academic Lab Class";
@@ -3623,9 +4002,26 @@ void NativeDesktopApp::promptEditClassModal(const std::string& classId) {
         std::wstring wSec(c.section.begin(), c.section.end());
         hSec = createModernEdit(hDlg, 30, 160, 480, 34, IDD_EDIT_3, m_hInstance, m_fontRegular, L"Section", wSec.c_str());
 
-        createModernLabel(hDlg, 30, 200, 480, 18, L"Assigned Faculty (Email):", m_hInstance, m_fontBold);
-        std::wstring wFac(c.assignedFacultyEmail.begin(), c.assignedFacultyEmail.end());
-        hFac = createModernEdit(hDlg, 30, 220, 480, 34, IDD_EDIT_4, m_hInstance, m_fontRegular, L"Faculty Email", wFac.c_str());
+        createModernLabel(hDlg, 30, 200, 480, 18, L"Assigned Faculty Instructor:", m_hInstance, m_fontBold);
+        hFacCombo = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 30, 220, 480, 220, hDlg, toHMenu(IDD_EDIT_4), m_hInstance, nullptr);
+        SendMessageW(hFacCombo, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+
+        auto facList = KmsApiClient::instance().getUsersByRole(core::UserRole::Faculty).valueOr({});
+        facultyIds.clear();
+        SendMessageW(hFacCombo, CB_ADDSTRING, 0, (LPARAM)L"-- (Unassigned) --");
+        facultyIds.push_back("");
+
+        int selIndex = 0;
+        for (size_t fi = 0; fi < facList.size(); ++fi) {
+            const auto& fu = facList[fi];
+            std::wstring itemText = std::wstring(fu.fullName.begin(), fu.fullName.end()) + L" — " + std::wstring(fu.email.begin(), fu.email.end());
+            SendMessageW(hFacCombo, CB_ADDSTRING, 0, (LPARAM)itemText.c_str());
+            facultyIds.push_back(fu.userId);
+            if (!c.assignedFacultyId.empty() && (fu.userId == c.assignedFacultyId || core::iequals(fu.email, c.assignedFacultyEmail))) {
+                selIndex = static_cast<int>(fi + 1);
+            }
+        }
+        SendMessageW(hFacCombo, CB_SETCURSEL, (WPARAM)selIndex, 0);
 
         createModernLabel(hDlg, 30, 260, 480, 18, L"Lab Room Location:", m_hInstance, m_fontBold);
         std::wstring wRoom(c.labRoom.begin(), c.labRoom.end());
@@ -3641,19 +4037,17 @@ void NativeDesktopApp::promptEditClassModal(const std::string& classId) {
     };
 
     cfg.onSave = [&](HWND hDlg) -> bool {
-        wchar_t szC[128] = {}, szN[256] = {}, szS[128] = {}, szF[256] = {}, szR[256] = {}, szT[256] = {};
+        wchar_t szC[128] = {}, szN[256] = {}, szS[128] = {}, szR[256] = {}, szT[256] = {};
         GetWindowTextW(hCode, szC, 128);
         GetWindowTextW(hName, szN, 256);
         GetWindowTextW(hSec, szS, 128);
-        GetWindowTextW(hFac, szF, 256);
         GetWindowTextW(hRoom, szR, 256);
         GetWindowTextW(hTime, szT, 256);
 
-        char bufC[128] = {}, bufN[256] = {}, bufS[128] = {}, bufF[256] = {}, bufR[256] = {}, bufT[256] = {};
+        char bufC[128] = {}, bufN[256] = {}, bufS[128] = {}, bufR[256] = {}, bufT[256] = {};
         WideCharToMultiByte(CP_UTF8, 0, szC, -1, bufC, 128, nullptr, nullptr);
         WideCharToMultiByte(CP_UTF8, 0, szN, -1, bufN, 256, nullptr, nullptr);
         WideCharToMultiByte(CP_UTF8, 0, szS, -1, bufS, 128, nullptr, nullptr);
-        WideCharToMultiByte(CP_UTF8, 0, szF, -1, bufF, 256, nullptr, nullptr);
         WideCharToMultiByte(CP_UTF8, 0, szR, -1, bufR, 256, nullptr, nullptr);
         WideCharToMultiByte(CP_UTF8, 0, szT, -1, bufT, 256, nullptr, nullptr);
 
@@ -3662,11 +4056,13 @@ void NativeDesktopApp::promptEditClassModal(const std::string& classId) {
             return false;
         }
 
+        int sel = static_cast<int>(SendMessageW(hFacCombo, CB_GETCURSEL, 0, 0));
+        std::string selectedFacultyId = (sel >= 0 && static_cast<size_t>(sel) < facultyIds.size()) ? facultyIds[sel] : "";
+
         c.courseCode = bufC;
         c.courseName = bufN;
         c.section = bufS[0] ? bufS : "Section A";
-        c.assignedFacultyEmail = bufF;
-        c.assignedFacultyId = bufF;
+        c.assignedFacultyId = selectedFacultyId;
         c.labRoom = bufR[0] ? bufR : "Main Lab";
         c.scheduleTiming = bufT[0] ? bufT : "08:30 AM - 11:00 AM";
 

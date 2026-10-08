@@ -450,6 +450,9 @@ core::Result<void> DatabaseManager::loadFromDisk_locked() {
             c.assignedFacultyName = cVal["assignedFacultyName"].asString();
             c.labRoom = cVal["labRoom"].asStringOr("Room 305 (Main Lab)");
             c.scheduleTiming = cVal["scheduleTiming"].asStringOr("08:30 AM - 11:00 AM");
+            c.revision = static_cast<uint64_t>(cVal["revision"].asInt64(1));
+            c.updatedAtMs = cVal["updatedAtMs"].asInt64(0);
+            c.deleted = cVal["deleted"].asBool(false);
 
             if (cVal.hasKey("enrolledStudentIds") && cVal["enrolledStudentIds"].isArray()) {
                 for (const auto& sVal : cVal["enrolledStudentIds"].asArray()) {
@@ -463,6 +466,7 @@ core::Result<void> DatabaseManager::loadFromDisk_locked() {
             }
         }
     }
+
 
     // 3. Parse Devices
     if (root.hasKey("devices") && root["devices"].isArray()) {
@@ -710,6 +714,9 @@ core::Result<void> DatabaseManager::commitCandidateState_locked(
         cObj["assignedFacultyName"] = c.assignedFacultyName;
         cObj["labRoom"] = c.labRoom;
         cObj["scheduleTiming"] = c.scheduleTiming;
+        cObj["revision"] = static_cast<int64_t>(c.revision);
+        cObj["updatedAtMs"] = c.updatedAtMs;
+        cObj["deleted"] = c.deleted;
 
         core::json::Value stArr(core::json::Array{});
         for (const auto& s : c.enrolledStudentIds) {
@@ -719,6 +726,7 @@ core::Result<void> DatabaseManager::commitCandidateState_locked(
         classesArr.push_back(cObj);
     }
     root["classes"] = classesArr;
+
 
     // 3. Devices Array
     core::json::Value devArr(core::json::Array{});
@@ -918,12 +926,27 @@ core::Result<void> DatabaseManager::deleteUser(const core::UserId& userId) {
     }
 
     core::UserRecord& u = itCandidate->second;
+    int64_t nowMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
     u.deleted = true;
     u.passwordHash.clear();
     u.dobPassword.clear();
     u.revision += 1;
-    u.updatedAtMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count());
+    u.updatedAtMs = nowMs;
+
+    // Clean up student enrollment from all classes
+    for (auto& [cId, c] : candidateClasses) {
+        auto itSt = std::remove_if(c.enrolledStudentIds.begin(), c.enrolledStudentIds.end(), [&](const std::string& sId) {
+            return sId == u.userId || sId == u.email || sId == u.registrationNumber || sId == u.username;
+        });
+        if (itSt != c.enrolledStudentIds.end()) {
+            c.enrolledStudentIds.erase(itSt, c.enrolledStudentIds.end());
+            c.revision += 1;
+            c.updatedAtMs = nowMs;
+        }
+    }
+    u.assignedClassId.clear();
+    u.assignedClassName.clear();
 
     // 3. Commit candidate state atomically
     return commitCandidateState_locked(std::move(candidateUsers), std::move(candidateClasses), std::move(candidateDevices), m_dbVersion + 1);
@@ -1040,7 +1063,26 @@ core::Result<void> DatabaseManager::saveClass(const core::ClassRecord& classRec)
     auto candidateDevices = m_devices;
 
     // 2. Apply mutation to candidate
-    candidateClasses[classRec.classId] = classRec;
+    core::ClassRecord c = classRec;
+    int64_t nowMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
+    if (c.updatedAtMs <= 0) {
+        c.updatedAtMs = nowMs;
+    }
+
+    auto itCandidate = candidateClasses.find(c.classId);
+    if (itCandidate != candidateClasses.end()) {
+        if (itCandidate->second.deleted && !c.deleted && c.revision <= itCandidate->second.revision) {
+            return core::Result<void>::err("Cannot resurrect deleted class without newer revision");
+        }
+        if (c.revision <= itCandidate->second.revision) {
+            c.revision = itCandidate->second.revision + 1;
+        }
+    } else {
+        if (c.revision == 0) c.revision = 1;
+    }
+
+    candidateClasses[c.classId] = c;
 
     // 3. Commit candidate state atomically
     return commitCandidateState_locked(std::move(candidateUsers), std::move(candidateClasses), std::move(candidateDevices), m_dbVersion + 1);
@@ -1060,26 +1102,47 @@ core::Result<void> DatabaseManager::deleteClass(const core::ClassId& classId) {
     if (it == candidateClasses.end()) {
         return core::Result<void>::ok();
     }
-    candidateClasses.erase(it);
+
+    int64_t nowMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
+
+    core::ClassRecord& c = it->second;
+    c.deleted = true;
+    c.enrolledStudentIds.clear();
+    c.revision += 1;
+    c.updatedAtMs = nowMs;
+
+    // Clean up all students assigned to this class
+    for (auto& [uId, u] : candidateUsers) {
+        if (u.assignedClassId == classId) {
+            u.assignedClassId.clear();
+            u.assignedClassName.clear();
+            u.revision += 1;
+            u.updatedAtMs = nowMs;
+        }
+    }
 
     // 3. Commit candidate state atomically
     return commitCandidateState_locked(std::move(candidateUsers), std::move(candidateClasses), std::move(candidateDevices), m_dbVersion + 1);
 }
 
-std::vector<core::ClassRecord> DatabaseManager::getAllClasses() const {
+std::vector<core::ClassRecord> DatabaseManager::getAllClasses(bool includeDeleted) const {
     std::lock_guard<std::mutex> lock(m_mutex);
     std::vector<core::ClassRecord> list;
     list.reserve(m_classes.size());
     for (const auto& [_, c] : m_classes) {
-        list.push_back(c);
+        if (includeDeleted || !c.deleted) {
+            list.push_back(c);
+        }
     }
     return list;
 }
 
-std::vector<core::ClassRecord> DatabaseManager::getClassesForFaculty(const std::string& facultyEmailOrId) const {
+std::vector<core::ClassRecord> DatabaseManager::getClassesForFaculty(const std::string& facultyEmailOrId, bool includeDeleted) const {
     std::lock_guard<std::mutex> lock(m_mutex);
     std::vector<core::ClassRecord> list;
     for (const auto& [_, c] : m_classes) {
+        if (!includeDeleted && c.deleted) continue;
         if (c.assignedFacultyId == facultyEmailOrId ||
             core::iequals(c.assignedFacultyEmail, facultyEmailOrId)) {
             list.push_back(c);
@@ -1088,12 +1151,13 @@ std::vector<core::ClassRecord> DatabaseManager::getClassesForFaculty(const std::
     return list;
 }
 
-std::optional<core::ClassRecord> DatabaseManager::getClassById(const core::ClassId& classId) const {
+std::optional<core::ClassRecord> DatabaseManager::getClassById(const core::ClassId& classId, bool includeDeleted) const {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_classes.find(classId);
-    if (it != m_classes.end()) return it->second;
+    if (it != m_classes.end() && (includeDeleted || !it->second.deleted)) return it->second;
     return std::nullopt;
 }
+
 
 // ================= DEVICE OPERATIONS =================
 
@@ -1271,6 +1335,235 @@ std::optional<core::MonitoringSession> DatabaseManager::getSessionById(const cor
         return it->second;
     }
     return std::nullopt;
+}
+
+// ================= SNAPSHOT & PEER RECONCILIATION =================
+
+std::string DatabaseManager::createSyncSnapshot() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    core::json::Value root(core::json::Object{});
+    root["dbVersion"] = static_cast<int64_t>(m_dbVersion);
+
+    core::json::Value uArr(core::json::Array{});
+    for (const auto& [_, u] : m_users) {
+        core::json::Value obj(core::json::Object{});
+        obj["userId"] = u.userId;
+        obj["username"] = u.username;
+        obj["email"] = u.email;
+        obj["fullName"] = u.fullName;
+        obj["role"] = std::string(core::roleToString(u.role));
+        obj["isActive"] = u.isActive;
+        obj["registrationNumber"] = u.registrationNumber;
+        obj["employeeId"] = u.employeeId;
+        obj["department"] = u.department;
+        obj["macAddress"] = u.macAddress;
+        obj["ipOrHostname"] = u.ipOrHostname;
+        obj["courseCoordinator"] = u.courseCoordinator;
+        obj["assignedClassId"] = u.assignedClassId;
+        obj["assignedClassName"] = u.assignedClassName;
+        obj["mustChangePassword"] = u.mustChangePassword;
+        obj["revision"] = static_cast<int64_t>(u.revision);
+        obj["updatedAtMs"] = static_cast<int64_t>(u.updatedAtMs);
+        obj["deleted"] = u.deleted;
+        uArr.push_back(obj);
+    }
+    root["users"] = std::move(uArr);
+
+    core::json::Value cArr(core::json::Array{});
+    for (const auto& [_, c] : m_classes) {
+        core::json::Value obj(core::json::Object{});
+        obj["classId"] = c.classId;
+        obj["courseCode"] = c.courseCode;
+        obj["courseName"] = c.courseName;
+        obj["section"] = c.section;
+        obj["academicYear"] = c.academicYear;
+        obj["semester"] = c.semester;
+        obj["assignedFacultyId"] = c.assignedFacultyId;
+        obj["assignedFacultyEmail"] = c.assignedFacultyEmail;
+        obj["assignedFacultyName"] = c.assignedFacultyName;
+        obj["labRoom"] = c.labRoom;
+        obj["scheduleTiming"] = c.scheduleTiming;
+        core::json::Value stArr(core::json::Array{});
+        for (const auto& s : c.enrolledStudentIds) {
+            stArr.push_back(core::json::Value(s));
+        }
+        obj["enrolledStudentIds"] = std::move(stArr);
+        obj["revision"] = static_cast<int64_t>(c.revision);
+        obj["updatedAtMs"] = static_cast<int64_t>(c.updatedAtMs);
+        obj["deleted"] = c.deleted;
+        cArr.push_back(obj);
+    }
+    root["classes"] = std::move(cArr);
+
+    core::json::Value dArr(core::json::Array{});
+    for (const auto& [_, d] : m_devices) {
+        core::json::Value obj(core::json::Object{});
+        obj["deviceId"] = d.deviceId;
+        obj["hostname"] = d.hostname;
+        obj["assignedLab"] = d.assignedLab;
+        obj["assignedSeat"] = d.assignedSeat;
+        obj["currentIpAddress"] = d.currentIpAddress;
+        dArr.push_back(obj);
+    }
+    root["devices"] = std::move(dArr);
+    root["timestamp"] = core::DateTime::nowIso8601();
+
+    return root.serialize();
+}
+
+core::Result<void> DatabaseManager::applySyncSnapshot(const std::string& snapshotJson) {
+    auto parsed = core::json::Value::parse(snapshotJson);
+    if (!parsed.isObject()) {
+        return core::Result<void>::error("Invalid snapshot JSON payload");
+    }
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    // 1. Process Users
+    if (parsed.hasKey("users") && parsed["users"].isArray()) {
+        for (const auto& uVal : parsed["users"].asArray()) {
+            if (!uVal.isObject()) continue;
+            std::string uid = uVal["userId"].asString();
+            if (uid.empty()) continue;
+
+            uint64_t incomingRev = static_cast<uint64_t>(uVal["revision"].asInt64(1));
+            auto it = m_users.find(uid);
+            if (it != m_users.end()) {
+                if (incomingRev <= it->second.revision) {
+                    continue; // Stale incoming user, ignore
+                }
+                // Update existing user
+                it->second.username = uVal["username"].asStringOr(it->second.username);
+                it->second.fullName = uVal["fullName"].asStringOr(it->second.fullName);
+                it->second.email = uVal["email"].asStringOr(it->second.email);
+                it->second.role = stringToRole(uVal["role"].asString());
+                it->second.isActive = uVal["isActive"].asBool(true);
+                it->second.registrationNumber = uVal["registrationNumber"].asStringOr(it->second.registrationNumber);
+                it->second.employeeId = uVal["employeeId"].asStringOr(it->second.employeeId);
+                it->second.department = uVal["department"].asStringOr(it->second.department);
+                it->second.macAddress = uVal["macAddress"].asStringOr(it->second.macAddress);
+                it->second.ipOrHostname = uVal["ipOrHostname"].asStringOr(it->second.ipOrHostname);
+                it->second.courseCoordinator = uVal["courseCoordinator"].asStringOr(it->second.courseCoordinator);
+                it->second.assignedClassId = uVal["assignedClassId"].asStringOr("");
+                it->second.assignedClassName = uVal["assignedClassName"].asStringOr("");
+                it->second.revision = incomingRev;
+                it->second.updatedAtMs = uVal["updatedAtMs"].asInt64(0);
+                it->second.deleted = uVal["deleted"].asBool(false);
+            } else {
+                // New user
+                core::UserRecord u;
+                u.userId = uid;
+                u.username = uVal["username"].asString();
+                u.fullName = uVal["fullName"].asString();
+                u.email = uVal["email"].asString();
+                u.role = stringToRole(uVal["role"].asString());
+                u.isActive = uVal["isActive"].asBool(true);
+                u.registrationNumber = uVal["registrationNumber"].asString();
+                u.employeeId = uVal["employeeId"].asString();
+                u.department = uVal["department"].asString();
+                u.macAddress = uVal["macAddress"].asString();
+                u.ipOrHostname = uVal["ipOrHostname"].asString();
+                u.courseCoordinator = uVal["courseCoordinator"].asString();
+                u.assignedClassId = uVal["assignedClassId"].asString();
+                u.assignedClassName = uVal["assignedClassName"].asString();
+                u.revision = incomingRev;
+                u.updatedAtMs = uVal["updatedAtMs"].asInt64(0);
+                u.deleted = uVal["deleted"].asBool(false);
+                m_users[uid] = u;
+            }
+        }
+    }
+
+    // 2. Process Classes
+    if (parsed.hasKey("classes") && parsed["classes"].isArray()) {
+        for (const auto& cVal : parsed["classes"].asArray()) {
+            if (!cVal.isObject()) continue;
+            std::string cid = cVal["classId"].asString();
+            if (cid.empty()) continue;
+
+            uint64_t incomingRev = static_cast<uint64_t>(cVal["revision"].asInt64(1));
+            auto it = m_classes.find(cid);
+            if (it != m_classes.end()) {
+                if (incomingRev <= it->second.revision) {
+                    continue; // Stale incoming class, preserve newer local state!
+                }
+                it->second.courseCode = cVal["courseCode"].asStringOr(it->second.courseCode);
+                it->second.courseName = cVal["courseName"].asStringOr(it->second.courseName);
+                it->second.section = cVal["section"].asStringOr(it->second.section);
+                it->second.academicYear = cVal["academicYear"].asStringOr(it->second.academicYear);
+                it->second.semester = cVal["semester"].asInt(it->second.semester);
+                it->second.assignedFacultyId = cVal["assignedFacultyId"].asStringOr(it->second.assignedFacultyId);
+                it->second.assignedFacultyEmail = cVal["assignedFacultyEmail"].asStringOr(it->second.assignedFacultyEmail);
+                it->second.assignedFacultyName = cVal["assignedFacultyName"].asStringOr(it->second.assignedFacultyName);
+                it->second.labRoom = cVal["labRoom"].asStringOr(it->second.labRoom);
+                it->second.scheduleTiming = cVal["scheduleTiming"].asStringOr(it->second.scheduleTiming);
+                it->second.revision = incomingRev;
+                it->second.updatedAtMs = cVal["updatedAtMs"].asInt64(0);
+                it->second.deleted = cVal["deleted"].asBool(false);
+
+                if (cVal.hasKey("enrolledStudentIds") && cVal["enrolledStudentIds"].isArray()) {
+                    it->second.enrolledStudentIds.clear();
+                    for (const auto& st : cVal["enrolledStudentIds"].asArray()) {
+                        it->second.enrolledStudentIds.push_back(st.asString());
+                    }
+                }
+            } else {
+                core::ClassRecord c;
+                c.classId = cid;
+                c.courseCode = cVal["courseCode"].asString();
+                c.courseName = cVal["courseName"].asString();
+                c.section = cVal["section"].asString();
+                c.academicYear = cVal["academicYear"].asString();
+                c.semester = cVal["semester"].asInt(6);
+                c.assignedFacultyId = cVal["assignedFacultyId"].asString();
+                c.assignedFacultyEmail = cVal["assignedFacultyEmail"].asString();
+                c.assignedFacultyName = cVal["assignedFacultyName"].asString();
+                c.labRoom = cVal["labRoom"].asString();
+                c.scheduleTiming = cVal["scheduleTiming"].asString();
+                c.revision = incomingRev;
+                c.updatedAtMs = cVal["updatedAtMs"].asInt64(0);
+                c.deleted = cVal["deleted"].asBool(false);
+
+                if (cVal.hasKey("enrolledStudentIds") && cVal["enrolledStudentIds"].isArray()) {
+                    for (const auto& st : cVal["enrolledStudentIds"].asArray()) {
+                        c.enrolledStudentIds.push_back(st.asString());
+                    }
+                }
+                m_classes[cid] = c;
+            }
+        }
+    }
+
+    // 3. User <-> Class Roster Consistency Reconciliation
+    for (auto& [cid, cl] : m_classes) {
+        if (cl.deleted) {
+            for (auto& [_, u] : m_users) {
+                if (u.assignedClassId == cid) {
+                    u.assignedClassId.clear();
+                    u.assignedClassName.clear();
+                }
+            }
+            cl.enrolledStudentIds.clear();
+        } else {
+            for (const auto& sId : cl.enrolledStudentIds) {
+                auto uIt = m_users.find(sId);
+                if (uIt != m_users.end()) {
+                    uIt->second.assignedClassId = cl.classId;
+                    uIt->second.assignedClassName = cl.courseCode + "-" + cl.section;
+                } else {
+                    for (auto& [_, u] : m_users) {
+                        if (u.registrationNumber == sId || u.username == sId || u.email == sId) {
+                            u.assignedClassId = cl.classId;
+                            u.assignedClassName = cl.courseCode + "-" + cl.section;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return saveToDisk_locked();
 }
 
 } // namespace kms::db

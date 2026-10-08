@@ -60,9 +60,9 @@ public:
     // Class Operations
     [[nodiscard]] core::Result<void> saveClass(const core::ClassRecord& classRec);
     [[nodiscard]] core::Result<void> deleteClass(const core::ClassId& classId);
-    [[nodiscard]] std::vector<core::ClassRecord> getAllClasses() const;
-    [[nodiscard]] std::vector<core::ClassRecord> getClassesForFaculty(const std::string& facultyEmailOrId) const;
-    [[nodiscard]] std::optional<core::ClassRecord> getClassById(const core::ClassId& classId) const;
+    [[nodiscard]] std::vector<core::ClassRecord> getAllClasses(bool includeDeleted = false) const;
+    [[nodiscard]] std::vector<core::ClassRecord> getClassesForFaculty(const std::string& facultyEmailOrId, bool includeDeleted = false) const;
+    [[nodiscard]] std::optional<core::ClassRecord> getClassById(const core::ClassId& classId, bool includeDeleted = false) const;
 
     // Device Operations
     [[nodiscard]] core::Result<void> saveDevice(const core::DeviceInfo& device);
@@ -93,6 +93,10 @@ public:
         std::map<core::DeviceId, core::DeviceInfo> devices,
         uint64_t candidateVersion
     );
+
+    // Snapshot & Peer Synchronization
+    [[nodiscard]] std::string createSyncSnapshot() const;
+    [[nodiscard]] core::Result<void> applySyncSnapshot(const std::string& snapshotJson);
 
     // Snapshot Accessors
     [[nodiscard]] std::map<core::UserId, core::UserRecord> getUsersMap() const;

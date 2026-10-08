@@ -150,6 +150,8 @@ private:
     void promptCreateClassModal();
     void promptEditClassModal(const std::string& classId);
     void promptDeleteClassModal(const std::string& classId);
+    void promptManageClassRosterModal(const std::string& classId);
+    void promptBulkImportClassRosterModal(const std::string& classId);
     void promptAssignFacultyModal();
     void promptAssignStudentModal();
     void promptRegisterDeviceModal();

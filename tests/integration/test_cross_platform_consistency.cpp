@@ -30,8 +30,12 @@
     #include <ifaddrs.h>
     #include <net/if.h>
     #include <arpa/inet.h>
+    #include <netpacket/packet.h>
+    #include <net/ethernet.h>
+    #include <unistd.h>
     #include <cstring>
 #endif
+
 
 #ifndef KMS_TEST_CHECK
 #define KMS_TEST_CHECK(cond, msg) \

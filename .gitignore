@@ -67,5 +67,7 @@ test_device_identity.json
 data/test_*.json
 data/sync_token.txt
 data/kms_database.json
+data/kms_sessions.json
+data/*.json
 data/*.lock
 data/kms-server.authority.lock/

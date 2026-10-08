@@ -33,6 +33,7 @@ namespace kms::tests {
     void testAgentLifecycleAndServices();
     void testSecurityNegativeAndConcurrency();
     void testSyncSnapshotReplication();
+    void runClassManagementAcceptanceTests();
 }
 
 int main(int argc, char* argv[]) {
@@ -99,6 +100,9 @@ int main(int argc, char* argv[]) {
 
     // 10. Real TLS Transport Suite (PHASE 8)
     testTlsTransportFullSuite();
+
+    // 11. Class Management & Academic Invariants Acceptance Suite (Scenarios 1-24)
+    kms::tests::runClassManagementAcceptanceTests();
 
     // Clean up test database file
     kms::db::DatabaseManager::instance().disconnect();

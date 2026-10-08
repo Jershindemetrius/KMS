@@ -1,12 +1,26 @@
 #include "SessionCoordinatorService.hpp"
 #include "AuthService.hpp"
+#include "AuditService.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "core/common/Uuid.hpp"
 #include "core/logging/Logger.hpp"
 #include <algorithm>
-#include <optional>
+#include <sstream>
+#include <unordered_set>
 
 namespace kms::server::services {
+
+static std::string trimString(std::string_view s) {
+    size_t start = 0;
+    while (start < s.size() && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r' || s[start] == '\n' || s[start] == '"')) {
+        start++;
+    }
+    size_t end = s.size();
+    while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t' || s[end - 1] == '\r' || s[end - 1] == '\n' || s[end - 1] == '"')) {
+        end--;
+    }
+    return std::string(s.substr(start, end - start));
+}
 
 SessionCoordinatorService& SessionCoordinatorService::instance() {
     static SessionCoordinatorService s_instance;
@@ -20,7 +34,7 @@ SessionCoordinatorService::SessionCoordinatorService() {
 void SessionCoordinatorService::reloadFromDatabase() {
     std::lock_guard<std::mutex> lock(m_mutex);
     (void)db::DatabaseManager::instance().initialize();
-    auto classes = db::DatabaseManager::instance().getAllClasses();
+    auto classes = db::DatabaseManager::instance().getAllClasses(false);
     m_classes.clear();
     for (const auto& c : classes) {
         m_classes[c.classId] = c;
@@ -36,7 +50,7 @@ void SessionCoordinatorService::seedInitialClasses() {
     m_classes.clear();
     m_sessions.clear();
     (void)db::DatabaseManager::instance().initialize();
-    auto dbClasses = db::DatabaseManager::instance().getAllClasses();
+    auto dbClasses = db::DatabaseManager::instance().getAllClasses(false);
     for (const auto& c : dbClasses) {
         m_classes[c.classId] = c;
     }
@@ -47,148 +61,560 @@ void SessionCoordinatorService::seedInitialClasses() {
     KMS_LOG_INFO("Loaded " + std::to_string(m_classes.size()) + " academic classes and " + std::to_string(m_sessions.size()) + " monitoring sessions from persistent database");
 }
 
-core::Result<void> SessionCoordinatorService::createClass(const ClassRecord& classRec) {
+core::Result<void> SessionCoordinatorService::createClass(const ClassRecord& classRec, const std::string& requestingUserId, core::UserRole requestingRole) {
     std::lock_guard<std::mutex> lock(m_mutex);
+    if (requestingRole != core::UserRole::Admin && requestingRole != core::UserRole::Faculty) {
+        return core::Result<void>::err("Forbidden: Admin or Faculty role required to create class");
+    }
+
     ClassRecord rec = classRec;
     if (rec.classId.empty()) {
         rec.classId = core::Uuid::generateV4();
     }
 
-    if (m_classes.count(rec.classId)) {
+    auto existing = db::DatabaseManager::instance().getClassById(rec.classId, true);
+    if (existing.has_value() && !existing->deleted) {
         return core::Result<void>::err("Class already exists with ID: " + rec.classId);
     }
 
-    // Persist to Database on disk first
+    // Role-based faculty resolution
+    if (requestingRole == core::UserRole::Faculty) {
+        auto facOpt = db::DatabaseManager::instance().getUserById(requestingUserId);
+        if (facOpt && facOpt->role == core::UserRole::Faculty) {
+            rec.assignedFacultyId = facOpt->userId;
+            rec.assignedFacultyEmail = facOpt->email;
+            rec.assignedFacultyName = facOpt->fullName;
+        } else {
+            return core::Result<void>::err("Faculty account could not be resolved from session");
+        }
+    } else if (requestingRole == core::UserRole::Admin) {
+        if (!rec.assignedFacultyId.empty() || !rec.assignedFacultyEmail.empty()) {
+            std::string facLookup = !rec.assignedFacultyId.empty() ? rec.assignedFacultyId : rec.assignedFacultyEmail;
+            auto facOpt = db::DatabaseManager::instance().getUserById(facLookup);
+            if (!facOpt) facOpt = db::DatabaseManager::instance().getUserByEmail(facLookup);
+            if (!facOpt) facOpt = db::DatabaseManager::instance().getUserByUsername(facLookup);
+
+            if (facOpt) {
+                if (facOpt->role != core::UserRole::Faculty) {
+                    return core::Result<void>::err("Assigned user is not a Faculty member");
+                }
+                rec.assignedFacultyId = facOpt->userId;
+                rec.assignedFacultyEmail = facOpt->email;
+                rec.assignedFacultyName = facOpt->fullName;
+            }
+        }
+    }
+
+    rec.deleted = false;
+    rec.updatedAtMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
+
     auto dbRes = db::DatabaseManager::instance().saveClass(rec);
     if (!dbRes.isOk()) {
         KMS_LOG_WARN("Failed to persist class to database: " + dbRes.error());
         return dbRes;
     }
 
-    // Only update memory cache on successful persistence
     m_classes[rec.classId] = rec;
-
-    KMS_LOG_INFO("Created academic class: " + rec.courseCode + " - " + rec.courseName + " (" + rec.section + ") and stored in database");
+    AuditService::instance().recordEvent(requestingUserId, requestingRole, "CLASS_CREATED", "SUCCESS", rec.courseCode + " - " + rec.courseName, rec.classId);
+    KMS_LOG_INFO("Created academic class: " + rec.courseCode + " - " + rec.courseName + " (" + rec.section + ") in database");
     return core::Result<void>::ok();
 }
 
-core::Result<void> SessionCoordinatorService::updateClass(const ClassRecord& classRec) {
+core::Result<void> SessionCoordinatorService::updateClass(const ClassRecord& classRec, const std::string& requestingUserId, core::UserRole requestingRole) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    auto it = m_classes.find(classRec.classId);
-    if (it == m_classes.end()) {
+    auto existing = db::DatabaseManager::instance().getClassById(classRec.classId);
+    if (!existing.has_value()) {
         return core::Result<void>::err("Class not found: " + classRec.classId);
     }
 
-    // Persist to Database on disk first
-    auto dbRes = db::DatabaseManager::instance().saveClass(classRec);
+    if (requestingRole == core::UserRole::Faculty) {
+        if (existing->assignedFacultyId != requestingUserId && !core::iequals(existing->assignedFacultyEmail, requestingUserId)) {
+            return core::Result<void>::err("Forbidden: Faculty can only update classes assigned to them");
+        }
+    } else if (requestingRole != core::UserRole::Admin) {
+        return core::Result<void>::err("Forbidden: Admin or Faculty role required");
+    }
+
+    ClassRecord rec = classRec;
+    if (requestingRole == core::UserRole::Faculty) {
+        rec.assignedFacultyId = existing->assignedFacultyId;
+        rec.assignedFacultyEmail = existing->assignedFacultyEmail;
+        rec.assignedFacultyName = existing->assignedFacultyName;
+    }
+
+    auto dbRes = db::DatabaseManager::instance().saveClass(rec);
     if (!dbRes.isOk()) {
         KMS_LOG_WARN("Failed to persist updated class to database: " + dbRes.error());
         return dbRes;
     }
 
-    // Only update memory cache on successful persistence
-    it->second = classRec;
-
+    m_classes[rec.classId] = rec;
+    AuditService::instance().recordEvent(requestingUserId, requestingRole, "CLASS_UPDATED", "SUCCESS", rec.courseCode + " - " + rec.courseName, rec.classId);
     return core::Result<void>::ok();
 }
 
-core::Result<void> SessionCoordinatorService::deleteClass(const core::ClassId& classId) {
+core::Result<void> SessionCoordinatorService::deleteClass(const core::ClassId& classId, const std::string& requestingUserId, core::UserRole requestingRole) {
     std::lock_guard<std::mutex> lock(m_mutex);
+    if (requestingRole != core::UserRole::Admin) {
+        return core::Result<void>::err("Forbidden: Admin privileges required to delete class");
+    }
 
-    // Persist deletion to Database on disk first
+    auto existing = db::DatabaseManager::instance().getClassById(classId);
+    if (!existing.has_value()) {
+        return core::Result<void>::err("Class not found: " + classId);
+    }
+
+    // Safely complete any active monitoring sessions associated with this class
+    for (auto& [sId, sess] : m_sessions) {
+        if (sess.classId == classId && sess.status == core::SessionStatus::Active) {
+            sess.status = core::SessionStatus::Completed;
+            sess.endTime = std::chrono::system_clock::now();
+            (void)db::DatabaseManager::instance().saveSession(sess);
+            KMS_LOG_INFO("Automatically completed active session " + sId + " upon class deletion: " + classId);
+        }
+    }
+
     auto dbRes = db::DatabaseManager::instance().deleteClass(classId);
     if (!dbRes.isOk()) {
         KMS_LOG_WARN("Failed to delete class from database: " + dbRes.error());
         return dbRes;
     }
 
-    // Only remove from memory cache on successful persistence
     m_classes.erase(classId);
-
+    AuditService::instance().recordEvent(requestingUserId, requestingRole, "CLASS_DELETED", "SUCCESS", "Class deleted and students unassigned", classId);
+    KMS_LOG_INFO("Deleted class " + classId + " and cleared enrolled student assignments");
     return core::Result<void>::ok();
 }
 
-core::Result<void> SessionCoordinatorService::assignFacultyToClass(const core::ClassId& classId, const std::string& facultyId, const std::string& facultyEmail, const std::string& facultyName) {
+core::Result<void> SessionCoordinatorService::assignFacultyToClass(const core::ClassId& classId, const std::string& facultyIdentifier, const std::string& requestingUserId, core::UserRole requestingRole) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    auto it = m_classes.find(classId);
-    if (it == m_classes.end()) {
+    if (requestingRole != core::UserRole::Admin) {
+        return core::Result<void>::err("Forbidden: Admin privileges required to assign faculty");
+    }
+
+    auto classOpt = db::DatabaseManager::instance().getClassById(classId);
+    if (!classOpt.has_value()) {
         return core::Result<void>::err("Class not found: " + classId);
     }
 
-    // Create a candidate copy for persistence check
-    ClassRecord updatedRec = it->second;
-    updatedRec.assignedFacultyId = facultyId;
-    updatedRec.assignedFacultyEmail = facultyEmail;
-    updatedRec.assignedFacultyName = facultyName;
+    auto facOpt = db::DatabaseManager::instance().getUserById(facultyIdentifier);
+    if (!facOpt) facOpt = db::DatabaseManager::instance().getUserByEmail(facultyIdentifier);
+    if (!facOpt) facOpt = db::DatabaseManager::instance().getUserByUsername(facultyIdentifier);
+    if (!facOpt) facOpt = db::DatabaseManager::instance().getUserByRegistrationNumber(facultyIdentifier);
 
-    // Persist to Database on disk first
+    if (!facOpt.has_value()) {
+        return core::Result<void>::err("Faculty user not found in database: " + facultyIdentifier);
+    }
+
+    if (facOpt->role != core::UserRole::Faculty) {
+        return core::Result<void>::err("User " + facultyIdentifier + " is not a Faculty account");
+    }
+
+    if (!facOpt->isActive) {
+        return core::Result<void>::err("Faculty account is inactive: " + facultyIdentifier);
+    }
+
+    ClassRecord updatedRec = classOpt.value();
+    updatedRec.assignedFacultyId = facOpt->userId;
+    updatedRec.assignedFacultyEmail = facOpt->email;
+    updatedRec.assignedFacultyName = facOpt->fullName;
+
     auto dbRes = db::DatabaseManager::instance().saveClass(updatedRec);
     if (!dbRes.isOk()) {
         KMS_LOG_WARN("Failed to persist faculty assignment to database: " + dbRes.error());
         return dbRes;
     }
 
-    // Only update memory cache on successful persistence
-    it->second = updatedRec;
-    KMS_LOG_INFO("Assigned faculty " + facultyEmail + " to class " + it->second.courseCode);
+    m_classes[classId] = updatedRec;
+    AuditService::instance().recordEvent(requestingUserId, requestingRole, "FACULTY_ASSIGNED_TO_CLASS", "SUCCESS", facOpt->email, classId);
+    KMS_LOG_INFO("Assigned faculty " + facOpt->email + " (" + facOpt->fullName + ") to class " + updatedRec.courseCode);
     return core::Result<void>::ok();
 }
 
-core::Result<void> SessionCoordinatorService::assignStudentToClass(const core::ClassId& classId, const std::string& studentIdOrEmail) {
+core::Result<void> SessionCoordinatorService::removeFacultyFromClass(const core::ClassId& classId, const std::string& requestingUserId, core::UserRole requestingRole) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    auto it = m_classes.find(classId);
-    if (it == m_classes.end()) {
+    if (requestingRole != core::UserRole::Admin) {
+        return core::Result<void>::err("Forbidden: Admin privileges required to remove faculty");
+    }
+
+    auto classOpt = db::DatabaseManager::instance().getClassById(classId);
+    if (!classOpt.has_value()) {
         return core::Result<void>::err("Class not found: " + classId);
     }
-    if (std::find(it->second.enrolledStudentIds.begin(), it->second.enrolledStudentIds.end(), studentIdOrEmail) == it->second.enrolledStudentIds.end()) {
-        // Create candidate for persistence check
-        ClassRecord updatedRec = it->second;
-        updatedRec.enrolledStudentIds.push_back(studentIdOrEmail);
 
-        // Persist to Database on disk first
-        auto dbRes = db::DatabaseManager::instance().saveClass(updatedRec);
-        if (!dbRes.isOk()) {
-            KMS_LOG_WARN("Failed to persist student assignment to database: " + dbRes.error());
-            return dbRes;
-        }
+    ClassRecord updatedRec = classOpt.value();
+    std::string prevFac = updatedRec.assignedFacultyEmail;
+    updatedRec.assignedFacultyId.clear();
+    updatedRec.assignedFacultyEmail.clear();
+    updatedRec.assignedFacultyName.clear();
 
-        // Only update memory cache on successful persistence
-        it->second = updatedRec;
-        }
-    KMS_LOG_INFO("Assigned student " + studentIdOrEmail + " to class " + it->second.courseCode);
+    auto dbRes = db::DatabaseManager::instance().saveClass(updatedRec);
+    if (!dbRes.isOk()) {
+        return dbRes;
+    }
+
+    m_classes[classId] = updatedRec;
+    AuditService::instance().recordEvent(requestingUserId, requestingRole, "FACULTY_REMOVED_FROM_CLASS", "SUCCESS", prevFac, classId);
+    KMS_LOG_INFO("Removed faculty from class " + updatedRec.courseCode);
     return core::Result<void>::ok();
 }
 
-std::vector<ClassRecord> SessionCoordinatorService::getAllClasses() const {
+AssignStudentResult SessionCoordinatorService::assignStudentToClass(const core::ClassId& classId, const std::string& studentIdentifier, const std::string& requestingUserId, core::UserRole requestingRole) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    std::vector<ClassRecord> list;
-    list.reserve(m_classes.size());
-    for (const auto& [_, c] : m_classes) {
-        list.push_back(c);
+
+    // Step 1: Verify target class exists
+    auto classOpt = db::DatabaseManager::instance().getClassById(classId);
+    if (!classOpt.has_value()) {
+        return { AssignStudentResult::Status::ClassNotFound, "Class not found: " + classId, "", "", "", "" };
     }
-    return list;
+
+    // Step 2: Resolve student
+    auto studentOpt = db::DatabaseManager::instance().getUserById(studentIdentifier);
+    if (!studentOpt) studentOpt = db::DatabaseManager::instance().getUserByRegistrationNumber(studentIdentifier);
+    if (!studentOpt) studentOpt = db::DatabaseManager::instance().getUserByUsername(studentIdentifier);
+    if (!studentOpt) studentOpt = db::DatabaseManager::instance().getUserByEmail(studentIdentifier);
+
+    // Step 3: Verify student exists
+    if (!studentOpt.has_value() || studentOpt->deleted) {
+        return { AssignStudentResult::Status::StudentNotFound, "Student not found in directory: " + studentIdentifier, "", "", "", "" };
+    }
+
+    // Step 4: Verify student role
+    if (studentOpt->role != core::UserRole::Student) {
+        return { AssignStudentResult::Status::InvalidRole, "User is not a student account: " + studentIdentifier, studentOpt->userId, studentOpt->email, "", "" };
+    }
+
+    // Step 5: Check authorization
+    const auto& targetClass = classOpt.value();
+    if (requestingRole == core::UserRole::Faculty) {
+        if (targetClass.assignedFacultyId != requestingUserId && !core::iequals(targetClass.assignedFacultyEmail, requestingUserId)) {
+            return { AssignStudentResult::Status::Forbidden, "Forbidden: Faculty can only assign students to their own classes", studentOpt->userId, studentOpt->email, "", "" };
+        }
+    } else if (requestingRole != core::UserRole::Admin) {
+        return { AssignStudentResult::Status::Forbidden, "Forbidden: Admin or Faculty role required", studentOpt->userId, studentOpt->email, "", "" };
+    }
+
+    // Step 6: Check current assignment (One-Student-One-Class Rule)
+    if (studentOpt->assignedClassId == classId) {
+        // Ensure student identifier is in enrolledStudentIds
+        ClassRecord updatedClass = targetClass;
+        bool inRoster = (std::find(updatedClass.enrolledStudentIds.begin(), updatedClass.enrolledStudentIds.end(), studentOpt->userId) != updatedClass.enrolledStudentIds.end());
+        if (!inRoster) {
+            updatedClass.enrolledStudentIds.push_back(studentOpt->userId);
+            (void)db::DatabaseManager::instance().saveClass(updatedClass);
+            m_classes[classId] = updatedClass;
+        }
+        return {
+            AssignStudentResult::Status::IdempotentOk,
+            "Student is already enrolled in this class",
+            studentOpt->userId,
+            studentOpt->email,
+            classId,
+            targetClass.courseCode + " (" + targetClass.section + ")"
+        };
+    }
+
+    if (!studentOpt->assignedClassId.empty() && studentOpt->assignedClassId != classId) {
+        std::string currentClassName = studentOpt->assignedClassName;
+        if (currentClassName.empty()) {
+            auto curClass = db::DatabaseManager::instance().getClassById(studentOpt->assignedClassId);
+            if (curClass) currentClassName = curClass->courseCode + " (" + curClass->section + ")";
+        }
+        return {
+            AssignStudentResult::Status::AlreadyAssignedConflict,
+            "Student is already assigned to another class.",
+            studentOpt->userId,
+            studentOpt->email,
+            studentOpt->assignedClassId,
+            currentClassName
+        };
+    }
+
+    // Step 7: Add to target class roster
+    ClassRecord updatedClass = targetClass;
+    if (std::find(updatedClass.enrolledStudentIds.begin(), updatedClass.enrolledStudentIds.end(), studentOpt->userId) == updatedClass.enrolledStudentIds.end()) {
+        updatedClass.enrolledStudentIds.push_back(studentOpt->userId);
+    }
+
+    // Step 8: Update student record
+    core::UserRecord updatedStudent = studentOpt.value();
+    updatedStudent.assignedClassId = classId;
+    updatedStudent.assignedClassName = targetClass.courseCode + " (" + targetClass.section + ")";
+
+    // Step 9: Atomic persistence
+    auto classSaveRes = db::DatabaseManager::instance().saveClass(updatedClass);
+    if (!classSaveRes.isOk()) {
+        return { AssignStudentResult::Status::DatabaseError, "Failed to update class roster: " + classSaveRes.error(), studentOpt->userId, studentOpt->email, "", "" };
+    }
+    auto studentSaveRes = db::DatabaseManager::instance().saveUser(updatedStudent);
+    if (!studentSaveRes.isOk()) {
+        return { AssignStudentResult::Status::DatabaseError, "Failed to update student assignment: " + studentSaveRes.error(), studentOpt->userId, studentOpt->email, "", "" };
+    }
+
+    m_classes[classId] = updatedClass;
+
+    // Step 10: Audit
+    AuditService::instance().recordEvent(requestingUserId, requestingRole, "STUDENT_ASSIGNED_TO_CLASS", "SUCCESS", updatedStudent.email, classId);
+    KMS_LOG_INFO("Assigned student " + updatedStudent.email + " to class " + targetClass.courseCode + " (" + targetClass.section + ")");
+
+    return {
+        AssignStudentResult::Status::Ok,
+        "Student assigned successfully",
+        updatedStudent.userId,
+        updatedStudent.email,
+        classId,
+        updatedStudent.assignedClassName
+    };
 }
 
-std::vector<ClassRecord> SessionCoordinatorService::getClassesForFaculty(const std::string& facultyEmailOrId) const {
+core::Result<void> SessionCoordinatorService::removeStudentFromClass(const core::ClassId& classId, const std::string& studentIdentifier, const std::string& requestingUserId, core::UserRole requestingRole) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    std::vector<ClassRecord> list;
-    list.reserve(m_classes.size());
-    for (const auto& [_, c] : m_classes) {
-        if (c.assignedFacultyId == facultyEmailOrId ||
-            core::iequals(c.assignedFacultyEmail, facultyEmailOrId)) {
-            list.push_back(c);
+
+    auto classOpt = db::DatabaseManager::instance().getClassById(classId);
+    if (!classOpt.has_value()) {
+        return core::Result<void>::err("Class not found: " + classId);
+    }
+
+    const auto& targetClass = classOpt.value();
+    if (requestingRole == core::UserRole::Faculty) {
+        if (targetClass.assignedFacultyId != requestingUserId && !core::iequals(targetClass.assignedFacultyEmail, requestingUserId)) {
+            return core::Result<void>::err("Forbidden: Faculty can only remove students from their own classes");
+        }
+    } else if (requestingRole != core::UserRole::Admin) {
+        return core::Result<void>::err("Forbidden: Admin or Faculty role required");
+    }
+
+    auto studentOpt = db::DatabaseManager::instance().getUserById(studentIdentifier);
+    if (!studentOpt) studentOpt = db::DatabaseManager::instance().getUserByRegistrationNumber(studentIdentifier);
+    if (!studentOpt) studentOpt = db::DatabaseManager::instance().getUserByUsername(studentIdentifier);
+    if (!studentOpt) studentOpt = db::DatabaseManager::instance().getUserByEmail(studentIdentifier);
+
+    ClassRecord updatedClass = targetClass;
+    std::string sId = studentOpt ? studentOpt->userId : studentIdentifier;
+    std::string sEmail = studentOpt ? studentOpt->email : studentIdentifier;
+    std::string sReg = studentOpt ? studentOpt->registrationNumber : studentIdentifier;
+
+    auto it = std::remove_if(updatedClass.enrolledStudentIds.begin(), updatedClass.enrolledStudentIds.end(), [&](const std::string& id) {
+        return id == sId || id == sEmail || id == sReg || id == studentIdentifier;
+    });
+    updatedClass.enrolledStudentIds.erase(it, updatedClass.enrolledStudentIds.end());
+
+    if (studentOpt && studentOpt->assignedClassId == classId) {
+        core::UserRecord updatedStudent = studentOpt.value();
+        updatedStudent.assignedClassId.clear();
+        updatedStudent.assignedClassName.clear();
+        (void)db::DatabaseManager::instance().saveUser(updatedStudent);
+    }
+
+    auto dbRes = db::DatabaseManager::instance().saveClass(updatedClass);
+    if (!dbRes.isOk()) {
+        return dbRes;
+    }
+
+    m_classes[classId] = updatedClass;
+    AuditService::instance().recordEvent(requestingUserId, requestingRole, "STUDENT_REMOVED_FROM_CLASS", "SUCCESS", sEmail, classId);
+    KMS_LOG_INFO("Removed student " + sEmail + " from class " + targetClass.courseCode);
+    return core::Result<void>::ok();
+}
+
+core::Result<void> SessionCoordinatorService::transferStudentClass(const std::string& studentIdentifier, const core::ClassId& targetClassId, const std::string& requestingUserId, core::UserRole requestingRole) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (requestingRole != core::UserRole::Admin) {
+        return core::Result<void>::err("Forbidden: Admin privileges required to transfer student between classes");
+    }
+
+    auto targetClassOpt = db::DatabaseManager::instance().getClassById(targetClassId);
+    if (!targetClassOpt.has_value()) {
+        return core::Result<void>::err("Target class not found: " + targetClassId);
+    }
+
+    auto studentOpt = db::DatabaseManager::instance().getUserById(studentIdentifier);
+    if (!studentOpt) studentOpt = db::DatabaseManager::instance().getUserByRegistrationNumber(studentIdentifier);
+    if (!studentOpt) studentOpt = db::DatabaseManager::instance().getUserByUsername(studentIdentifier);
+    if (!studentOpt) studentOpt = db::DatabaseManager::instance().getUserByEmail(studentIdentifier);
+
+    if (!studentOpt.has_value() || studentOpt->deleted) {
+        return core::Result<void>::err("Student not found: " + studentIdentifier);
+    }
+    if (studentOpt->role != core::UserRole::Student) {
+        return core::Result<void>::err("User is not a student");
+    }
+
+    if (studentOpt->assignedClassId == targetClassId) {
+        return core::Result<void>::ok();
+    }
+
+    // Unassign from old class if exists
+    if (!studentOpt->assignedClassId.empty()) {
+        auto oldClassOpt = db::DatabaseManager::instance().getClassById(studentOpt->assignedClassId);
+        if (oldClassOpt) {
+            ClassRecord oldClass = oldClassOpt.value();
+            auto it = std::remove_if(oldClass.enrolledStudentIds.begin(), oldClass.enrolledStudentIds.end(), [&](const std::string& id) {
+                return id == studentOpt->userId || id == studentOpt->email || id == studentOpt->registrationNumber;
+            });
+            oldClass.enrolledStudentIds.erase(it, oldClass.enrolledStudentIds.end());
+            (void)db::DatabaseManager::instance().saveClass(oldClass);
+            m_classes[oldClass.classId] = oldClass;
         }
     }
+
+    // Add to target class
+    ClassRecord targetClass = targetClassOpt.value();
+    if (std::find(targetClass.enrolledStudentIds.begin(), targetClass.enrolledStudentIds.end(), studentOpt->userId) == targetClass.enrolledStudentIds.end()) {
+        targetClass.enrolledStudentIds.push_back(studentOpt->userId);
+    }
+    (void)db::DatabaseManager::instance().saveClass(targetClass);
+    m_classes[targetClassId] = targetClass;
+
+    // Update student
+    core::UserRecord updatedStudent = studentOpt.value();
+    updatedStudent.assignedClassId = targetClassId;
+    updatedStudent.assignedClassName = targetClass.courseCode + " (" + targetClass.section + ")";
+    (void)db::DatabaseManager::instance().saveUser(updatedStudent);
+
+    AuditService::instance().recordEvent(requestingUserId, requestingRole, "STUDENT_CLASS_TRANSFERRED", "SUCCESS", updatedStudent.email + " -> " + targetClass.courseCode, targetClassId);
+    KMS_LOG_INFO("Transferred student " + updatedStudent.email + " to class " + targetClass.courseCode);
+    return core::Result<void>::ok();
+}
+
+RosterPreviewResult SessionCoordinatorService::previewRosterImport(const core::ClassId& classId, const std::string& csvContentOrList, const std::string& requestingUserId, core::UserRole requestingRole) {
+    RosterPreviewResult res;
+    auto classOpt = db::DatabaseManager::instance().getClassById(classId);
+    if (!classOpt.has_value()) {
+        return res;
+    }
+
+    if (requestingRole == core::UserRole::Faculty) {
+        if (classOpt->assignedFacultyId != requestingUserId && !core::iequals(classOpt->assignedFacultyEmail, requestingUserId)) {
+            return res;
+        }
+    } else if (requestingRole != core::UserRole::Admin) {
+        return res;
+    }
+
+    std::istringstream stream(csvContentOrList);
+    std::string line;
+    std::unordered_set<std::string> seenInBatch;
+
+    while (std::getline(stream, line)) {
+        std::string trimmed = trimString(line);
+        if (trimmed.empty()) continue;
+
+        // Check CSV header
+        if (core::iequals(trimmed, "registrationNumber") || core::iequals(trimmed, "username") ||
+            core::iequals(trimmed, "Karunya Mail") || core::iequals(trimmed, "email") ||
+            core::iequals(trimmed, "studentId") || core::iequals(trimmed, "Register No")) {
+            continue;
+        }
+
+        // If line has comma, take first column
+        std::string identifier = trimmed;
+        size_t commaPos = trimmed.find(',');
+        if (commaPos != std::string::npos) {
+            identifier = trimString(trimmed.substr(0, commaPos));
+        }
+        if (identifier.empty()) continue;
+
+        res.totalRows++;
+        std::string lowerId = identifier;
+        std::transform(lowerId.begin(), lowerId.end(), lowerId.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+        if (!seenInBatch.insert(lowerId).second) {
+            res.duplicateCount++;
+            res.items.push_back({ identifier, "", "", "", "", "DUPLICATE", "", "" });
+            continue;
+        }
+
+        auto studentOpt = db::DatabaseManager::instance().getUserById(identifier);
+        if (!studentOpt) studentOpt = db::DatabaseManager::instance().getUserByRegistrationNumber(identifier);
+        if (!studentOpt) studentOpt = db::DatabaseManager::instance().getUserByUsername(identifier);
+        if (!studentOpt) studentOpt = db::DatabaseManager::instance().getUserByEmail(identifier);
+
+        if (!studentOpt.has_value() || studentOpt->deleted) {
+            res.notFoundCount++;
+            res.items.push_back({ identifier, "", "", "", "", "NOT_FOUND", "", "" });
+            continue;
+        }
+
+        if (!studentOpt->isActive) {
+            res.inactiveCount++;
+            res.items.push_back({ identifier, studentOpt->userId, studentOpt->fullName, studentOpt->email, studentOpt->registrationNumber, "INACTIVE", studentOpt->assignedClassId, studentOpt->assignedClassName });
+            continue;
+        }
+
+        if (studentOpt->role != core::UserRole::Student) {
+            res.invalidRoleCount++;
+            res.items.push_back({ identifier, studentOpt->userId, studentOpt->fullName, studentOpt->email, studentOpt->registrationNumber, "INVALID_ROLE", "", "" });
+            continue;
+        }
+
+        if (!studentOpt->assignedClassId.empty() && studentOpt->assignedClassId != classId) {
+            res.alreadyAssignedCount++;
+            res.items.push_back({ identifier, studentOpt->userId, studentOpt->fullName, studentOpt->email, studentOpt->registrationNumber, "ALREADY_ASSIGNED", studentOpt->assignedClassId, studentOpt->assignedClassName });
+            continue;
+        }
+
+        // Valid for assignment
+        res.validCount++;
+        res.items.push_back({ identifier, studentOpt->userId, studentOpt->fullName, studentOpt->email, studentOpt->registrationNumber, "VALID", studentOpt->assignedClassId, studentOpt->assignedClassName });
+    }
+
+    AuditService::instance().recordEvent(requestingUserId, requestingRole, "BULK_ROSTER_PREVIEWED", "SUCCESS", "Total: " + std::to_string(res.totalRows) + ", Valid: " + std::to_string(res.validCount), classId);
+    return res;
+}
+
+RosterImportResult SessionCoordinatorService::commitRosterImport(const core::ClassId& classId, const std::vector<std::string>& validIdentifiers, const std::string& requestingUserId, core::UserRole requestingRole) {
+    RosterImportResult res;
+    res.totalRows = validIdentifiers.size();
+
+    for (const auto& id : validIdentifiers) {
+        auto assignRes = assignStudentToClass(classId, id, requestingUserId, requestingRole);
+        if (assignRes.status == AssignStudentResult::Status::Ok || assignRes.status == AssignStudentResult::Status::IdempotentOk) {
+            res.importedCount++;
+        } else if (assignRes.status == AssignStudentResult::Status::AlreadyAssignedConflict) {
+            res.skippedCount++;
+            res.errorMessages.push_back("Student '" + id + "' is already assigned to another class (" + assignRes.currentClassName + ")");
+        } else {
+            res.failedCount++;
+            res.errorMessages.push_back("Failed to assign student '" + id + "': " + assignRes.message);
+        }
+    }
+
+    AuditService::instance().recordEvent(requestingUserId, requestingRole, "BULK_ROSTER_IMPORTED", "SUCCESS", "Imported: " + std::to_string(res.importedCount) + ", Skipped: " + std::to_string(res.skippedCount), classId);
+    return res;
+}
+
+std::vector<EligibleStudentItem> SessionCoordinatorService::getEligibleStudents(const core::ClassId& classId, const std::string& requestingUserId, core::UserRole requestingRole) {
+    std::vector<EligibleStudentItem> list;
+    auto students = db::DatabaseManager::instance().getUsersByRole(core::UserRole::Student);
+
+    for (const auto& s : students) {
+        if (!s.isActive || s.deleted) continue;
+        EligibleStudentItem item;
+        item.userId = s.userId;
+        item.registrationNumber = s.registrationNumber;
+        item.fullName = s.fullName;
+        item.email = s.email;
+        item.currentClassId = s.assignedClassId;
+        item.currentClassName = s.assignedClassName;
+        item.isAssignedToThisClass = (s.assignedClassId == classId);
+        item.isAssignedElsewhere = (!s.assignedClassId.empty() && s.assignedClassId != classId);
+        list.push_back(item);
+    }
     return list;
 }
 
-std::optional<ClassRecord> SessionCoordinatorService::getClassById(const core::ClassId& classId) const {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    auto it = m_classes.find(classId);
-    if (it != m_classes.end()) {
-        return it->second;
-    }
-    return std::nullopt;
+std::vector<ClassRecord> SessionCoordinatorService::getAllClasses(bool includeDeleted) const {
+    return db::DatabaseManager::instance().getAllClasses(includeDeleted);
+}
+
+std::vector<ClassRecord> SessionCoordinatorService::getClassesForFaculty(const std::string& facultyEmailOrId, bool includeDeleted) const {
+    return db::DatabaseManager::instance().getClassesForFaculty(facultyEmailOrId, includeDeleted);
+}
+
+std::optional<ClassRecord> SessionCoordinatorService::getClassById(const core::ClassId& classId, bool includeDeleted) const {
+    return db::DatabaseManager::instance().getClassById(classId, includeDeleted);
 }
 
 core::Result<core::SessionId> SessionCoordinatorService::startSession(
@@ -198,21 +624,22 @@ core::Result<core::SessionId> SessionCoordinatorService::startSession(
     const core::LabSessionPolicy& policy
 ) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    auto it = m_classes.find(classId);
-    if (it == m_classes.end()) {
+    auto classOpt = db::DatabaseManager::instance().getClassById(classId);
+    if (!classOpt.has_value()) {
         return core::Result<core::SessionId>::err("Class not found: " + classId);
     }
 
+    const auto& targetClass = classOpt.value();
     core::MonitoringSession sess;
     sess.sessionId = core::Uuid::generateV4();
     sess.classId = classId;
     sess.facultyId = facultyId;
-    sess.sessionTitle = sessionTitle.empty() ? (it->second.courseCode + " — " + it->second.section + " Lab Session") : sessionTitle;
+    sess.sessionTitle = sessionTitle.empty() ? (targetClass.courseCode + " — " + targetClass.section + " Lab Session") : sessionTitle;
     sess.status = core::SessionStatus::Active;
     sess.policy = policy;
     sess.startTime = std::chrono::system_clock::now();
 
-    for (const auto& stId : it->second.enrolledStudentIds) {
+    for (const auto& stId : targetClass.enrolledStudentIds) {
         core::SessionParticipant p;
         p.studentId = stId;
         p.deviceId = "unassigned-provisional";
@@ -237,7 +664,6 @@ core::Result<void> SessionCoordinatorService::endSession(const core::SessionId& 
         return core::Result<void>::err("Session not found: " + sessionId);
     }
 
-    // Ownership check: only assigned faculty owner or administrator can end session
     bool isOwner = (!it->second.facultyId.empty() && it->second.facultyId == requestingUserId);
     bool isAdmin = false;
     auto userOpt = AuthService::instance().getUserById(requestingUserId);
@@ -265,7 +691,6 @@ core::Result<void> SessionCoordinatorService::updateSessionPolicy(const core::Se
         return core::Result<void>::err("Session not found: " + sessionId);
     }
 
-    // Ownership check: only assigned faculty owner or administrator can update session policy
     bool isOwner = (!it->second.facultyId.empty() && it->second.facultyId == requestingUserId);
     bool isAdmin = false;
     auto userOpt2 = AuthService::instance().getUserById(requestingUserId);
@@ -287,27 +712,24 @@ core::Result<void> SessionCoordinatorService::updateSessionPolicy(const core::Se
 
 core::Result<void> SessionCoordinatorService::configureActiveSessionTiming(const core::ClassId& classId, const std::string& section, const std::string& timing, const std::string& room) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    auto it = m_classes.find(classId);
-    if (it == m_classes.end()) {
+    auto classOpt = db::DatabaseManager::instance().getClassById(classId);
+    if (!classOpt.has_value()) {
         return core::Result<void>::err("Class not found: " + classId);
     }
 
-    // Create candidate for persistence check
-    ClassRecord updatedRec = it->second;
+    ClassRecord updatedRec = classOpt.value();
     if (!section.empty()) updatedRec.section = section;
     if (!timing.empty()) updatedRec.scheduleTiming = timing;
     if (!room.empty()) updatedRec.labRoom = room;
 
-    // Persist to Database on disk first
     auto dbRes = db::DatabaseManager::instance().saveClass(updatedRec);
     if (!dbRes.isOk()) {
         KMS_LOG_WARN("Failed to persist session timing update to database: " + dbRes.error());
         return dbRes;
     }
 
-    // Only update memory cache on successful persistence
-    it->second = updatedRec;
-    KMS_LOG_INFO("Updated class " + it->second.courseCode + " section to " + it->second.section + ", timing: " + it->second.scheduleTiming);
+    m_classes[classId] = updatedRec;
+    KMS_LOG_INFO("Updated class " + updatedRec.courseCode + " section to " + updatedRec.section + ", timing: " + updatedRec.scheduleTiming);
     return core::Result<void>::ok();
 }
 

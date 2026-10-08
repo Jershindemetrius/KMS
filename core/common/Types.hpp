@@ -5,6 +5,20 @@
 #include <chrono>
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <processthreadsapi.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace kms::core {
 
@@ -106,4 +120,13 @@ enum class OperatingSystemType {
     }
 }
 
+[[nodiscard]] inline uint32_t getCurrentProcessId() noexcept {
+#ifdef _WIN32
+    return static_cast<uint32_t>(::GetCurrentProcessId());
+#else
+    return static_cast<uint32_t>(::getpid());
+#endif
+}
+
 } // namespace kms::core
+
