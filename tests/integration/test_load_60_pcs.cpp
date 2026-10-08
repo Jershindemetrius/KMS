@@ -325,9 +325,34 @@ void test60DeviceScaleConcurrency() {
     KMS_TEST_CHECK(gridJson.isObject() && gridJson.hasKey("devices"), "Grid response must contain devices array");
     KMS_TEST_CHECK(gridJson["count"].asInt64() >= NUM_DEVICES, "Grid count must be at least 60");
 
+    // 5. KmsApiClient fetches all 60 screen frames (200 OK then 304 Not Modified)
+    console::api::KmsApiClient::instance().setServerEndpoint("127.0.0.1", testPort);
+    auto clientAuthRes = console::api::KmsApiClient::instance().login("admin@karunya.edu", "AdminPass#2026!");
+    if (!clientAuthRes.isOk()) {
+        clientAuthRes = console::api::KmsApiClient::instance().login("admin@karunya.edu", "Admin Pass 123");
+    }
+    KMS_TEST_CHECK(clientAuthRes.isOk(), "KmsApiClient login must succeed for 60-device screen fetch");
+
+    size_t fetched200Count = 0;
+    size_t fetched304Count = 0;
+    for (int i = 1; i <= NUM_DEVICES; ++i) {
+        std::string dId = "dev-scale-" + std::to_string(i);
+        auto f200 = console::api::KmsApiClient::instance().fetchScreenFrame(dId, true, 0);
+        if (f200.statusCode == 200 && f200.timestampMs > 0) {
+            fetched200Count++;
+            auto f304 = console::api::KmsApiClient::instance().fetchScreenFrame(dId, true, f200.timestampMs);
+            if (f304.statusCode == 304) {
+                fetched304Count++;
+            }
+        }
+    }
+    KMS_TEST_CHECK(fetched200Count == NUM_DEVICES, "All 60 screen frames must return 200 with valid metadata on first fetch");
+    KMS_TEST_CHECK(fetched304Count == NUM_DEVICES, "All 60 screen frames must return 304 Not Modified on conditional fetch");
+
     if (testServer) {
         testServer->stop();
     }
+
 
     std::cout << "Successfully processed 60 concurrent lab workstations over HTTP sockets in "
               << elapsed << " ms!\n";
