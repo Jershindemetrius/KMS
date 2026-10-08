@@ -586,4 +586,245 @@ void testSyncSnapshotReplication() {
     std::cout << "[PASS] testSyncSnapshotReplication (Conflict-free snapshot replication & indexing)" << std::endl;
 }
 
+void testWebRtcSignalingAndStreamAuthorization() {
+    using namespace server::http;
+    using namespace server::services;
+    std::cout << "[INFO] Starting testWebRtcSignalingAndStreamAuthorization..." << std::endl;
+
+    HttpRouter router;
+    server::api::ApiController::registerRoutes(router);
+
+    // 1. Setup Admin, Faculty 1, Faculty 2, Class 1, and Student 1
+    HttpRequest adminLoginReq;
+    adminLoginReq.method = HttpMethod::Post;
+    adminLoginReq.path = "/api/v1/auth/login";
+    core::json::Value adminLoginBody(core::json::Object{});
+    adminLoginBody["email"] = "admin@karunya.edu";
+    adminLoginBody["password"] = "CampusAuthority#2026!";
+    adminLoginReq.body = adminLoginBody.serialize();
+    auto adminLoginResp = router.route(adminLoginReq);
+    KMS_TEST_CHECK(adminLoginResp.statusCode == 200, "Admin login must succeed");
+    std::string adminToken = core::json::Value::parse(adminLoginResp.body)["token"].asString();
+
+    // Create Faculty 1
+    HttpRequest createFac1Req;
+    createFac1Req.method = HttpMethod::Post;
+    createFac1Req.path = "/api/v1/users";
+    createFac1Req.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value fac1Body(core::json::Object{});
+    fac1Body["fullName"] = "Prof. WebRTC One";
+    fac1Body["email"] = "fac.webrtc1@karunya.edu";
+    fac1Body["password"] = "FacultySecret#2026!";
+    fac1Body["role"] = "Faculty";
+    createFac1Req.body = fac1Body.serialize();
+    auto createFac1Resp = router.route(createFac1Req);
+    KMS_TEST_CHECK(createFac1Resp.statusCode == 201 || createFac1Resp.statusCode == 200, "Create Faculty 1");
+    std::string fac1Id = core::json::Value::parse(createFac1Resp.body)["userId"].asString();
+
+    // Create Faculty 2
+    HttpRequest createFac2Req;
+    createFac2Req.method = HttpMethod::Post;
+    createFac2Req.path = "/api/v1/users";
+    createFac2Req.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value fac2Body(core::json::Object{});
+    fac2Body["fullName"] = "Prof. WebRTC Two";
+    fac2Body["email"] = "fac.webrtc2@karunya.edu";
+    fac2Body["password"] = "FacultySecret#2026!";
+    fac2Body["role"] = "Faculty";
+    createFac2Req.body = fac2Body.serialize();
+    auto createFac2Resp = router.route(createFac2Req);
+    KMS_TEST_CHECK(createFac2Resp.statusCode == 201 || createFac2Resp.statusCode == 200, "Create Faculty 2");
+
+    // Create Student 1
+    HttpRequest createStud1Req;
+    createStud1Req.method = HttpMethod::Post;
+    createStud1Req.path = "/api/v1/users";
+    createStud1Req.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value stud1Body(core::json::Object{});
+    stud1Body["fullName"] = "Student WebRTC Streamer";
+    stud1Body["email"] = "student.webrtc@karunya.edu";
+    stud1Body["password"] = "StudentPass#2026!";
+    stud1Body["role"] = "Student";
+    createStud1Req.body = stud1Body.serialize();
+    auto createStud1Resp = router.route(createStud1Req);
+    KMS_TEST_CHECK(createStud1Resp.statusCode == 201 || createStud1Resp.statusCode == 200, "Create Student 1");
+    std::string stud1Id = core::json::Value::parse(createStud1Resp.body)["userId"].asString();
+
+    // Create Class 1 assigned to Faculty 1
+    HttpRequest createClassReq;
+    createClassReq.method = HttpMethod::Post;
+    createClassReq.path = "/api/v1/classes";
+    createClassReq.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value classBody(core::json::Object{});
+    classBody["courseCode"] = "CS-STREAM";
+    classBody["courseName"] = "WebRTC Streaming Lab";
+    classBody["section"] = "A";
+    classBody["assignedFacultyId"] = fac1Id;
+    createClassReq.body = classBody.serialize();
+    auto createClassResp = router.route(createClassReq);
+    KMS_TEST_CHECK(createClassResp.statusCode == 201 || createClassResp.statusCode == 200, "Create Class 1");
+    std::string class1Id = core::json::Value::parse(createClassResp.body)["classId"].asString();
+
+    // Assign Student 1 to Class 1
+    HttpRequest assignStudReq;
+    assignStudReq.method = HttpMethod::Post;
+    assignStudReq.path = "/api/v1/classes/" + class1Id + "/students";
+    assignStudReq.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value assignBody(core::json::Object{});
+    assignBody["studentId"] = stud1Id;
+    assignStudReq.body = assignBody.serialize();
+    auto assignStudResp = router.route(assignStudReq);
+    KMS_TEST_CHECK(assignStudResp.statusCode == 200, "Assign Student 1 to Class 1");
+
+    // 2. Register Device 1 assigned to Student 1
+    std::string dev1Id = "device-webrtc-test-01";
+    core::DeviceInfo dev1;
+    dev1.deviceId = dev1Id;
+    dev1.hostname = "LAB-PC-WEBRTC-01";
+    dev1.currentIpAddress = "192.168.10.150";
+    dev1.macAddresses = {"AA:BB:CC:DD:EE:01"};
+    dev1.currentUserId = stud1Id;
+    dev1.osType = core::OperatingSystemType::Windows;
+    dev1.status = core::DeviceStatus::Approved;
+    auto devRegRes = DeviceRegistryService::instance().registerOrUpdateDevice(dev1);
+    KMS_TEST_CHECK(devRegRes.isOk(), "Register WebRTC device");
+
+    HttpRequest agentRegReq;
+    agentRegReq.method = HttpMethod::Post;
+    agentRegReq.path = "/api/v1/devices/register";
+    core::json::Value agentRegBody(core::json::Object{});
+    agentRegBody["deviceId"] = dev1Id;
+    agentRegBody["hostname"] = "LAB-PC-WEBRTC-01";
+    agentRegReq.body = agentRegBody.serialize();
+    auto agentRegResp = router.route(agentRegReq);
+    KMS_TEST_CHECK(agentRegResp.statusCode == 200, "Agent register token");
+    std::string deviceAuthToken = core::json::Value::parse(agentRegResp.body)["authToken"].asString();
+
+    // 3. Login as Faculty 1 and Faculty 2
+    HttpRequest fac1LoginReq;
+    fac1LoginReq.method = HttpMethod::Post;
+    fac1LoginReq.path = "/api/v1/auth/login";
+    core::json::Value fac1LoginBody(core::json::Object{});
+    fac1LoginBody["email"] = "fac.webrtc1@karunya.edu";
+    fac1LoginBody["password"] = "FacultySecret#2026!";
+    fac1LoginReq.body = fac1LoginBody.serialize();
+    auto fac1LoginResp = router.route(fac1LoginReq);
+    KMS_TEST_CHECK(fac1LoginResp.statusCode == 200, "Faculty 1 login");
+    std::string fac1Token = core::json::Value::parse(fac1LoginResp.body)["token"].asString();
+
+    HttpRequest fac2LoginReq;
+    fac2LoginReq.method = HttpMethod::Post;
+    fac2LoginReq.path = "/api/v1/auth/login";
+    core::json::Value fac2LoginBody(core::json::Object{});
+    fac2LoginBody["email"] = "fac.webrtc2@karunya.edu";
+    fac2LoginBody["password"] = "FacultySecret#2026!";
+    fac2LoginReq.body = fac2LoginBody.serialize();
+    auto fac2LoginResp = router.route(fac2LoginReq);
+    KMS_TEST_CHECK(fac2LoginResp.statusCode == 200, "Faculty 2 login");
+    std::string fac2Token = core::json::Value::parse(fac2LoginResp.body)["token"].asString();
+
+    // 4. Test Stream Lifecycle: Faculty 1 starts stream
+    HttpRequest startStreamReq;
+    startStreamReq.method = HttpMethod::Post;
+    startStreamReq.path = "/api/v1/streams/" + dev1Id + "/start";
+    startStreamReq.headers["Authorization"] = "Bearer " + fac1Token;
+    auto startStreamResp = router.route(startStreamReq);
+    KMS_TEST_CHECK(startStreamResp.statusCode == 200, "Faculty 1 start stream status 200");
+    auto startJson = core::json::Value::parse(startStreamResp.body);
+    KMS_TEST_CHECK(startJson["status"].asString() == "LIVE", "Stream status is LIVE");
+
+    // 5. Test WebRTC SDP Offer exchange (Agent posts offer)
+    HttpRequest postOfferReq;
+    postOfferReq.method = HttpMethod::Post;
+    postOfferReq.path = "/api/v1/streams/" + dev1Id + "/offer";
+    postOfferReq.headers["X-Device-Token"] = deviceAuthToken;
+    core::json::Value offerBody(core::json::Object{});
+    offerBody["sdp"] = "v=0\r\no=- 123456 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n";
+    offerBody["type"] = "offer";
+    offerBody["codec"] = "H264";
+    postOfferReq.body = offerBody.serialize();
+    auto postOfferResp = router.route(postOfferReq);
+    KMS_TEST_CHECK(postOfferResp.statusCode == 200, "Agent POST WebRTC offer status 200");
+
+    // Faculty 1 fetches offer
+    HttpRequest getOfferReq;
+    getOfferReq.method = HttpMethod::Get;
+    getOfferReq.path = "/api/v1/streams/" + dev1Id + "/offer";
+    getOfferReq.headers["Authorization"] = "Bearer " + fac1Token;
+    auto getOfferResp = router.route(getOfferReq);
+    KMS_TEST_CHECK(getOfferResp.statusCode == 200, "Faculty 1 GET WebRTC offer status 200");
+    auto fetchedOffer = core::json::Value::parse(getOfferResp.body);
+    KMS_TEST_CHECK(fetchedOffer["type"].asString() == "offer", "Fetched offer type is offer");
+
+    // 6. Test WebRTC SDP Answer exchange (Faculty 1 posts answer)
+    HttpRequest postAnswerReq;
+    postAnswerReq.method = HttpMethod::Post;
+    postAnswerReq.path = "/api/v1/streams/" + dev1Id + "/answer";
+    postAnswerReq.headers["Authorization"] = "Bearer " + fac1Token;
+    core::json::Value answerBody(core::json::Object{});
+    answerBody["sdp"] = "v=0\r\no=- 654321 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n";
+    answerBody["type"] = "answer";
+    postAnswerReq.body = answerBody.serialize();
+    auto postAnswerResp = router.route(postAnswerReq);
+    KMS_TEST_CHECK(postAnswerResp.statusCode == 200, "Faculty 1 POST WebRTC answer status 200");
+
+    // Agent fetches answer
+    HttpRequest getAnswerReq;
+    getAnswerReq.method = HttpMethod::Get;
+    getAnswerReq.path = "/api/v1/streams/" + dev1Id + "/answer";
+    getAnswerReq.headers["X-Device-Token"] = deviceAuthToken;
+    auto getAnswerResp = router.route(getAnswerReq);
+    KMS_TEST_CHECK(getAnswerResp.statusCode == 200, "Agent GET WebRTC answer status 200");
+    auto fetchedAnswer = core::json::Value::parse(getAnswerResp.body);
+    KMS_TEST_CHECK(fetchedAnswer["type"].asString() == "answer", "Fetched answer type is answer");
+
+    // 7. Test ICE Candidate exchange
+    HttpRequest postIceReq;
+    postIceReq.method = HttpMethod::Post;
+    postIceReq.path = "/api/v1/streams/" + dev1Id + "/ice-candidate";
+    postIceReq.headers["X-Device-Token"] = deviceAuthToken;
+    core::json::Value iceBody(core::json::Object{});
+    iceBody["candidate"] = "candidate:1 1 UDP 2130706431 192.168.10.150 50000 typ host";
+    iceBody["sdpMid"] = "0";
+    iceBody["sdpMLineIndex"] = static_cast<int64_t>(0);
+    postIceReq.body = iceBody.serialize();
+    auto postIceResp = router.route(postIceReq);
+    KMS_TEST_CHECK(postIceResp.statusCode == 200, "Agent POST ICE candidate status 200");
+
+    HttpRequest getIceReq;
+    getIceReq.method = HttpMethod::Get;
+    getIceReq.path = "/api/v1/streams/" + dev1Id + "/ice-candidates";
+    getIceReq.headers["Authorization"] = "Bearer " + fac1Token;
+    auto getIceResp = router.route(getIceReq);
+    KMS_TEST_CHECK(getIceResp.statusCode == 200, "Faculty 1 GET ICE candidates status 200");
+    auto iceCandidatesJson = core::json::Value::parse(getIceResp.body);
+    KMS_TEST_CHECK(iceCandidatesJson["candidates"].isArray() && iceCandidatesJson["candidates"].asArray().size() >= 1, "Candidate list contains entries");
+
+    // 8. Test Stream Authorization & Class Isolation (Faculty 2 unauthorized access MUST return 403)
+    HttpRequest unauthorizedStreamReq;
+    unauthorizedStreamReq.method = HttpMethod::Get;
+    unauthorizedStreamReq.path = "/api/v1/streams/" + dev1Id + "/offer";
+    unauthorizedStreamReq.headers["Authorization"] = "Bearer " + fac2Token;
+    auto unauthResp = router.route(unauthorizedStreamReq);
+    KMS_TEST_CHECK(unauthResp.statusCode == 403, "Faculty 2 (unassigned) MUST be rejected with HTTP 403");
+
+    HttpRequest unauthorizedStartReq;
+    unauthorizedStartReq.method = HttpMethod::Post;
+    unauthorizedStartReq.path = "/api/v1/streams/" + dev1Id + "/start";
+    unauthorizedStartReq.headers["Authorization"] = "Bearer " + fac2Token;
+    auto unauthStartResp = router.route(unauthorizedStartReq);
+    KMS_TEST_CHECK(unauthStartResp.statusCode == 403, "Faculty 2 (unassigned) start stream MUST be rejected with HTTP 403");
+
+    // 9. Faculty 1 stops stream
+    HttpRequest stopStreamReq;
+    stopStreamReq.method = HttpMethod::Post;
+    stopStreamReq.path = "/api/v1/streams/" + dev1Id + "/stop";
+    stopStreamReq.headers["Authorization"] = "Bearer " + fac1Token;
+    auto stopStreamResp = router.route(stopStreamReq);
+    KMS_TEST_CHECK(stopStreamResp.statusCode == 200, "Faculty 1 stop stream status 200");
+
+    std::cout << "[PASS] testWebRtcSignalingAndStreamAuthorization (WebRTC SDP/ICE exchange & class-isolated authorization)" << std::endl;
+}
+
 } // namespace kms::tests
+

@@ -24,6 +24,8 @@ set(SERVER_SOURCES
     services/AuditService.cpp
     services/BulkImportService.hpp
     services/BulkImportService.cpp
+    services/StreamSignalingService.hpp
+    services/StreamSignalingService.cpp
     api/ApiController.hpp
     api/ApiController.cpp
 )

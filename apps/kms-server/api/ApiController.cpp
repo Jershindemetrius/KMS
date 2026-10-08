@@ -1978,6 +1978,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         std::string deviceId = req.getPathParam("deviceId");
+        auto auth = StreamSignalingService::instance().authorizeStreamAccess(deviceId, requestingUserId, requestingRole);
+        if (!auth.isOk()) {
+            return HttpResponse::error(403, auth.error());
+        }
+
         auto offerOpt = StreamSignalingService::instance().getOffer(deviceId, requestingUserId, requestingRole);
         if (!offerOpt.has_value()) {
             return HttpResponse::error(404, "No pending offer for device: " + deviceId);
@@ -2039,6 +2044,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         std::string deviceId = req.getPathParam("deviceId");
+        auto auth = StreamSignalingService::instance().authorizeStreamAccess(deviceId, requestingUserId, requestingRole);
+        if (!auth.isOk()) {
+            return HttpResponse::error(403, auth.error());
+        }
+
         auto ansOpt = StreamSignalingService::instance().getAnswer(deviceId, requestingUserId, requestingRole);
         if (!ansOpt.has_value()) {
             return HttpResponse::error(404, "No answer available for device: " + deviceId);
@@ -2099,6 +2109,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         std::string deviceId = req.getPathParam("deviceId");
+        auto auth = StreamSignalingService::instance().authorizeStreamAccess(deviceId, requestingUserId, requestingRole);
+        if (!auth.isOk()) {
+            return HttpResponse::error(403, auth.error());
+        }
+
         auto cands = StreamSignalingService::instance().getAndClearIceCandidates(deviceId, requestingUserId, requestingRole);
 
         core::json::Value arr(core::json::Array{});

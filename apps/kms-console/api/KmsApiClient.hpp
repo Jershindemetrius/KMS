@@ -3,6 +3,7 @@
 #include "core/common/Result.hpp"
 #include "core/common/Types.hpp"
 #include "core/common/Constants.hpp"
+#include "core/media/WebRtcSignaling.hpp"
 #include <string>
 #include <vector>
 #include <map>
@@ -272,6 +273,17 @@ public:
         int height{0};
     };
     [[nodiscard]] ScreenFrameResult fetchScreenFrame(const std::string& macOrId, bool thumb = false, int64_t sinceMs = 0);
+
+    // WebRTC Real-Time Screen Streaming & Signaling
+    [[nodiscard]] core::Result<void> postWebRtcOffer(const std::string& deviceId, const std::string& sdp, const std::string& type = "offer");
+    [[nodiscard]] core::Result<core::media::SdpSessionDescription> getWebRtcOffer(const std::string& deviceId);
+    [[nodiscard]] core::Result<void> postWebRtcAnswer(const std::string& deviceId, const std::string& sdp, const std::string& type = "answer");
+    [[nodiscard]] core::Result<core::media::SdpSessionDescription> getWebRtcAnswer(const std::string& deviceId);
+    [[nodiscard]] core::Result<void> sendIceCandidate(const std::string& deviceId, const std::string& candidate, const std::string& sdpMid = "", int sdpMLineIndex = 0);
+    [[nodiscard]] core::Result<std::vector<core::media::IceCandidate>> fetchIceCandidates(const std::string& deviceId);
+    [[nodiscard]] core::Result<void> startRealtimeStream(const std::string& deviceId, const std::string& transport = "WEBRTC_H264");
+    [[nodiscard]] core::Result<void> stopRealtimeStream(const std::string& deviceId);
+    [[nodiscard]] core::Result<core::media::StreamSessionMetrics> fetchStreamStatus(const std::string& deviceId);
 
     struct HttpResponseRaw {
         int statusCode{0};

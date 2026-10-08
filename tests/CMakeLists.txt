@@ -33,6 +33,8 @@ add_executable(kms_unit_tests
     ../apps/kms-server/services/AuditService.cpp
     ../apps/kms-server/services/BulkImportService.hpp
     ../apps/kms-server/services/BulkImportService.cpp
+    ../apps/kms-server/services/StreamSignalingService.hpp
+    ../apps/kms-server/services/StreamSignalingService.cpp
     ../apps/kms-console/api/KmsApiClient.hpp
     ../apps/kms-console/api/KmsApiClient.cpp
     ../apps/kms-console/api/FrameRefreshManager.hpp

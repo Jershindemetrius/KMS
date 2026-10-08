@@ -1493,4 +1493,116 @@ KmsApiClient::ScreenFrameResult KmsApiClient::fetchScreenFrame(const std::string
     return result;
 }
 
+core::Result<void> KmsApiClient::postWebRtcOffer(const std::string& deviceId, const std::string& sdp, const std::string& type) {
+    core::json::Value body(core::json::Object{});
+    body["type"] = type;
+    body["sdp"] = sdp;
+    auto r = request("POST", "/api/v1/streams/" + deviceId + "/offer", body.serialize());
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to post WebRTC offer: " + r.body);
+}
+
+core::Result<core::media::SdpSessionDescription> KmsApiClient::getWebRtcOffer(const std::string& deviceId) {
+    auto r = request("GET", "/api/v1/streams/" + deviceId + "/offer");
+    if (r.statusCode != 200) return core::Result<core::media::SdpSessionDescription>::err("Failed to get WebRTC offer: " + r.body);
+    auto json = core::json::Value::parse(r.body);
+    if (!json.isObject()) return core::Result<core::media::SdpSessionDescription>::err("Invalid offer JSON");
+    core::media::SdpSessionDescription desc;
+    desc.type = json["type"].asStringOr("offer");
+    desc.sdp = json["sdp"].asString();
+    desc.targetDeviceId = deviceId;
+    desc.timestampMs = json["timestampMs"].asInt64(0);
+    return desc;
+}
+
+core::Result<void> KmsApiClient::postWebRtcAnswer(const std::string& deviceId, const std::string& sdp, const std::string& type) {
+    core::json::Value body(core::json::Object{});
+    body["type"] = type;
+    body["sdp"] = sdp;
+    auto r = request("POST", "/api/v1/streams/" + deviceId + "/answer", body.serialize());
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to post WebRTC answer: " + r.body);
+}
+
+core::Result<core::media::SdpSessionDescription> KmsApiClient::getWebRtcAnswer(const std::string& deviceId) {
+    auto r = request("GET", "/api/v1/streams/" + deviceId + "/answer");
+    if (r.statusCode != 200) return core::Result<core::media::SdpSessionDescription>::err("Failed to get WebRTC answer: " + r.body);
+    auto json = core::json::Value::parse(r.body);
+    if (!json.isObject()) return core::Result<core::media::SdpSessionDescription>::err("Invalid answer JSON");
+    core::media::SdpSessionDescription desc;
+    desc.type = json["type"].asStringOr("answer");
+    desc.sdp = json["sdp"].asString();
+    desc.targetDeviceId = deviceId;
+    desc.timestampMs = json["timestampMs"].asInt64(0);
+    return desc;
+}
+
+core::Result<void> KmsApiClient::sendIceCandidate(const std::string& deviceId, const std::string& candidate, const std::string& sdpMid, int sdpMLineIndex) {
+    core::json::Value body(core::json::Object{});
+    body["candidate"] = candidate;
+    body["sdpMid"] = sdpMid;
+    body["sdpMLineIndex"] = sdpMLineIndex;
+    auto r = request("POST", "/api/v1/streams/" + deviceId + "/ice-candidate", body.serialize());
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to send ICE candidate: " + r.body);
+}
+
+core::Result<std::vector<core::media::IceCandidate>> KmsApiClient::fetchIceCandidates(const std::string& deviceId) {
+    auto r = request("GET", "/api/v1/streams/" + deviceId + "/ice-candidates");
+    if (r.statusCode != 200) return core::Result<std::vector<core::media::IceCandidate>>::err("Failed to fetch ICE candidates: " + r.body);
+    auto json = core::json::Value::parse(r.body);
+    std::vector<core::media::IceCandidate> list;
+    if (json.isObject() && json.hasKey("candidates") && json["candidates"].isArray()) {
+        for (const auto& cVal : json["candidates"].asArray()) {
+            if (!cVal.isObject()) continue;
+            core::media::IceCandidate c;
+            c.candidate = cVal["candidate"].asString();
+            c.sdpMid = cVal["sdpMid"].asString();
+            c.sdpMLineIndex = cVal["sdpMLineIndex"].asInt(0);
+            c.usernameFragment = cVal["usernameFragment"].asString();
+            c.targetDeviceId = deviceId;
+            list.push_back(c);
+        }
+    }
+    return list;
+}
+
+core::Result<void> KmsApiClient::startRealtimeStream(const std::string& deviceId, const std::string& transport) {
+    core::json::Value body(core::json::Object{});
+    body["transport"] = transport;
+    auto r = request("POST", "/api/v1/streams/" + deviceId + "/start", body.serialize());
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to start stream: " + r.body);
+}
+
+core::Result<void> KmsApiClient::stopRealtimeStream(const std::string& deviceId) {
+    auto r = request("POST", "/api/v1/streams/" + deviceId + "/stop");
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to stop stream: " + r.body);
+}
+
+core::Result<core::media::StreamSessionMetrics> KmsApiClient::fetchStreamStatus(const std::string& deviceId) {
+    auto r = request("GET", "/api/v1/streams/" + deviceId + "/status");
+    if (r.statusCode != 200) return core::Result<core::media::StreamSessionMetrics>::err("Failed to fetch stream status: " + r.body);
+    auto json = core::json::Value::parse(r.body);
+    if (!json.isObject()) return core::Result<core::media::StreamSessionMetrics>::err("Invalid stream status JSON");
+    core::media::StreamSessionMetrics m;
+    m.deviceId = deviceId;
+    std::string stateStr = json["status"].asStringOr("INACTIVE");
+    if (stateStr == "LIVE") m.state = core::media::StreamState::Live;
+    else if (stateStr == "PAUSED") m.state = core::media::StreamState::Paused;
+    else if (stateStr == "OFFERING") m.state = core::media::StreamState::Offering;
+    else if (stateStr == "ANSWERED") m.state = core::media::StreamState::Answered;
+    else if (stateStr == "CONNECTING") m.state = core::media::StreamState::Connecting;
+    else m.state = core::media::StreamState::Inactive;
+
+    std::string transStr = json["transport"].asStringOr("WEBRTC_H264");
+    if (transStr == "WEBRTC_VP8") m.transportType = core::media::StreamTransportType::WebRtc_VP8;
+    else if (transStr == "QOI_FALLBACK") m.transportType = core::media::StreamTransportType::Qoi_Fallback;
+    else m.transportType = core::media::StreamTransportType::WebRtc_H264;
+
+    m.currentFps = json["fps"].asInt(15);
+    m.resolutionWidth = json["width"].asInt(1280);
+    m.resolutionHeight = json["height"].asInt(720);
+    m.bitrateKbps = json["bitrateKbps"].asInt(1500);
+    m.latencyMs = json["latencyMs"].asInt(45);
+    m.lastFrameTimestampMs = json["lastFrameTimestampMs"].asInt64(0);
+    return m;
+}
+
 } // namespace kms::console::api
