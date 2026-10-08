@@ -54,10 +54,10 @@ int main(int argc, char* argv[]) {
     // Offline Database Prevention Tests (PHASE I) - FIXME: Commented out pending integration test refactoring
     // runOfflineDatabaseTests();
     
-    // Scale & Advanced Integration Tests - FIXME: Commented out pending integration test refactoring
-    // testBulkCsvImport();
-    // testPolicyWatchdogFailSafe();
-    // test60DeviceScaleConcurrency();
+    // Scale & Advanced Integration Tests
+    testBulkCsvImport();
+    testPolicyWatchdogFailSafe();
+    test60DeviceScaleConcurrency();
 
     // Clean up test database file
     kms::db::DatabaseManager::instance().disconnect();

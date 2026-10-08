@@ -5,8 +5,7 @@ add_executable(kms_unit_tests
     unit/test_core_types.cpp
     unit/test_agent_lifecycle.cpp
     unit/test_security_negative.cpp
-    # FIXME: integration/test_server_api.cpp - Temporarily commented: needs API refactoring for current ServerApplication::start() signature
-    # FIXME: integration/test_load_60_pcs.cpp - Temporarily commented: uses outdated API
+    integration/test_load_60_pcs.cpp
     # FIXME: integration/test_cross_platform_consistency.cpp - Temporarily commented: uses outdated API
     # FIXME: integration/test_api_paths.cpp - Temporarily commented: uses outdated KmsApiClient methods (setServerAddress, createSession, registerDevice, getDevices)
     # FIXME: integration/test_offline_database.cpp - Temporarily commented: needs review
@@ -29,8 +28,8 @@ add_executable(kms_unit_tests
     ../apps/kms-server/services/AuditService.cpp
     ../apps/kms-server/services/BulkImportService.hpp
     ../apps/kms-server/services/BulkImportService.cpp
-    ../apps/kms-server/gui/KmsApiClient.hpp
-    ../apps/kms-server/gui/KmsApiClient.cpp
+    ../apps/kms-console/api/KmsApiClient.hpp
+    ../apps/kms-console/api/KmsApiClient.cpp
     ../apps/kms-server/api/ApiController.hpp
     ../apps/kms-server/api/ApiController.cpp
     ../apps/kms-agent/services/AgentDiscoveryService.hpp
@@ -53,6 +52,7 @@ target_include_directories(kms_unit_tests PRIVATE
     ${CMAKE_SOURCE_DIR}
     ${CMAKE_SOURCE_DIR}/apps/kms-server
     ${CMAKE_SOURCE_DIR}/apps/kms-agent
+    ${CMAKE_SOURCE_DIR}/apps/kms-console
 )
 
 target_compile_definitions(kms_unit_tests PRIVATE

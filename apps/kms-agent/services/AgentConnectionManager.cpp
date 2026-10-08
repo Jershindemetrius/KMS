@@ -74,37 +74,6 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
     }
     freeaddrinfo(res);
 
-    // Fallback: If connecting to primary failed, probe the alternate standard port (8080 <-> 8443)
-    if (s == INVALID_SOCK && (port == 8080 || port == 8443)) {
-        uint16_t altPort = (port == 8443) ? 8080 : 8443;
-        std::string altPortStr = std::to_string(altPort);
-        addrinfo* altRes = nullptr;
-        if (getaddrinfo(host.c_str(), altPortStr.c_str(), &hints, &altRes) == 0 && altRes) {
-            for (addrinfo* p = altRes; p != nullptr; p = p->ai_next) {
-                s = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
-                if (s == INVALID_SOCK) continue;
-
-#ifdef _WIN32
-                DWORD timeout = 2500;
-                setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-                setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-#else
-                struct timeval tv{2, 500000};
-                setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-                setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-#endif
-
-                if (connect(s, p->ai_addr, static_cast<int>(p->ai_addrlen)) == 0) {
-                    port = altPort;
-                    break;
-                }
-                CLOSE_SOCK(s);
-                s = INVALID_SOCK;
-            }
-            freeaddrinfo(altRes);
-        }
-    }
-
     if (s == INVALID_SOCK) return resp;
 
     std::ostringstream oss;

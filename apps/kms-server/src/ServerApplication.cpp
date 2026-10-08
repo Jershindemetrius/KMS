@@ -1,7 +1,6 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include "ServerApplication.hpp"
 #include "apps/kms-server/api/ApiController.hpp"
-#include "apps/kms-server/gui/KmsApiClient.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "core/common/PathManager.hpp"
 #include "core/logging/Logger.hpp"
@@ -260,37 +259,11 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
         m_config = config::ServerConfig::loadFromFileOrDefault(core::PathManager::instance().getServerConfigFilePath());
     }
 
-    // 1b. Role configuration: Primary vs Viewer
-    if (m_config.isViewer()) {
-        std::string primaryUrl = "http://" + m_config.primaryHost + ":" + std::to_string(m_config.primaryPort);
-        core::PathManager::instance().setRole("viewer", primaryUrl);
-    } else {
-        core::PathManager::instance().setRole("primary", "");
-    }
+    core::PathManager::instance().setRole("primary", "");
 
-    // 0. PathManager initialization (skips environment creation in viewer mode)
+    // 0. PathManager initialization
     core::PathManager::instance().initializeEnvironment();
     core::Logger::instance().setLogFile(core::PathManager::instance().getServerLogFilePath());
-
-    // Handle Viewer mode: lab PC has no local DB, all via KmsApiClient -> Primary IP (local lock skipped)
-    if (m_config.isViewer()) {
-        std::string primaryUrl = "http://" + m_config.primaryHost + ":" + std::to_string(m_config.primaryPort);
-        core::PathManager::instance().setViewerMode(true, primaryUrl);
-        gui::KmsApiClient::instance().setServerEndpoint(m_config.primaryHost, m_config.primaryPort);
-
-        KMS_LOG_INFO("=================================================");
-        KMS_LOG_INFO("KMS SERVER STARTING [VIEWER MODE]");
-        KMS_LOG_INFO("Authority:");
-        KMS_LOG_INFO("  PRIMARY INSTANCE @ " + m_config.primaryHost + ":" + std::to_string(m_config.primaryPort));
-        KMS_LOG_INFO("Database:");
-        KMS_LOG_INFO("  NONE (No local kms_database.json writes - all via KmsApiClient)");
-        KMS_LOG_INFO("Lock:");
-        KMS_LOG_INFO("  SKIPPED (Viewer mode does not hold authority lock)");
-        KMS_LOG_INFO("=================================================");
-
-        m_running = true;
-        return true;
-    }
 
     std::string dbPath = core::PathManager::instance().getDatabaseFilePath();
     std::string apiEndpoint = m_config.network.bindAddress + ":" + std::to_string(m_config.network.httpPort);

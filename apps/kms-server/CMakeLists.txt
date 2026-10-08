@@ -22,8 +22,6 @@ set(SERVER_SOURCES
     services/AuditService.cpp
     services/BulkImportService.hpp
     services/BulkImportService.cpp
-    gui/KmsApiClient.hpp
-    gui/KmsApiClient.cpp
     api/ApiController.hpp
     api/ApiController.cpp
 )

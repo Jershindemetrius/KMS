@@ -59,6 +59,7 @@ void testAgentLifecycleAndServices() {
     // 3. Test Agent Connection State Machine
     AgentConnectionManager connMgr;
     KMS_TEST_CHECK(connMgr.getState() == AgentConnectionState::Disconnected, "Initial connection state should be Disconnected");
+    connMgr.setServerEndpoint("127.0.0.1", 8080);
     connMgr.start();
 
     // Deterministic state transition polling without arbitrary flaky sleep

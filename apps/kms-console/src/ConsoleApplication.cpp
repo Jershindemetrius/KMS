@@ -23,8 +23,9 @@
 
 namespace kms::console {
 using kms::console::api::KmsApiClient;
+#if defined(_WIN32) || defined(__APPLE__)
 using kms::console::gui::NativeDesktopApp;
-#ifdef __linux__
+#elif defined(__linux__) || (defined(__unix__) && !defined(__APPLE__))
 using kms::console::gui::LinuxNativeApp;
 #endif
 
@@ -101,7 +102,7 @@ bool ConsoleApplication::initialize() {
 
 void ConsoleApplication::shutdown() {
     m_running = false;
-    KmsApiClient::instance().logout();
+    (void)KmsApiClient::instance().logout();
 }
 
 bool ConsoleApplication::launchGui() {

@@ -46,16 +46,16 @@ int AgentApplication::run(int argc, char* argv[]) {
     std::string serverHost = envHost;
     uint16_t serverPort = 0;
     try {
-        serverPort = std::stoi(envPort);
+        int rawPort = std::stoi(envPort);
+        if (rawPort < 1 || rawPort > 65535) {
+            KMS_LOG_ERROR("FATAL: KMS_SERVER_PORT must be between 1 and 65535");
+            std::cerr << "\nERROR: Invalid KMS_SERVER_PORT value: " << envPort << "\n";
+            return 1;
+        }
+        serverPort = static_cast<uint16_t>(rawPort);
     } catch (...) {
         KMS_LOG_ERROR("FATAL: KMS_SERVER_PORT must be a valid port number (1-65535)");
         std::cerr << "\nERROR: Invalid KMS_SERVER_PORT value: " << envPort << "\n";
-        return 1;
-    }
-
-    if (serverPort < 1 || serverPort > 65535) {
-        KMS_LOG_ERROR("FATAL: KMS_SERVER_PORT must be between 1 and 65535");
-        std::cerr << "\nERROR: Invalid KMS_SERVER_PORT value: " << serverPort << "\n";
         return 1;
     }
 
