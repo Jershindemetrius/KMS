@@ -36,6 +36,7 @@ add_library(kms_core STATIC
 
 target_include_directories(kms_core PUBLIC
     ${CMAKE_SOURCE_DIR}
+    ${OPENSSL_INCLUDE_DIR}
 )
 
 target_link_libraries(kms_core PUBLIC

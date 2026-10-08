@@ -53,6 +53,8 @@ target_link_libraries(kms-server PRIVATE
     kms_core
     kms_platform
     kms_database
+    OpenSSL::SSL
+    OpenSSL::Crypto
 )
 
 if(WIN32)

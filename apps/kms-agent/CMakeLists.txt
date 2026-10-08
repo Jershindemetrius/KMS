@@ -34,6 +34,8 @@ target_include_directories(kms-agent PRIVATE
 target_link_libraries(kms-agent PRIVATE
     kms_core
     kms_platform
+    OpenSSL::SSL
+    OpenSSL::Crypto
 )
 
 if(WIN32)

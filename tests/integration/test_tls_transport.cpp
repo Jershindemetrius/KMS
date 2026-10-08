@@ -2,17 +2,10 @@
 #include "apps/kms-server/api/ApiController.hpp"
 #include "apps/kms-console/api/KmsApiClient.hpp"
 #include "apps/kms-server/services/DeviceRegistryService.hpp"
-#include "apps/kms-server/services/AuthService.hpp"
-#include "apps/kms-server/services/SessionCoordinatorService.hpp"
-#include "apps/kms-server/services/AuditService.hpp"
-#include "apps/kms-server/services/BulkImportService.hpp"
-#include "core/logging/Logger.hpp"
 #include "core/networking/WinsockGuard.hpp"
 #include "core/networking/SocketCompat.hpp"
 #include <iostream>
 #include <cassert>
-#include <thread>
-#include <chrono>
 #include <filesystem>
 
 namespace fs = std::filesystem;
@@ -96,7 +89,7 @@ void testTlsTransportFullSuite() {
     auto lockRes = client.lockDevice(testDeviceId);
     assert(lockRes.isOk() && "TLS device lock control action failed");
     auto devModel = client.getDevice(testDeviceId);
-    assert(devModel.isOk() && devModel.getValue().isLocked == true && "Device lock state not updated");
+    assert(devModel.isOk() && devModel.value().isLocked == true && "Device lock state not updated");
     std::cout << "[TLS TEST 6/8] PASS: Control action (lock device) succeeded over TLS" << std::endl;
 
     // 5. Plaintext Request to TLS Port Rejected
@@ -105,13 +98,14 @@ void testTlsTransportFullSuite() {
     saddr.sin_family = AF_INET;
     saddr.sin_port = htons(TLS_TEST_PORT);
     inet_pton(AF_INET, "127.0.0.1", &saddr.sin_addr);
-    connect(plainSock, reinterpret_cast<sockaddr*>(&saddr), sizeof(saddr));
+    (void)connect(plainSock, reinterpret_cast<sockaddr*>(&saddr), sizeof(saddr));
 
     const char* plainReq = "GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
-    send(plainSock, plainReq, static_cast<int>(strlen(plainReq)), 0);
+    (void)send(plainSock, plainReq, static_cast<int>(strlen(plainReq)), 0);
 
     char respBuf[512] = {0};
     int r = recv(plainSock, respBuf, sizeof(respBuf), 0);
+    (void)r;
     // TLS server must fail SSL_accept and close socket (r <= 0) without serving plaintext HTTP response
     assert(r <= 0 && "Plaintext request to TLS port must be rejected with socket closure");
     CLOSE_SOCK(plainSock);

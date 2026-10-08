@@ -36,6 +36,7 @@ option(KMS_BUILD_TESTS "Build KMS unit and integration tests" ON)
 
 # Required OpenSSL for TLS/HTTPS transport
 find_package(OpenSSL REQUIRED)
+include_directories(${OPENSSL_INCLUDE_DIR})
 message(STATUS "[KMS] OpenSSL found: ${OPENSSL_VERSION}")
 
 # Optional Qt6 search with status reporting

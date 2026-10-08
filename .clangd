@@ -1,12 +1,6 @@
 CompileFlags:
-  CompilationDatabase: "."
   Add:
-    - -std=c++20
-    - -I/Users/Jivithesh/Desktop/PROJECTS/KMS
-    - -I/Users/Jivithesh/Desktop/PROJECTS/KMS/apps/kms-server
-    - -I/Users/Jivithesh/Desktop/PROJECTS/KMS/apps/kms-server/src
-    - -I/Users/Jivithesh/Desktop/PROJECTS/KMS/apps/kms-agent
-    - -I/Users/Jivithesh/Desktop/PROJECTS/KMS/platform
-    - -I/Users/Jivithesh/Desktop/PROJECTS/KMS/core
-    - -I/Users/Jivithesh/Desktop/PROJECTS/KMS/database/src
-    - -D__APPLE__
+    - "-isystem"
+    - "/opt/homebrew/Cellar/openssl@4/4.0.3/include"
+    - "-isystem"
+    - "/opt/homebrew/include"
