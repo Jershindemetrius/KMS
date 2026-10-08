@@ -308,6 +308,7 @@ core::Result<void> DatabaseManager::seedInitialDataIfEmpty_locked() {
             admin.department = "IT Infrastructure & Security";
             admin.mustChangePassword = true;
             m_users[admin.userId] = admin;
+            (void)saveToDisk_locked();
             KMS_LOG_INFO("Database seeded initial administrator from KMS_ADMIN_INITIAL_PASSWORD");
         } else {
             KMS_LOG_INFO("Fresh database: No default admin seeded. First-run administrator setup required via /api/v1/auth/setup-admin.");

@@ -7,7 +7,7 @@
 #include "apps/kms-server/config/ServerConfig.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "apps/kms-server/api/ApiController.hpp"
-#include "apps/kms-server/gui/KmsApiClient.hpp"
+#include "apps/kms-console/api/KmsApiClient.hpp"
 #include "core/common/Uuid.hpp"
 #include "core/common/PathManager.hpp"
 #include <iostream>
@@ -428,7 +428,7 @@ void testHttpRouterAndApi() {
 void testClientDataConsistencyWindowsMac() {
     using namespace server::http;
     using namespace server::services;
-    using namespace server::gui;
+    using namespace kms::console::api;
 
     std::cout << "[INFO] Starting testClientDataConsistencyWindowsMac (Rule 18 Shared Authoritative API)..." << std::endl;
 

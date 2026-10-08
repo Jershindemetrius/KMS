@@ -59,7 +59,9 @@ inline HMENU toHMenu(int id) {
 
 int NativeDesktopApp::run(uint16_t httpPort) {
     if (httpPort > 0) {
-        KmsApiClient::instance().setServerEndpoint("127.0.0.1", httpPort);
+        std::string curHost = KmsApiClient::instance().getServerHost();
+        if (curHost.empty()) curHost = "127.0.0.1";
+        KmsApiClient::instance().setServerEndpoint(curHost, httpPort);
     }
     return run(GetModuleHandle(nullptr), SW_SHOWNORMAL);
 }

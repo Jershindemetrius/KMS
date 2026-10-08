@@ -11,6 +11,7 @@ public:
     // 1. Application Binaries
     [[nodiscard]] std::string getBinDirectory() const;
     [[nodiscard]] std::string getServerExecutablePath() const;
+    [[nodiscard]] std::string getConsoleExecutablePath() const;
     [[nodiscard]] std::string getAgentExecutablePath() const;
     [[nodiscard]] std::string getCertGenExecutablePath() const;
 

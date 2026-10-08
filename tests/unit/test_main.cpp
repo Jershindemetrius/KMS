@@ -1,15 +1,25 @@
 #include "database/src/DatabaseManager.hpp"
 #include <filesystem>
+#include <iostream>
 #ifndef _WIN32
 #include <signal.h>
 #endif
 
-void testBulkCsvImport();  // FIXME: Commented integration test
-void testPolicyWatchdogFailSafe();  // FIXME: Commented integration test
-void test60DeviceScaleConcurrency();  // FIXME: Commented integration test
-void runCrossPlatformConsistencyTests();  // FIXME: Commented integration test
-void runApiPathTests();  // FIXME: Commented integration test
-void runOfflineDatabaseTests();  // FIXME: Commented integration test
+extern "C" {
+    void runCrossPlatformConsistencyTests();
+    void runApiPathTests();
+    void runOfflineDatabaseTests();
+    void runSecurityBoundaryTests();
+    void runStressScreenCaptureTests();
+    void runStressResourcesTests();
+}
+
+void testBulkCsvImport();
+void testPolicyWatchdogFailSafe();
+void test60DeviceScaleConcurrency();
+void testScreenFrameHeaderContractAnd304();
+void testReconnectAndServerRestartRecovery();
+void testTlsTransportFullSuite();
 
 namespace kms::tests {
     void runAllTests();
@@ -43,37 +53,48 @@ int main(int argc, char* argv[]) {
     kms::db::DatabaseManager::instance().setDatabaseFilePath(testDbPath);
     (void)kms::db::DatabaseManager::instance().initialize(testDbPath);
 
+    std::cout << "\n========================================================" << std::endl;
+    std::cout << "STARTING KMS FULL TEST SUITE EXECUTION" << std::endl;
+    std::cout << "========================================================\n" << std::endl;
+
+    // 1. Core Unit Tests
     kms::tests::runAllTests();
-    // FIXME: Integration tests commented out - pending refactoring for current API
-    // kms::tests::testServerAuthorityLockAndRefusal();
-    // kms::tests::testHttpRouterAndApi();
-    // kms::tests::testClientDataConsistencyWindowsMac();
-    // kms::tests::testSyncSnapshotReplication();
+
+    // 2. Server API and Authority Tests
+    kms::tests::testServerAuthorityLockAndRefusal();
+    kms::tests::testHttpRouterAndApi();
+    kms::tests::testClientDataConsistencyWindowsMac();
+    kms::tests::testSyncSnapshotReplication();
+
+    // 3. Agent Lifecycle & Security Concurrency Tests
     kms::tests::testAgentLifecycleAndServices();
     kms::tests::testSecurityNegativeAndConcurrency();
     
-    // Cross-Platform Consistency Tests (PHASE F) - FIXME: Commented out pending integration test refactoring
-    // runCrossPlatformConsistencyTests();
+    // 4. Cross-Platform Consistency Tests (PHASE F)
+    runCrossPlatformConsistencyTests();
     
-    // API Paths Integration Tests (PHASE H) - FIXME: Commented out pending integration test refactoring
-    // runApiPathTests();
+    // 5. API Paths Integration Tests (PHASE H)
+    runApiPathTests();
     
-    // Offline Database Prevention Tests (PHASE I) - FIXME: Commented out pending integration test refactoring
-    // runOfflineDatabaseTests();
-    
-void testScreenFrameHeaderContractAnd304();
-void testReconnectAndServerRestartRecovery();
-void testTlsTransportFullSuite();
+    // 6. Offline Database Prevention Tests (PHASE I)
+    runOfflineDatabaseTests();
 
-    // Scale & Advanced Integration Tests
+    // 7. Security Boundary Tests (PHASE O)
+    runSecurityBoundaryTests();
+
+    // 8. Scale, Watchdog & Concurrency Integration Tests
     testBulkCsvImport();
     testPolicyWatchdogFailSafe();
     test60DeviceScaleConcurrency();
     testScreenFrameHeaderContractAnd304();
     testReconnectAndServerRestartRecovery();
+
+    // 9. Stress Tests (PHASE N)
+    runStressScreenCaptureTests();
+    runStressResourcesTests();
+
+    // 10. Real TLS Transport Suite (PHASE 8)
     testTlsTransportFullSuite();
-
-
 
     // Clean up test database file
     kms::db::DatabaseManager::instance().disconnect();
@@ -82,6 +103,10 @@ void testTlsTransportFullSuite();
     std::filesystem::remove(testDbPath + ".bak", ec);
     std::filesystem::remove(testDbPath + ".tmp", ec);
     std::filesystem::remove(testDbPath + ".audit.log", ec);
+
+    std::cout << "\n========================================================" << std::endl;
+    std::cout << "SUCCESS: 100% OF KMS TEST SUITES PASSED CLEANLY!" << std::endl;
+    std::cout << "========================================================\n" << std::endl;
 
     return 0;
 }

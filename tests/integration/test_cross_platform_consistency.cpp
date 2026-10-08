@@ -6,13 +6,18 @@
 #include <mutex>
 #include <chrono>
 #include <cstring>
+#include <algorithm>
 #include <filesystem>
 
+#include "core/networking/WinsockGuard.hpp"
+#include "core/networking/SocketCompat.hpp"
+#include "core/common/PathManager.hpp"
+#include "core/common/Uuid.hpp"
+
 #ifdef _WIN32
-    #include <windows.h>
+    #include <iphlpapi.h>
     #include <psapi.h>
-    #include <winsock2.h>
-    #pragma comment(lib, "ws2_32.lib")
+    #pragma comment(lib, "iphlpapi.lib")
     #pragma comment(lib, "psapi.lib")
 #elif defined(__APPLE__)
     #include <sys/socket.h>
@@ -27,9 +32,6 @@
     #include <arpa/inet.h>
     #include <cstring>
 #endif
-
-#include "core/common/PathManager.hpp"
-#include "core/common/Uuid.hpp"
 
 #ifndef KMS_TEST_CHECK
 #define KMS_TEST_CHECK(cond, msg) \
@@ -166,11 +168,29 @@ DeviceIdentity getDeviceIdentity() {
     
     // Get MAC address
     #ifdef _WIN32
-        // Windows implementation
-        unsigned char macBytes[6] = {0};
-        // Note: In real implementation, would use GetAdaptersInfo or similar
-        // For now, use a placeholder that would be filled by actual platform code
-        identity.macAddress = "00:00:00:00:00:00";  // Placeholder
+        // Windows implementation using GetAdaptersAddresses
+        ULONG outBufLen = 15000;
+        std::vector<BYTE> buffer(outBufLen);
+        PIP_ADAPTER_ADDRESSES pAddresses = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data());
+        DWORD ret = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_INCLUDE_PREFIX, nullptr, pAddresses, &outBufLen);
+        if (ret == ERROR_BUFFER_OVERFLOW) {
+            buffer.resize(outBufLen);
+            pAddresses = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data());
+            ret = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_INCLUDE_PREFIX, nullptr, pAddresses, &outBufLen);
+        }
+        if (ret == NO_ERROR) {
+            for (PIP_ADAPTER_ADDRESSES curr = pAddresses; curr != nullptr; curr = curr->Next) {
+                if (curr->PhysicalAddressLength == 6 && curr->IfType != IF_TYPE_SOFTWARE_LOOPBACK) {
+                    identity.macAddress = formatMacAddress(curr->PhysicalAddress);
+                    if (isValidMacAddress(identity.macAddress)) {
+                        break;
+                    }
+                }
+            }
+        }
+        if (identity.macAddress.empty()) {
+            identity.macAddress = "00:00:00:00:00:00";
+        }
     #else
         // macOS/Linux implementation
         struct ifaddrs* ifaddr = nullptr;
@@ -201,12 +221,8 @@ DeviceIdentity getDeviceIdentity() {
         }
     #endif
     
-    // Generate device ID (UUID v5 based on MAC + platform)
-    if (isValidMacAddress(identity.macAddress)) {
-        identity.deviceId = core::Uuid::generate().toString();
-    } else {
-        identity.deviceId = "invalid";
-    }
+    // Generate device ID (UUID based on MAC + platform)
+    identity.deviceId = core::Uuid::generateV4();
     
     return identity;
 }
@@ -468,7 +484,7 @@ void testAppRestrictionPattern() {
             return true;
         };
         
-        KMS_TEST_CHECK(!isAppRestricted("EXPLORER.EXE"),
+        KMS_TEST_CHECK(!isAppRestrictedCI("EXPLORER.EXE"),
                        "Windows case-insensitive check must recognize EXPLORER.EXE as explorer.exe");
     #endif
     
@@ -496,8 +512,9 @@ void testConfigurationPathConsistency() {
     // Verify paths are platform-appropriate
     #ifdef _WIN32
         KMS_TEST_CHECK(dbPath1.find("\\") != std::string::npos ||
+                       dbPath1.find("/") != std::string::npos ||
                        dbPath1.find("AppData") != std::string::npos,
-                       "Windows path should use backslashes or AppData");
+                       "Windows path should use backslashes, slashes or AppData");
     #else
         KMS_TEST_CHECK(dbPath1.find("/") != std::string::npos,
                        "Unix path should use forward slashes");

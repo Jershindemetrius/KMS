@@ -6,12 +6,16 @@
 #include "core/logging/Logger.hpp"
 #include <iostream>
 #include <string_view>
+#include <filesystem>
+#include <thread>
+#include <chrono>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <shellapi.h>
 #endif
 
 #ifndef KMS_TEST_NO_GUI
@@ -81,13 +85,34 @@ void ConsoleApplication::parseArguments(int argc, char* argv[]) {
 }
 
 bool ConsoleApplication::initialize() {
-    // Configuration already loaded in run() - just validate and log it
-
-    // Initialize KmsApiClient with configured server endpoint
+    // 1. Configure KmsApiClient with configured server endpoint
     KmsApiClient::instance().setServerEndpoint(
         m_config.network.serverHost,
         m_config.network.serverPort
     );
+
+    // 2. If endpoint is local, verify if kms-server is already running; if not, auto-launch it in background
+    if (m_config.network.serverHost == "127.0.0.1" || m_config.network.serverHost == "localhost" || m_config.network.serverHost.empty()) {
+        auto healthRes = KmsApiClient::instance().checkHealth();
+        if (!healthRes.isOk()) {
+            std::string serverExe = core::PathManager::instance().getServerExecutablePath();
+            if (std::filesystem::exists(serverExe)) {
+#ifdef _WIN32
+                std::string serverDir = std::filesystem::path(serverExe).parent_path().string();
+                std::string quotedExe = "\"" + serverExe + "\"";
+                ShellExecuteA(nullptr, "open", quotedExe.c_str(), "--headless", serverDir.c_str(), SW_HIDE);
+                KMS_LOG_INFO("Auto-launched local KMS Server daemon: " + serverExe);
+                for (int i = 0; i < 25; ++i) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    if (KmsApiClient::instance().checkHealth().isOk()) {
+                        KMS_LOG_INFO("Local KMS Server daemon is healthy and connected.");
+                        break;
+                    }
+                }
+#endif
+            }
+        }
+    }
 
     KMS_LOG_INFO("=================================================");
     KMS_LOG_INFO("KMS CONSOLE STARTING");

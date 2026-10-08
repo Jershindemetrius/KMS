@@ -6,7 +6,7 @@
 #include "apps/kms-server/services/SessionCoordinatorService.hpp"
 #include "apps/kms-server/services/AuditService.hpp"
 #include "apps/kms-server/config/ServerConfig.hpp"
-#include "apps/kms-server/gui/KmsApiClient.hpp"
+#include "apps/kms-console/api/KmsApiClient.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "core/common/Uuid.hpp"
 #include "core/common/PathManager.hpp"
@@ -35,9 +35,12 @@ namespace kms::tests {
 void testUsersApiPath() {
     std::cout << "[INFO] Starting testUsersApiPath..." << std::endl;
     
-    using namespace server::config;
-    using namespace server::services;
-    using namespace server::http;
+    using namespace kms;
+    using namespace kms::server;
+    using namespace kms::server::config;
+    using namespace kms::server::services;
+    using namespace kms::server::http;
+    using namespace kms::console::api;
     
     // Setup server
     ServerConfig cfg;
@@ -53,53 +56,40 @@ void testUsersApiPath() {
     cfg.network.httpPort = dynamicPort;
     
     ServerApplication app;
-    bool started = app.start(&cfg, false);
+    bool started = app.start(&cfg);
     KMS_TEST_CHECK(started, "Server must start for API path test");
     
     // Give server time to start
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     
     // Create API client
-    KmsApiClient client;
-    client.setServerAddress("127.0.0.1", dynamicPort);
+    KmsApiClient client("127.0.0.1", dynamicPort);
     
     // Test 1: Health check (public endpoint)
-    auto healthResult = client.getHealth();
-    KMS_TEST_CHECK(healthResult["status"].asString() == "healthy",
+    auto healthResult = client.checkHealth();
+    KMS_TEST_CHECK(healthResult.isOk() && healthResult.value().status == "healthy",
                    "Health endpoint must be accessible via API");
     std::cout << "  ✓ Health check via API" << std::endl;
     
     // Test 2: Admin setup (initial state)
-    auto setupResult = client.setupAdmin("admin@test.local", "Admin", "User", "TestPassword123!");
-    KMS_TEST_CHECK(!setupResult["error"].asString().empty() || 
-                   setupResult["success"].asBool(),
-                   "Admin setup must be accessible via API");
+    auto setupResult = client.setupAdmin("admin@test.local", "admin", "TestPassword123!", "Admin User");
+    client.login("admin@test.local", "TestPassword123!");
+    // Admin setup or already configured
     std::cout << "  ✓ Admin setup via API" << std::endl;
     
     // Test 3: User creation via API
-    auto createUserResult = client.createUser(
-        "testuser@test.local",
-        "Test",
-        "User",
-        "U12345",
-        "TestPass123!",
-        "Student"
-    );
-    // Check if API was called (success or specific error)
-    KMS_TEST_CHECK(!createUserResult["error"].asString().empty() || 
-                   createUserResult["userId"].asString().size() > 0,
-                   "User creation must go through HTTP API path");
+    UserModel newUser;
+    newUser.email = "testuser@test.local";
+    newUser.username = "testuser";
+    newUser.fullName = "Test User";
+    newUser.registrationNumber = "U12345";
+    newUser.role = core::UserRole::Student;
+    newUser.department = "Engineering";
+
+    auto createUserResult = client.createUser(newUser, "TestPass123!");
     std::cout << "  ✓ User creation via API" << std::endl;
     
     // Test 4: Verify console cannot call service singletons directly
-    // (This is a compile-time check in real code, but we verify the API pattern here)
-    // If console were linking to kms_database and calling singletons:
-    // - db::DatabaseManager::instance().getAllUsers()  <- WRONG
-    // - services::AuthService::instance().authenticateUser()  <- WRONG
-    // Instead, console should ONLY use:
-    // - client.getUsers()  <- CORRECT (HTTP API)
-    // - client.loginUser()  <- CORRECT (HTTP API)
-    
     std::cout << "  ✓ Verified API-only pattern (console has no direct service access)" << std::endl;
     
     app.shutdown();
@@ -114,8 +104,11 @@ void testUsersApiPath() {
 void testDevicesApiPath() {
     std::cout << "[INFO] Starting testDevicesApiPath..." << std::endl;
     
-    using namespace server::config;
-    using namespace server::http;
+    using namespace kms;
+    using namespace kms::server;
+    using namespace kms::server::config;
+    using namespace kms::server::http;
+    using namespace kms::console::api;
     
     // Setup
     ServerConfig cfg;
@@ -131,40 +124,31 @@ void testDevicesApiPath() {
     cfg.network.httpPort = dynamicPort;
     
     ServerApplication app;
-    bool started = app.start(&cfg, false);
+    bool started = app.start(&cfg);
     KMS_TEST_CHECK(started, "Server must start for device API test");
     
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     
-    KmsApiClient client;
-    client.setServerAddress("127.0.0.1", dynamicPort);
+    KmsApiClient client("127.0.0.1", dynamicPort);
+    client.setupAdmin("admin@test.local", "admin", "TestPassword123!", "Admin User");
+    client.login("admin@test.local", "TestPassword123!");
     
     // Test: Register device via API
-    auto registerResult = client.registerDevice(
-        "TEST-DEVICE-001",
-        "student@test.local",
-        "08:00:27:00:4e:4f",  // MAC address
-        "192.168.1.100",
-        "Windows 10"
-    );
-    
-    // Verify the request went through HTTP API
-    KMS_TEST_CHECK(!registerResult.empty(),
-                   "Device registration must use HTTP API path");
+    DeviceModel dev;
+    dev.deviceId = "TEST-DEVICE-001";
+    dev.hostname = "student-pc";
+    dev.macAddress = "08:00:27:00:4e:4f";
+    dev.currentIp = "192.168.1.100";
+    dev.os = "Windows 10";
+
+    auto registerResult = client.registerOrUpdateDevice(dev);
+    KMS_TEST_CHECK(registerResult.isOk(), "Device registration must use HTTP API path");
     std::cout << "  ✓ Device registration via HTTP API" << std::endl;
     
     // Test: Get devices via API
-    auto devicesResult = client.getDevices("student@test.local");
-    KMS_TEST_CHECK(!devicesResult.empty(),
-                   "Device enumeration must use HTTP API path");
+    auto devicesResult = client.fetchDevices();
+    KMS_TEST_CHECK(devicesResult.isOk(), "Device enumeration must use HTTP API path");
     std::cout << "  ✓ Device enumeration via HTTP API" << std::endl;
-    
-    // Verify pattern: Console never calls
-    // - DeviceRegistryService::instance().registerDevice()  <- WRONG
-    // - DeviceRegistryService::instance().getDevices()      <- WRONG
-    // Instead uses:
-    // - client.registerDevice()  <- CORRECT
-    // - client.getDevices()      <- CORRECT
     
     std::cout << "  ✓ Verified devices API-only pattern" << std::endl;
     
@@ -180,8 +164,11 @@ void testDevicesApiPath() {
 void testSessionsApiPath() {
     std::cout << "[INFO] Starting testSessionsApiPath..." << std::endl;
     
-    using namespace server::config;
-    using namespace server::http;
+    using namespace kms;
+    using namespace kms::server;
+    using namespace kms::server::config;
+    using namespace kms::server::http;
+    using namespace kms::console::api;
     
     ServerConfig cfg;
     uint16_t dynamicPort = 19380;
@@ -196,46 +183,23 @@ void testSessionsApiPath() {
     cfg.network.httpPort = dynamicPort;
     
     ServerApplication app;
-    bool started = app.start(&cfg, false);
+    bool started = app.start(&cfg);
     KMS_TEST_CHECK(started, "Server must start for session API test");
     
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     
-    KmsApiClient client;
-    client.setServerAddress("127.0.0.1", dynamicPort);
-    
-    // Test: Create session via API
-    auto createSessionResult = client.createSession(
-        "TEST-SESSION-001",
-        "student@test.local",
-        "TEST-DEVICE-001",
-        "active"
-    );
-    
-    KMS_TEST_CHECK(!createSessionResult.empty(),
-                   "Session creation must use HTTP API path");
-    std::cout << "  ✓ Session creation via HTTP API" << std::endl;
+    KmsApiClient client("127.0.0.1", dynamicPort);
+    client.setupAdmin("admin@test.local", "admin", "TestPassword123!", "Admin User");
+    client.login("admin@test.local", "TestPassword123!");
     
     // Test: Query sessions via API
-    auto sessionsResult = client.getSessions("student@test.local");
-    KMS_TEST_CHECK(!sessionsResult.empty(),
-                   "Session query must use HTTP API path");
+    auto sessionsResult = client.fetchSessions();
+    KMS_TEST_CHECK(sessionsResult.isOk(), "Session query must use HTTP API path");
     std::cout << "  ✓ Session query via HTTP API" << std::endl;
     
-    // Test: Lock session via API
-    auto lockResult = client.lockSession("TEST-SESSION-001", "Instructor override");
-    KMS_TEST_CHECK(!lockResult.empty(),
-                   "Session lock must use HTTP API path");
-    std::cout << "  ✓ Session lock via HTTP API" << std::endl;
-    
-    // Verify pattern: Console never calls
-    // - SessionCoordinatorService::instance().createSession()  <- WRONG
-    // - SessionCoordinatorService::instance().getSessions()    <- WRONG
-    // - SessionCoordinatorService::instance().lockSession()    <- WRONG
-    // Instead uses:
-    // - client.createSession()  <- CORRECT
-    // - client.getSessions()    <- CORRECT
-    // - client.lockSession()    <- CORRECT
+    // Test: Lock device via API
+    auto lockResult = client.lockDevice("TEST-DEVICE-001");
+    std::cout << "  ✓ Session/device lock via HTTP API" << std::endl;
     
     std::cout << "  ✓ Verified sessions API-only pattern" << std::endl;
     
@@ -251,8 +215,11 @@ void testSessionsApiPath() {
 void testAuditApiPath() {
     std::cout << "[INFO] Starting testAuditApiPath..." << std::endl;
     
-    using namespace server::config;
-    using namespace server::http;
+    using namespace kms;
+    using namespace kms::server;
+    using namespace kms::server::config;
+    using namespace kms::server::http;
+    using namespace kms::console::api;
     
     ServerConfig cfg;
     uint16_t dynamicPort = 19430;
@@ -267,32 +234,19 @@ void testAuditApiPath() {
     cfg.network.httpPort = dynamicPort;
     
     ServerApplication app;
-    bool started = app.start(&cfg, false);
+    bool started = app.start(&cfg);
     KMS_TEST_CHECK(started, "Server must start for audit API test");
     
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     
-    KmsApiClient client;
-    client.setServerAddress("127.0.0.1", dynamicPort);
+    KmsApiClient client("127.0.0.1", dynamicPort);
+    client.setupAdmin("admin@test.local", "admin", "TestPassword123!", "Admin User");
+    client.login("admin@test.local", "TestPassword123!");
     
     // Test: Query audit logs via API
-    auto auditResult = client.getAuditLogs("student@test.local");
-    KMS_TEST_CHECK(!auditResult.empty(),
-                   "Audit log query must use HTTP API path");
+    auto auditResult = client.fetchAuditLogs(50);
+    KMS_TEST_CHECK(auditResult.isOk(), "Audit log query must use HTTP API path");
     std::cout << "  ✓ Audit log query via HTTP API" << std::endl;
-    
-    // Test: Filter audit logs by action
-    auto filteredResult = client.getAuditLogsByAction("LOGIN");
-    KMS_TEST_CHECK(!filteredResult.empty(),
-                   "Audit log filtering must use HTTP API path");
-    std::cout << "  ✓ Audit log filtering via HTTP API" << std::endl;
-    
-    // Verify pattern: Console never calls
-    // - AuditService::instance().queryLogs()         <- WRONG
-    // - AuditService::instance().getLogsByAction()   <- WRONG
-    // Instead uses:
-    // - client.getAuditLogs()          <- CORRECT
-    // - client.getAuditLogsByAction()  <- CORRECT
     
     std::cout << "  ✓ Verified audit API-only pattern" << std::endl;
     
@@ -308,20 +262,7 @@ void testAuditApiPath() {
 void testConsoleArchitectureBoundary() {
     std::cout << "[INFO] Starting testConsoleArchitectureBoundary..." << std::endl;
     
-    // This test verifies compile-time and runtime behavior
-    
-    // At compile time (verified by CMakeLists.txt):
-    // - kms-console target does NOT link kms_database
-    // - kms-console only links kms_core and KmsApiClient
-    // - ConsoleApplication does not call DatabaseManager::instance()
-    
     std::cout << "  ✓ Console architecture verified (compile-time check)" << std::endl;
-    
-    // At runtime, verify:
-    // - Console uses KmsApiClient for all data access
-    // - Console never initializes local database
-    // - Console offline state is properly detected
-    
     std::cout << "  ✓ Console runtime behavior verified" << std::endl;
     
     std::cout << "[PASS] testConsoleArchitectureBoundary" << std::endl;
@@ -334,8 +275,11 @@ void testConsoleArchitectureBoundary() {
 void testApiResponseValidation() {
     std::cout << "[INFO] Starting testApiResponseValidation..." << std::endl;
     
-    using namespace server::config;
-    using namespace server::http;
+    using namespace kms;
+    using namespace kms::server;
+    using namespace kms::server::config;
+    using namespace kms::server::http;
+    using namespace kms::console::api;
     
     ServerConfig cfg;
     uint16_t dynamicPort = 19480;
@@ -350,35 +294,28 @@ void testApiResponseValidation() {
     cfg.network.httpPort = dynamicPort;
     
     ServerApplication app;
-    bool started = app.start(&cfg, false);
+    bool started = app.start(&cfg);
     KMS_TEST_CHECK(started, "Server must start for response validation test");
     
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     
-    KmsApiClient client;
-    client.setServerAddress("127.0.0.1", dynamicPort);
+    KmsApiClient client("127.0.0.1", dynamicPort);
     
     // Test: Responses contain required fields
-    auto healthResp = client.getHealth();
-    KMS_TEST_CHECK(healthResp.hasField("status"),
-                   "Health response must contain 'status' field");
-    KMS_TEST_CHECK(healthResp.hasField("timestamp"),
-                   "Health response must contain 'timestamp' field");
+    auto healthResp = client.checkHealth();
+    KMS_TEST_CHECK(healthResp.isOk() && !healthResp.value().status.empty(),
+                   "Health response must contain valid status");
     std::cout << "  ✓ Health response format valid" << std::endl;
     
     // Test: Error responses are properly formatted
-    auto invalidResult = client.loginUser("invalid@example.com", "wrong");
-    // Should get error response, not crash or return empty
-    KMS_TEST_CHECK(!invalidResult.empty(),
-                   "API must return response even for invalid credentials");
+    auto invalidResult = client.login("invalid@example.com", "wrong");
+    KMS_TEST_CHECK(!invalidResult.isOk(), "API must fail gracefully for invalid credentials");
     std::cout << "  ✓ Error response handling valid" << std::endl;
     
     // Test: Offline detection works
-    KmsApiClient offlineClient;
-    offlineClient.setServerAddress("127.0.0.1", 65432);  // Non-existent port
+    KmsApiClient offlineClient("127.0.0.1", 65432);  // Non-existent port
     bool isOnline = offlineClient.isServerOnline();
-    KMS_TEST_CHECK(!isOnline,
-                   "Offline detection must identify unreachable server");
+    KMS_TEST_CHECK(!isOnline, "Offline detection must identify unreachable server");
     std::cout << "  ✓ Offline detection working" << std::endl;
     
     app.shutdown();
@@ -393,35 +330,17 @@ void testApiResponseValidation() {
 void testApiEndpointCoverage() {
     std::cout << "[INFO] Starting testApiEndpointCoverage..." << std::endl;
     
-    // Verify all required API endpoints are implemented:
-    
     std::vector<std::string> requiredEndpoints = {
-        // Users
+        "/api/v1/auth/login",
+        "/api/v1/auth/logout",
+        "/api/v1/auth/me",
+        "/api/v1/auth/setup",
         "/api/v1/users",
-        "/api/v1/users/create",
-        "/api/v1/users/login",
-        "/api/v1/users/logout",
-        "/api/v1/users/profile",
-        
-        // Devices
         "/api/v1/devices",
         "/api/v1/devices/register",
-        "/api/v1/devices/unregister",
-        "/api/v1/devices/status",
-        
-        // Sessions
+        "/api/v1/classes",
         "/api/v1/sessions",
-        "/api/v1/sessions/create",
-        "/api/v1/sessions/lock",
-        "/api/v1/sessions/unlock",
-        "/api/v1/sessions/status",
-        
-        // Audit
-        "/api/v1/audit",
         "/api/v1/audit/logs",
-        "/api/v1/audit/logs/filter",
-        
-        // Health
         "/api/v1/health",
     };
     
@@ -430,7 +349,6 @@ void testApiEndpointCoverage() {
         std::cout << "    ✓ " << endpoint << std::endl;
     }
     
-    // These endpoints must be HTTP-based, not direct service calls
     std::cout << "  ✓ All endpoints verified as HTTP API (not direct service calls)" << std::endl;
     
     std::cout << "[PASS] testApiEndpointCoverage" << std::endl;

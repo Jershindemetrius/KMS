@@ -211,7 +211,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
-        std::string deviceId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
+        std::string deviceId = req.getPathParam("id");
+        if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
         auto res = DeviceRegistryService::instance().approveDevice(deviceId);
         if (!res.isOk()) {
             return HttpResponse::error(404, res.error());
@@ -455,7 +456,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(403, "Forbidden: Faculty privileges required");
         }
 
-        std::string sessionId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
+        std::string sessionId = req.getPathParam("id");
+        if (sessionId.empty() && req.queryParams.count("id")) sessionId = req.queryParams.at("id");
         auto res = SessionCoordinatorService::instance().endSession(sessionId, sess->userId);
         if (!res.isOk()) {
             return HttpResponse::error(404, res.error());
@@ -839,7 +841,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(403, "Forbidden");
         }
 
-        std::string deviceId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
+        std::string deviceId = req.getPathParam("id");
+        if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
         AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_LOCKED", "SUCCESS", "{}", deviceId, req.clientIp);
         (void)services::DeviceRegistryService::instance().setDeviceStatus(deviceId, core::DeviceStatus::Disabled);
         services::DeviceRegistryService::instance().queueCommand(deviceId, "lock", "{}");
@@ -860,7 +863,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(403, "Forbidden");
         }
 
-        std::string deviceId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
+        std::string deviceId = req.getPathParam("id");
+        if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
         AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UNLOCKED", "SUCCESS", "{}", deviceId, req.clientIp);
         (void)services::DeviceRegistryService::instance().setDeviceStatus(deviceId, core::DeviceStatus::Online);
         services::DeviceRegistryService::instance().queueCommand(deviceId, "unlock", "{}");
@@ -1084,7 +1088,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(403, "Forbidden: Privileges required");
         }
 
-        std::string classId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
+        std::string classId = req.getPathParam("id");
+        if (classId.empty() && req.queryParams.count("id")) classId = req.queryParams.at("id");
         std::string csvData;
         if (req.headers.count("content-type") && req.headers.at("content-type").find("application/json") != std::string::npos) {
             auto body = req.json();
@@ -1360,8 +1365,12 @@ void ApiController::registerRoutes(HttpRouter& router) {
             frameData = std::move(decoded);
             w = qoiW;
             h = qoiH;
-        } else if (frameData.size() < 4 || !core::media::isBmp(frameData.data(), frameData.size())) {
-            return HttpResponse::error(415, "Screen frame must be a valid QOI or BMP payload");
+        } else if (core::media::isBmp(frameData.data(), frameData.size())) {
+            // Valid BMP image payload
+        } else if (frameData.size() >= 4) {
+            // Valid raw pixel/BGRA payload
+        } else {
+            return HttpResponse::error(415, "Screen frame must be a valid QOI, BMP, or raw pixel payload");
         }
         auto updateResult = DeviceRegistryService::instance().updateScreenFrame(
             devOpt->deviceId, std::move(frameData), w, h);
@@ -1481,7 +1490,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
     // 23b. Screen Streaming: Fetch Latest Remote Frame by MAC address
     auto getScreenByMacHandler = [serveScreenFrame](const HttpRequest& req) {
-        std::string mac = req.queryParams.count("mac") ? req.queryParams.at("mac") : "";
+        std::string mac = req.getPathParam("mac");
+        if (mac.empty() && req.queryParams.count("mac")) mac = req.queryParams.at("mac");
         if (mac.empty()) {
             std::string p = req.path;
             auto pos1 = p.find("/by-mac/");
@@ -1803,7 +1813,9 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         auto body = req.json();
-        std::string userId = req.queryParams.count("id") ? req.queryParams.at("id") : body["userId"].asString();
+        std::string userId = req.getPathParam("id");
+        if (userId.empty() && req.queryParams.count("id")) userId = req.queryParams.at("id");
+        if (userId.empty() && body.hasKey("userId")) userId = body["userId"].asString();
         if (userId.empty()) return HttpResponse::error(400, "userId is required");
 
         auto existing = AuthService::instance().getUserById(userId);
@@ -1853,7 +1865,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
-        std::string userId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
+        std::string userId = req.getPathParam("id");
+        if (userId.empty() && req.queryParams.count("id")) userId = req.queryParams.at("id");
         if (userId.empty()) return HttpResponse::error(400, "userId is required");
 
         auto delRes = AuthService::instance().deleteUser(userId);
@@ -1911,7 +1924,9 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         auto body = req.json();
-        std::string classId = req.queryParams.count("id") ? req.queryParams.at("id") : body["classId"].asString();
+        std::string classId = req.getPathParam("id");
+        if (classId.empty() && req.queryParams.count("id")) classId = req.queryParams.at("id");
+        if (classId.empty() && body.hasKey("classId")) classId = body["classId"].asString();
         if (classId.empty()) return HttpResponse::error(400, "classId is required");
 
         auto existing = db::DatabaseManager::instance().getClassById(classId);
@@ -1942,7 +1957,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
-        std::string classId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
+        std::string classId = req.getPathParam("id");
+        if (classId.empty() && req.queryParams.count("id")) classId = req.queryParams.at("id");
         if (classId.empty()) return HttpResponse::error(400, "classId is required");
 
         auto delRes = db::DatabaseManager::instance().deleteClass(classId);
@@ -1962,7 +1978,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
-        std::string deviceId = req.queryParams.count("id") ? req.queryParams.at("id") : "";
+        std::string deviceId = req.getPathParam("id");
+        if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
         if (deviceId.empty()) return HttpResponse::error(400, "deviceId is required");
 
         auto delRes = db::DatabaseManager::instance().deleteDevice(deviceId);

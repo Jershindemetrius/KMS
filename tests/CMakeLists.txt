@@ -7,12 +7,13 @@ add_executable(kms_unit_tests
     unit/test_security_negative.cpp
     integration/test_load_60_pcs.cpp
     integration/test_tls_transport.cpp
-    # FIXME: integration/test_cross_platform_consistency.cpp - Temporarily commented: uses outdated API
-    # FIXME: integration/test_api_paths.cpp - Temporarily commented: uses outdated KmsApiClient methods (setServerAddress, createSession, registerDevice, getDevices)
-    # FIXME: integration/test_offline_database.cpp - Temporarily commented: needs review
-    # FIXME: integration/test_stress_screen_capture.cpp - Temporarily commented: needs review
-    # FIXME: integration/test_stress_resources.cpp - Temporarily commented: needs review
-    # FIXME: integration/test_security_boundaries.cpp - Temporarily commented: needs review
+    integration/test_server_api.cpp
+    integration/test_cross_platform_consistency.cpp
+    integration/test_api_paths.cpp
+    integration/test_offline_database.cpp
+    integration/test_stress_screen_capture.cpp
+    integration/test_stress_resources.cpp
+    integration/test_security_boundaries.cpp
     ../apps/kms-server/http/HttpRequest.hpp
     ../apps/kms-server/http/HttpResponse.hpp
     ../apps/kms-server/http/HttpRouter.hpp
@@ -74,6 +75,8 @@ if(WIN32)
         iphlpapi
         shell32
         psapi
+        crypt32
+        advapi32
     )
 elseif(APPLE)
     target_link_libraries(kms_unit_tests PRIVATE

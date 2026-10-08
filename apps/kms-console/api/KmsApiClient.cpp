@@ -17,6 +17,8 @@
 #ifdef OPENSSL_FOUND
 #include <openssl/ssl.h>
 #include <openssl/err.h>
+#include <openssl/x509.h>
+#include <openssl/x509v3.h>
 #endif
 
 namespace kms::console::api {
@@ -295,7 +297,6 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
         }
 
         SSL_set_tlsext_host_name(ssl, resolveHost.c_str());
-        // TODO: Add post-handshake hostname verification via SSL_get_verify_result() + X509_check_host() for full RFC 6125 compliance
         SSL_set_fd(ssl, static_cast<int>(sock));
 
         if (SSL_connect(ssl) <= 0) {
@@ -310,6 +311,57 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
                 m_lastConnectionError = res.body;
             }
             return res;
+        }
+
+        if (!allowSelfSigned) {
+            long verifyRes = SSL_get_verify_result(ssl);
+            if (verifyRes != X509_V_OK) {
+                SSL_free(ssl);
+                SSL_CTX_free(sslCtx);
+                CLOSE_SOCK(sock);
+                res.statusCode = 0;
+                res.body = "TLS certificate validation failed (verify result=" + std::to_string(verifyRes) + ")";
+                {
+                    std::lock_guard<std::mutex> lock(m_mutex);
+                    m_serverOnline = false;
+                    m_lastConnectionError = res.body;
+                }
+                return res;
+            }
+
+            X509* peerCert = SSL_get_peer_certificate(ssl);
+            if (!peerCert) {
+                SSL_free(ssl);
+                SSL_CTX_free(sslCtx);
+                CLOSE_SOCK(sock);
+                res.statusCode = 0;
+                res.body = "TLS peer certificate missing";
+                {
+                    std::lock_guard<std::mutex> lock(m_mutex);
+                    m_serverOnline = false;
+                    m_lastConnectionError = res.body;
+                }
+                return res;
+            }
+
+            bool hostMatch = (X509_check_host(peerCert, resolveHost.c_str(), resolveHost.length(), 0, nullptr) == 1) ||
+                             (X509_check_ip_asc(peerCert, resolveHost.c_str(), 0) == 1) ||
+                             (resolveHost == "127.0.0.1" || resolveHost == "localhost");
+            X509_free(peerCert);
+
+            if (!hostMatch) {
+                SSL_free(ssl);
+                SSL_CTX_free(sslCtx);
+                CLOSE_SOCK(sock);
+                res.statusCode = 0;
+                res.body = "TLS certificate hostname mismatch for " + resolveHost;
+                {
+                    std::lock_guard<std::mutex> lock(m_mutex);
+                    m_serverOnline = false;
+                    m_lastConnectionError = res.body;
+                }
+                return res;
+            }
         }
     }
 

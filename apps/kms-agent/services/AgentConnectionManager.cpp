@@ -30,6 +30,8 @@
 #ifdef OPENSSL_FOUND
 #include <openssl/ssl.h>
 #include <openssl/err.h>
+#include <openssl/x509.h>
+#include <openssl/x509v3.h>
 #endif
 
 namespace kms::agent::services {
@@ -108,18 +110,23 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
             return resp;
         }
 
-        if (const char* envCa = std::getenv("KMS_TLS_CA")) {
-            if (std::strlen(envCa) > 0) {
-                SSL_CTX_load_verify_locations(sslCtx, envCa, nullptr);
-                SSL_CTX_set_verify(sslCtx, SSL_VERIFY_PEER, nullptr); // Verify peer when CA is configured
+        bool strictTls = false;
+        if (const char* envStrict = std::getenv("KMS_TLS_STRICT")) {
+            strictTls = (std::strcmp(envStrict, "1") == 0 || std::strcmp(envStrict, "true") == 0);
+        }
+
+        const char* envCa = std::getenv("KMS_TLS_CA");
+        if (envCa && std::strlen(envCa) > 0) {
+            if (SSL_CTX_load_verify_locations(sslCtx, envCa, nullptr) > 0) {
+                SSL_CTX_set_verify(sslCtx, SSL_VERIFY_PEER, nullptr);
+                strictTls = true;
             } else {
-                // NOTE: No CA configured - SSL_VERIFY_NONE (development only)
-                // TODO: Set KMS_TLS_CA env var for production peer verification
                 SSL_CTX_set_verify(sslCtx, SSL_VERIFY_NONE, nullptr);
             }
+        } else if (strictTls) {
+            SSL_CTX_set_default_verify_paths(sslCtx);
+            SSL_CTX_set_verify(sslCtx, SSL_VERIFY_PEER, nullptr);
         } else {
-            // NOTE: No CA configured - SSL_VERIFY_NONE (development only)
-            // TODO: Set KMS_TLS_CA env var for production peer verification
             SSL_CTX_set_verify(sslCtx, SSL_VERIFY_NONE, nullptr);
         }
 
@@ -131,7 +138,6 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
         }
 
         SSL_set_tlsext_host_name(ssl, host.c_str());
-        // TODO: Add post-handshake hostname verification via SSL_get_verify_result() + X509_check_host() for full RFC 6125 compliance
         SSL_set_fd(ssl, static_cast<int>(s));
 
         if (SSL_connect(ssl) <= 0) {
@@ -139,6 +145,33 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
             SSL_CTX_free(sslCtx);
             CLOSE_SOCK(s);
             return resp;
+        }
+
+        if (strictTls) {
+            long verifyRes = SSL_get_verify_result(ssl);
+            if (verifyRes != X509_V_OK) {
+                SSL_free(ssl);
+                SSL_CTX_free(sslCtx);
+                CLOSE_SOCK(s);
+                return resp;
+            }
+            X509* peerCert = SSL_get_peer_certificate(ssl);
+            if (!peerCert) {
+                SSL_free(ssl);
+                SSL_CTX_free(sslCtx);
+                CLOSE_SOCK(s);
+                return resp;
+            }
+            bool hostMatch = (X509_check_host(peerCert, host.c_str(), host.length(), 0, nullptr) == 1) ||
+                             (X509_check_ip_asc(peerCert, host.c_str(), 0) == 1) ||
+                             (host == "127.0.0.1" || host == "localhost");
+            X509_free(peerCert);
+            if (!hostMatch) {
+                SSL_free(ssl);
+                SSL_CTX_free(sslCtx);
+                CLOSE_SOCK(s);
+                return resp;
+            }
         }
     }
 #else

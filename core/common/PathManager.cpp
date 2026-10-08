@@ -122,9 +122,33 @@ void PathManager::discoverPlatformPaths() {
 std::string PathManager::getBinDirectory() const { return m_binDir; }
 std::string PathManager::getServerExecutablePath() const {
 #if defined(_WIN32)
-    return (fs::path(m_binDir) / "kms-server.exe").string();
+    fs::path p = fs::path(m_binDir) / "kms-server.exe";
+    if (fs::exists(p)) return p.string();
+    fs::path pSibling = fs::path(m_binDir).parent_path() / "kms-server" / "kms-server.exe";
+    if (fs::exists(pSibling)) return pSibling.string();
+    return p.string();
 #else
-    return (fs::path(m_binDir) / "kms-server").string();
+    fs::path p = fs::path(m_binDir) / "kms-server";
+    if (fs::exists(p)) return p.string();
+    fs::path pSibling = fs::path(m_binDir).parent_path() / "kms-server" / "kms-server";
+    if (fs::exists(pSibling)) return pSibling.string();
+    return p.string();
+#endif
+}
+
+std::string PathManager::getConsoleExecutablePath() const {
+#if defined(_WIN32)
+    fs::path p = fs::path(m_binDir) / "kms-console.exe";
+    if (fs::exists(p)) return p.string();
+    fs::path pSibling = fs::path(m_binDir).parent_path() / "kms-console" / "kms-console.exe";
+    if (fs::exists(pSibling)) return pSibling.string();
+    return p.string();
+#else
+    fs::path p = fs::path(m_binDir) / "kms-console";
+    if (fs::exists(p)) return p.string();
+    fs::path pSibling = fs::path(m_binDir).parent_path() / "kms-console" / "kms-console";
+    if (fs::exists(pSibling)) return pSibling.string();
+    return p.string();
 #endif
 }
 

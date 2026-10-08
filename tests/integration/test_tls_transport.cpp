@@ -11,6 +11,75 @@
 
 namespace fs = std::filesystem;
 
+#ifdef OPENSSL_FOUND
+#include <openssl/rsa.h>
+#include <openssl/x509.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#endif
+
+static bool generateTestCertificatesIfMissing(const std::string& certPath, const std::string& keyPath) {
+    if (fs::exists(certPath) && fs::exists(keyPath)) {
+        return true;
+    }
+    try {
+        if (auto p = fs::path(certPath).parent_path(); !p.empty()) {
+            fs::create_directories(p);
+        }
+        if (auto p = fs::path(keyPath).parent_path(); !p.empty()) {
+            fs::create_directories(p);
+        }
+    } catch (...) {}
+
+#ifdef OPENSSL_FOUND
+    EVP_PKEY* pkey = EVP_PKEY_Q_keygen(nullptr, nullptr, "RSA", (size_t)2048);
+    if (!pkey) return false;
+
+    X509* x509 = X509_new();
+    ASN1_INTEGER_set(X509_get_serialNumber(x509), 1);
+    X509_gmtime_adj(X509_getm_notBefore(x509), 0);
+    X509_gmtime_adj(X509_getm_notAfter(x509), 86400L * 365);
+    X509_set_pubkey(x509, pkey);
+
+    X509_NAME* name = const_cast<X509_NAME*>(X509_get_subject_name(x509));
+    X509_NAME_add_entry_by_txt(name, "C", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("IN"), -1, -1, 0);
+    X509_NAME_add_entry_by_txt(name, "O", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("Karunya"), -1, -1, 0);
+    X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("localhost"), -1, -1, 0);
+    X509_set_issuer_name(x509, name);
+
+    if (X509_sign(x509, pkey, EVP_sha256()) == 0) {
+        X509_free(x509);
+        EVP_PKEY_free(pkey);
+        return false;
+    }
+
+    FILE* kf = fopen(keyPath.c_str(), "wb");
+    if (!kf) {
+        X509_free(x509);
+        EVP_PKEY_free(pkey);
+        return false;
+    }
+    PEM_write_PrivateKey(kf, pkey, nullptr, nullptr, 0, nullptr, nullptr);
+    fclose(kf);
+
+    FILE* cf = fopen(certPath.c_str(), "wb");
+    if (!cf) {
+        X509_free(x509);
+        EVP_PKEY_free(pkey);
+        return false;
+    }
+    PEM_write_X509(cf, x509);
+    fclose(cf);
+
+    X509_free(x509);
+    EVP_PKEY_free(pkey);
+
+    return fs::exists(certPath) && fs::exists(keyPath);
+#else
+    return false;
+#endif
+}
+
 void testTlsTransportFullSuite() {
     std::cout << "\n==================================================" << std::endl;
     std::cout << "RUNNING REAL TLS/HTTPS TRANSPORT SUITE (PHASE 8)" << std::endl;
@@ -21,8 +90,9 @@ void testTlsTransportFullSuite() {
     std::string certPath = "configs/test_server.crt";
     std::string keyPath = "configs/test_server.key";
     if (!fs::exists(certPath) || !fs::exists(keyPath)) {
-        std::cout << "[TLS TEST] Warning: test certs not found, generating..." << std::endl;
-        std::system("./build/apps/kms-tools/kms-certgen --out-cert configs/test_server.crt --out-key configs/test_server.key --cn localhost >/dev/null 2>&1");
+        std::cout << "[TLS TEST] Generating test X.509 certificates..." << std::endl;
+        bool ok = generateTestCertificatesIfMissing(certPath, keyPath);
+        assert(ok && "Failed to generate test certificates");
     }
 
     assert(fs::exists(certPath) && "TLS Certificate file missing");

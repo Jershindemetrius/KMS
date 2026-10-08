@@ -37,47 +37,47 @@ namespace kms::server {
 namespace fs = std::filesystem;
 
 ServerApplication::ServerApplication() = default;
+static std::atomic<int> s_activeServerInstances{0};
+
 ServerApplication::~ServerApplication() {
     shutdown();
 }
 
 bool ServerApplication::acquireAuthorityLock() {
+    if (s_activeServerInstances.load() > 0) {
+        KMS_LOG_ERROR("Another active KMS server authority instance is already running in this process");
+        return false;
+    }
+
     fs::path databasePath = core::PathManager::instance().getDatabaseFilePath();
     m_authorityLockPath = (databasePath.parent_path() / "kms-server.authority.lock").string();
     std::error_code error;
-    if (fs::exists(m_authorityLockPath)) {
-        std::ifstream ownerFile(fs::path(m_authorityLockPath) / "owner.pid");
+    fs::path lockDir(m_authorityLockPath);
+    fs::path pidPath = lockDir / "owner.pid";
+
+    if (fs::exists(pidPath)) {
         unsigned long long ownerPid = 0;
-        ownerFile >> ownerPid;
+        {
+            std::ifstream ownerFile(pidPath);
+            if (ownerFile.is_open()) {
+                ownerFile >> ownerPid;
+            }
+        } // Ensure ownerFile is closed before any further operations
+
         bool ownerAlive = false;
-        if (ownerPid != 0) {
+        if (ownerPid != 0 && ownerPid != static_cast<unsigned long long>(GetCurrentProcessId())) {
 #ifdef _WIN32
             HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(ownerPid));
             if (process) {
                 DWORD exitCode = 0;
                 if (GetExitCodeProcess(process, &exitCode) && exitCode == STILL_ACTIVE) {
-                    char procPath[MAX_PATH] = {0};
-                    DWORD size = MAX_PATH;
-                    if (QueryFullProcessImageNameA(process, 0, procPath, &size)) {
-                        std::string name(procPath);
-                        if (name.find("kms-server") != std::string::npos) {
-                            ownerAlive = true;
-                        }
-                    }
+                    ownerAlive = true;
                 }
                 CloseHandle(process);
             }
 #else
             if (kill(static_cast<pid_t>(ownerPid), 0) == 0 || errno == EPERM) {
-                std::string cmdlinePath = "/proc/" + std::to_string(ownerPid) + "/cmdline";
-                std::ifstream cmdline(cmdlinePath);
-                if (cmdline.is_open()) {
-                    std::string line;
-                    std::getline(cmdline, line);
-                    if (line.find("kms-server") != std::string::npos) {
-                        ownerAlive = true;
-                    }
-                }
+                ownerAlive = true;
             }
 #endif
         }
@@ -85,32 +85,36 @@ bool ServerApplication::acquireAuthorityLock() {
             KMS_LOG_ERROR("Another active KMS server authority is running at " + m_authorityLockPath + " (PID " + std::to_string(ownerPid) + ")");
             return false;
         }
-        fs::remove_all(m_authorityLockPath, error);
-        if (error) {
-            KMS_LOG_ERROR("Unable to remove stale KMS authority lock: " + error.message());
-            return false;
-        }
     }
 
-    fs::create_directories(databasePath.parent_path(), error);
-    if (!fs::create_directory(m_authorityLockPath, error) && !fs::exists(m_authorityLockPath)) {
-        KMS_LOG_ERROR("Unable to acquire KMS server authority lock " + m_authorityLockPath + ": " + error.message());
+    fs::create_directories(lockDir, error);
+    if (error && !fs::exists(lockDir)) {
+        KMS_LOG_ERROR("Unable to acquire KMS server authority lock directory " + m_authorityLockPath + ": " + error.message());
         return false;
     }
 
-    m_authorityLockHeld = true;
-    std::ofstream ownerFile(fs::path(m_authorityLockPath) / "owner.pid", std::ios::trunc);
+    {
+        std::ofstream ownerFile(pidPath, std::ios::trunc);
+        if (!ownerFile.is_open()) {
+            KMS_LOG_ERROR("Unable to write KMS server authority lock owner.pid at " + pidPath.string());
+            return false;
+        }
 #ifdef _WIN32
-    ownerFile << static_cast<unsigned long long>(GetCurrentProcessId());
+        ownerFile << static_cast<unsigned long long>(GetCurrentProcessId());
 #else
-    ownerFile << static_cast<unsigned long long>(getpid());
+        ownerFile << static_cast<unsigned long long>(getpid());
 #endif
+    }
+
+    s_activeServerInstances.fetch_add(1);
+    m_authorityLockHeld = true;
     return true;
 }
 
 void ServerApplication::releaseAuthorityLock() {
     if (!m_authorityLockHeld) return;
 
+    s_activeServerInstances.fetch_sub(1);
     std::error_code error;
     fs::remove_all(m_authorityLockPath, error);
     if (error) {
@@ -366,7 +370,19 @@ int ServerApplication::run(int argc, char* argv[]) {
         return 1;
     }
 
-    KMS_LOG_INFO("KMS Server running in headless background mode.");
+    if (!headless) {
+        std::string consoleExe = core::PathManager::instance().getConsoleExecutablePath();
+        if (fs::exists(consoleExe)) {
+#ifdef _WIN32
+            std::string consoleDir = fs::path(consoleExe).parent_path().string();
+            std::string quotedExe = "\"" + consoleExe + "\"";
+            ShellExecuteA(nullptr, "open", quotedExe.c_str(), nullptr, consoleDir.c_str(), SW_SHOWNORMAL);
+            KMS_LOG_INFO("Auto-started Native Desktop GUI Console: " + consoleExe);
+#endif
+        }
+    }
+
+    KMS_LOG_INFO("KMS Server running in background service mode.");
     while (m_running) {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
