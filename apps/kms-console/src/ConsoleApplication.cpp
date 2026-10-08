@@ -1,6 +1,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include "ConsoleApplication.hpp"
 #include "api/KmsApiClient.hpp"
+#include "api/FrameRefreshManager.hpp"
 #include "core/common/PathManager.hpp"
 #include "core/logging/Logger.hpp"
 #include <iostream>
@@ -96,11 +97,14 @@ bool ConsoleApplication::initialize() {
     KMS_LOG_INFO("  API Client (No local database, no authority lock)");
     KMS_LOG_INFO("=================================================");
 
+    kms::console::api::FrameRefreshManager::instance().start();
+
     m_running = true;
     return true;
 }
 
 void ConsoleApplication::shutdown() {
+    kms::console::api::FrameRefreshManager::instance().stop();
     m_running = false;
     (void)KmsApiClient::instance().logout();
 }

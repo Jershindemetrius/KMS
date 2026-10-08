@@ -12,6 +12,7 @@
 
 using namespace kms::console::gui;
 using kms::console::api::KmsApiClient;
+#include "apps/kms-console/api/FrameRefreshManager.hpp"
 
 static inline std::string nsToStdString(id val, const char *defaultVal = "") {
     if (!val || val == [NSNull null]) return defaultVal;
@@ -1433,7 +1434,14 @@ enum class ServerState {
             drawText(@"🔒 WORKSTATION LOCKED", thumbRc, [NSFont boldSystemFontOfSize:12], NSColorFromRGB(220, 38, 38), NSTextAlignmentCenter);
         } else if (st.isOnline) {
             bool rendered = false;
-            auto frameBuf = KmsApiClient::instance().fetchScreenFrame(st.deviceId, true);
+            KmsApiClient::ScreenFrameResult frameBuf;
+            std::string fetchKey = !st.macAddress.empty() ? st.macAddress : st.deviceId;
+            auto cachedOpt = kms::console::api::FrameRefreshManager::instance().getCachedFrame(fetchKey);
+            if (cachedOpt && !cachedOpt->data.empty()) {
+                frameBuf.data = cachedOpt->data;
+                frameBuf.width = cachedOpt->width > 0 ? cachedOpt->width : 320;
+                frameBuf.height = cachedOpt->height > 0 ? cachedOpt->height : 180;
+            }
             if (!frameBuf.data.empty()) {
                 const uint8_t* p = frameBuf.data.data();
                 size_t len = frameBuf.data.size();
@@ -1731,7 +1739,16 @@ enum class ServerState {
         drawText(@"🔒 WORKSTATION INPUT LOCKED BY FACULTY", screenRc, [NSFont boldSystemFontOfSize:16], NSColorFromRGB(239, 68, 68), NSTextAlignmentCenter);
     } else {
         bool rendered = false;
-        auto frameBuf = KmsApiClient::instance().fetchScreenFrame(st.deviceId, true);
+        KmsApiClient::ScreenFrameResult frameBuf;
+        std::string fetchKey = !st.macAddress.empty() ? st.macAddress : st.deviceId;
+        kms::console::api::FrameRefreshManager::instance().setFocusedDevice(fetchKey);
+
+        auto cachedOpt = kms::console::api::FrameRefreshManager::instance().getCachedFrame(fetchKey);
+        if (cachedOpt && !cachedOpt->data.empty()) {
+            frameBuf.data = cachedOpt->data;
+            frameBuf.width = cachedOpt->width > 0 ? cachedOpt->width : 1280;
+            frameBuf.height = cachedOpt->height > 0 ? cachedOpt->height : 720;
+        }
         if (!frameBuf.data.empty()) {
             const uint8_t* p = frameBuf.data.data();
             size_t len = frameBuf.data.size();

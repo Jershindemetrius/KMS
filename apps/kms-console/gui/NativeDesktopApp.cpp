@@ -1,6 +1,7 @@
 #ifdef _WIN32
 #include "NativeDesktopApp.hpp"
 #include "KmsApiClient.hpp"
+#include "api/FrameRefreshManager.hpp"
 #include "core/security/CryptoUtils.hpp"
 #include "core/common/Uuid.hpp"
 #include "core/common/DateTime.hpp"
@@ -1766,23 +1767,14 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
 
         RECT thumbRc = {x + 2, y + 2, x + tileW - 2, y + 2 + cardThumbH};
 
-        // Render the latest HTTP-polled screen frame.
         KmsApiClient::ScreenFrameResult frameBuf;
-        {
-            static std::unordered_map<std::string, std::pair<std::vector<uint8_t>, int64_t>> s_thumbCache;
-            std::string fetchKey = !st.macAddress.empty() ? st.macAddress : st.deviceId;
-            if (!fetchKey.empty()) {
-                auto& entry = s_thumbCache[fetchKey];
-                auto res = KmsApiClient::instance().fetchScreenFrame(fetchKey, true, entry.second);
-                if (res.statusCode == 200 && !res.data.empty()) {
-                    entry.first = std::move(res.data);
-                    entry.second = res.timestampMs;
-                }
-                if (!entry.first.empty()) {
-                    frameBuf.data = entry.first;
-                    frameBuf.width = 320;
-                    frameBuf.height = 180;
-                }
+        std::string fetchKey = !st.macAddress.empty() ? st.macAddress : st.deviceId;
+        if (!fetchKey.empty()) {
+            auto cachedOpt = api::FrameRefreshManager::instance().getCachedFrame(fetchKey);
+            if (cachedOpt && !cachedOpt->data.empty()) {
+                frameBuf.data = cachedOpt->data;
+                frameBuf.width = cachedOpt->width > 0 ? cachedOpt->width : 320;
+                frameBuf.height = cachedOpt->height > 0 ? cachedOpt->height : 180;
             }
         }
         bool frameRendered = false;
@@ -2186,22 +2178,13 @@ void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
             focusMac = m_stations[m_focusStationIndex].macAddress;
         }
         std::string fetchKey = !focusMac.empty() ? focusMac : focusDevId;
-        if (s_lastFocusKey != fetchKey) {
-            s_lastFocusKey = fetchKey;
-            s_lastFocusTs = 0;
-            s_focusCache.clear();
-        }
-        auto res = KmsApiClient::instance().fetchScreenFrame(fetchKey, false, s_lastFocusTs);
-        if (res.statusCode == 200 && !res.data.empty()) {
-            s_focusCache = std::move(res.data);
-            s_lastFocusTs = res.timestampMs;
-            s_focusW = res.width > 0 ? res.width : 1280;
-            s_focusH = res.height > 0 ? res.height : 720;
-        }
-        if (!s_focusCache.empty()) {
-            frameBuf.data = s_focusCache;
-            frameBuf.width = s_focusW;
-            frameBuf.height = s_focusH;
+        api::FrameRefreshManager::instance().setFocusedDevice(fetchKey);
+
+        auto cachedOpt = api::FrameRefreshManager::instance().getCachedFrame(fetchKey);
+        if (cachedOpt && !cachedOpt->data.empty()) {
+            frameBuf.data = cachedOpt->data;
+            frameBuf.width = cachedOpt->width > 0 ? cachedOpt->width : 1280;
+            frameBuf.height = cachedOpt->height > 0 ? cachedOpt->height : 720;
         }
     }
 

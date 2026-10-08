@@ -14,6 +14,8 @@ set(CONSOLE_SOURCES
     # Console API client (no server GUI dependency)
     api/KmsApiClient.hpp
     api/KmsApiClient.cpp
+    api/FrameRefreshManager.hpp
+    api/FrameRefreshManager.cpp
 )
 
 if(WIN32)

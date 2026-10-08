@@ -30,6 +30,8 @@ add_executable(kms_unit_tests
     ../apps/kms-server/services/BulkImportService.cpp
     ../apps/kms-console/api/KmsApiClient.hpp
     ../apps/kms-console/api/KmsApiClient.cpp
+    ../apps/kms-console/api/FrameRefreshManager.hpp
+    ../apps/kms-console/api/FrameRefreshManager.cpp
     ../apps/kms-server/api/ApiController.hpp
     ../apps/kms-server/api/ApiController.cpp
     ../apps/kms-agent/services/AgentDiscoveryService.hpp
