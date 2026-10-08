@@ -1,3 +1,4 @@
+#define _CRT_SECURE_NO_WARNINGS
 #include "HttpServer.hpp"
 #include "core/logging/Logger.hpp"
 #include "core/networking/WinsockGuard.hpp"
@@ -36,6 +37,7 @@ core::Result<void> HttpServer::start() {
     core::networking::WinsockGuard::ensureInitialized();
 
     if (m_enableTls) {
+#ifdef OPENSSL_FOUND
         SSL_library_init();
         OpenSSL_add_all_algorithms();
         SSL_load_error_strings();
@@ -45,6 +47,8 @@ core::Result<void> HttpServer::start() {
         if (!ctx) {
             return core::Result<void>::err("Failed to create OpenSSL SSL_CTX");
         }
+
+        // TODO: Consider enabling client certificate verification (mutual TLS) for production deployments
 
         SSL_CTX_set_options(ctx, SSL_OP_NO_SSLv2 | SSL_OP_NO_SSLv3 | SSL_OP_NO_TLSv1 | SSL_OP_NO_TLSv1_1);
 
@@ -64,6 +68,9 @@ core::Result<void> HttpServer::start() {
         }
 
         m_sslCtx = ctx;
+#else
+        return core::Result<void>::err("OpenSSL not available - TLS cannot be enabled");
+#endif
     }
 
     socket_t listenSock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);

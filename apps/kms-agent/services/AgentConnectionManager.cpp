@@ -1,3 +1,4 @@
+#define _CRT_SECURE_NO_WARNINGS
 #include "AgentConnectionManager.hpp"
 #include "AgentPolicyWatchdog.hpp"
 #include "platform/interface/PlatformFactory.hpp"
@@ -96,6 +97,7 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
     SSL* ssl = nullptr;
     SSL_CTX* sslCtx = nullptr;
     if (useTls) {
+#ifdef OPENSSL_FOUND
         SSL_library_init();
         OpenSSL_add_all_algorithms();
         SSL_load_error_strings();
@@ -109,9 +111,17 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
         if (const char* envCa = std::getenv("KMS_TLS_CA")) {
             if (std::strlen(envCa) > 0) {
                 SSL_CTX_load_verify_locations(sslCtx, envCa, nullptr);
+                SSL_CTX_set_verify(sslCtx, SSL_VERIFY_PEER, nullptr); // Verify peer when CA is configured
+            } else {
+                // NOTE: No CA configured - SSL_VERIFY_NONE (development only)
+                // TODO: Set KMS_TLS_CA env var for production peer verification
+                SSL_CTX_set_verify(sslCtx, SSL_VERIFY_NONE, nullptr);
             }
+        } else {
+            // NOTE: No CA configured - SSL_VERIFY_NONE (development only)
+            // TODO: Set KMS_TLS_CA env var for production peer verification
+            SSL_CTX_set_verify(sslCtx, SSL_VERIFY_NONE, nullptr);
         }
-        SSL_CTX_set_verify(sslCtx, SSL_VERIFY_NONE, nullptr);
 
         ssl = SSL_new(sslCtx);
         if (!ssl) {
@@ -121,6 +131,7 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
         }
 
         SSL_set_tlsext_host_name(ssl, host.c_str());
+        // TODO: Add post-handshake hostname verification via SSL_get_verify_result() + X509_check_host() for full RFC 6125 compliance
         SSL_set_fd(ssl, static_cast<int>(s));
 
         if (SSL_connect(ssl) <= 0) {
@@ -129,6 +140,10 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
             CLOSE_SOCK(s);
             return resp;
         }
+#else
+        CLOSE_SOCK(s);
+        return resp;
+#endif
     }
 
     std::ostringstream oss;

@@ -239,6 +239,7 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
     SSL* ssl = nullptr;
     SSL_CTX* sslCtx = nullptr;
     if (useTls) {
+#ifdef OPENSSL_FOUND
         SSL_library_init();
         OpenSSL_add_all_algorithms();
         SSL_load_error_strings();
@@ -271,6 +272,8 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
             }
             SSL_CTX_set_verify(sslCtx, SSL_VERIFY_PEER, nullptr);
         } else if (allowSelfSigned) {
+            // NOTE: SSL_VERIFY_NONE used when allowSelfSigned=true (development/self-signed cert environments only).
+            // TODO: In production, provision a proper CA and call setTlsCaPath() or setAllowSelfSigned(false) to enforce SSL_VERIFY_PEER.
             SSL_CTX_set_verify(sslCtx, SSL_VERIFY_NONE, nullptr);
         } else {
             SSL_CTX_set_default_verify_paths(sslCtx);
@@ -292,6 +295,7 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
         }
 
         SSL_set_tlsext_host_name(ssl, resolveHost.c_str());
+        // TODO: Add post-handshake hostname verification via SSL_get_verify_result() + X509_check_host() for full RFC 6125 compliance
         SSL_set_fd(ssl, static_cast<int>(sock));
 
         if (SSL_connect(ssl) <= 0) {
@@ -307,6 +311,17 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
             }
             return res;
         }
+#else
+        CLOSE_SOCK(sock);
+        res.statusCode = 0;
+        res.body = "OpenSSL not available - TLS cannot be used";
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_serverOnline = false;
+            m_lastConnectionError = res.body;
+        }
+        return res;
+#endif
     }
 
     auto doSend = [sock, ssl](const char* buf, int len) -> int {
