@@ -1121,6 +1121,7 @@ void testDeviceBindingAndAuthorization() {
     HttpRequest hbReq;
     hbReq.method = HttpMethod::Post;
     hbReq.path = "/api/v1/heartbeat";
+    hbReq.headers["X-Device-Token"] = dev2Token;
     core::json::Value hbBody(core::json::Object{});
     hbBody["deviceId"] = dev2Id;
     hbBody["currentIp"] = "192.168.1.102";

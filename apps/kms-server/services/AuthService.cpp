@@ -663,6 +663,10 @@ std::vector<UserRecord> AuthService::getUsersByRole(core::UserRole role) const {
 }
 
 std::optional<UserRecord> AuthService::getUserById(const core::UserId& userId) const {
+    auto dbUser = db::DatabaseManager::instance().getUserById(userId);
+    if (dbUser.has_value()) {
+        return dbUser;
+    }
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_users.find(userId);
     if (it != m_users.end()) {
@@ -672,6 +676,10 @@ std::optional<UserRecord> AuthService::getUserById(const core::UserId& userId) c
 }
 
 std::optional<UserRecord> AuthService::getUserByUsername(const std::string& username) const {
+    auto dbUser = db::DatabaseManager::instance().getUserByUsername(username);
+    if (dbUser.has_value()) {
+        return dbUser;
+    }
     std::lock_guard<std::mutex> lock(m_mutex);
     std::string key = toLowerKey(username);
     auto itIdx = m_usernameIndex.find(key);
@@ -693,6 +701,10 @@ std::optional<UserRecord> AuthService::getUserByUsername(const std::string& user
 }
 
 std::optional<UserRecord> AuthService::getUserByEmail(const std::string& email) const {
+    auto dbUser = db::DatabaseManager::instance().getUserByEmail(email);
+    if (dbUser.has_value()) {
+        return dbUser;
+    }
     std::lock_guard<std::mutex> lock(m_mutex);
     auto itIdx = m_emailIndex.find(toLowerKey(email));
     if (itIdx != m_emailIndex.end()) {
@@ -705,6 +717,10 @@ std::optional<UserRecord> AuthService::getUserByEmail(const std::string& email) 
 }
 
 std::optional<UserRecord> AuthService::getUserByRegistrationNumber(const std::string& regNo) const {
+    auto dbUser = db::DatabaseManager::instance().getUserByRegistrationNumber(regNo);
+    if (dbUser.has_value()) {
+        return dbUser;
+    }
     std::lock_guard<std::mutex> lock(m_mutex);
     auto itIdx = m_regNoIndex.find(toLowerKey(regNo));
     if (itIdx != m_regNoIndex.end()) {

@@ -84,6 +84,9 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         auto body = req.json();
+        if (!body.isObject()) {
+            return HttpResponse::error(400, "Malformed request body: JSON Object expected");
+        }
         std::string username;
         if (body.hasKey("email") && body["email"].isString()) username = body["email"].asString();
         else if (body.hasKey("username") && body["username"].isString()) username = body["username"].asString();
@@ -2031,7 +2034,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
     });
 
     // 21. Device Agent: Authenticated Heartbeat
-    router.post("/api/v1/devices/heartbeat", [](const HttpRequest& req) {
+    auto heartbeatHandler = [](const HttpRequest& req) {
         auto body = req.json();
         std::string deviceId = body["deviceId"].asString();
         if (deviceId.empty()) {
@@ -2104,7 +2107,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
         resp["commands"] = core::json::Value(std::move(cmdArr));
 
         return HttpResponse::ok(resp);
-    });
+    };
+
+    router.post("/api/v1/devices/heartbeat", heartbeatHandler);
+    router.post("/api/v1/heartbeat", heartbeatHandler);
 
     // 22. Screen Streaming: Ingest Frame from Authenticated Agent (QOI compressed or raw)
     auto ingestScreenHandler = [](const HttpRequest& req) {
