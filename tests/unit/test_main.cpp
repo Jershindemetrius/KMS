@@ -34,6 +34,7 @@ namespace kms::tests {
     void testSecurityNegativeAndConcurrency();
     void testSyncSnapshotReplication();
     void testWebRtcSignalingAndStreamAuthorization();
+    void testDeviceBindingAndAuthorization();
     void runClassManagementAcceptanceTests();
 }
 
@@ -72,6 +73,7 @@ int main(int argc, char* argv[]) {
     kms::tests::testClientDataConsistencyWindowsMac();
     kms::tests::testSyncSnapshotReplication();
     kms::tests::testWebRtcSignalingAndStreamAuthorization();
+    kms::tests::testDeviceBindingAndAuthorization();
 
     // 3. Agent Lifecycle & Security Concurrency Tests
     kms::tests::testAgentLifecycleAndServices();

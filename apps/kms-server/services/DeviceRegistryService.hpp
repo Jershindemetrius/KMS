@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/devices/DeviceInfo.hpp"
+#include "core/authentication/UserRecord.hpp"
 #include "core/common/Result.hpp"
 #include "core/common/Uuid.hpp"
 #include <map>

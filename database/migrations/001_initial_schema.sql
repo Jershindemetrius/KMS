@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS users (
     full_name VARCHAR(128) NOT NULL,
     email VARCHAR(128) UNIQUE,
     role VARCHAR(32) NOT NULL REFERENCES roles(role_name),
+    assigned_device_id VARCHAR(64),
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -52,6 +53,17 @@ CREATE TABLE IF NOT EXISTS classes (
     course_name VARCHAR(128) NOT NULL,
     academic_year VARCHAR(16) NOT NULL,
     semester INT NOT NULL
+);
+
+-- 3b. Device Assignments (Physical Account-Device Binding)
+CREATE TABLE IF NOT EXISTS device_assignments (
+    assignment_id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    device_id VARCHAR(64) NOT NULL,
+    user_id UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    assigned_by VARCHAR(64),
+    assigned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    unassigned_at TIMESTAMPTZ,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE
 );
 
 CREATE TABLE IF NOT EXISTS sections (
@@ -89,6 +101,9 @@ CREATE TABLE IF NOT EXISTS devices (
     cpu_architecture VARCHAR(32),
     agent_version VARCHAR(32),
     status VARCHAR(32) NOT NULL DEFAULT 'PENDING_APPROVAL',
+    assigned_user_id UUID REFERENCES users(user_id) ON DELETE SET NULL,
+    assigned_user_role VARCHAR(32),
+    auth_token VARCHAR(255),
     lab_room VARCHAR(64),
     assigned_seat VARCHAR(16),
     public_key_pem TEXT,

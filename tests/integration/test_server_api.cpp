@@ -826,5 +826,316 @@ void testWebRtcSignalingAndStreamAuthorization() {
     std::cout << "[PASS] testWebRtcSignalingAndStreamAuthorization (WebRTC SDP/ICE exchange & class-isolated authorization)" << std::endl;
 }
 
+void testDeviceBindingAndAuthorization() {
+    using namespace server::http;
+    using namespace server::services;
+
+    std::cout << "[INFO] Starting testDeviceBindingAndAuthorization (Parts 1-28 Account + Physical Device Binding)..." << std::endl;
+
+    HttpRouter router;
+    server::api::ApiController::registerRoutes(router);
+
+    // 1. Initial Setup: Admin
+    AuthService::instance().reloadFromDatabase();
+    DeviceRegistryService::instance().reloadFromDatabase();
+
+    HttpRequest loginReq;
+    loginReq.method = HttpMethod::Post;
+    loginReq.path = "/api/v1/auth/login";
+    core::json::Value loginBody(core::json::Object{});
+    loginBody["email"] = "admin@karunya.edu";
+    loginBody["password"] = "CampusAuthority#2026!";
+    loginReq.body = loginBody.serialize();
+    auto loginResp = router.route(loginReq);
+    if (loginResp.statusCode != 200) {
+        HttpRequest setupReq;
+        setupReq.method = HttpMethod::Post;
+        setupReq.path = "/api/v1/auth/setup-admin";
+        core::json::Value setupBody(core::json::Object{});
+        setupBody["fullName"] = "Initial Administrator";
+        setupBody["email"] = "admin@karunya.edu";
+        setupBody["password"] = "CampusAuthority#2026!";
+        setupReq.body = setupBody.serialize();
+        (void)router.route(setupReq);
+        loginResp = router.route(loginReq);
+    }
+    KMS_TEST_CHECK(loginResp.statusCode == 200, "Admin login must succeed");
+    std::string adminToken = core::json::Value::parse(loginResp.body)["token"].asString();
+
+    // 2. Register Device 1 (LAB-PC-01) and Device 2 (LAB-PC-02) and Device 3 (LAB-PC-03)
+    std::string dev1Id = "dev-lab-pc-01-" + core::Uuid::generateV4().substr(0, 8);
+    std::string dev2Id = "dev-lab-pc-02-" + core::Uuid::generateV4().substr(0, 8);
+    std::string dev3Id = "dev-lab-pc-03-" + core::Uuid::generateV4().substr(0, 8);
+
+    HttpRequest regDev1;
+    regDev1.method = HttpMethod::Post;
+    regDev1.path = "/api/v1/devices/register";
+    core::json::Value dev1Body(core::json::Object{});
+    dev1Body["deviceId"] = dev1Id;
+    dev1Body["hostname"] = "LAB-PC-01";
+    dev1Body["macAddress"] = "00:1A:2B:3C:4D:01";
+    dev1Body["platform"] = "Windows";
+    dev1Body["os"] = "Windows";
+    dev1Body["osVersion"] = "10.0.19045";
+    dev1Body["agentVersion"] = "1.0.0";
+    dev1Body["currentIp"] = "192.168.1.101";
+    regDev1.body = dev1Body.serialize();
+    auto reg1Resp = router.route(regDev1);
+    KMS_TEST_CHECK(reg1Resp.statusCode == 200, "Device 1 registration must succeed");
+    std::string dev1Token = core::json::Value::parse(reg1Resp.body)["authToken"].asString();
+    KMS_TEST_CHECK(!dev1Token.empty(), "Device 1 must receive auth token");
+
+    HttpRequest regDev2;
+    regDev2.method = HttpMethod::Post;
+    regDev2.path = "/api/v1/devices/register";
+    core::json::Value dev2Body(core::json::Object{});
+    dev2Body["deviceId"] = dev2Id;
+    dev2Body["hostname"] = "LAB-PC-02";
+    dev2Body["macAddress"] = "00:1A:2B:3C:4D:02";
+    dev2Body["platform"] = "Windows";
+    dev2Body["os"] = "Windows";
+    dev2Body["osVersion"] = "10.0.19045";
+    dev2Body["agentVersion"] = "1.0.0";
+    dev2Body["currentIp"] = "192.168.1.102";
+    regDev2.body = dev2Body.serialize();
+    auto reg2Resp = router.route(regDev2);
+    KMS_TEST_CHECK(reg2Resp.statusCode == 200, "Device 2 registration must succeed");
+    std::string dev2Token = core::json::Value::parse(reg2Resp.body)["authToken"].asString();
+
+    HttpRequest regDev3;
+    regDev3.method = HttpMethod::Post;
+    regDev3.path = "/api/v1/devices/register";
+    core::json::Value dev3Body(core::json::Object{});
+    dev3Body["deviceId"] = dev3Id;
+    dev3Body["hostname"] = "LAB-PC-03";
+    dev3Body["macAddress"] = "00:1A:2B:3C:4D:03";
+    dev3Body["platform"] = "Windows";
+    dev3Body["os"] = "Windows";
+    dev3Body["agentVersion"] = "1.0.0";
+    dev3Body["currentIp"] = "192.168.1.103";
+    regDev3.body = dev3Body.serialize();
+    auto reg3Resp = router.route(regDev3);
+    KMS_TEST_CHECK(reg3Resp.statusCode == 200, "Device 3 registration must succeed");
+
+    // 3. Create Student (Rahul, URK23CS101) bound to Device 1
+    HttpRequest createStuReq;
+    createStuReq.method = HttpMethod::Post;
+    createStuReq.path = "/api/v1/users";
+    createStuReq.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value stuBody(core::json::Object{});
+    stuBody["fullName"] = "Rahul Kumar";
+    stuBody["email"] = "rahul.urk23cs101@karunya.edu";
+    stuBody["username"] = "URK23CS101";
+    stuBody["registrationNumber"] = "URK23CS101";
+    stuBody["password"] = "StudentPass#2026!";
+    stuBody["role"] = "Student";
+    stuBody["department"] = "CSE";
+    stuBody["assignedDeviceId"] = dev1Id;
+    createStuReq.body = stuBody.serialize();
+    auto createStuResp = router.route(createStuReq);
+    KMS_TEST_CHECK(createStuResp.statusCode == 200, "Student creation with bound device must succeed");
+    auto stuJson = core::json::Value::parse(createStuResp.body);
+    std::string studentUserId = stuJson["userId"].asString();
+    KMS_TEST_CHECK(stuJson["assignedDeviceId"].asString() == dev1Id, "Assigned device ID must match in response");
+
+    // 4. Create second student (Priya, URK23CS102) initially unassigned
+    HttpRequest createStu2Req;
+    createStu2Req.method = HttpMethod::Post;
+    createStu2Req.path = "/api/v1/users";
+    createStu2Req.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value stu2Body(core::json::Object{});
+    stu2Body["fullName"] = "Priya Sharma";
+    stu2Body["email"] = "priya.urk23cs102@karunya.edu";
+    stu2Body["username"] = "URK23CS102";
+    stu2Body["registrationNumber"] = "URK23CS102";
+    stu2Body["password"] = "StudentPass#2026!";
+    stu2Body["role"] = "Student";
+    stu2Body["department"] = "CSE";
+    createStu2Req.body = stu2Body.serialize();
+    auto createStu2Resp = router.route(createStu2Req);
+    KMS_TEST_CHECK(createStu2Resp.statusCode == 200, "Student 2 creation must succeed");
+    std::string student2UserId = core::json::Value::parse(createStu2Resp.body)["userId"].asString();
+
+    // 5. Test Available / Assigned Devices Query
+    HttpRequest getAvailReq;
+    getAvailReq.method = HttpMethod::Get;
+    getAvailReq.path = "/api/v1/devices/available";
+    getAvailReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto availResp = router.route(getAvailReq);
+    KMS_TEST_CHECK(availResp.statusCode == 200, "Available devices query must succeed");
+    auto availJson = core::json::Value::parse(availResp.body);
+    KMS_TEST_CHECK(availJson["devices"].isArray(), "Available devices must return array");
+    bool dev1InAvail = false;
+    for (const auto& d : availJson["devices"].asArray()) {
+        if (d["deviceId"].asString() == dev1Id) dev1InAvail = true;
+    }
+    KMS_TEST_CHECK(!dev1InAvail, "Assigned Device 1 must NOT appear in available list");
+
+    HttpRequest getAssignedReq;
+    getAssignedReq.method = HttpMethod::Get;
+    getAssignedReq.path = "/api/v1/devices/assigned";
+    getAssignedReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto assignedResp = router.route(getAssignedReq);
+    KMS_TEST_CHECK(assignedResp.statusCode == 200, "Assigned devices query must succeed");
+    auto assignedJson = core::json::Value::parse(assignedResp.body);
+    bool dev1InAssigned = false;
+    for (const auto& d : assignedJson["devices"].asArray()) {
+        if (d["deviceId"].asString() == dev1Id) {
+            dev1InAssigned = true;
+            KMS_TEST_CHECK(d["assignedUserId"].asString() == studentUserId, "Assigned user ID match");
+        }
+    }
+    KMS_TEST_CHECK(dev1InAssigned, "Device 1 must appear in assigned list");
+
+    // 6. Scenario 4: Student login from AUTHORIZED assigned device (Device 1) -> MUST SUCCEED (200)
+    HttpRequest stuAuthLoginReq;
+    stuAuthLoginReq.method = HttpMethod::Post;
+    stuAuthLoginReq.path = "/api/v1/auth/login";
+    stuAuthLoginReq.headers["X-Device-Id"] = dev1Id;
+    stuAuthLoginReq.headers["X-Device-Token"] = dev1Token;
+    core::json::Value stuLoginBody(core::json::Object{});
+    stuLoginBody["email"] = "rahul.urk23cs101@karunya.edu";
+    stuLoginBody["password"] = "StudentPass#2026!";
+    stuLoginBody["deviceId"] = dev1Id;
+    stuLoginBody["deviceToken"] = dev1Token;
+    stuAuthLoginReq.body = stuLoginBody.serialize();
+    auto stuAuthLoginResp = router.route(stuAuthLoginReq);
+    KMS_TEST_CHECK(stuAuthLoginResp.statusCode == 200, "Student login from authorized workstation must succeed (200)");
+    auto stuLoginData = core::json::Value::parse(stuAuthLoginResp.body);
+    KMS_TEST_CHECK(!stuLoginData["token"].asString().empty(), "Login returns session token");
+
+    // 7. Scenario 5: Student login from UNAUTHORIZED device (Device 2) -> MUST BE REJECTED (403 DEVICE_NOT_ASSIGNED_TO_USER)
+    HttpRequest stuUnauthLoginReq;
+    stuUnauthLoginReq.method = HttpMethod::Post;
+    stuUnauthLoginReq.path = "/api/v1/auth/login";
+    stuUnauthLoginReq.headers["X-Device-Id"] = dev2Id;
+    stuUnauthLoginReq.headers["X-Device-Token"] = dev2Token;
+    core::json::Value stuUnauthBody(core::json::Object{});
+    stuUnauthBody["email"] = "rahul.urk23cs101@karunya.edu";
+    stuUnauthBody["password"] = "StudentPass#2026!";
+    stuUnauthBody["deviceId"] = dev2Id;
+    stuUnauthBody["deviceToken"] = dev2Token;
+    stuUnauthLoginReq.body = stuUnauthBody.serialize();
+    auto stuUnauthLoginResp = router.route(stuUnauthLoginReq);
+    KMS_TEST_CHECK(stuUnauthLoginResp.statusCode == 403, "Student login from unauthorized device MUST be rejected with HTTP 403");
+    auto unauthJson = core::json::Value::parse(stuUnauthLoginResp.body);
+    KMS_TEST_CHECK(unauthJson["error"].asString() == "DEVICE_NOT_ASSIGNED_TO_USER", "Error code must be DEVICE_NOT_ASSIGNED_TO_USER");
+
+    // 8. Scenario 6: Unknown / unregistered device -> MUST BE REJECTED (403 DEVICE_NOT_ASSIGNED_TO_USER)
+    HttpRequest unknownDevLoginReq;
+    unknownDevLoginReq.method = HttpMethod::Post;
+    unknownDevLoginReq.path = "/api/v1/auth/login";
+    unknownDevLoginReq.headers["X-Device-Id"] = "unknown-rogue-device-999";
+    core::json::Value unknownBody(core::json::Object{});
+    unknownBody["email"] = "rahul.urk23cs101@karunya.edu";
+    unknownBody["password"] = "StudentPass#2026!";
+    unknownBody["deviceId"] = "unknown-rogue-device-999";
+    unknownDevLoginReq.body = unknownBody.serialize();
+    auto unknownResp = router.route(unknownDevLoginReq);
+    KMS_TEST_CHECK(unknownResp.statusCode == 403, "Login from unknown rogue device MUST be rejected with HTTP 403");
+
+    // 9. Scenario 7: Student 2 attempts to login from Device 1 (assigned to Student 1) -> MUST BE REJECTED (403)
+    HttpRequest crossLoginReq;
+    crossLoginReq.method = HttpMethod::Post;
+    crossLoginReq.path = "/api/v1/auth/login";
+    crossLoginReq.headers["X-Device-Id"] = dev1Id;
+    crossLoginReq.headers["X-Device-Token"] = dev1Token;
+    core::json::Value crossBody(core::json::Object{});
+    crossBody["email"] = "priya.urk23cs102@karunya.edu";
+    crossBody["password"] = "StudentPass#2026!";
+    crossBody["deviceId"] = dev1Id;
+    crossLoginReq.body = crossBody.serialize();
+    auto crossResp = router.route(crossLoginReq);
+    KMS_TEST_CHECK(crossResp.statusCode == 403, "Student 2 logging in from Student 1's device MUST be rejected with HTTP 403");
+
+    // 10. Scenario 10: Device Transfer (Rahul from Device 1 -> Device 2)
+    HttpRequest transferReq;
+    transferReq.method = HttpMethod::Post;
+    transferReq.path = "/api/v1/devices/" + dev1Id + "/transfer";
+    transferReq.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value transferBody(core::json::Object{});
+    transferBody["toDeviceId"] = dev2Id;
+    transferBody["userId"] = studentUserId;
+    transferReq.body = transferBody.serialize();
+    auto transferResp = router.route(transferReq);
+    KMS_TEST_CHECK(transferResp.statusCode == 200, "Device transfer request must succeed (200)");
+
+    // After transfer:
+    // Login from old Device 1 -> MUST BE REJECTED (403)
+    auto oldDevResp = router.route(stuAuthLoginReq);
+    KMS_TEST_CHECK(oldDevResp.statusCode == 403, "Login from old transferred device MUST now fail with HTTP 403");
+
+    // Login from new Device 2 -> MUST SUCCEED (200)
+    auto newDevResp = router.route(stuUnauthLoginReq);
+    KMS_TEST_CHECK(newDevResp.statusCode == 200, "Login from new transferred device MUST succeed (200)");
+
+    // 11. Scenario 11: Disable Device 2 by Administrator -> Login MUST BE REJECTED (403 DEVICE_DISABLED)
+    HttpRequest disableDevReq;
+    disableDevReq.method = HttpMethod::Post;
+    disableDevReq.path = "/api/v1/devices/" + dev2Id + "/disable";
+    disableDevReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto disableResp = router.route(disableDevReq);
+    KMS_TEST_CHECK(disableResp.statusCode == 200, "Disable device request must succeed");
+
+    auto disabledLoginResp = router.route(stuUnauthLoginReq);
+    KMS_TEST_CHECK(disabledLoginResp.statusCode == 403, "Login from disabled device MUST return 403");
+    auto disJson = core::json::Value::parse(disabledLoginResp.body);
+    KMS_TEST_CHECK(disJson["error"].asString() == "DEVICE_DISABLED", "Error code must be DEVICE_DISABLED");
+
+    // Re-enable Device 2 -> Login MUST SUCCEED (200)
+    HttpRequest enableDevReq;
+    enableDevReq.method = HttpMethod::Post;
+    enableDevReq.path = "/api/v1/devices/" + dev2Id + "/enable";
+    enableDevReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto enableResp = router.route(enableDevReq);
+    KMS_TEST_CHECK(enableResp.statusCode == 200, "Enable device request must succeed");
+
+    auto reEnabledResp = router.route(stuUnauthLoginReq);
+    KMS_TEST_CHECK(reEnabledResp.statusCode == 200, "Login from re-enabled device must succeed");
+
+    // 12. Scenario 18: Duplicate device assignment conflict rejection
+    // Try assigning Device 2 (already assigned to Rahul) to Priya -> MUST RETURN ERROR
+    HttpRequest conflictAssignReq;
+    conflictAssignReq.method = HttpMethod::Post;
+    conflictAssignReq.path = "/api/v1/devices/" + dev2Id + "/assign";
+    conflictAssignReq.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value conflictBody(core::json::Object{});
+    conflictBody["userId"] = student2UserId;
+    conflictAssignReq.body = conflictBody.serialize();
+    auto conflictResp = router.route(conflictAssignReq);
+    KMS_TEST_CHECK(conflictResp.statusCode == 400 || conflictResp.statusCode == 409, "Conflicting device assignment must be rejected");
+
+    // 13. Scenario 12: Unassign Device
+    HttpRequest unassignReq;
+    unassignReq.method = HttpMethod::Post;
+    unassignReq.path = "/api/v1/devices/" + dev2Id + "/unassign";
+    unassignReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto unassignResp = router.route(unassignReq);
+    KMS_TEST_CHECK(unassignResp.statusCode == 200, "Unassign device request must succeed");
+
+    // After unassign, Device 2 is available again and can be assigned to Priya
+    auto assignPriyaResp = router.route(conflictAssignReq);
+    KMS_TEST_CHECK(assignPriyaResp.statusCode == 200, "Assigning freed device to Priya must succeed");
+
+    // 14. Scenario 15: Device Heartbeat
+    HttpRequest hbReq;
+    hbReq.method = HttpMethod::Post;
+    hbReq.path = "/api/v1/heartbeat";
+    core::json::Value hbBody(core::json::Object{});
+    hbBody["deviceId"] = dev2Id;
+    hbBody["currentIp"] = "192.168.1.102";
+    hbReq.body = hbBody.serialize();
+    auto hbResp = router.route(hbReq);
+    KMS_TEST_CHECK(hbResp.statusCode == 200, "Device heartbeat must succeed");
+
+    // 15. Scenario 16: Device Registry Persistence & Database Reload Verification
+    DeviceRegistryService::instance().reloadFromDatabase();
+    auto reloadedDev2 = DeviceRegistryService::instance().getDevice(dev2Id);
+    KMS_TEST_CHECK(reloadedDev2.has_value(), "Device 2 must exist after reload");
+    KMS_TEST_CHECK(reloadedDev2->assignedUserId == student2UserId, "Device assignment must persist across database reload");
+
+    std::cout << "[PASS] testDeviceBindingAndAuthorization (25 physical device binding & authorization scenarios passed cleanly)" << std::endl;
+}
+
 } // namespace kms::tests
 

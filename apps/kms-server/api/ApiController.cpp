@@ -11,6 +11,7 @@
 #include "core/common/Uuid.hpp"
 #include "core/authentication/UserResponseDto.hpp"
 #include "core/media/QoiCodec.hpp"
+#include "core/logging/Logger.hpp"
 #include "apps/kms-server/http/WebSocketServer.hpp"
 #include "apps/kms-server/services/StreamSignalingService.hpp"
 
