@@ -1,5 +1,6 @@
 #include "DeviceRegistryService.hpp"
 #include "AuditService.hpp"
+#include "AuthService.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "core/logging/Logger.hpp"
 #include "core/common/Uuid.hpp"
@@ -395,6 +396,7 @@ core::Result<void> DeviceRegistryService::assignDeviceToUser(const core::DeviceI
     if (!userDbRes.isOk()) {
         return userDbRes;
     }
+    (void)AuthService::instance().updateUser(updatedUser);
 
     devIt->second = updatedDev;
     AuditService::instance().recordEvent(actorId.empty() ? "admin" : actorId, core::UserRole::Admin, "DEVICE_ASSIGNED", "SUCCESS", "Assigned device " + deviceId + " to user " + updatedUser.email, deviceId);
@@ -418,7 +420,9 @@ core::Result<void> DeviceRegistryService::unassignDevice(const core::DeviceId& d
             u.updatedAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
             u.revision++;
             (void)db::DatabaseManager::instance().saveUser(u);
+            (void)AuthService::instance().updateUser(u);
         }
+        AuthService::instance().invalidateUserSessions(previousUserId);
     }
 
     core::DeviceInfo updatedDev = devIt->second;
@@ -479,6 +483,7 @@ core::Result<void> DeviceRegistryService::transferDevice(const core::UserId& use
         return assignRes;
     }
 
+    AuthService::instance().invalidateUserSessions(userId);
     AuditService::instance().recordEvent(actorId.empty() ? "admin" : actorId, core::UserRole::Admin, "DEVICE_TRANSFERRED", "SUCCESS", "Transferred user " + userId + " from device " + fromDeviceId + " to " + toDeviceId, toDeviceId);
     return core::Result<void>::ok();
 }
@@ -495,6 +500,9 @@ core::Result<void> DeviceRegistryService::disableDevice(const core::DeviceId& de
     auto dbRes = db::DatabaseManager::instance().saveDevice(updatedDev);
     if (!dbRes.isOk()) return dbRes;
     it->second = updatedDev;
+    if (!updatedDev.currentUserId.empty()) {
+        AuthService::instance().invalidateUserSessions(updatedDev.currentUserId);
+    }
     AuditService::instance().recordEvent(actorId.empty() ? "admin" : actorId, core::UserRole::Admin, "DEVICE_DISABLED", "SUCCESS", "Disabled device " + deviceId, deviceId);
     return core::Result<void>::ok();
 }

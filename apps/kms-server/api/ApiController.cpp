@@ -149,7 +149,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
                 errObj["message"] = "Unknown device: " + reqDeviceId;
                 return HttpResponse::json(403, errObj);
             }
-            if (devOpt->status == core::DeviceStatus::Disabled || devOpt->status == core::DeviceStatus::Blocked) {
+            if (devOpt->status == core::DeviceStatus::Disabled) {
                 AuditService::instance().recordEvent(username, targetUser ? targetUser->role : core::UserRole::Unknown, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Disabled/Blocked device: " + reqDeviceId, reqDeviceId, req.clientIp);
                 core::json::Value errObj(core::json::Object{});
                 errObj["error"] = "DEVICE_DISABLED";
@@ -260,8 +260,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
         resp["role"] = std::string(core::roleToString(sess.role));
         resp["fullName"] = sess.fullName;
         resp["mustChangePassword"] = sess.mustChangePassword;
-        if (userOpt && !userOpt->assignedDeviceId.empty()) {
-            resp["assignedDeviceId"] = userOpt->assignedDeviceId;
+        if (targetUser && !targetUser->assignedDeviceId.empty()) {
+            resp["assignedDeviceId"] = targetUser->assignedDeviceId;
         }
         return HttpResponse::ok(resp);
     });
