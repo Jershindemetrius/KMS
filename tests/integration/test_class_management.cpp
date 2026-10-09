@@ -2,6 +2,7 @@
 #include "core/common/Types.hpp"
 #include "core/common/Uuid.hpp"
 #include "core/common/DateTime.hpp"
+#include "core/security/CryptoUtils.hpp"
 #include "core/sessions/ClassRecord.hpp"
 #include "core/authentication/UserRecord.hpp"
 #include "database/src/DatabaseManager.hpp"
@@ -414,8 +415,166 @@ void runClassManagementAcceptanceTests() {
     assert(std::find(cl2AfterRem->enrolledStudentIds.begin(), cl2AfterRem->enrolledStudentIds.end(), student1.userId) == cl2AfterRem->enrolledStudentIds.end());
     logPass();
 
+    // ----------------------------------------------------
+    // Test 25 — API Student Creation with Class Binding
+    // ----------------------------------------------------
+    logTest("Test 25: API Student Creation with Class Binding");
+    HttpRouter router;
+    server::api::ApiController::registerRoutes(router);
+
+    // Login as admin to get bearer token
+    HttpRequest adminLoginReq;
+    adminLoginReq.method = HttpMethod::Post;
+    adminLoginReq.path = "/api/v1/auth/login";
+    core::json::Value adminLogBody(core::json::Object{});
+    adminLogBody["email"] = "admin@karunya.edu";
+    adminLogBody["password"] = "SecureAdminPass123!";
+    adminLoginReq.body = adminLogBody.serialize();
+    // Save admin password
+    adminUser.passwordHash = core::security::CryptoUtils::hashPassword("SecureAdminPass123!");
+    (void)db.saveUser(adminUser);
+    auth.reloadFromDatabase();
+
+    auto logResp = router.route(adminLoginReq);
+    std::string adminToken;
+    if (logResp.statusCode == 200) {
+        auto logJson = core::json::Value::parse(logResp.body);
+        adminToken = logJson["token"].asString();
+    }
+
+    HttpRequest createStuReq;
+    createStuReq.method = HttpMethod::Post;
+    createStuReq.path = "/api/v1/users";
+    createStuReq.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value newStuBody(core::json::Object{});
+    newStuBody["email"] = "23cs099@karunya.edu";
+    newStuBody["fullName"] = "Student Endpoint Test";
+    newStuBody["role"] = "Student";
+    newStuBody["registrationNumber"] = "23CS099";
+    newStuBody["assignedClassId"] = "CLS-CS301-A";
+    createStuReq.body = newStuBody.serialize();
+
+    auto createStuResp = router.route(createStuReq);
+    assert(createStuResp.statusCode == 200);
+    auto createStuJson = core::json::Value::parse(createStuResp.body);
+    assert(createStuJson["assignedClassId"].asString() == "CLS-CS301-A");
+    assert(!createStuJson["assignedClassName"].asString().empty());
+
+    std::string newStuId = createStuJson["userId"].asString();
+    auto enrolledInCl1 = coordinator.getClassById("CLS-CS301-A");
+    assert(enrolledInCl1.has_value());
+    assert(std::find(enrolledInCl1->enrolledStudentIds.begin(), enrolledInCl1->enrolledStudentIds.end(), newStuId) != enrolledInCl1->enrolledStudentIds.end());
+    logPass();
+
+    // ----------------------------------------------------
+    // Test 26 — API Faculty Creation with Class Binding
+    // ----------------------------------------------------
+    logTest("Test 26: API Faculty Creation with Class Binding");
+    HttpRequest createFacReq;
+    createFacReq.method = HttpMethod::Post;
+    createFacReq.path = "/api/v1/users";
+    createFacReq.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value newFacBody(core::json::Object{});
+    newFacBody["email"] = "prof.gamma@karunya.edu";
+    newFacBody["fullName"] = "Dr. Gamma Faculty";
+    newFacBody["role"] = "Faculty";
+    newFacBody["employeeId"] = "FAC099";
+    newFacBody["assignedClassId"] = "CLS-CS302-B";
+    createFacReq.body = newFacBody.serialize();
+
+    auto createFacResp = router.route(createFacReq);
+    assert(createFacResp.statusCode == 200);
+    auto createFacJson = core::json::Value::parse(createFacResp.body);
+    assert(createFacJson["assignedClassId"].asString() == "CLS-CS302-B");
+
+    std::string newFacId = createFacJson["userId"].asString();
+    auto cl2WithFac = coordinator.getClassById("CLS-CS302-B");
+    assert(cl2WithFac.has_value());
+    assert(cl2WithFac->assignedFacultyId == newFacId || cl2WithFac->assignedFacultyEmail == "prof.gamma@karunya.edu");
+    logPass();
+
+    // ----------------------------------------------------
+    // Test 27 — API Student Update Transfers Class
+    // ----------------------------------------------------
+    logTest("Test 27: API Student Update Transfers Class");
+    HttpRequest updateStuReq;
+    updateStuReq.method = HttpMethod::Put;
+    updateStuReq.path = "/api/v1/users/" + newStuId;
+    updateStuReq.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value updateStuBody(core::json::Object{});
+    updateStuBody["assignedClassId"] = "CLS-CS302-B";
+    updateStuReq.body = updateStuBody.serialize();
+
+    auto updateStuResp = router.route(updateStuReq);
+    assert(updateStuResp.statusCode == 200);
+
+    auto stuAfterPut = db.getUserById(newStuId);
+    assert(stuAfterPut.has_value());
+    assert(stuAfterPut->assignedClassId == "CLS-CS302-B");
+
+    auto cl1AfterPut = coordinator.getClassById("CLS-CS301-A");
+    assert(std::find(cl1AfterPut->enrolledStudentIds.begin(), cl1AfterPut->enrolledStudentIds.end(), newStuId) == cl1AfterPut->enrolledStudentIds.end());
+    auto cl2AfterPut = coordinator.getClassById("CLS-CS302-B");
+    assert(std::find(cl2AfterPut->enrolledStudentIds.begin(), cl2AfterPut->enrolledStudentIds.end(), newStuId) != cl2AfterPut->enrolledStudentIds.end());
+    logPass();
+
+    // ----------------------------------------------------
+    // Test 28 — API Faculty Update Reassigns Class
+    // ----------------------------------------------------
+    logTest("Test 28: API Faculty Update Reassigns Class");
+    HttpRequest updateFacReq;
+    updateFacReq.method = HttpMethod::Put;
+    updateFacReq.path = "/api/v1/users/" + newFacId;
+    updateFacReq.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value updateFacBody(core::json::Object{});
+    updateFacBody["assignedClassId"] = "CLS-CS301-A";
+    updateFacReq.body = updateFacBody.serialize();
+
+    auto updateFacResp = router.route(updateFacReq);
+    assert(updateFacResp.statusCode == 200);
+
+    auto facAfterPut = db.getUserById(newFacId);
+    assert(facAfterPut.has_value());
+    assert(facAfterPut->assignedClassId == "CLS-CS301-A");
+
+    auto cl1WithGamma = coordinator.getClassById("CLS-CS301-A");
+    assert(cl1WithGamma.has_value() && cl1WithGamma->assignedFacultyId == newFacId);
+    logPass();
+
+    // ----------------------------------------------------
+    // Test 29 — GET /api/v1/users reflects assigned classes accurately
+    // ----------------------------------------------------
+    logTest("Test 29: GET /api/v1/users reflects assigned classes accurately");
+    HttpRequest getUsersReq;
+    getUsersReq.method = HttpMethod::Get;
+    getUsersReq.path = "/api/v1/users";
+    getUsersReq.headers["Authorization"] = "Bearer " + adminToken;
+
+    auto getUsersResp = router.route(getUsersReq);
+    assert(getUsersResp.statusCode == 200);
+    auto getUsersJson = core::json::Value::parse(getUsersResp.body);
+    assert(getUsersJson["users"].isArray());
+
+    bool foundStu = false, foundFac = false;
+    for (const auto& uItem : getUsersJson["users"].asArray()) {
+        if (uItem["userId"].asString() == newStuId) {
+            assert(uItem["assignedClassId"].asString() == "CLS-CS302-B");
+            foundStu = true;
+        }
+        if (uItem["userId"].asString() == newFacId) {
+            assert(uItem["assignedClassId"].asString() == "CLS-CS301-A");
+            foundFac = true;
+        }
+    }
+    assert(foundStu && foundFac);
+    logPass();
+
+    // Clean up created test users
+    (void)db.deleteUser(newStuId);
+    (void)db.deleteUser(newFacId);
+
     std::cout << "\n========================================================" << std::endl;
-    std::cout << "SUCCESS: ALL 24 CLASS MANAGEMENT ACCEPTANCE TESTS PASSED!" << std::endl;
+    std::cout << "SUCCESS: ALL 29 CLASS MANAGEMENT ACCEPTANCE TESTS PASSED!" << std::endl;
     std::cout << "========================================================\n" << std::endl;
 }
 

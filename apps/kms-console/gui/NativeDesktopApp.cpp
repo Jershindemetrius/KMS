@@ -2810,12 +2810,13 @@ static HWND createModernButtonControl(HWND hDlg, int x, int y, int w, int h, int
 
 // 1. Add Faculty (Manual Input) Modal
 void NativeDesktopApp::promptAddFacultyModal() {
-    HWND hEmail = nullptr, hPass = nullptr, hCoord = nullptr, hDept = nullptr;
+    HWND hEmail = nullptr, hPass = nullptr, hCoord = nullptr, hDept = nullptr, hClassCombo = nullptr;
+    std::vector<std::string> classIds;
 
     KmsModalConfig cfg;
     cfg.title = L"Add Faculty Member (Manual Input)";
     cfg.width = 520;
-    cfg.height = 390;
+    cfg.height = 460;
     cfg.parentHwnd = m_hwnd;
     cfg.hInstance = m_hInstance;
     cfg.fontRegular = m_fontRegular;
@@ -2834,8 +2835,23 @@ void NativeDesktopApp::promptAddFacultyModal() {
         createModernLabel(hDlg, 30, 216, 460, 18, L"Academic Department:", m_hInstance, m_fontBold);
         hDept = createModernEdit(hDlg, 30, 236, 460, 34, IDD_EDIT_4, m_hInstance, m_fontRegular, L"Department", L"Computer Science & Engineering");
 
-        createModernButtonControl(hDlg, 230, 294, 120, 36, IDD_BTN_OK, L"Add Faculty", m_hInstance, m_fontBold, true);
-        createModernButtonControl(hDlg, 360, 294, 130, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
+        createModernLabel(hDlg, 30, 282, 460, 18, L"Assigned Academic Class (Optional):", m_hInstance, m_fontBold);
+        hClassCombo = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 30, 302, 460, 200, hDlg, toHMenu(IDD_EDIT_5), m_hInstance, nullptr);
+        SendMessageW(hClassCombo, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+
+        SendMessageW(hClassCombo, CB_ADDSTRING, 0, (LPARAM)L"-- Unassigned / Assign Later --");
+        classIds.push_back("");
+
+        auto classes = KmsApiClient::instance().getAllClasses().valueOr({});
+        for (const auto& c : classes) {
+            std::wstring itemText = std::wstring(c.courseCode.begin(), c.courseCode.end()) + L" — " + std::wstring(c.courseName.begin(), c.courseName.end()) + L" (" + std::wstring(c.section.begin(), c.section.end()) + L")";
+            SendMessageW(hClassCombo, CB_ADDSTRING, 0, (LPARAM)itemText.c_str());
+            classIds.push_back(c.classId);
+        }
+        SendMessageW(hClassCombo, CB_SETCURSEL, 0, 0);
+
+        createModernButtonControl(hDlg, 230, 365, 120, 36, IDD_BTN_OK, L"Add Faculty", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 360, 365, 130, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
 
         SetFocus(hEmail);
     };
@@ -2859,6 +2875,9 @@ void NativeDesktopApp::promptAddFacultyModal() {
             return false;
         }
 
+        int selClass = static_cast<int>(SendMessageW(hClassCombo, CB_GETCURSEL, 0, 0));
+        std::string chosenClassId = (selClass >= 0 && static_cast<size_t>(selClass) < classIds.size()) ? classIds[selClass] : "";
+
         UserModel u;
         u.userId = core::Uuid::generateV4();
         u.email = sMail;
@@ -2867,6 +2886,7 @@ void NativeDesktopApp::promptAddFacultyModal() {
         u.courseCoordinator = bufC;
         u.department = bufD[0] ? bufD : "Computer Science & Engineering";
         u.role = core::UserRole::Faculty;
+        u.assignedClassId = chosenClassId;
         u.isActive = true;
 
         auto res = KmsApiClient::instance().createUser(u, sP);
@@ -2980,12 +3000,13 @@ void NativeDesktopApp::promptBulkImportFacultyModal() {
 
 // 3. Add Student (Manual Input) Modal
 void NativeDesktopApp::promptAddStudentModal() {
-    HWND hEmail = nullptr, hReg = nullptr, hPass = nullptr, hMac = nullptr, hIpHdr = nullptr;
+    HWND hEmail = nullptr, hReg = nullptr, hPass = nullptr, hClassCombo = nullptr, hMac = nullptr, hIpHdr = nullptr;
+    std::vector<std::string> classIds;
 
     KmsModalConfig cfg;
     cfg.title = L"Add Student (Manual Input)";
     cfg.width = 520;
-    cfg.height = 460;
+    cfg.height = 530;
     cfg.parentHwnd = m_hwnd;
     cfg.hInstance = m_hInstance;
     cfg.fontRegular = m_fontRegular;
@@ -3001,14 +3022,29 @@ void NativeDesktopApp::promptAddStudentModal() {
         createModernLabel(hDlg, 30, 146, 460, 18, L"Initial Password (DOB):", m_hInstance, m_fontBold);
         hPass = createModernEdit(hDlg, 30, 166, 460, 34, IDD_EDIT_3, m_hInstance, m_fontRegular, L"e.g. 25-12-2003 (DOB password)", L"", true);
 
-        createModernLabel(hDlg, 30, 210, 460, 18, L"Workstation MAC Address:", m_hInstance, m_fontBold);
-        hMac = createModernEdit(hDlg, 30, 230, 460, 34, IDD_EDIT_4, m_hInstance, m_fontRegular, L"00:1A:2B:3C:4D:01", L"00:1A:2B:3C:4D:01");
+        createModernLabel(hDlg, 30, 210, 460, 18, L"Assigned Academic Class (Optional):", m_hInstance, m_fontBold);
+        hClassCombo = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 30, 230, 460, 200, hDlg, toHMenu(IDD_EDIT_4), m_hInstance, nullptr);
+        SendMessageW(hClassCombo, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
 
-        createModernLabel(hDlg, 30, 274, 460, 18, L"Workstation IP Address / Hostname:", m_hInstance, m_fontBold);
-        hIpHdr = createModernEdit(hDlg, 30, 294, 460, 34, IDD_EDIT_5, m_hInstance, m_fontRegular, L"192.168.10.101 / LAB3-PC01", L"192.168.10.101 / LAB3-PC01");
+        SendMessageW(hClassCombo, CB_ADDSTRING, 0, (LPARAM)L"-- Unassigned / Assign Later --");
+        classIds.push_back("");
 
-        createModernButtonControl(hDlg, 220, 355, 130, 36, IDD_BTN_OK, L"Add Student", m_hInstance, m_fontBold, true);
-        createModernButtonControl(hDlg, 360, 355, 130, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
+        auto classes = KmsApiClient::instance().getAllClasses().valueOr({});
+        for (const auto& c : classes) {
+            std::wstring itemText = std::wstring(c.courseCode.begin(), c.courseCode.end()) + L" — " + std::wstring(c.courseName.begin(), c.courseName.end()) + L" (" + std::wstring(c.section.begin(), c.section.end()) + L")";
+            SendMessageW(hClassCombo, CB_ADDSTRING, 0, (LPARAM)itemText.c_str());
+            classIds.push_back(c.classId);
+        }
+        SendMessageW(hClassCombo, CB_SETCURSEL, 0, 0);
+
+        createModernLabel(hDlg, 30, 274, 460, 18, L"Workstation MAC Address:", m_hInstance, m_fontBold);
+        hMac = createModernEdit(hDlg, 30, 294, 460, 34, IDD_EDIT_5, m_hInstance, m_fontRegular, L"00:1A:2B:3C:4D:01", L"00:1A:2B:3C:4D:01");
+
+        createModernLabel(hDlg, 30, 338, 460, 18, L"Workstation IP Address / Hostname:", m_hInstance, m_fontBold);
+        hIpHdr = createModernEdit(hDlg, 30, 358, 460, 34, IDD_EDIT_6, m_hInstance, m_fontRegular, L"192.168.10.101 / LAB3-PC01", L"192.168.10.101 / LAB3-PC01");
+
+        createModernButtonControl(hDlg, 220, 425, 130, 36, IDD_BTN_OK, L"Add Student", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 360, 425, 130, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
 
         SetFocus(hEmail);
     };
@@ -3034,6 +3070,9 @@ void NativeDesktopApp::promptAddStudentModal() {
             return false;
         }
 
+        int selClass = static_cast<int>(SendMessageW(hClassCombo, CB_GETCURSEL, 0, 0));
+        std::string chosenClassId = (selClass >= 0 && static_cast<size_t>(selClass) < classIds.size()) ? classIds[selClass] : "";
+
         UserModel u;
         u.userId = core::Uuid::generateV4();
         u.email = sMail;
@@ -3043,6 +3082,7 @@ void NativeDesktopApp::promptAddStudentModal() {
         u.macAddress = bufM;
         u.ipOrHostname = bufIp;
         u.role = core::UserRole::Student;
+        u.assignedClassId = chosenClassId;
         u.department = "Computer Science & Engineering";
         u.isActive = true;
 
@@ -3805,7 +3845,10 @@ void NativeDesktopApp::promptEditFacultyModal(const std::string& userId) {
             u.courseCoordinator = bufC;
         }
         if (bufD[0]) u.department = bufD;
-        if (bufCl[0]) u.assignedClassName = bufCl;
+        if (bufCl[0]) {
+            u.assignedClassName = bufCl;
+            u.assignedClassId = bufCl;
+        }
 
         auto res = KmsApiClient::instance().updateUser(userId, u);
         if (res.isOk()) {
@@ -3923,7 +3966,10 @@ void NativeDesktopApp::promptEditStudentModal(const std::string& userId) {
             u.registrationNumber = bufR;
             u.fullName = std::string(bufR) + " (" + u.email.substr(0, u.email.find('@')) + ")";
         }
-        if (bufCl[0]) u.assignedClassName = bufCl;
+        if (bufCl[0]) {
+            u.assignedClassName = bufCl;
+            u.assignedClassId = bufCl;
+        }
         if (bufM[0]) u.macAddress = bufM;
         if (bufIp[0]) u.ipOrHostname = bufIp;
 

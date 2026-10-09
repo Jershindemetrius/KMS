@@ -1184,6 +1184,17 @@ std::optional<core::ClassRecord> DatabaseManager::getClassById(const core::Class
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_classes.find(classId);
     if (it != m_classes.end() && (includeDeleted || !it->second.deleted)) return it->second;
+
+    for (const auto& [_, c] : m_classes) {
+        if (!includeDeleted && c.deleted) continue;
+        if (core::iequals(c.classId, classId) ||
+            core::iequals(c.courseCode, classId) ||
+            core::iequals(c.courseCode + " - " + c.section, classId) ||
+            core::iequals(c.courseCode + " (" + c.section + ")", classId) ||
+            core::iequals(c.courseCode + " - " + c.courseName, classId)) {
+            return c;
+        }
+    }
     return std::nullopt;
 }
 
