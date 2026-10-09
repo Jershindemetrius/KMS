@@ -43,7 +43,8 @@ public:
     [[nodiscard]] core::Result<void> adminResetPassword(const core::UserId& userId, const std::string& newPassword);
     [[nodiscard]] bool hasAnyAdmin() const;
     [[nodiscard]] core::Result<UserRecord> setupInitialAdmin(const std::string& email, const std::string& username, const std::string& passwordPlaintext, const std::string& fullName);
-    [[nodiscard]] core::Result<void> assignStudentToClass(const std::string& emailOrRegNo, const std::string& classId, const std::string& className);
+    [[nodiscard]] core::Result<void> assignStudentToClass(const std::string& emailOrRegNo, const std::string& classId, const std::string& className = "");
+    [[nodiscard]] core::Result<void> assignFacultyToClass(const std::string& emailOrEmpId, const std::string& classId);
 
     [[nodiscard]] std::vector<UserRecord> getAllUsers() const;
     [[nodiscard]] std::vector<UserRecord> getUsersByRole(core::UserRole role) const;

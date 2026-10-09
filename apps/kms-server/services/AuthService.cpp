@@ -645,7 +645,20 @@ core::Result<void> AuthService::assignStudentToClass(const std::string& emailOrR
     return core::Result<void>::err(res.message);
 }
 
+core::Result<void> AuthService::assignFacultyToClass(const std::string& emailOrEmpId, const std::string& classId) {
+    auto res = SessionCoordinatorService::instance().assignFacultyToClass(classId, emailOrEmpId, "SYSTEM", core::UserRole::Admin);
+    if (res.isOk()) {
+        reloadFromDatabase();
+        return core::Result<void>::ok();
+    }
+    return res;
+}
+
 std::vector<UserRecord> AuthService::getAllUsers() const {
+    auto dbUsers = db::DatabaseManager::instance().getAllUsers();
+    if (!dbUsers.empty()) {
+        return dbUsers;
+    }
     std::lock_guard<std::mutex> lock(m_mutex);
     std::vector<UserRecord> list;
     for (const auto& [_, u] : m_users) {
@@ -655,6 +668,10 @@ std::vector<UserRecord> AuthService::getAllUsers() const {
 }
 
 std::vector<UserRecord> AuthService::getUsersByRole(core::UserRole role) const {
+    auto dbUsers = db::DatabaseManager::instance().getUsersByRole(role);
+    if (!dbUsers.empty()) {
+        return dbUsers;
+    }
     std::lock_guard<std::mutex> lock(m_mutex);
     std::vector<UserRecord> list;
     for (const auto& [_, u] : m_users) {

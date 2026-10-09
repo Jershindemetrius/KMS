@@ -1467,6 +1467,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
         u.macAddress = body.hasKey("macAddress") ? body["macAddress"].asString() : "";
         u.ipOrHostname = body.hasKey("ipOrHostname") ? body["ipOrHostname"].asString() : "";
         std::string requestedClassId = body.hasKey("assignedClassId") ? body["assignedClassId"].asString() : "";
+        if (requestedClassId.empty() && body.hasKey("classId")) requestedClassId = body["classId"].asString();
+        if (requestedClassId.empty() && body.hasKey("assignedClass")) requestedClassId = body["assignedClass"].asString();
         std::string requestedDeviceId = body.hasKey("assignedDeviceId") ? body["assignedDeviceId"].asString() : (body.hasKey("deviceId") ? body["deviceId"].asString() : "");
         u.assignedClassId.clear();
         u.assignedClassName.clear();
@@ -1485,11 +1487,22 @@ void ApiController::registerRoutes(HttpRouter& router) {
             }
         }
 
-        if (!requestedClassId.empty() && u.role == core::UserRole::Student) {
-            auto assignRes = SessionCoordinatorService::instance().assignStudentToClass(requestedClassId, u.userId, sess->userId, sess->role);
-            if (assignRes.status == AssignStudentResult::Status::Ok || assignRes.status == AssignStudentResult::Status::IdempotentOk) {
-                u.assignedClassId = requestedClassId;
-                u.assignedClassName = assignRes.currentClassName;
+        if (!requestedClassId.empty()) {
+            if (u.role == core::UserRole::Student) {
+                auto assignRes = SessionCoordinatorService::instance().assignStudentToClass(requestedClassId, u.userId, sess->userId, sess->role);
+                if (assignRes.status == AssignStudentResult::Status::Ok || assignRes.status == AssignStudentResult::Status::IdempotentOk) {
+                    u.assignedClassId = requestedClassId;
+                    u.assignedClassName = assignRes.currentClassName;
+                    (void)AuthService::instance().updateUser(u);
+                }
+            } else if (u.role == core::UserRole::Faculty) {
+                auto facAssignRes = SessionCoordinatorService::instance().assignFacultyToClass(requestedClassId, u.userId, sess->userId, sess->role);
+                if (facAssignRes.isOk()) {
+                    u.assignedClassId = requestedClassId;
+                    auto clOpt = SessionCoordinatorService::instance().getClassById(requestedClassId);
+                    if (clOpt) u.assignedClassName = clOpt->courseCode + " (" + clOpt->section + ")";
+                    (void)AuthService::instance().updateUser(u);
+                }
             }
         }
 
@@ -3031,12 +3044,63 @@ void ApiController::registerRoutes(HttpRouter& router) {
             u.dobPassword.clear();
         }
 
+        if (body.hasKey("assignedClassId") || body.hasKey("classId")) {
+            std::string newClassId = body.hasKey("assignedClassId") ? body["assignedClassId"].asString() : body["classId"].asString();
+            if (u.role == core::UserRole::Student) {
+                if (newClassId != u.assignedClassId) {
+                    if (newClassId.empty()) {
+                        (void)SessionCoordinatorService::instance().removeStudentFromClass(u.assignedClassId, u.userId, sess->userId, sess->role);
+                        u.assignedClassId.clear();
+                        u.assignedClassName.clear();
+                    } else {
+                        if (!u.assignedClassId.empty()) {
+                            (void)SessionCoordinatorService::instance().transferStudentClass(u.userId, newClassId, sess->userId, sess->role);
+                        } else {
+                            (void)SessionCoordinatorService::instance().assignStudentToClass(newClassId, u.userId, sess->userId, sess->role);
+                        }
+                        u.assignedClassId = newClassId;
+                        auto clOpt = SessionCoordinatorService::instance().getClassById(newClassId);
+                        if (clOpt) u.assignedClassName = clOpt->courseCode + " (" + clOpt->section + ")";
+                    }
+                }
+            } else if (u.role == core::UserRole::Faculty) {
+                if (newClassId != u.assignedClassId) {
+                    if (newClassId.empty()) {
+                        (void)SessionCoordinatorService::instance().removeFacultyFromClass(u.assignedClassId, sess->userId, sess->role);
+                        u.assignedClassId.clear();
+                        u.assignedClassName.clear();
+                    } else {
+                        (void)SessionCoordinatorService::instance().assignFacultyToClass(newClassId, u.userId, sess->userId, sess->role);
+                        u.assignedClassId = newClassId;
+                        auto clOpt = SessionCoordinatorService::instance().getClassById(newClassId);
+                        if (clOpt) u.assignedClassName = clOpt->courseCode + " (" + clOpt->section + ")";
+                    }
+                }
+            }
+        }
+
+        if (body.hasKey("assignedDeviceId") || body.hasKey("deviceId")) {
+            std::string newDevId = body.hasKey("assignedDeviceId") ? body["assignedDeviceId"].asString() : body["deviceId"].asString();
+            if (newDevId != u.assignedDeviceId) {
+                if (newDevId.empty()) {
+                    (void)DeviceRegistryService::instance().unassignUser(u.userId, sess->userId);
+                    u.assignedDeviceId.clear();
+                } else {
+                    (void)DeviceRegistryService::instance().assignDeviceToUser(newDevId, u.userId, sess->userId);
+                    u.assignedDeviceId = newDevId;
+                }
+            }
+        }
+
         auto updateRes = AuthService::instance().updateUser(u);
         if (!updateRes.isOk()) return HttpResponse::error(400, updateRes.error());
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["userId"] = userId;
+        resp["assignedClassId"] = u.assignedClassId;
+        resp["assignedClassName"] = u.assignedClassName;
+        resp["assignedDeviceId"] = u.assignedDeviceId;
         return HttpResponse::ok(resp);
     });
 

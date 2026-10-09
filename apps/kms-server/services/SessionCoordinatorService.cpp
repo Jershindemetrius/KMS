@@ -216,6 +216,7 @@ core::Result<void> SessionCoordinatorService::assignFacultyToClass(const core::C
     }
 
     ClassRecord updatedRec = classOpt.value();
+    std::string prevFacId = updatedRec.assignedFacultyId;
     updatedRec.assignedFacultyId = facOpt->userId;
     updatedRec.assignedFacultyEmail = facOpt->email;
     updatedRec.assignedFacultyName = facOpt->fullName;
@@ -225,6 +226,25 @@ core::Result<void> SessionCoordinatorService::assignFacultyToClass(const core::C
         KMS_LOG_WARN("Failed to persist faculty assignment to database: " + dbRes.error());
         return dbRes;
     }
+
+    // If a different faculty was previously assigned to this class, clear their assigned class
+    if (!prevFacId.empty() && prevFacId != facOpt->userId) {
+        auto prevFacUser = db::DatabaseManager::instance().getUserById(prevFacId);
+        if (prevFacUser && prevFacUser->assignedClassId == classId) {
+            core::UserRecord prevUser = prevFacUser.value();
+            prevUser.assignedClassId.clear();
+            prevUser.assignedClassName.clear();
+            (void)db::DatabaseManager::instance().saveUser(prevUser);
+            (void)AuthService::instance().updateUser(prevUser);
+        }
+    }
+
+    // Update the newly assigned Faculty UserRecord with assignedClassId & assignedClassName
+    core::UserRecord updatedFaculty = facOpt.value();
+    updatedFaculty.assignedClassId = classId;
+    updatedFaculty.assignedClassName = updatedRec.courseCode + " (" + updatedRec.section + ")";
+    (void)db::DatabaseManager::instance().saveUser(updatedFaculty);
+    (void)AuthService::instance().updateUser(updatedFaculty);
 
     m_classes[classId] = updatedRec;
     AuditService::instance().recordEvent(requestingUserId, requestingRole, "FACULTY_ASSIGNED_TO_CLASS", "SUCCESS", facOpt->email, classId);
@@ -245,6 +265,7 @@ core::Result<void> SessionCoordinatorService::removeFacultyFromClass(const core:
 
     ClassRecord updatedRec = classOpt.value();
     std::string prevFac = updatedRec.assignedFacultyEmail;
+    std::string prevFacId = updatedRec.assignedFacultyId;
     updatedRec.assignedFacultyId.clear();
     updatedRec.assignedFacultyEmail.clear();
     updatedRec.assignedFacultyName.clear();
@@ -252,6 +273,17 @@ core::Result<void> SessionCoordinatorService::removeFacultyFromClass(const core:
     auto dbRes = db::DatabaseManager::instance().saveClass(updatedRec);
     if (!dbRes.isOk()) {
         return dbRes;
+    }
+
+    if (!prevFacId.empty()) {
+        auto prevFacUser = db::DatabaseManager::instance().getUserById(prevFacId);
+        if (prevFacUser && prevFacUser->assignedClassId == classId) {
+            core::UserRecord prevUser = prevFacUser.value();
+            prevUser.assignedClassId.clear();
+            prevUser.assignedClassName.clear();
+            (void)db::DatabaseManager::instance().saveUser(prevUser);
+            (void)AuthService::instance().updateUser(prevUser);
+        }
     }
 
     m_classes[classId] = updatedRec;
@@ -351,6 +383,7 @@ AssignStudentResult SessionCoordinatorService::assignStudentToClass(const core::
     if (!studentSaveRes.isOk()) {
         return { AssignStudentResult::Status::DatabaseError, "Failed to update student assignment: " + studentSaveRes.error(), studentOpt->userId, studentOpt->email, "", "" };
     }
+    (void)AuthService::instance().updateUser(updatedStudent);
 
     m_classes[classId] = updatedClass;
 
@@ -405,6 +438,7 @@ core::Result<void> SessionCoordinatorService::removeStudentFromClass(const core:
         updatedStudent.assignedClassId.clear();
         updatedStudent.assignedClassName.clear();
         (void)db::DatabaseManager::instance().saveUser(updatedStudent);
+        (void)AuthService::instance().updateUser(updatedStudent);
     }
 
     auto dbRes = db::DatabaseManager::instance().saveClass(updatedClass);
@@ -472,6 +506,7 @@ core::Result<void> SessionCoordinatorService::transferStudentClass(const std::st
     updatedStudent.assignedClassId = targetClassId;
     updatedStudent.assignedClassName = targetClass.courseCode + " (" + targetClass.section + ")";
     (void)db::DatabaseManager::instance().saveUser(updatedStudent);
+    (void)AuthService::instance().updateUser(updatedStudent);
 
     AuditService::instance().recordEvent(requestingUserId, requestingRole, "STUDENT_CLASS_TRANSFERRED", "SUCCESS", updatedStudent.email + " -> " + targetClass.courseCode, targetClassId);
     KMS_LOG_INFO("Transferred student " + updatedStudent.email + " to class " + targetClass.courseCode);

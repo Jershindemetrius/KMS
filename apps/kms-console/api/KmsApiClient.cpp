@@ -1088,8 +1088,12 @@ core::Result<UserModel> KmsApiClient::createUser(const UserModel& user, const st
     }
     auto json = core::json::Value::parse(r.body);
     UserModel res = user;
-    if (json.isObject() && json.hasKey("userId")) res.userId = json["userId"].asString();
-    if (json.isObject() && json.hasKey("assignedDeviceId")) res.assignedDeviceId = json["assignedDeviceId"].asString();
+    if (json.isObject()) {
+        if (json.hasKey("userId")) res.userId = json["userId"].asString();
+        if (json.hasKey("assignedDeviceId")) res.assignedDeviceId = json["assignedDeviceId"].asString();
+        if (json.hasKey("assignedClassId")) res.assignedClassId = json["assignedClassId"].asString();
+        if (json.hasKey("assignedClassName")) res.assignedClassName = json["assignedClassName"].asString();
+    }
     return core::Result<UserModel>::ok(res);
 }
 
@@ -1107,7 +1111,6 @@ core::Result<void> KmsApiClient::updateUser(const std::string& userId, const Use
     body["ipOrHostname"] = user.ipOrHostname;
 
     auto r = request("PUT", "/api/v1/users/" + userId, body.serialize());
-    return (r.statusCode == 200 || r.statusCode == 204) ? core::Result<void>::ok() : core::Result<void>::err("Failed to update user");
     return (r.statusCode == 200 || r.statusCode == 204) ? core::Result<void>::ok() : core::Result<void>::err("Failed to update user");
 }
 
