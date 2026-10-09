@@ -122,7 +122,11 @@ void testTlsTransportFullSuite() {
     std::cout << "[TLS TEST 2/8] PASS: TLS Client handshake and health check succeeded" << std::endl;
 
     // 2. Authentication over TLS
-    auto loginRes = client.login("admin", "admin123");
+    (void)client.setupAdmin("admin@karunya.edu", "admin", "CampusAuthority#2026!", "Administrator");
+    auto loginRes = client.login("admin", "CampusAuthority#2026!");
+    if (!loginRes.isOk()) {
+        loginRes = client.login("admin@karunya.edu", "CampusAuthority#2026!");
+    }
     assert(loginRes.isOk() && "TLS Login failed");
     assert(client.isAuthenticated() && "Client auth token not stored");
     std::cout << "[TLS TEST 3/8] PASS: REST Authentication succeeded over TLS" << std::endl;
