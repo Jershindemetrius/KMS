@@ -301,30 +301,31 @@ AssignStudentResult SessionCoordinatorService::assignStudentToClass(const core::
         return { AssignStudentResult::Status::ClassNotFound, "Class not found: " + classId, "", "", "", "" };
     }
 
-    // Step 2: Resolve student
+    const auto& targetClass = classOpt.value();
+
+    // Step 2: Check authorization
+    if (requestingRole == core::UserRole::Faculty) {
+        if (targetClass.assignedFacultyId != requestingUserId && !core::iequals(targetClass.assignedFacultyEmail, requestingUserId)) {
+            return { AssignStudentResult::Status::Forbidden, "Forbidden: Faculty can only assign students to their own classes", "", "", "", "" };
+        }
+    } else if (requestingRole != core::UserRole::Admin) {
+        return { AssignStudentResult::Status::Forbidden, "Forbidden: Admin or Faculty role required", "", "", "", "" };
+    }
+
+    // Step 3: Resolve student
     auto studentOpt = db::DatabaseManager::instance().getUserById(studentIdentifier);
     if (!studentOpt) studentOpt = db::DatabaseManager::instance().getUserByRegistrationNumber(studentIdentifier);
     if (!studentOpt) studentOpt = db::DatabaseManager::instance().getUserByUsername(studentIdentifier);
     if (!studentOpt) studentOpt = db::DatabaseManager::instance().getUserByEmail(studentIdentifier);
 
-    // Step 3: Verify student exists
+    // Step 4: Verify student exists
     if (!studentOpt.has_value() || studentOpt->deleted) {
         return { AssignStudentResult::Status::StudentNotFound, "Student not found in directory: " + studentIdentifier, "", "", "", "" };
     }
 
-    // Step 4: Verify student role
+    // Step 5: Verify student role
     if (studentOpt->role != core::UserRole::Student) {
         return { AssignStudentResult::Status::InvalidRole, "User is not a student account: " + studentIdentifier, studentOpt->userId, studentOpt->email, "", "" };
-    }
-
-    // Step 5: Check authorization
-    const auto& targetClass = classOpt.value();
-    if (requestingRole == core::UserRole::Faculty) {
-        if (targetClass.assignedFacultyId != requestingUserId && !core::iequals(targetClass.assignedFacultyEmail, requestingUserId)) {
-            return { AssignStudentResult::Status::Forbidden, "Forbidden: Faculty can only assign students to their own classes", studentOpt->userId, studentOpt->email, "", "" };
-        }
-    } else if (requestingRole != core::UserRole::Admin) {
-        return { AssignStudentResult::Status::Forbidden, "Forbidden: Admin or Faculty role required", studentOpt->userId, studentOpt->email, "", "" };
     }
 
     // Step 6: Check current assignment (One-Student-One-Class Rule)

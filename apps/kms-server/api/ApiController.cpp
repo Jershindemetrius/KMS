@@ -139,7 +139,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             }
         }
 
-        // 1. If device ID is provided, check device existence, active status, and token validity
+        // 1. If device ID is provided, check device existence
         if (!reqDeviceId.empty()) {
             auto devOpt = DeviceRegistryService::instance().getDevice(reqDeviceId);
             if (!devOpt.has_value()) {
@@ -149,36 +149,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
                 errObj["message"] = "Unknown device: " + reqDeviceId;
                 return HttpResponse::json(403, errObj);
             }
-            if (devOpt->status == core::DeviceStatus::Disabled) {
-                AuditService::instance().recordEvent(username, targetUser ? targetUser->role : core::UserRole::Unknown, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Disabled/Blocked device: " + reqDeviceId, reqDeviceId, req.clientIp);
-                core::json::Value errObj(core::json::Object{});
-                errObj["error"] = "DEVICE_DISABLED";
-                errObj["message"] = "Forbidden: Workstation is disabled or blocked by administrator.";
-                return HttpResponse::json(403, errObj);
-            }
-            if (devOpt->status == core::DeviceStatus::Revoked) {
-                AuditService::instance().recordEvent(username, targetUser ? targetUser->role : core::UserRole::Unknown, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Revoked device: " + reqDeviceId, reqDeviceId, req.clientIp);
-                core::json::Value errObj(core::json::Object{});
-                errObj["error"] = "DEVICE_REVOKED";
-                errObj["message"] = "Forbidden: Device credentials have been revoked.";
-                return HttpResponse::json(403, errObj);
-            }
-            if (!devOpt->authToken.empty() && !reqDeviceToken.empty()) {
-                if (!core::security::CryptoUtils::constantTimeCompare(devOpt->authToken, reqDeviceToken)) {
-                    AuditService::instance().recordEvent(username, targetUser ? targetUser->role : core::UserRole::Unknown, "INVALID_DEVICE_CREDENTIAL", "FAILURE", "Device token mismatch: " + reqDeviceId, reqDeviceId, req.clientIp);
-                    core::json::Value errObj(core::json::Object{});
-                    errObj["error"] = "INVALID_DEVICE_CREDENTIAL";
-                    errObj["message"] = "Unauthorized: Invalid device authentication token";
-                    return HttpResponse::json(401, errObj);
-                }
-            }
-        }
 
-        // 2. Student Role Enforcements
-        if (targetUser && targetUser->role == core::UserRole::Student) {
-            // If user is bound to a specific physical device:
-            if (!targetUser->assignedDeviceId.empty()) {
-                if (reqDeviceId.empty() || reqDeviceId != targetUser->assignedDeviceId) {
+            // 2. Student Role Enforcements: One student bound to specific physical workstation
+            if (targetUser && targetUser->role == core::UserRole::Student) {
+                if (!targetUser->assignedDeviceId.empty() && reqDeviceId != targetUser->assignedDeviceId) {
                     AuditService::instance().recordEvent(targetUser->userId, targetUser->role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Student " + targetUser->email + " attempted login from unauthorized device " + reqDeviceId + " (bound to " + targetUser->assignedDeviceId + ")", reqDeviceId, req.clientIp);
                     core::json::Value errObj(core::json::Object{});
                     errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
@@ -187,10 +161,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
                     errObj["attemptedDeviceId"] = reqDeviceId;
                     return HttpResponse::json(403, errObj);
                 }
-            } else if (!reqDeviceId.empty()) {
                 // Check if this physical workstation is assigned to ANOTHER active student
-                auto devOpt = DeviceRegistryService::instance().getDevice(reqDeviceId);
-                if (devOpt && !devOpt->currentUserId.empty() && devOpt->currentUserId != targetUser->userId) {
+                if (!devOpt->currentUserId.empty() && devOpt->currentUserId != targetUser->userId) {
                     auto otherUser = db::DatabaseManager::instance().getUserById(devOpt->currentUserId);
                     if (otherUser && otherUser->isActive && !otherUser->deleted && otherUser->role == core::UserRole::Student) {
                         AuditService::instance().recordEvent(targetUser->userId, targetUser->role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Workstation " + reqDeviceId + " is assigned to student " + otherUser->email, reqDeviceId, req.clientIp);
@@ -201,28 +173,49 @@ void ApiController::registerRoutes(HttpRouter& router) {
                     }
                 }
             }
-        }
 
-        // 3. Faculty Role Enforcements
-        if (targetUser && targetUser->role == core::UserRole::Faculty) {
-            if (!targetUser->assignedDeviceId.empty() && !reqDeviceId.empty() && reqDeviceId != targetUser->assignedDeviceId) {
-                AuditService::instance().recordEvent(targetUser->userId, targetUser->role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Faculty " + targetUser->email + " attempted login from unauthorized device " + reqDeviceId, reqDeviceId, req.clientIp);
+            // 3. Faculty Role Enforcements
+            if (targetUser && targetUser->role == core::UserRole::Faculty) {
+                if (!targetUser->assignedDeviceId.empty() && reqDeviceId != targetUser->assignedDeviceId) {
+                    AuditService::instance().recordEvent(targetUser->userId, targetUser->role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Faculty " + targetUser->email + " attempted login from unauthorized device " + reqDeviceId, reqDeviceId, req.clientIp);
+                    core::json::Value errObj(core::json::Object{});
+                    errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
+                    errObj["message"] = "This faculty account is restricted to an authorized workstation.";
+                    return HttpResponse::json(403, errObj);
+                }
+            }
+
+            // 4. Check device status (Disabled / Revoked / PendingApproval)
+            if (devOpt->status == core::DeviceStatus::Disabled) {
+                AuditService::instance().recordEvent(username, targetUser ? targetUser->role : core::UserRole::Unknown, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Disabled/Blocked device: " + reqDeviceId, reqDeviceId, req.clientIp);
                 core::json::Value errObj(core::json::Object{});
-                errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
-                errObj["message"] = "This faculty account is restricted to an authorized workstation.";
+                errObj["error"] = "DEVICE_DISABLED";
+                errObj["message"] = "Forbidden: Workstation is disabled or blocked by administrator.";
                 return HttpResponse::json(403, errObj);
             }
-            if (!reqDeviceId.empty()) {
-                auto devOpt = DeviceRegistryService::instance().getDevice(reqDeviceId);
-                if (devOpt && !devOpt->currentUserId.empty() && devOpt->currentUserId != targetUser->userId) {
-                    auto otherUser = db::DatabaseManager::instance().getUserById(devOpt->currentUserId);
-                    if (otherUser && otherUser->isActive && !otherUser->deleted && otherUser->userId != targetUser->userId) {
-                        AuditService::instance().recordEvent(targetUser->userId, targetUser->role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Workstation assigned to another user", reqDeviceId, req.clientIp);
-                        core::json::Value errObj(core::json::Object{});
-                        errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
-                        errObj["message"] = "This workstation is assigned to another user.";
-                        return HttpResponse::json(403, errObj);
-                    }
+            if (devOpt->status == core::DeviceStatus::Revoked || devOpt->authToken.empty()) {
+                AuditService::instance().recordEvent(username, targetUser ? targetUser->role : core::UserRole::Unknown, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Revoked device: " + reqDeviceId, reqDeviceId, req.clientIp);
+                core::json::Value errObj(core::json::Object{});
+                errObj["error"] = "DEVICE_REVOKED";
+                errObj["message"] = "Forbidden: Device credentials have been revoked.";
+                return HttpResponse::json(403, errObj);
+            }
+            if (devOpt->status == core::DeviceStatus::PendingApproval) {
+                AuditService::instance().recordEvent(username, targetUser ? targetUser->role : core::UserRole::Unknown, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Pending device: " + reqDeviceId, reqDeviceId, req.clientIp);
+                core::json::Value errObj(core::json::Object{});
+                errObj["error"] = "DEVICE_PENDING_APPROVAL";
+                errObj["message"] = "Forbidden: Workstation is pending administrator approval.";
+                return HttpResponse::json(403, errObj);
+            }
+
+            // 5. Cryptographic Device Token Verification
+            if (!devOpt->authToken.empty() && !reqDeviceToken.empty()) {
+                if (!core::security::CryptoUtils::constantTimeCompare(devOpt->authToken, reqDeviceToken)) {
+                    AuditService::instance().recordEvent(username, targetUser ? targetUser->role : core::UserRole::Unknown, "INVALID_DEVICE_CREDENTIAL", "FAILURE", "Device token mismatch: " + reqDeviceId, reqDeviceId, req.clientIp);
+                    core::json::Value errObj(core::json::Object{});
+                    errObj["error"] = "INVALID_DEVICE_CREDENTIAL";
+                    errObj["message"] = "Unauthorized: Invalid device authentication token";
+                    return HttpResponse::json(401, errObj);
                 }
             }
         }
@@ -3081,6 +3074,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (body.hasKey("registrationNumber")) u.registrationNumber = body["registrationNumber"].asString();
         if (body.hasKey("macAddress")) u.macAddress = body["macAddress"].asString();
         if (body.hasKey("ipOrHostname")) u.ipOrHostname = body["ipOrHostname"].asString();
+        if (body.hasKey("isActive")) {
+            u.isActive = body["isActive"].asBool();
+        } else if (body.hasKey("status")) {
+            u.isActive = (body["status"].asString() == "Active");
+        }
         if (body.hasKey("password") && !body["password"].asString().empty()) {
             std::string newPw = body["password"].asString();
             auto pwCheck = AuthService::validatePasswordStrength(newPw);

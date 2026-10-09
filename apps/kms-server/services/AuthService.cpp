@@ -533,6 +533,10 @@ core::Result<void> AuthService::updateUser(const UserRecord& user) {
     it->second = updatedRecord;
     indexUserLocked(updatedRecord);
 
+    if (!updatedRecord.isActive) {
+        invalidateUserSessionsLocked(user.userId);
+    }
+
     return core::Result<void>::ok();
 }
 

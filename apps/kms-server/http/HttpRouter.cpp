@@ -96,32 +96,52 @@ HttpResponse HttpRouter::route(const HttpRequest& request) const {
         return resp;
     };
 
+    HttpRequest cleanReq = request;
+    size_t qPos = cleanReq.path.find('?');
+    if (qPos != std::string::npos) {
+        std::string qStr = cleanReq.path.substr(qPos + 1);
+        cleanReq.path = cleanReq.path.substr(0, qPos);
+        if (cleanReq.queryParams.empty() && !qStr.empty()) {
+            std::stringstream ss(qStr);
+            std::string pair;
+            while (std::getline(ss, pair, '&')) {
+                if (pair.empty()) continue;
+                auto eq = pair.find('=');
+                if (eq != std::string::npos) {
+                    cleanReq.queryParams[pair.substr(0, eq)] = pair.substr(eq + 1);
+                } else {
+                    cleanReq.queryParams[pair] = "";
+                }
+            }
+        }
+    }
+
     // Execute middleware chain
     for (const auto& mw : m_middlewares) {
-        auto maybeEarlyResp = mw(request);
+        auto maybeEarlyResp = mw(cleanReq);
         if (maybeEarlyResp.has_value()) {
             return applyCorsWrap(maybeEarlyResp.value());
         }
     }
 
     // 1. Fast O(1) exact route lookup
-    auto exactMapIt = m_exactRoutes.find(request.method);
+    auto exactMapIt = m_exactRoutes.find(cleanReq.method);
     if (exactMapIt != m_exactRoutes.end()) {
-        auto routeIt = exactMapIt->second.find(request.path);
+        auto routeIt = exactMapIt->second.find(cleanReq.path);
         if (routeIt != exactMapIt->second.end()) {
-            return applyCorsWrap(routeIt->second(request));
+            return applyCorsWrap(routeIt->second(cleanReq));
         }
     }
 
     // 2. Parameterized routes with fast segment count pre-rejection
-    auto reqSegs = splitPathSegments(request.path);
+    auto reqSegs = splitPathSegments(cleanReq.path);
     for (const auto& entry : m_parameterizedRoutes) {
-        if (entry.method != request.method) continue;
+        if (entry.method != cleanReq.method) continue;
         if (entry.segmentCount != reqSegs.size()) continue;
 
         std::map<std::string, std::string> params;
         if (matchParameterized(entry, reqSegs, params)) {
-            HttpRequest enrichedReq = request;
+            HttpRequest enrichedReq = cleanReq;
             for (const auto& [k, v] : params) {
                 enrichedReq.pathParams[k] = v;
             }

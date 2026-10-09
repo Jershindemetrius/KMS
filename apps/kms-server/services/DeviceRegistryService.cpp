@@ -531,8 +531,9 @@ core::Result<void> DeviceRegistryService::revokeDevice(const core::DeviceId& dev
     }
     core::DeviceInfo updatedDev = it->second;
     updatedDev.authToken.clear();
-    updatedDev.status = core::DeviceStatus::PendingApproval;
+    updatedDev.status = core::DeviceStatus::Revoked;
     std::string prevUser = updatedDev.currentUserId;
+    if (prevUser.empty()) prevUser = updatedDev.assignedUserId;
     updatedDev.currentUserId.clear();
     updatedDev.assignedUserId.clear();
     updatedDev.assignedUserRole.clear();
@@ -547,6 +548,8 @@ core::Result<void> DeviceRegistryService::revokeDevice(const core::DeviceId& dev
             core::UserRecord u = *userOpt;
             u.assignedDeviceId.clear();
             (void)db::DatabaseManager::instance().saveUser(u);
+            (void)AuthService::instance().updateUser(u);
+            AuthService::instance().invalidateUserSessions(prevUser);
         }
     }
 

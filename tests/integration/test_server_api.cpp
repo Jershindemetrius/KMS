@@ -1154,13 +1154,18 @@ void testCompleteHardeningIntegration24Scenarios() {
     DeviceRegistryService::instance().reloadFromDatabase();
     SessionCoordinatorService::instance().reloadFromDatabase();
 
-    // 0. Setup Administrator
+    // 0. Setup / Authenticate Administrator
+    std::string adminPass = "CampusAuthority#2026!";
+    auto adminUserOpt = AuthService::instance().getUserByEmail("admin@karunya.edu");
+    if (adminUserOpt) {
+        (void)AuthService::instance().adminResetPassword(adminUserOpt->userId, adminPass);
+    }
     HttpRequest adminLogReq;
     adminLogReq.method = HttpMethod::Post;
     adminLogReq.path = "/api/v1/auth/login";
     core::json::Value adminLogBody(core::json::Object{});
     adminLogBody["email"] = "admin@karunya.edu";
-    adminLogBody["password"] = "SecureAdmin#2026!";
+    adminLogBody["password"] = adminPass;
     adminLogReq.body = adminLogBody.serialize();
     auto adminLogResp = router.route(adminLogReq);
     if (adminLogResp.statusCode != 200) {
@@ -1170,7 +1175,7 @@ void testCompleteHardeningIntegration24Scenarios() {
         core::json::Value setupAdminBody(core::json::Object{});
         setupAdminBody["fullName"] = "KMS Administrator";
         setupAdminBody["email"] = "admin@karunya.edu";
-        setupAdminBody["password"] = "SecureAdmin#2026!";
+        setupAdminBody["password"] = adminPass;
         setupAdminReq.body = setupAdminBody.serialize();
         (void)router.route(setupAdminReq);
         adminLogResp = router.route(adminLogReq);
@@ -1179,8 +1184,9 @@ void testCompleteHardeningIntegration24Scenarios() {
     std::string adminToken = core::json::Value::parse(adminLogResp.body)["token"].asString();
 
     // SCENARIO 1: Create Student (Rahul Kumar, 23CS001)
-    std::string studentEmail = "rahul.23cs001@karunya.edu";
-    std::string studentReg = "23CS001";
+    std::string uniqueSuffix = core::Uuid::generateV4().substr(0, 6);
+    std::string studentEmail = "rahul.23cs001." + uniqueSuffix + "@karunya.edu";
+    std::string studentReg = "23CS" + uniqueSuffix;
     std::string studentPass = "RahulSecret#2026!";
     HttpRequest createStuReq;
     createStuReq.method = HttpMethod::Post;
@@ -1203,13 +1209,17 @@ void testCompleteHardeningIntegration24Scenarios() {
     // SCENARIO 2: Register Device PC-01 (LAB-PC-01) and PC-02 (LAB-PC-02)
     std::string dev1Id = "pc-01-" + core::Uuid::generateV4().substr(0, 8);
     std::string dev2Id = "pc-02-" + core::Uuid::generateV4().substr(0, 8);
+    std::string host1 = "LAB-PC-01-" + uniqueSuffix;
+    std::string host2 = "LAB-PC-02-" + uniqueSuffix;
+    std::string mac1 = "00:50:56:" + uniqueSuffix.substr(0, 2) + ":" + uniqueSuffix.substr(2, 2) + ":01";
+    std::string mac2 = "00:50:56:" + uniqueSuffix.substr(0, 2) + ":" + uniqueSuffix.substr(2, 2) + ":02";
     HttpRequest regDev1Req;
     regDev1Req.method = HttpMethod::Post;
     regDev1Req.path = "/api/v1/devices/register";
     core::json::Value dev1Body(core::json::Object{});
     dev1Body["deviceId"] = dev1Id;
-    dev1Body["hostname"] = "LAB-PC-01";
-    dev1Body["macAddress"] = "00:50:56:C0:00:01";
+    dev1Body["hostname"] = host1;
+    dev1Body["macAddress"] = mac1;
     dev1Body["platform"] = "Windows";
     dev1Body["os"] = "Windows";
     dev1Body["currentIp"] = "192.168.10.101";
@@ -1223,8 +1233,8 @@ void testCompleteHardeningIntegration24Scenarios() {
     regDev2Req.path = "/api/v1/devices/register";
     core::json::Value dev2Body(core::json::Object{});
     dev2Body["deviceId"] = dev2Id;
-    dev2Body["hostname"] = "LAB-PC-02";
-    dev2Body["macAddress"] = "00:50:56:C0:00:02";
+    dev2Body["hostname"] = host2;
+    dev2Body["macAddress"] = mac2;
     dev2Body["platform"] = "Windows";
     dev2Body["os"] = "Windows";
     dev2Body["currentIp"] = "192.168.10.102";
@@ -1232,7 +1242,7 @@ void testCompleteHardeningIntegration24Scenarios() {
     auto regDev2Resp = router.route(regDev2Req);
     KMS_TEST_CHECK(regDev2Resp.statusCode == 200, "[SCENARIO 2] Device 2 registration must succeed");
     std::string dev2Token = core::json::Value::parse(regDev2Resp.body)["authToken"].asString();
-    std::cout << "  [SCENARIO 2 PASS] Devices registered: LAB-PC-01 & LAB-PC-02" << std::endl;
+    std::cout << "  [SCENARIO 2 PASS] Devices registered: " << host1 << " & " << host2 << std::endl;
 
     // SCENARIO 3: Assign PC-01 to student Rahul
     HttpRequest assignDev1Req;
@@ -1405,11 +1415,12 @@ void testCompleteHardeningIntegration24Scenarios() {
     createFacAlphaReq.path = "/api/v1/users";
     createFacAlphaReq.headers["Authorization"] = "Bearer " + adminToken;
     core::json::Value facAlphaBody(core::json::Object{});
-    std::string facAlphaEmail = "prof.alpha@karunya.edu";
+    std::string facAlphaEmail = "prof.alpha." + uniqueSuffix + "@karunya.edu";
+    std::string facAlphaEmp = "EMP_A_" + uniqueSuffix;
     facAlphaBody["fullName"] = "Dr. Alpha Faculty";
     facAlphaBody["email"] = facAlphaEmail;
-    facAlphaBody["username"] = "EMP001";
-    facAlphaBody["employeeId"] = "EMP001";
+    facAlphaBody["username"] = facAlphaEmp;
+    facAlphaBody["employeeId"] = facAlphaEmp;
     facAlphaBody["password"] = "FacultyAlpha#2026!";
     facAlphaBody["role"] = "Faculty";
     facAlphaBody["department"] = "CSE";
@@ -1492,11 +1503,12 @@ void testCompleteHardeningIntegration24Scenarios() {
     createFacBetaReq.path = "/api/v1/users";
     createFacBetaReq.headers["Authorization"] = "Bearer " + adminToken;
     core::json::Value facBetaBody(core::json::Object{});
-    std::string facBetaEmail = "prof.beta@karunya.edu";
+    std::string facBetaEmail = "prof.beta." + uniqueSuffix + "@karunya.edu";
+    std::string facBetaEmp = "EMP_B_" + uniqueSuffix;
     facBetaBody["fullName"] = "Dr. Beta Faculty";
     facBetaBody["email"] = facBetaEmail;
-    facBetaBody["username"] = "EMP002";
-    facBetaBody["employeeId"] = "EMP002";
+    facBetaBody["username"] = facBetaEmp;
+    facBetaBody["employeeId"] = facBetaEmp;
     facBetaBody["password"] = "FacultyBeta#2026!";
     facBetaBody["role"] = "Faculty";
     facBetaBody["department"] = "IT";
@@ -1561,10 +1573,10 @@ void testCompleteHardeningIntegration24Scenarios() {
     std::cout << "  [SCENARIO 23 PASS] Automated database integrity diagnostics verified (isHealthy: true)" << std::endl;
 
     // SCENARIO 24: Server Restart / Database Reload Recovery -> Zero duplicates and full consistency
-    db::DatabaseManager::instance().loadFromDisk();
-    AuthService::instance().reloadFromDatabase();
-    DeviceRegistryService::instance().reloadFromDatabase();
-    SessionCoordinatorService::instance().reloadFromDatabase();
+    (void)db::DatabaseManager::instance().loadFromDisk();
+    (void)AuthService::instance().reloadFromDatabase();
+    (void)DeviceRegistryService::instance().reloadFromDatabase();
+    (void)SessionCoordinatorService::instance().reloadFromDatabase();
 
     auto postReloadUsers = db::DatabaseManager::instance().getAllUsers();
     auto postReloadClasses = db::DatabaseManager::instance().getAllClasses();
