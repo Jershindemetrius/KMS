@@ -124,6 +124,109 @@ void ApiController::registerRoutes(HttpRouter& router) {
             }
         }
 
+        // Pre-validate Target User Account
+        std::optional<core::UserRecord> targetUser = AuthService::instance().getUserByEmail(username);
+        if (!targetUser) targetUser = AuthService::instance().getUserByUsername(username);
+        if (!targetUser) targetUser = AuthService::instance().getUserByRegistrationNumber(username);
+
+        if (targetUser) {
+            if (!targetUser->isActive || targetUser->deleted) {
+                AuditService::instance().recordEvent(username, targetUser->role, "LOGIN_FAILED", "FAILURE", "Account disabled", reqDeviceId, req.clientIp);
+                core::json::Value errObj(core::json::Object{});
+                errObj["error"] = "ACCOUNT_DISABLED";
+                errObj["message"] = "Account has been disabled or deactivated by administrator.";
+                return HttpResponse::json(403, errObj);
+            }
+        }
+
+        // 1. If device ID is provided, check device existence, active status, and token validity
+        if (!reqDeviceId.empty()) {
+            auto devOpt = DeviceRegistryService::instance().getDevice(reqDeviceId);
+            if (!devOpt.has_value()) {
+                AuditService::instance().recordEvent(username, targetUser ? targetUser->role : core::UserRole::Unknown, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Unknown device: " + reqDeviceId, reqDeviceId, req.clientIp);
+                core::json::Value errObj(core::json::Object{});
+                errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
+                errObj["message"] = "Unknown device: " + reqDeviceId;
+                return HttpResponse::json(403, errObj);
+            }
+            if (devOpt->status == core::DeviceStatus::Disabled || devOpt->status == core::DeviceStatus::Blocked) {
+                AuditService::instance().recordEvent(username, targetUser ? targetUser->role : core::UserRole::Unknown, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Disabled/Blocked device: " + reqDeviceId, reqDeviceId, req.clientIp);
+                core::json::Value errObj(core::json::Object{});
+                errObj["error"] = "DEVICE_DISABLED";
+                errObj["message"] = "Forbidden: Workstation is disabled or blocked by administrator.";
+                return HttpResponse::json(403, errObj);
+            }
+            if (devOpt->status == core::DeviceStatus::Revoked) {
+                AuditService::instance().recordEvent(username, targetUser ? targetUser->role : core::UserRole::Unknown, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Revoked device: " + reqDeviceId, reqDeviceId, req.clientIp);
+                core::json::Value errObj(core::json::Object{});
+                errObj["error"] = "DEVICE_REVOKED";
+                errObj["message"] = "Forbidden: Device credentials have been revoked.";
+                return HttpResponse::json(403, errObj);
+            }
+            if (!devOpt->authToken.empty() && !reqDeviceToken.empty()) {
+                if (!core::security::CryptoUtils::constantTimeCompare(devOpt->authToken, reqDeviceToken)) {
+                    AuditService::instance().recordEvent(username, targetUser ? targetUser->role : core::UserRole::Unknown, "INVALID_DEVICE_CREDENTIAL", "FAILURE", "Device token mismatch: " + reqDeviceId, reqDeviceId, req.clientIp);
+                    core::json::Value errObj(core::json::Object{});
+                    errObj["error"] = "INVALID_DEVICE_CREDENTIAL";
+                    errObj["message"] = "Unauthorized: Invalid device authentication token";
+                    return HttpResponse::json(401, errObj);
+                }
+            }
+        }
+
+        // 2. Student Role Enforcements
+        if (targetUser && targetUser->role == core::UserRole::Student) {
+            // If user is bound to a specific physical device:
+            if (!targetUser->assignedDeviceId.empty()) {
+                if (reqDeviceId.empty() || reqDeviceId != targetUser->assignedDeviceId) {
+                    AuditService::instance().recordEvent(targetUser->userId, targetUser->role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Student " + targetUser->email + " attempted login from unauthorized device " + reqDeviceId + " (bound to " + targetUser->assignedDeviceId + ")", reqDeviceId, req.clientIp);
+                    core::json::Value errObj(core::json::Object{});
+                    errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
+                    errObj["message"] = "This student account is bound to workstation " + targetUser->assignedDeviceId + " and is not authorized to log in from this machine.";
+                    errObj["assignedDeviceId"] = targetUser->assignedDeviceId;
+                    errObj["attemptedDeviceId"] = reqDeviceId;
+                    return HttpResponse::json(403, errObj);
+                }
+            } else if (!reqDeviceId.empty()) {
+                // Check if this physical workstation is assigned to ANOTHER active student
+                auto devOpt = DeviceRegistryService::instance().getDevice(reqDeviceId);
+                if (devOpt && !devOpt->currentUserId.empty() && devOpt->currentUserId != targetUser->userId) {
+                    auto otherUser = db::DatabaseManager::instance().getUserById(devOpt->currentUserId);
+                    if (otherUser && otherUser->isActive && !otherUser->deleted && otherUser->role == core::UserRole::Student) {
+                        AuditService::instance().recordEvent(targetUser->userId, targetUser->role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Workstation " + reqDeviceId + " is assigned to student " + otherUser->email, reqDeviceId, req.clientIp);
+                        core::json::Value errObj(core::json::Object{});
+                        errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
+                        errObj["message"] = "This workstation is assigned to another student (" + otherUser->registrationNumber + ").";
+                        return HttpResponse::json(403, errObj);
+                    }
+                }
+            }
+        }
+
+        // 3. Faculty Role Enforcements
+        if (targetUser && targetUser->role == core::UserRole::Faculty) {
+            if (!targetUser->assignedDeviceId.empty() && !reqDeviceId.empty() && reqDeviceId != targetUser->assignedDeviceId) {
+                AuditService::instance().recordEvent(targetUser->userId, targetUser->role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Faculty " + targetUser->email + " attempted login from unauthorized device " + reqDeviceId, reqDeviceId, req.clientIp);
+                core::json::Value errObj(core::json::Object{});
+                errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
+                errObj["message"] = "This faculty account is restricted to an authorized workstation.";
+                return HttpResponse::json(403, errObj);
+            }
+            if (!reqDeviceId.empty()) {
+                auto devOpt = DeviceRegistryService::instance().getDevice(reqDeviceId);
+                if (devOpt && !devOpt->currentUserId.empty() && devOpt->currentUserId != targetUser->userId) {
+                    auto otherUser = db::DatabaseManager::instance().getUserById(devOpt->currentUserId);
+                    if (otherUser && otherUser->isActive && !otherUser->deleted && otherUser->userId != targetUser->userId) {
+                        AuditService::instance().recordEvent(targetUser->userId, targetUser->role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Workstation assigned to another user", reqDeviceId, req.clientIp);
+                        core::json::Value errObj(core::json::Object{});
+                        errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
+                        errObj["message"] = "This workstation is assigned to another user.";
+                        return HttpResponse::json(403, errObj);
+                    }
+                }
+            }
+        }
+
         auto res = AuthService::instance().login(username, password, 60, reqDeviceId, req.clientIp);
         if (!res.isOk()) {
             AuditService::instance().recordEvent(username, core::UserRole::Unknown, "LOGIN_FAILED", "FAILURE", res.error(), reqDeviceId, req.clientIp);
@@ -147,97 +250,6 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         auto sess = res.value();
-
-        auto userOpt = AuthService::instance().getUserById(sess.userId);
-        if (userOpt) {
-            // 1. If device ID is provided, check device existence, active status, and token validity
-            if (!reqDeviceId.empty()) {
-                auto devOpt = DeviceRegistryService::instance().getDevice(reqDeviceId);
-                if (!devOpt.has_value()) {
-                    AuditService::instance().recordEvent(sess.userId, sess.role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Unknown device: " + reqDeviceId, reqDeviceId, req.clientIp);
-                    core::json::Value errObj(core::json::Object{});
-                    errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
-                    errObj["message"] = "Unknown device: " + reqDeviceId;
-                    return HttpResponse::json(403, errObj);
-                }
-                if (devOpt->status == core::DeviceStatus::Disabled) {
-                    AuditService::instance().recordEvent(sess.userId, sess.role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Disabled device: " + reqDeviceId, reqDeviceId, req.clientIp);
-                    core::json::Value errObj(core::json::Object{});
-                    errObj["error"] = "DEVICE_DISABLED";
-                    errObj["message"] = "Forbidden: Workstation is disabled by administrator.";
-                    return HttpResponse::json(403, errObj);
-                }
-                if (devOpt->status == core::DeviceStatus::Revoked) {
-                    AuditService::instance().recordEvent(sess.userId, sess.role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Revoked device: " + reqDeviceId, reqDeviceId, req.clientIp);
-                    core::json::Value errObj(core::json::Object{});
-                    errObj["error"] = "DEVICE_REVOKED";
-                    errObj["message"] = "Forbidden: Device credentials have been revoked.";
-                    return HttpResponse::json(403, errObj);
-                }
-                if (!devOpt->authToken.empty() && !reqDeviceToken.empty()) {
-                    if (!core::security::CryptoUtils::constantTimeCompare(devOpt->authToken, reqDeviceToken)) {
-                        AuditService::instance().recordEvent(sess.userId, sess.role, "INVALID_DEVICE_CREDENTIAL", "FAILURE", "Device token mismatch: " + reqDeviceId, reqDeviceId, req.clientIp);
-                        core::json::Value errObj(core::json::Object{});
-                        errObj["error"] = "INVALID_DEVICE_CREDENTIAL";
-                        errObj["message"] = "Unauthorized: Invalid device authentication token";
-                        return HttpResponse::json(401, errObj);
-                    }
-                }
-            }
-
-            // 2. Student Role Enforcements
-            if (sess.role == core::UserRole::Student) {
-                // If user is bound to a specific physical device:
-                if (!userOpt->assignedDeviceId.empty()) {
-                    if (reqDeviceId.empty() || reqDeviceId != userOpt->assignedDeviceId) {
-                        AuditService::instance().recordEvent(sess.userId, sess.role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Student " + userOpt->email + " attempted login from unauthorized device " + reqDeviceId + " (bound to " + userOpt->assignedDeviceId + ")", reqDeviceId, req.clientIp);
-                        core::json::Value errObj(core::json::Object{});
-                        errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
-                        errObj["message"] = "This student account is bound to workstation " + userOpt->assignedDeviceId + " and is not authorized to log in from this machine.";
-                        errObj["assignedDeviceId"] = userOpt->assignedDeviceId;
-                        errObj["attemptedDeviceId"] = reqDeviceId;
-                        return HttpResponse::json(403, errObj);
-                    }
-                } else if (!reqDeviceId.empty()) {
-                    // Check if this physical workstation is assigned to ANOTHER active student
-                    auto devOpt = DeviceRegistryService::instance().getDevice(reqDeviceId);
-                    if (devOpt && !devOpt->currentUserId.empty() && devOpt->currentUserId != sess.userId) {
-                        auto otherUser = db::DatabaseManager::instance().getUserById(devOpt->currentUserId);
-                        if (otherUser && otherUser->isActive && !otherUser->deleted && otherUser->role == core::UserRole::Student) {
-                            AuditService::instance().recordEvent(sess.userId, sess.role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Workstation " + reqDeviceId + " is assigned to student " + otherUser->email, reqDeviceId, req.clientIp);
-                            core::json::Value errObj(core::json::Object{});
-                            errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
-                            errObj["message"] = "This workstation is assigned to another student (" + otherUser->registrationNumber + ").";
-                            return HttpResponse::json(403, errObj);
-                        }
-                    }
-                }
-            }
-
-            // 3. Faculty Role Enforcements
-            if (sess.role == core::UserRole::Faculty) {
-                if (!userOpt->assignedDeviceId.empty() && !reqDeviceId.empty() && reqDeviceId != userOpt->assignedDeviceId) {
-                    AuditService::instance().recordEvent(sess.userId, sess.role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Faculty " + userOpt->email + " attempted login from unauthorized device " + reqDeviceId, reqDeviceId, req.clientIp);
-                    core::json::Value errObj(core::json::Object{});
-                    errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
-                    errObj["message"] = "This faculty account is restricted to an authorized workstation.";
-                    return HttpResponse::json(403, errObj);
-                }
-                if (!reqDeviceId.empty()) {
-                    auto devOpt = DeviceRegistryService::instance().getDevice(reqDeviceId);
-                    if (devOpt && !devOpt->currentUserId.empty() && devOpt->currentUserId != sess.userId) {
-                        auto otherUser = db::DatabaseManager::instance().getUserById(devOpt->currentUserId);
-                        if (otherUser && otherUser->isActive && !otherUser->deleted && otherUser->userId != sess.userId) {
-                            AuditService::instance().recordEvent(sess.userId, sess.role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Workstation assigned to another user", reqDeviceId, req.clientIp);
-                            core::json::Value errObj(core::json::Object{});
-                            errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
-                            errObj["message"] = "This workstation is assigned to another user.";
-                            return HttpResponse::json(403, errObj);
-                        }
-                    }
-                }
-            }
-        }
 
         AuditService::instance().recordEvent(sess.userId, sess.role, "LOGIN_SUCCESS", "SUCCESS", "{}", reqDeviceId, req.clientIp);
 

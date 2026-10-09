@@ -359,11 +359,15 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
     session.expiresAt = nowTime + std::chrono::minutes(expiryMin);
     session.mustChangePassword = foundUser->mustChangePassword;
 
-    // Invalidate any older sessions for this user on the SAME device to keep session table clean
+    // Invalidate any expired sessions or older session for this user on the SAME device
     std::vector<std::string> staleTokens;
     for (const auto& [oldTok, oldSess] : m_activeSessions) {
-        if (oldSess.userId == foundUser->userId) {
+        if (nowTime >= oldSess.expiresAt) {
             staleTokens.push_back(oldTok);
+        } else if (oldSess.userId == foundUser->userId) {
+            if (!deviceId.empty() && oldSess.deviceId == deviceId) {
+                staleTokens.push_back(oldTok);
+            }
         }
     }
     for (const auto& oldTok : staleTokens) {
