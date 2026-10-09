@@ -36,6 +36,7 @@ namespace kms::tests {
     void testWebRtcSignalingAndStreamAuthorization();
     void testDeviceBindingAndAuthorization();
     void runClassManagementAcceptanceTests();
+    void testCompleteHardeningIntegration24Scenarios();
 }
 
 int main(int argc, char* argv[]) {
@@ -107,6 +108,9 @@ int main(int argc, char* argv[]) {
 
     // 11. Class Management & Academic Invariants Acceptance Suite (Scenarios 1-24)
     kms::tests::runClassManagementAcceptanceTests();
+
+    // 12. Complete Logical, Security, and Device Hardening Suite (24 Integration Scenarios)
+    kms::tests::testCompleteHardeningIntegration24Scenarios();
 
     // Clean up test database file
     kms::db::DatabaseManager::instance().disconnect();

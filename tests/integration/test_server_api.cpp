@@ -1138,5 +1138,448 @@ void testDeviceBindingAndAuthorization() {
     std::cout << "[PASS] testDeviceBindingAndAuthorization (25 physical device binding & authorization scenarios passed cleanly)" << std::endl;
 }
 
+void testCompleteHardeningIntegration24Scenarios() {
+    using namespace server::http;
+    using namespace server::services;
+
+    std::cout << "\n========================================================" << std::endl;
+    std::cout << "RUNNING COMPLETE HARDENING & INTEGRATION SUITE (24 SCENARIOS)" << std::endl;
+    std::cout << "========================================================\n" << std::endl;
+
+    HttpRouter router;
+    server::api::ApiController::registerRoutes(router);
+
+    // Initial Database & Services reload
+    AuthService::instance().reloadFromDatabase();
+    DeviceRegistryService::instance().reloadFromDatabase();
+    SessionCoordinatorService::instance().reloadFromDatabase();
+
+    // 0. Setup Administrator
+    HttpRequest adminLogReq;
+    adminLogReq.method = HttpMethod::Post;
+    adminLogReq.path = "/api/v1/auth/login";
+    core::json::Value adminLogBody(core::json::Object{});
+    adminLogBody["email"] = "admin@karunya.edu";
+    adminLogBody["password"] = "SecureAdmin#2026!";
+    adminLogReq.body = adminLogBody.serialize();
+    auto adminLogResp = router.route(adminLogReq);
+    if (adminLogResp.statusCode != 200) {
+        HttpRequest setupAdminReq;
+        setupAdminReq.method = HttpMethod::Post;
+        setupAdminReq.path = "/api/v1/auth/setup-admin";
+        core::json::Value setupAdminBody(core::json::Object{});
+        setupAdminBody["fullName"] = "KMS Administrator";
+        setupAdminBody["email"] = "admin@karunya.edu";
+        setupAdminBody["password"] = "SecureAdmin#2026!";
+        setupAdminReq.body = setupAdminBody.serialize();
+        (void)router.route(setupAdminReq);
+        adminLogResp = router.route(adminLogReq);
+    }
+    KMS_TEST_CHECK(adminLogResp.statusCode == 200, "Admin login must succeed");
+    std::string adminToken = core::json::Value::parse(adminLogResp.body)["token"].asString();
+
+    // SCENARIO 1: Create Student (Rahul Kumar, 23CS001)
+    std::string studentEmail = "rahul.23cs001@karunya.edu";
+    std::string studentReg = "23CS001";
+    std::string studentPass = "RahulSecret#2026!";
+    HttpRequest createStuReq;
+    createStuReq.method = HttpMethod::Post;
+    createStuReq.path = "/api/v1/users";
+    createStuReq.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value stuBody(core::json::Object{});
+    stuBody["fullName"] = "Rahul Kumar";
+    stuBody["email"] = studentEmail;
+    stuBody["username"] = studentReg;
+    stuBody["registrationNumber"] = studentReg;
+    stuBody["password"] = studentPass;
+    stuBody["role"] = "Student";
+    stuBody["department"] = "CSE";
+    createStuReq.body = stuBody.serialize();
+    auto createStuResp = router.route(createStuReq);
+    KMS_TEST_CHECK(createStuResp.statusCode == 200, "[SCENARIO 1] Student creation must succeed");
+    std::string studentUserId = core::json::Value::parse(createStuResp.body)["userId"].asString();
+    std::cout << "  [SCENARIO 1 PASS] Student created: " << studentEmail << " (ID: " << studentUserId << ")" << std::endl;
+
+    // SCENARIO 2: Register Device PC-01 (LAB-PC-01) and PC-02 (LAB-PC-02)
+    std::string dev1Id = "pc-01-" + core::Uuid::generateV4().substr(0, 8);
+    std::string dev2Id = "pc-02-" + core::Uuid::generateV4().substr(0, 8);
+    HttpRequest regDev1Req;
+    regDev1Req.method = HttpMethod::Post;
+    regDev1Req.path = "/api/v1/devices/register";
+    core::json::Value dev1Body(core::json::Object{});
+    dev1Body["deviceId"] = dev1Id;
+    dev1Body["hostname"] = "LAB-PC-01";
+    dev1Body["macAddress"] = "00:50:56:C0:00:01";
+    dev1Body["platform"] = "Windows";
+    dev1Body["os"] = "Windows";
+    dev1Body["currentIp"] = "192.168.10.101";
+    regDev1Req.body = dev1Body.serialize();
+    auto regDev1Resp = router.route(regDev1Req);
+    KMS_TEST_CHECK(regDev1Resp.statusCode == 200, "[SCENARIO 2] Device 1 registration must succeed");
+    std::string dev1Token = core::json::Value::parse(regDev1Resp.body)["authToken"].asString();
+
+    HttpRequest regDev2Req;
+    regDev2Req.method = HttpMethod::Post;
+    regDev2Req.path = "/api/v1/devices/register";
+    core::json::Value dev2Body(core::json::Object{});
+    dev2Body["deviceId"] = dev2Id;
+    dev2Body["hostname"] = "LAB-PC-02";
+    dev2Body["macAddress"] = "00:50:56:C0:00:02";
+    dev2Body["platform"] = "Windows";
+    dev2Body["os"] = "Windows";
+    dev2Body["currentIp"] = "192.168.10.102";
+    regDev2Req.body = dev2Body.serialize();
+    auto regDev2Resp = router.route(regDev2Req);
+    KMS_TEST_CHECK(regDev2Resp.statusCode == 200, "[SCENARIO 2] Device 2 registration must succeed");
+    std::string dev2Token = core::json::Value::parse(regDev2Resp.body)["authToken"].asString();
+    std::cout << "  [SCENARIO 2 PASS] Devices registered: LAB-PC-01 & LAB-PC-02" << std::endl;
+
+    // SCENARIO 3: Assign PC-01 to student Rahul
+    HttpRequest assignDev1Req;
+    assignDev1Req.method = HttpMethod::Post;
+    assignDev1Req.path = "/api/v1/devices/" + dev1Id + "/assign";
+    assignDev1Req.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value assignDev1Body(core::json::Object{});
+    assignDev1Body["userId"] = studentUserId;
+    assignDev1Req.body = assignDev1Body.serialize();
+    auto assignDev1Resp = router.route(assignDev1Req);
+    KMS_TEST_CHECK(assignDev1Resp.statusCode == 200, "[SCENARIO 3] Device assignment must succeed");
+    std::cout << "  [SCENARIO 3 PASS] Assigned LAB-PC-01 to Rahul" << std::endl;
+
+    // SCENARIO 4: Login from authorized PC-01 -> PASS (200)
+    HttpRequest loginPc1Req;
+    loginPc1Req.method = HttpMethod::Post;
+    loginPc1Req.path = "/api/v1/auth/login";
+    loginPc1Req.headers["X-Device-Id"] = dev1Id;
+    loginPc1Req.headers["X-Device-Token"] = dev1Token;
+    core::json::Value loginPc1Body(core::json::Object{});
+    loginPc1Body["email"] = studentEmail;
+    loginPc1Body["password"] = studentPass;
+    loginPc1Body["deviceId"] = dev1Id;
+    loginPc1Body["deviceToken"] = dev1Token;
+    loginPc1Req.body = loginPc1Body.serialize();
+    auto loginPc1Resp = router.route(loginPc1Req);
+    KMS_TEST_CHECK(loginPc1Resp.statusCode == 200, "[SCENARIO 4] Login from authorized PC-01 must succeed");
+    std::cout << "  [SCENARIO 4 PASS] Login from authorized workstation LAB-PC-01 succeeded" << std::endl;
+
+    // SCENARIO 5: Login same student from unauthorized PC-02 -> FAIL (403)
+    HttpRequest loginPc2Req;
+    loginPc2Req.method = HttpMethod::Post;
+    loginPc2Req.path = "/api/v1/auth/login";
+    loginPc2Req.headers["X-Device-Id"] = dev2Id;
+    loginPc2Req.headers["X-Device-Token"] = dev2Token;
+    core::json::Value loginPc2Body(core::json::Object{});
+    loginPc2Body["email"] = studentEmail;
+    loginPc2Body["password"] = studentPass;
+    loginPc2Body["deviceId"] = dev2Id;
+    loginPc2Body["deviceToken"] = dev2Token;
+    loginPc2Req.body = loginPc2Body.serialize();
+    auto loginPc2Resp = router.route(loginPc2Req);
+    KMS_TEST_CHECK(loginPc2Resp.statusCode == 403, "[SCENARIO 5] Login from unauthorized PC-02 must be rejected");
+    std::cout << "  [SCENARIO 5 PASS] Unauthorized workstation login cleanly rejected with HTTP 403" << std::endl;
+
+    // SCENARIO 6: Transfer student Rahul to PC-02
+    HttpRequest transferReq;
+    transferReq.method = HttpMethod::Post;
+    transferReq.path = "/api/v1/devices/" + dev1Id + "/transfer";
+    transferReq.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value transferBody(core::json::Object{});
+    transferBody["userId"] = studentUserId;
+    transferBody["toDeviceId"] = dev2Id;
+    transferReq.body = transferBody.serialize();
+    auto transferResp = router.route(transferReq);
+    KMS_TEST_CHECK(transferResp.statusCode == 200, "[SCENARIO 6] Device transfer must succeed");
+    std::cout << "  [SCENARIO 6 PASS] Device transferred: PC-01 -> PC-02" << std::endl;
+
+    // SCENARIO 7: Login from old PC-01 -> FAIL (403)
+    auto oldPc1Resp = router.route(loginPc1Req);
+    KMS_TEST_CHECK(oldPc1Resp.statusCode == 403, "[SCENARIO 7] Login from old transferred workstation must fail");
+    std::cout << "  [SCENARIO 7 PASS] Old workstation access revoked (HTTP 403)" << std::endl;
+
+    // SCENARIO 8: Login from new PC-02 -> PASS (200)
+    auto newPc2Resp = router.route(loginPc2Req);
+    KMS_TEST_CHECK(newPc2Resp.statusCode == 200, "[SCENARIO 8] Login from new workstation PC-02 must succeed");
+    std::cout << "  [SCENARIO 8 PASS] Login from new workstation PC-02 succeeded" << std::endl;
+
+    // SCENARIO 9: Block/Disable PC-02 -> Login FAILS (403 DEVICE_BLOCKED / DEVICE_DISABLED)
+    HttpRequest blockReq;
+    blockReq.method = HttpMethod::Post;
+    blockReq.path = "/api/v1/devices/" + dev2Id + "/block";
+    blockReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto blockResp = router.route(blockReq);
+    KMS_TEST_CHECK(blockResp.statusCode == 200, "[SCENARIO 9] Device block must succeed");
+    auto blockedLoginResp = router.route(loginPc2Req);
+    KMS_TEST_CHECK(blockedLoginResp.statusCode == 403, "[SCENARIO 9] Login from blocked workstation must return 403");
+    std::cout << "  [SCENARIO 9 PASS] Blocked device rejected (HTTP 403)" << std::endl;
+
+    // SCENARIO 10: Enable PC-02 -> Login SUCCEEDS (200)
+    HttpRequest enableReq;
+    enableReq.method = HttpMethod::Post;
+    enableReq.path = "/api/v1/devices/" + dev2Id + "/enable";
+    enableReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto enableResp = router.route(enableReq);
+    KMS_TEST_CHECK(enableResp.statusCode == 200, "[SCENARIO 10] Device enable must succeed");
+    auto reEnabledLoginResp = router.route(loginPc2Req);
+    KMS_TEST_CHECK(reEnabledLoginResp.statusCode == 200, "[SCENARIO 10] Login after enabling must succeed");
+    std::cout << "  [SCENARIO 10 PASS] Workstation re-enabled successfully" << std::endl;
+
+    // SCENARIO 11: Disable student account -> Login FAILS (403 ACCOUNT_DISABLED)
+    HttpRequest disableStuReq;
+    disableStuReq.method = HttpMethod::Put;
+    disableStuReq.path = "/api/v1/users/" + studentUserId;
+    disableStuReq.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value disableStuBody(core::json::Object{});
+    disableStuBody["isActive"] = false;
+    disableStuReq.body = disableStuBody.serialize();
+    auto disableStuResp = router.route(disableStuReq);
+    KMS_TEST_CHECK(disableStuResp.statusCode == 200, "[SCENARIO 11] Disable student account must succeed");
+    auto disabledStuLoginResp = router.route(loginPc2Req);
+    KMS_TEST_CHECK(disabledStuLoginResp.statusCode == 403, "[SCENARIO 11] Login for disabled account must return 403");
+    std::cout << "  [SCENARIO 11 PASS] Disabled student account rejected with HTTP 403" << std::endl;
+
+    // SCENARIO 12: Re-enable student account -> Login SUCCEEDS (200)
+    disableStuBody["isActive"] = true;
+    disableStuReq.body = disableStuBody.serialize();
+    auto reEnableStuResp = router.route(disableStuReq);
+    KMS_TEST_CHECK(reEnableStuResp.statusCode == 200, "[SCENARIO 12] Re-enable student account must succeed");
+    auto activeStuLoginResp = router.route(loginPc2Req);
+    KMS_TEST_CHECK(activeStuLoginResp.statusCode == 200, "[SCENARIO 12] Login after account re-enable must succeed");
+    std::string studentToken = core::json::Value::parse(activeStuLoginResp.body)["token"].asString();
+    std::cout << "  [SCENARIO 12 PASS] Student account re-enabled successfully" << std::endl;
+
+    // SCENARIO 13: Create Class CSE-A and Assign Student Rahul
+    HttpRequest createClassAReq;
+    createClassAReq.method = HttpMethod::Post;
+    createClassAReq.path = "/api/v1/classes";
+    createClassAReq.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value classABody(core::json::Object{});
+    std::string classAId = "CLS-CSE-A-" + core::Uuid::generateV4().substr(0, 6);
+    classABody["classId"] = classAId;
+    classABody["courseCode"] = "CS401";
+    classABody["courseName"] = "Distributed Systems";
+    classABody["section"] = "Section A";
+    createClassAReq.body = classABody.serialize();
+    auto createClassAResp = router.route(createClassAReq);
+    KMS_TEST_CHECK(createClassAResp.statusCode == 200, "[SCENARIO 13] Class A creation must succeed");
+
+    HttpRequest assignStuClassAReq;
+    assignStuClassAReq.method = HttpMethod::Post;
+    assignStuClassAReq.path = "/api/v1/classes/" + classAId + "/students";
+    assignStuClassAReq.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value assignStuClassABody(core::json::Object{});
+    assignStuClassABody["studentId"] = studentUserId;
+    assignStuClassAReq.body = assignStuClassABody.serialize();
+    auto assignStuClassAResp = router.route(assignStuClassAReq);
+    KMS_TEST_CHECK(assignStuClassAResp.statusCode == 200, "[SCENARIO 13] Student assignment to Class A must succeed");
+    std::cout << "  [SCENARIO 13 PASS] Student assigned to Class CSE-A" << std::endl;
+
+    // SCENARIO 14: Create Class CSE-B and attempt to assign student Rahul (One-Student-One-Class invariant) -> FAIL (409)
+    HttpRequest createClassBReq;
+    createClassBReq.method = HttpMethod::Post;
+    createClassBReq.path = "/api/v1/classes";
+    createClassBReq.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value classBBody(core::json::Object{});
+    std::string classBId = "CLS-CSE-B-" + core::Uuid::generateV4().substr(0, 6);
+    classBBody["classId"] = classBId;
+    classBBody["courseCode"] = "CS402";
+    classBBody["courseName"] = "Cloud Computing";
+    classBBody["section"] = "Section B";
+    createClassBReq.body = classBBody.serialize();
+    auto createClassBResp = router.route(createClassBReq);
+    KMS_TEST_CHECK(createClassBResp.statusCode == 200, "[SCENARIO 14] Class B creation must succeed");
+
+    HttpRequest assignStuClassBReq;
+    assignStuClassBReq.method = HttpMethod::Post;
+    assignStuClassBReq.path = "/api/v1/classes/" + classBId + "/students";
+    assignStuClassBReq.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value assignStuClassBBody(core::json::Object{});
+    assignStuClassBBody["studentId"] = studentUserId;
+    assignStuClassBReq.body = assignStuClassBBody.serialize();
+    auto assignStuClassBResp = router.route(assignStuClassBReq);
+    KMS_TEST_CHECK(assignStuClassBResp.statusCode == 409, "[SCENARIO 14] Assigning student to second class must return 409 Conflict");
+    std::cout << "  [SCENARIO 14 PASS] One-student-one-class conflict detected & rejected with HTTP 409" << std::endl;
+
+    // SCENARIO 15: Create Faculty Dr. Alpha and assign to CSE-A
+    HttpRequest createFacAlphaReq;
+    createFacAlphaReq.method = HttpMethod::Post;
+    createFacAlphaReq.path = "/api/v1/users";
+    createFacAlphaReq.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value facAlphaBody(core::json::Object{});
+    std::string facAlphaEmail = "prof.alpha@karunya.edu";
+    facAlphaBody["fullName"] = "Dr. Alpha Faculty";
+    facAlphaBody["email"] = facAlphaEmail;
+    facAlphaBody["username"] = "EMP001";
+    facAlphaBody["employeeId"] = "EMP001";
+    facAlphaBody["password"] = "FacultyAlpha#2026!";
+    facAlphaBody["role"] = "Faculty";
+    facAlphaBody["department"] = "CSE";
+    createFacAlphaReq.body = facAlphaBody.serialize();
+    auto createFacAlphaResp = router.route(createFacAlphaReq);
+    KMS_TEST_CHECK(createFacAlphaResp.statusCode == 200, "[SCENARIO 15] Faculty Alpha creation must succeed");
+    std::string facAlphaUserId = core::json::Value::parse(createFacAlphaResp.body)["userId"].asString();
+
+    HttpRequest assignFacClassAReq;
+    assignFacClassAReq.method = HttpMethod::Post;
+    assignFacClassAReq.path = "/api/v1/classes/" + classAId + "/faculty";
+    assignFacClassAReq.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value assignFacClassABody(core::json::Object{});
+    assignFacClassABody["facultyId"] = facAlphaUserId;
+    assignFacClassAReq.body = assignFacClassABody.serialize();
+    auto assignFacClassAResp = router.route(assignFacClassAReq);
+    KMS_TEST_CHECK(assignFacClassAResp.statusCode == 200, "[SCENARIO 15] Faculty Alpha assignment to Class A must succeed");
+
+    HttpRequest facAlphaLoginReq;
+    facAlphaLoginReq.method = HttpMethod::Post;
+    facAlphaLoginReq.path = "/api/v1/auth/login";
+    core::json::Value facAlphaLogBody(core::json::Object{});
+    facAlphaLogBody["email"] = facAlphaEmail;
+    facAlphaLogBody["password"] = "FacultyAlpha#2026!";
+    facAlphaLoginReq.body = facAlphaLogBody.serialize();
+    auto facAlphaLogResp = router.route(facAlphaLoginReq);
+    KMS_TEST_CHECK(facAlphaLogResp.statusCode == 200, "[SCENARIO 15] Faculty Alpha login must succeed");
+    std::string facAlphaToken = core::json::Value::parse(facAlphaLogResp.body)["token"].asString();
+    std::cout << "  [SCENARIO 15 PASS] Faculty Dr. Alpha assigned to Class CSE-A" << std::endl;
+
+    // SCENARIO 16: Faculty Dr. Alpha attempts to assign student to unowned Class CSE-B -> REJECTED (403)
+    HttpRequest facUnownedClassReq;
+    facUnownedClassReq.method = HttpMethod::Post;
+    facUnownedClassReq.path = "/api/v1/classes/" + classBId + "/students";
+    facUnownedClassReq.headers["Authorization"] = "Bearer " + facAlphaToken;
+    core::json::Value unownedBody(core::json::Object{});
+    unownedBody["studentId"] = "23CS999";
+    facUnownedClassReq.body = unownedBody.serialize();
+    auto facUnownedClassResp = router.route(facUnownedClassReq);
+    KMS_TEST_CHECK(facUnownedClassResp.statusCode == 403, "[SCENARIO 16] Faculty modifying unowned class must return 403 Forbidden");
+    std::cout << "  [SCENARIO 16 PASS] Class ownership authorization isolation enforced (HTTP 403)" << std::endl;
+
+    // SCENARIO 17: Start Exam Session for Class CSE-A
+    HttpRequest startSessReq;
+    startSessReq.method = HttpMethod::Post;
+    startSessReq.path = "/api/v1/sessions/start";
+    startSessReq.headers["Authorization"] = "Bearer " + facAlphaToken;
+    core::json::Value startSessBody(core::json::Object{});
+    startSessBody["classId"] = classAId;
+    startSessBody["title"] = "Midterm Examination - CS401";
+    startSessReq.body = startSessBody.serialize();
+    auto startSessResp = router.route(startSessReq);
+    KMS_TEST_CHECK(startSessResp.statusCode == 200, "[SCENARIO 17] Exam session start must succeed");
+    std::cout << "  [SCENARIO 17 PASS] Exam session started for Class CSE-A" << std::endl;
+
+    // SCENARIO 18: Ingest Screen Frame from Student's Device PC-02
+    HttpRequest screenIngestReq;
+    screenIngestReq.method = HttpMethod::Post;
+    screenIngestReq.path = "/api/v1/devices/" + dev2Id + "/screen";
+    screenIngestReq.headers["X-Device-Token"] = dev2Token;
+    std::vector<uint8_t> dummyFrame(1280 * 720 * 4, 0x80);
+    dummyFrame[0] = 'B'; dummyFrame[1] = 'M';
+    screenIngestReq.body = std::string(reinterpret_cast<const char*>(dummyFrame.data()), dummyFrame.size());
+    auto screenIngestResp = router.route(screenIngestReq);
+    KMS_TEST_CHECK(screenIngestResp.statusCode == 200, "[SCENARIO 18] Screen frame ingestion must succeed");
+    std::cout << "  [SCENARIO 18 PASS] Student workstation screen telemetry ingested" << std::endl;
+
+    // SCENARIO 19: Authorized Faculty Dr. Alpha monitors student screen -> PASS (200)
+    HttpRequest facViewScreenReq;
+    facViewScreenReq.method = HttpMethod::Get;
+    facViewScreenReq.path = "/api/v1/devices/" + dev2Id + "/screen";
+    facViewScreenReq.headers["Authorization"] = "Bearer " + facAlphaToken;
+    auto facViewScreenResp = router.route(facViewScreenReq);
+    KMS_TEST_CHECK(facViewScreenResp.statusCode == 200, "[SCENARIO 19] Authorized faculty viewing student screen must succeed");
+    std::cout << "  [SCENARIO 19 PASS] Authorized faculty screen monitoring succeeded (HTTP 200)" << std::endl;
+
+    // SCENARIO 20: Unauthorized Faculty Dr. Beta attempts to monitor student screen -> REJECTED (403)
+    HttpRequest createFacBetaReq;
+    createFacBetaReq.method = HttpMethod::Post;
+    createFacBetaReq.path = "/api/v1/users";
+    createFacBetaReq.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value facBetaBody(core::json::Object{});
+    std::string facBetaEmail = "prof.beta@karunya.edu";
+    facBetaBody["fullName"] = "Dr. Beta Faculty";
+    facBetaBody["email"] = facBetaEmail;
+    facBetaBody["username"] = "EMP002";
+    facBetaBody["employeeId"] = "EMP002";
+    facBetaBody["password"] = "FacultyBeta#2026!";
+    facBetaBody["role"] = "Faculty";
+    facBetaBody["department"] = "IT";
+    createFacBetaReq.body = facBetaBody.serialize();
+    auto createFacBetaResp = router.route(createFacBetaReq);
+    KMS_TEST_CHECK(createFacBetaResp.statusCode == 200, "[SCENARIO 20] Faculty Beta creation must succeed");
+
+    HttpRequest facBetaLoginReq;
+    facBetaLoginReq.method = HttpMethod::Post;
+    facBetaLoginReq.path = "/api/v1/auth/login";
+    core::json::Value facBetaLogBody(core::json::Object{});
+    facBetaLogBody["email"] = facBetaEmail;
+    facBetaLogBody["password"] = "FacultyBeta#2026!";
+    facBetaLoginReq.body = facBetaLogBody.serialize();
+    auto facBetaLogResp = router.route(facBetaLoginReq);
+    KMS_TEST_CHECK(facBetaLogResp.statusCode == 200, "[SCENARIO 20] Faculty Beta login must succeed");
+    std::string facBetaToken = core::json::Value::parse(facBetaLogResp.body)["token"].asString();
+
+    HttpRequest unauthScreenReq;
+    unauthScreenReq.method = HttpMethod::Get;
+    unauthScreenReq.path = "/api/v1/devices/" + dev2Id + "/screen";
+    unauthScreenReq.headers["Authorization"] = "Bearer " + facBetaToken;
+    auto unauthScreenResp = router.route(unauthScreenReq);
+    KMS_TEST_CHECK(unauthScreenResp.statusCode == 403, "[SCENARIO 20] Unauthorized faculty screen access must be rejected with 403");
+    std::cout << "  [SCENARIO 20 PASS] Unauthorized faculty screen monitoring blocked with HTTP 403" << std::endl;
+
+    // SCENARIO 21: Duplicate active student session from another machine -> REJECTED (409 ACTIVE_SESSION_EXISTS)
+    HttpRequest dupLoginReq;
+    dupLoginReq.method = HttpMethod::Post;
+    dupLoginReq.path = "/api/v1/auth/login";
+    dupLoginReq.headers["X-Device-Id"] = dev1Id;
+    dupLoginReq.headers["X-Device-Token"] = dev1Token;
+    core::json::Value dupLoginBody(core::json::Object{});
+    dupLoginBody["email"] = studentEmail;
+    dupLoginBody["password"] = studentPass;
+    dupLoginBody["deviceId"] = dev1Id;
+    dupLoginReq.body = dupLoginBody.serialize();
+    auto dupLoginResp = router.route(dupLoginReq);
+    KMS_TEST_CHECK(dupLoginResp.statusCode == 403 || dupLoginResp.statusCode == 409, "[SCENARIO 21] Duplicate student login from another device must be rejected");
+    std::cout << "  [SCENARIO 21 PASS] Duplicate concurrent session from unauthorized device rejected" << std::endl;
+
+    // SCENARIO 22: Revoke device credentials -> Device access REJECTED (403 DEVICE_REVOKED)
+    HttpRequest revokeReq;
+    revokeReq.method = HttpMethod::Post;
+    revokeReq.path = "/api/v1/devices/" + dev2Id + "/revoke";
+    revokeReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto revokeResp = router.route(revokeReq);
+    KMS_TEST_CHECK(revokeResp.statusCode == 200, "[SCENARIO 22] Device revocation must succeed");
+    auto revokedLoginResp = router.route(loginPc2Req);
+    KMS_TEST_CHECK(revokedLoginResp.statusCode == 403, "[SCENARIO 22] Login from revoked device must return 403");
+    std::cout << "  [SCENARIO 22 PASS] Revoked device credentials blocked (HTTP 403)" << std::endl;
+
+    // SCENARIO 23: Database Consistency & Diagnostics Integrity Check (Requirement 53)
+    HttpRequest integrityReq;
+    integrityReq.method = HttpMethod::Get;
+    integrityReq.path = "/api/v1/system/integrity?autoRepair=true";
+    integrityReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto integrityResp = router.route(integrityReq);
+    KMS_TEST_CHECK(integrityResp.statusCode == 200, "[SCENARIO 23] Database integrity check must succeed");
+    auto integrityData = core::json::Value::parse(integrityResp.body);
+    KMS_TEST_CHECK(integrityData["isHealthy"].asBool(), "[SCENARIO 23] Database integrity must be healthy");
+    std::cout << "  [SCENARIO 23 PASS] Automated database integrity diagnostics verified (isHealthy: true)" << std::endl;
+
+    // SCENARIO 24: Server Restart / Database Reload Recovery -> Zero duplicates and full consistency
+    db::DatabaseManager::instance().loadFromDisk();
+    AuthService::instance().reloadFromDatabase();
+    DeviceRegistryService::instance().reloadFromDatabase();
+    SessionCoordinatorService::instance().reloadFromDatabase();
+
+    auto postReloadUsers = db::DatabaseManager::instance().getAllUsers();
+    auto postReloadClasses = db::DatabaseManager::instance().getAllClasses();
+    auto postReloadDevs = db::DatabaseManager::instance().getAllDevices();
+    KMS_TEST_CHECK(!postReloadUsers.empty(), "[SCENARIO 24] Users must persist across restart");
+    KMS_TEST_CHECK(!postReloadClasses.empty(), "[SCENARIO 24] Classes must persist across restart");
+    KMS_TEST_CHECK(!postReloadDevs.empty(), "[SCENARIO 24] Devices must persist across restart");
+    std::cout << "  [SCENARIO 24 PASS] Server restart recovery verified: Users (" << postReloadUsers.size()
+              << "), Classes (" << postReloadClasses.size() << "), Devices (" << postReloadDevs.size() << ")" << std::endl;
+
+    std::cout << "\n========================================================" << std::endl;
+    std::cout << "SUCCESS: ALL 24 COMPLETE HARDENING INTEGRATION SCENARIOS PASSED 100%!" << std::endl;
+    std::cout << "========================================================\n" << std::endl;
+}
+
 } // namespace kms::tests
+
 

@@ -1686,4 +1686,160 @@ core::Result<void> DatabaseManager::applySyncSnapshot(const std::string& snapsho
     return saveToDisk_locked();
 }
 
+DatabaseManager::IntegrityReport DatabaseManager::checkDatabaseIntegrity(bool autoRepair) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    IntegrityReport report;
+    report.totalUsers = m_users.size();
+    report.totalClasses = m_classes.size();
+    report.totalDevices = m_devices.size();
+    report.totalSessions = m_sessions.size();
+
+    bool modified = false;
+
+    // 1. Check User <-> Device Integrity
+    for (auto& [uid, u] : m_users) {
+        if (u.deleted) continue;
+        if (!u.assignedDeviceId.empty()) {
+            auto dIt = m_devices.find(u.assignedDeviceId);
+            if (dIt == m_devices.end() || dIt->second.deleted) {
+                report.issues.push_back({"ERROR", "USER_MISSING_DEVICE", u.userId, "User " + u.email + " references missing or deleted device: " + u.assignedDeviceId});
+                report.errorCount++;
+                if (autoRepair) {
+                    u.assignedDeviceId.clear();
+                    modified = true;
+                }
+            } else {
+                if (dIt->second.currentUserId != u.userId && dIt->second.assignedUserId != u.userId) {
+                    report.issues.push_back({"WARNING", "USER_DEVICE_MISMATCH", u.userId, "User " + u.email + " references device " + u.assignedDeviceId + " which has currentUserId: " + dIt->second.currentUserId});
+                    report.warningCount++;
+                    if (autoRepair) {
+                        dIt->second.currentUserId = u.userId;
+                        dIt->second.assignedUserId = u.userId;
+                        dIt->second.assignedUserRole = std::string(core::roleToString(u.role));
+                        modified = true;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Check Device <-> User Integrity
+    for (auto& [did, d] : m_devices) {
+        if (d.deleted) continue;
+        if (!d.currentUserId.empty()) {
+            auto uIt = m_users.find(d.currentUserId);
+            if (uIt == m_users.end() || uIt->second.deleted || !uIt->second.isActive) {
+                report.issues.push_back({"ERROR", "DEVICE_MISSING_USER", d.deviceId, "Device " + d.hostname + " assigned to missing or inactive user: " + d.currentUserId});
+                report.errorCount++;
+                if (autoRepair) {
+                    d.currentUserId.clear();
+                    d.assignedUserId.clear();
+                    d.assignedUserRole.clear();
+                    modified = true;
+                }
+            }
+        }
+    }
+
+    // 3. Check Class <-> User Roster Integrity
+    for (auto& [cid, cl] : m_classes) {
+        if (cl.deleted) {
+            for (auto& [_, u] : m_users) {
+                if (!u.deleted && u.assignedClassId == cid) {
+                    report.issues.push_back({"ERROR", "STUDENT_ASSIGNED_DELETED_CLASS", u.userId, "Student " + u.email + " assigned to deleted class: " + cid});
+                    report.errorCount++;
+                    if (autoRepair) {
+                        u.assignedClassId.clear();
+                        u.assignedClassName.clear();
+                        modified = true;
+                    }
+                }
+            }
+            continue;
+        }
+
+        // Faculty check
+        if (!cl.assignedFacultyId.empty()) {
+            auto fIt = m_users.find(cl.assignedFacultyId);
+            if (fIt == m_users.end() || fIt->second.deleted || !fIt->second.isActive) {
+                report.issues.push_back({"WARNING", "CLASS_MISSING_FACULTY", cl.classId, "Class " + cl.courseCode + " references missing faculty: " + cl.assignedFacultyId});
+                report.warningCount++;
+                if (autoRepair) {
+                    cl.assignedFacultyId.clear();
+                    cl.assignedFacultyEmail.clear();
+                    cl.assignedFacultyName.clear();
+                    modified = true;
+                }
+            }
+        }
+
+        // Student Roster check
+        std::vector<std::string> validRoster;
+        for (const auto& sId : cl.enrolledStudentIds) {
+            auto uIt = m_users.find(sId);
+            if (uIt == m_users.end()) {
+                for (auto it = m_users.begin(); it != m_users.end(); ++it) {
+                    if (it->second.registrationNumber == sId || it->second.email == sId || it->second.username == sId) {
+                        uIt = it;
+                        break;
+                    }
+                }
+            }
+            if (uIt == m_users.end() || uIt->second.deleted || !uIt->second.isActive) {
+                report.issues.push_back({"WARNING", "ROSTER_MISSING_STUDENT", cl.classId, "Class " + cl.courseCode + " roster contains invalid student: " + sId});
+                report.warningCount++;
+            } else {
+                validRoster.push_back(uIt->second.userId);
+                if (uIt->second.assignedClassId != cl.classId) {
+                    report.issues.push_back({"WARNING", "STUDENT_CLASS_MISMATCH", uIt->second.userId, "Student " + uIt->second.email + " enrolled in " + cl.courseCode + " but user record has: " + uIt->second.assignedClassId});
+                    report.warningCount++;
+                    if (autoRepair) {
+                        uIt->second.assignedClassId = cl.classId;
+                        uIt->second.assignedClassName = cl.courseCode + " - " + cl.section;
+                        modified = true;
+                    }
+                }
+            }
+        }
+        if (autoRepair && validRoster.size() != cl.enrolledStudentIds.size()) {
+            cl.enrolledStudentIds = validRoster;
+            modified = true;
+        }
+    }
+
+    // 4. Check Duplicate Registration Numbers and Employee IDs
+    std::unordered_map<std::string, std::string> seenRegNos;
+    std::unordered_map<std::string, std::string> seenEmpIds;
+    for (const auto& [uid, u] : m_users) {
+        if (u.deleted) continue;
+        if (!u.registrationNumber.empty()) {
+            std::string norm = u.registrationNumber;
+            std::transform(norm.begin(), norm.end(), norm.begin(), ::tolower);
+            if (seenRegNos.count(norm)) {
+                report.issues.push_back({"ERROR", "DUPLICATE_REGISTRATION_NUMBER", uid, "Duplicate registration number " + u.registrationNumber + " between " + uid + " and " + seenRegNos[norm]});
+                report.errorCount++;
+            } else {
+                seenRegNos[norm] = uid;
+            }
+        }
+        if (!u.employeeId.empty()) {
+            std::string norm = u.employeeId;
+            std::transform(norm.begin(), norm.end(), norm.begin(), ::tolower);
+            if (seenEmpIds.count(norm)) {
+                report.issues.push_back({"ERROR", "DUPLICATE_EMPLOYEE_ID", uid, "Duplicate employee ID " + u.employeeId + " between " + uid + " and " + seenEmpIds[norm]});
+                report.errorCount++;
+            } else {
+                seenEmpIds[norm] = uid;
+            }
+        }
+    }
+
+    if (autoRepair && modified) {
+        (void)saveToDisk_locked();
+    }
+
+    report.isHealthy = (report.errorCount == 0);
+    return report;
+}
+
 } // namespace kms::db

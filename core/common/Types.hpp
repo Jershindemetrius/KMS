@@ -88,7 +88,8 @@ enum class DeviceStatus {
     Online,
     InSession,
     Offline,
-    Disabled
+    Disabled,
+    Revoked
 };
 
 [[nodiscard]] constexpr std::string_view deviceStatusToString(DeviceStatus status) noexcept {
@@ -100,8 +101,21 @@ enum class DeviceStatus {
         case DeviceStatus::InSession: return "InSession";
         case DeviceStatus::Offline: return "Offline";
         case DeviceStatus::Disabled: return "Disabled";
+        case DeviceStatus::Revoked: return "Revoked";
         default: return "Unknown";
     }
+}
+
+[[nodiscard]] constexpr DeviceStatus stringToDeviceStatus(std::string_view statusStr) noexcept {
+    if (statusStr == "PendingApproval" || statusStr == "Pending" || statusStr == "PENDING" || statusStr == "PENDING_APPROVAL") return DeviceStatus::PendingApproval;
+    if (statusStr == "Approved" || statusStr == "Active" || statusStr == "ACTIVE" || statusStr == "APPROVED") return DeviceStatus::Approved;
+    if (statusStr == "Online" || statusStr == "ONLINE") return DeviceStatus::Online;
+    if (statusStr == "InSession" || statusStr == "IN_SESSION") return DeviceStatus::InSession;
+    if (statusStr == "Offline" || statusStr == "OFFLINE") return DeviceStatus::Offline;
+    if (statusStr == "Disabled" || statusStr == "Blocked" || statusStr == "BLOCKED" || statusStr == "DISABLED") return DeviceStatus::Disabled;
+    if (statusStr == "Revoked" || statusStr == "REVOKED") return DeviceStatus::Revoked;
+    if (statusStr == "Unassigned" || statusStr == "UNASSIGNED" || statusStr == "Unregistered" || statusStr == "UNREGISTERED") return DeviceStatus::Unregistered;
+    return DeviceStatus::Unregistered;
 }
 
 enum class OperatingSystemType {

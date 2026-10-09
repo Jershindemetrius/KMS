@@ -16,9 +16,11 @@ struct ActiveSession {
     std::string token;
     core::UserId userId;
     std::string username;
-    core::UserRole role;
+    core::UserRole role{core::UserRole::Unknown};
     std::string fullName;
     std::string email;
+    std::string deviceId;
+    std::string clientIp;
     std::chrono::system_clock::time_point expiresAt;
     bool mustChangePassword{false};
     int tokenExpiryMinutes{60};
@@ -31,9 +33,11 @@ public:
 
     [[nodiscard]] static core::Result<void> validatePasswordStrength(std::string_view password);
 
-    [[nodiscard]] core::Result<ActiveSession> login(const std::string& emailOrUsername, const std::string& passwordPlaintext, int tokenExpiryMinutes = 60);
+    [[nodiscard]] core::Result<ActiveSession> login(const std::string& emailOrUsername, const std::string& passwordPlaintext, int tokenExpiryMinutes = 60, const std::string& deviceId = "", const std::string& clientIp = "");
     void logout(const std::string& token);
     [[nodiscard]] std::optional<ActiveSession> validateToken(const std::string& token);
+    [[nodiscard]] std::optional<ActiveSession> getActiveSessionForUser(const core::UserId& userId) const;
+    [[nodiscard]] bool hasActiveSessionOnDifferentDevice(const core::UserId& userId, const std::string& deviceId) const;
 
     [[nodiscard]] core::Result<void> createUser(const UserRecord& user);
     [[nodiscard]] core::Result<void> updateUser(const UserRecord& user);

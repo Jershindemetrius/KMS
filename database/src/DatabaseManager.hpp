@@ -103,6 +103,27 @@ public:
     [[nodiscard]] std::map<core::ClassId, core::ClassRecord> getClassesMap() const;
     [[nodiscard]] std::map<core::DeviceId, core::DeviceInfo> getDevicesMap() const;
 
+    // Database Consistency Diagnostics (Requirement 53)
+    struct IntegrityIssue {
+        std::string severity; // "ERROR", "WARNING"
+        std::string code;
+        std::string entityId;
+        std::string description;
+    };
+
+    struct IntegrityReport {
+        bool isHealthy{true};
+        size_t totalUsers{0};
+        size_t totalClasses{0};
+        size_t totalDevices{0};
+        size_t totalSessions{0};
+        size_t errorCount{0};
+        size_t warningCount{0};
+        std::vector<IntegrityIssue> issues;
+    };
+
+    [[nodiscard]] IntegrityReport checkDatabaseIntegrity(bool autoRepair = false);
+
 private:
     [[nodiscard]] core::Result<void> loadFromDisk_locked();
     [[nodiscard]] core::Result<void> seedInitialDataIfEmpty_locked();

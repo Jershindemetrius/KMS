@@ -80,7 +80,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/auth/login", [](const HttpRequest& req) {
         // IP rate limiting: delegate to AuthService rate limiter
         if (!AuthService::instance().checkLoginIpRateLimit(req.clientIp)) {
-            return HttpResponse::error(429, "Too many login attempts from this IP. Please wait 1 minute.");
+            core::json::Value errObj(core::json::Object{});
+            errObj["error"] = "RATE_LIMIT_EXCEEDED";
+            errObj["message"] = "Too many login attempts from this IP. Please wait 1 minute.";
+            return HttpResponse::json(429, errObj);
         }
 
         auto body = req.json();
@@ -96,15 +99,6 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (username.empty() || password.empty()) {
             return HttpResponse::error(400, "Email and password are required");
         }
-
-        auto res = AuthService::instance().login(username, password);
-        if (!res.isOk()) {
-            AuditService::instance().recordEvent(username, core::UserRole::Unknown, "LOGIN_FAILED", "FAILURE", "{}", "", req.clientIp);
-            int code = (res.error().find("locked") != std::string::npos) ? 429 : 401;
-            return HttpResponse::error(code, res.error());
-        }
-
-        auto sess = res.value();
 
         // Physical Device Binding & Authentication Verification
         std::string reqDeviceId = req.getHeader("x-device-id");
@@ -130,6 +124,30 @@ void ApiController::registerRoutes(HttpRouter& router) {
             }
         }
 
+        auto res = AuthService::instance().login(username, password, 60, reqDeviceId, req.clientIp);
+        if (!res.isOk()) {
+            AuditService::instance().recordEvent(username, core::UserRole::Unknown, "LOGIN_FAILED", "FAILURE", res.error(), reqDeviceId, req.clientIp);
+            if (res.error().find("ACTIVE_SESSION_EXISTS") != std::string::npos) {
+                core::json::Value errObj(core::json::Object{});
+                errObj["error"] = "ACTIVE_SESSION_EXISTS";
+                errObj["message"] = res.error();
+                return HttpResponse::json(409, errObj);
+            }
+            if (res.error().find("ACCOUNT_DISABLED") != std::string::npos) {
+                core::json::Value errObj(core::json::Object{});
+                errObj["error"] = "ACCOUNT_DISABLED";
+                errObj["message"] = "Account has been disabled or deactivated by administrator.";
+                return HttpResponse::json(403, errObj);
+            }
+            int code = (res.error().find("locked") != std::string::npos) ? 429 : 401;
+            core::json::Value errObj(core::json::Object{});
+            errObj["error"] = (code == 429) ? "ACCOUNT_LOCKED" : "INVALID_CREDENTIALS";
+            errObj["message"] = res.error();
+            return HttpResponse::json(code, errObj);
+        }
+
+        auto sess = res.value();
+
         auto userOpt = AuthService::instance().getUserById(sess.userId);
         if (userOpt) {
             // 1. If device ID is provided, check device existence, active status, and token validity
@@ -149,10 +167,20 @@ void ApiController::registerRoutes(HttpRouter& router) {
                     errObj["message"] = "Forbidden: Workstation is disabled by administrator.";
                     return HttpResponse::json(403, errObj);
                 }
+                if (devOpt->status == core::DeviceStatus::Revoked) {
+                    AuditService::instance().recordEvent(sess.userId, sess.role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Revoked device: " + reqDeviceId, reqDeviceId, req.clientIp);
+                    core::json::Value errObj(core::json::Object{});
+                    errObj["error"] = "DEVICE_REVOKED";
+                    errObj["message"] = "Forbidden: Device credentials have been revoked.";
+                    return HttpResponse::json(403, errObj);
+                }
                 if (!devOpt->authToken.empty() && !reqDeviceToken.empty()) {
                     if (!core::security::CryptoUtils::constantTimeCompare(devOpt->authToken, reqDeviceToken)) {
                         AuditService::instance().recordEvent(sess.userId, sess.role, "INVALID_DEVICE_CREDENTIAL", "FAILURE", "Device token mismatch: " + reqDeviceId, reqDeviceId, req.clientIp);
-                        return HttpResponse::error(401, "Unauthorized: Invalid device authentication token");
+                        core::json::Value errObj(core::json::Object{});
+                        errObj["error"] = "INVALID_DEVICE_CREDENTIAL";
+                        errObj["message"] = "Unauthorized: Invalid device authentication token";
+                        return HttpResponse::json(401, errObj);
                     }
                 }
             }
@@ -460,8 +488,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 6f. Device Registry: Disable Device
-    router.post("/api/v1/devices/:id/disable", [](const HttpRequest& req) {
+    // 6f. Device Registry: Disable / Block Device
+    auto disableDeviceHandler = [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
         if (!sess || sess->role != core::UserRole::Admin) {
@@ -481,7 +509,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
         resp["deviceId"] = deviceId;
         resp["status"] = "Disabled";
         return HttpResponse::ok(resp);
-    });
+    };
+    router.post("/api/v1/devices/:id/disable", disableDeviceHandler);
+    router.post("/api/v1/devices/:id/block", disableDeviceHandler);
+    router.post("/devices/:id/disable", disableDeviceHandler);
+    router.post("/devices/:id/block", disableDeviceHandler);
 
     // 6g. Device Registry: Enable Device
     router.post("/api/v1/devices/:id/enable", [](const HttpRequest& req) {
@@ -2201,14 +2233,17 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         bool isDevOwner = (!devOpt->authToken.empty() && devOpt->authToken == token);
-        bool isAuthorizedStaff = false;
         auto authUser = AuthService::instance().validateToken(token);
-        if (authUser && (authUser->role == core::UserRole::Faculty || authUser->role == core::UserRole::Admin)) {
-            isAuthorizedStaff = true;
+
+        if (!isDevOwner && !authUser) {
+            return HttpResponse::error(401, "Unauthorized access to device screen feed: valid token required");
         }
 
-        if (!isDevOwner && !isAuthorizedStaff) {
-            return HttpResponse::error(401, "Unauthorized access to device screen feed");
+        if (authUser) {
+            auto authRes = StreamSignalingService::instance().authorizeStreamAccess(devOpt->deviceId, authUser->userId, authUser->role);
+            if (!authRes.isOk()) {
+                return HttpResponse::error(403, "Forbidden: " + authRes.error());
+            }
         }
 
         auto frame = DeviceRegistryService::instance().getLatestScreenFrame(devOpt->deviceId);
@@ -3488,6 +3523,39 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return WebSocketServer::createUpgradeResponse(req);
         }
         return HttpResponse::error(400, "Expected RFC 6455 WebSocket upgrade request");
+    });
+
+    // 42. Database Consistency Diagnostics & Reconciliation (Requirement 53)
+    router.get("/api/v1/system/integrity", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
+
+        bool autoRepair = (req.queryParams.count("autoRepair") && (req.queryParams.at("autoRepair") == "true" || req.queryParams.at("autoRepair") == "1"));
+        auto report = db::DatabaseManager::instance().checkDatabaseIntegrity(autoRepair);
+
+        core::json::Value resp(core::json::Object{});
+        resp["isHealthy"] = report.isHealthy;
+        resp["totalUsers"] = static_cast<int>(report.totalUsers);
+        resp["totalClasses"] = static_cast<int>(report.totalClasses);
+        resp["totalDevices"] = static_cast<int>(report.totalDevices);
+        resp["totalSessions"] = static_cast<int>(report.totalSessions);
+        resp["errorCount"] = static_cast<int>(report.errorCount);
+        resp["warningCount"] = static_cast<int>(report.warningCount);
+
+        core::json::Value issuesArr(core::json::Array{});
+        for (const auto& iss : report.issues) {
+            core::json::Value obj(core::json::Object{});
+            obj["severity"] = iss.severity;
+            obj["code"] = iss.code;
+            obj["entityId"] = iss.entityId;
+            obj["description"] = iss.description;
+            issuesArr.push_back(obj);
+        }
+        resp["issues"] = issuesArr;
+        return HttpResponse::ok(resp);
     });
 
 }

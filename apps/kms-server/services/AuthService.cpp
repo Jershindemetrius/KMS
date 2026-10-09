@@ -241,7 +241,7 @@ core::Result<UserRecord> AuthService::setupInitialAdmin(const std::string& email
     return core::Result<UserRecord>::ok(admin);
 }
 
-core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsername, const std::string& passwordPlaintext, int tokenExpiryMinutes) {
+core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsername, const std::string& passwordPlaintext, int tokenExpiryMinutes, const std::string& deviceId, const std::string& clientIp) {
     std::lock_guard<std::mutex> lock(m_mutex);
 
     std::string key = toLowerKey(emailOrUsername);
@@ -310,8 +310,8 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
         return core::Result<ActiveSession>::err("Invalid email or password");
     }
 
-    if (!foundUser->isActive) {
-        return core::Result<ActiveSession>::err("Account has been disabled by administrator");
+    if (!foundUser->isActive || foundUser->deleted) {
+        return core::Result<ActiveSession>::err("ACCOUNT_DISABLED: Account has been disabled or deactivated by administrator");
     }
 
     // Verify password strictly against stored hash
@@ -325,6 +325,17 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
             return core::Result<ActiveSession>::err("Account locked for 5 minutes due to too many failed login attempts");
         }
         return core::Result<ActiveSession>::err("Invalid email or password");
+    }
+
+    // Single active session enforcement for student accounts during exam lab operations
+    if (foundUser->role == core::UserRole::Student && !deviceId.empty()) {
+        for (const auto& [t, existingSess] : m_activeSessions) {
+            if (existingSess.userId == foundUser->userId && nowTime < existingSess.expiresAt) {
+                if (!existingSess.deviceId.empty() && existingSess.deviceId != deviceId) {
+                    return core::Result<ActiveSession>::err("ACTIVE_SESSION_EXISTS: An active session already exists for this student on workstation " + existingSess.deviceId);
+                }
+            }
+        }
     }
 
     // Reset failed login counter on success
@@ -341,10 +352,23 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
     session.email = foundUser->email;
     session.role = foundUser->role;
     session.fullName = foundUser->fullName;
+    session.deviceId = deviceId;
+    session.clientIp = clientIp;
     session.tokenExpiryMinutes = expiryMin;
     session.createdAtMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(nowTime.time_since_epoch()).count());
     session.expiresAt = nowTime + std::chrono::minutes(expiryMin);
     session.mustChangePassword = foundUser->mustChangePassword;
+
+    // Invalidate any older sessions for this user on the SAME device to keep session table clean
+    std::vector<std::string> staleTokens;
+    for (const auto& [oldTok, oldSess] : m_activeSessions) {
+        if (oldSess.userId == foundUser->userId) {
+            staleTokens.push_back(oldTok);
+        }
+    }
+    for (const auto& oldTok : staleTokens) {
+        m_activeSessions.erase(oldTok);
+    }
 
     m_activeSessions[token] = session;
     saveSessionsLocked();
@@ -383,6 +407,30 @@ std::optional<ActiveSession> AuthService::validateToken(const std::string& token
         it->second.expiresAt = candidate;
     }
     return it->second;
+}
+
+std::optional<ActiveSession> AuthService::getActiveSessionForUser(const core::UserId& userId) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto now = std::chrono::system_clock::now();
+    for (const auto& [_, sess] : m_activeSessions) {
+        if (sess.userId == userId && now < sess.expiresAt) {
+            return sess;
+        }
+    }
+    return std::nullopt;
+}
+
+bool AuthService::hasActiveSessionOnDifferentDevice(const core::UserId& userId, const std::string& deviceId) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto now = std::chrono::system_clock::now();
+    for (const auto& [_, sess] : m_activeSessions) {
+        if (sess.userId == userId && now < sess.expiresAt) {
+            if (!sess.deviceId.empty() && sess.deviceId != deviceId) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 core::Result<void> AuthService::createUser(const UserRecord& user) {
