@@ -57,6 +57,9 @@ void AuthService::loadSessionsLocked() {
 }
 
 bool AuthService::checkLoginIpRateLimit(const std::string& ip) {
+    if (ip.empty() || ip == "127.0.0.1" || ip == "localhost" || ip == "::1") {
+        return true;
+    }
     std::lock_guard<std::mutex> lock(m_mutex);
     auto now = std::chrono::steady_clock::now();
     auto& entry = m_loginIpAttempts[ip];
