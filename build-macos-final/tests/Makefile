@@ -1093,6 +1093,30 @@ unit/test_macos_phase3.cpp.s:
 	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_macos_phase3.cpp.s
 .PHONY : unit/test_macos_phase3.cpp.s
 
+unit/test_macos_phase5.o: unit/test_macos_phase5.cpp.o
+.PHONY : unit/test_macos_phase5.o
+
+# target to build an object file
+unit/test_macos_phase5.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_macos_phase5.cpp.o
+.PHONY : unit/test_macos_phase5.cpp.o
+
+unit/test_macos_phase5.i: unit/test_macos_phase5.cpp.i
+.PHONY : unit/test_macos_phase5.i
+
+# target to preprocess a source file
+unit/test_macos_phase5.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_macos_phase5.cpp.i
+.PHONY : unit/test_macos_phase5.cpp.i
+
+unit/test_macos_phase5.s: unit/test_macos_phase5.cpp.s
+.PHONY : unit/test_macos_phase5.s
+
+# target to generate assembly for a file
+unit/test_macos_phase5.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_macos_phase5.cpp.s
+.PHONY : unit/test_macos_phase5.cpp.s
+
 unit/test_macos_screen_capture.o: unit/test_macos_screen_capture.cpp.o
 .PHONY : unit/test_macos_screen_capture.o
 
@@ -1292,6 +1316,9 @@ help:
 	@echo "... unit/test_macos_phase3.o"
 	@echo "... unit/test_macos_phase3.i"
 	@echo "... unit/test_macos_phase3.s"
+	@echo "... unit/test_macos_phase5.o"
+	@echo "... unit/test_macos_phase5.i"
+	@echo "... unit/test_macos_phase5.s"
 	@echo "... unit/test_macos_screen_capture.o"
 	@echo "... unit/test_macos_screen_capture.i"
 	@echo "... unit/test_macos_screen_capture.s"

@@ -29,6 +29,7 @@ Options:
   --output-dir <dir>      Path to directory where .dmg will be written
                           (Default: \${ROOT_DIR}/out/installer)
   --sign-identity <id>    Apple Developer ID identity for codesign (Default: '-' for ad-hoc)
+  --notarize              Submit DMG to Apple Notary Service via notarytool
   --verbose               Enable verbose logging
   -h, --help              Show this help message
 
@@ -52,6 +53,10 @@ while [[ $# -gt 0 ]]; do
         --sign-identity)
             SIGN_IDENTITY="$2"
             shift 2
+            ;;
+        --notarize)
+            NOTARIZE=1
+            shift
             ;;
         --verbose)
             VERBOSE=1
@@ -84,6 +89,17 @@ echo " Source Build Directory: ${BUILD_DIR}"
 echo " Output Directory:       ${OUTPUT_DIR}"
 echo " Codesign Identity:      ${SIGN_IDENTITY}"
 echo "======================================================================"
+
+if [ "${SIGN_IDENTITY}" != "-" ]; then
+    echo "[*] Validating codesign identity '${SIGN_IDENTITY}' in keychain..."
+    if ! security find-identity -v -p codesigning | grep -q "${SIGN_IDENTITY}"; then
+        echo "ERROR: Developer ID signing identity '${SIGN_IDENTITY}' was not found in the macOS Keychain!"
+        echo "  Available identities:"
+        security find-identity -v -p codesigning || true
+        exit 1
+    fi
+    echo "[+] Developer ID identity verified in keychain."
+fi
 
 # ------------------------------------------------------------------------------
 # STEP 1: VALIDATE BUILD DIRECTORY AND INPUT BINARIES
@@ -417,58 +433,43 @@ KMS operates as three independent, decoupled roles:
 ==============================================================================
 EOF
 
-cat << 'EOF' > "${STAGING_DIR}/uninstall.command"
-#!/usr/bin/env bash
-# ==============================================================================
-# KMS Safe Uninstaller
-# ==============================================================================
-set -e
-echo "=================================================================="
-echo " Karunya Monitoring System - Safe Uninstaller"
-echo "=================================================================="
-
-# 1. Terminate running KMS processes owned by this user
-pkill -x kms-console 2>/dev/null || true
-pkill -x kms-agent 2>/dev/null || true
-pkill -x kms-server 2>/dev/null || true
-
-# 2. Remove application bundle from /Applications
-if [ -d "/Applications/KMS Console.app" ]; then
-    echo "Removing /Applications/KMS Console.app..."
-    rm -rf "/Applications/KMS Console.app"
-fi
-if [ -d "/Applications/KMS.app" ]; then
-    rm -rf "/Applications/KMS.app"
-fi
-
-# 3. Prompt for user data removal
-read -r -p "Do you also wish to remove KMS configuration and database files? (y/N): " REMOVE_DATA
-if [[ "${REMOVE_DATA}" =~ ^[Yy]$ ]]; then
-    echo "Removing user configuration and logs..."
-    rm -rf "${HOME}/Library/Preferences/KMS"
-    rm -rf "${HOME}/Library/Logs/KMS"
-    rm -rf "${HOME}/Library/Application Support/KMS"
-fi
-
-echo "[SUCCESS] KMS uninstalled cleanly."
-EOF
+cp "${SCRIPT_DIR}/uninstall.command" "${STAGING_DIR}/uninstall.command"
 chmod +x "${STAGING_DIR}/uninstall.command"
 
 # Applications symlink for drag and drop
 ln -sf /Applications "${STAGING_DIR}/Applications"
 
 # ------------------------------------------------------------------------------
-# STEP 9: CODE SIGNING & VERIFICATION
+# STEP 9: CODE SIGNING & HARDENED RUNTIME VERIFICATION
 # ------------------------------------------------------------------------------
 echo "[*] Stripping extended attributes to ensure clean code signature..."
 xattr -cr "${STAGING_DIR}" 2>/dev/null || true
 
-echo "[*] Applying code signature (Identity: ${SIGN_IDENTITY})..."
+echo "[*] Applying code signature with hardened runtime (Identity: ${SIGN_IDENTITY})..."
 find "${STAGING_DIR}" -name "*.dylib" -exec codesign --force --sign "${SIGN_IDENTITY}" {} +
-codesign --force --sign "${SIGN_IDENTITY}" "${SERVER_DIR}/kms-server"
-codesign --force --sign "${SIGN_IDENTITY}" "${AGENT_DIR}/kms-agent"
-codesign --force --sign "${SIGN_IDENTITY}" "${APP_BUNDLE}/Contents/MacOS/kms-console"
-codesign --force --deep --sign "${SIGN_IDENTITY}" "${APP_BUNDLE}"
+
+# Sign Server
+codesign --force --sign "${SIGN_IDENTITY}" \
+    --options runtime \
+    --entitlements "${SCRIPT_DIR}/server.entitlements" \
+    "${SERVER_DIR}/kms-server"
+
+# Sign Agent
+codesign --force --sign "${SIGN_IDENTITY}" \
+    --options runtime \
+    --entitlements "${SCRIPT_DIR}/agent.entitlements" \
+    "${AGENT_DIR}/kms-agent"
+
+# Sign Console Executable and Bundle
+codesign --force --sign "${SIGN_IDENTITY}" \
+    --options runtime \
+    --entitlements "${SCRIPT_DIR}/console.entitlements" \
+    "${APP_BUNDLE}/Contents/MacOS/kms-console"
+
+codesign --force --deep --sign "${SIGN_IDENTITY}" \
+    --options runtime \
+    --entitlements "${SCRIPT_DIR}/console.entitlements" \
+    "${APP_BUNDLE}"
 
 echo "[*] Verifying bundle code signature..."
 codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
@@ -498,6 +499,12 @@ echo "  Artifact:     ${DMG_PATH}"
 echo "  Size:         ${DMG_SIZE}"
 echo "  Architecture: ${TARGET_ARCH}"
 echo "======================================================================"
+
+# Step 11: Notarize if requested
+if [ "${NOTARIZE}" -eq 1 ]; then
+    echo "[*] Initiating Apple Notarization workflow..."
+    "${SCRIPT_DIR}/notarize_release.sh" --dmg "${DMG_PATH}"
+fi
 
 # Clean staging directory upon success
 rm -rf "${STAGING_DIR}"

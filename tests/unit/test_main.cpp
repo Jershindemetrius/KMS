@@ -24,6 +24,7 @@ void runMacOSScreenCaptureTests();
 void runMacOSPhase2Tests();
 void runMacOSPhase3Tests();
 void runMacOSPackagingTests();
+void runMacOSPhase5Tests();
 
 void testBulkCsvImport();
 void testPolicyWatchdogFailSafe();
@@ -73,7 +74,7 @@ int main(int argc, char* argv[]) {
         "binding", "agent", "secneg", "crossplatform", "apipaths",
         "offlinedb", "secbound", "bulk", "watchdog", "scale60",
         "frames304", "reconnect", "stress-screen", "stress-res",
-        "tls", "classmgmt", "hardening24", "macscreen", "macphase2", "macphase3", "macpackaging"
+        "tls", "classmgmt", "hardening24", "macscreen", "macphase2", "macphase3", "macpackaging", "macphase5"
     };
     if (listOnly) {
         for (const char* n : kSuiteNames) std::cout << n << "\n";
@@ -172,6 +173,9 @@ int main(int argc, char* argv[]) {
 
     // 16. macOS Deterministic Packaging & Verification Suite (PHASE 4)
     if (want("macpackaging")) runMacOSPackagingTests();
+
+    // 17. macOS Release Signing & Hardening Suite (PHASE 5)
+    if (want("macphase5")) runMacOSPhase5Tests();
 
     // Clean up test database file
     kms::db::DatabaseManager::instance().disconnect();

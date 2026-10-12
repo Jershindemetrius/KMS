@@ -82,6 +82,13 @@ def build_package(build_dir: Path, output_dir: Path, sign_identity: str = "-"):
     print(f" Codesign Identity:      {sign_identity}")
     print("======================================================================")
 
+    if sign_identity != "-":
+        print(f"[*] Validating codesign identity '{sign_identity}' in keychain...")
+        sec_res = subprocess.run(["security", "find-identity", "-v", "-p", "codesigning"], capture_output=True, text=True)
+        if sign_identity not in sec_res.stdout:
+            sys.exit(f"ERROR: Developer ID signing identity '{sign_identity}' was not found in the macOS Keychain!\nAvailable identities:\n{sec_res.stdout.strip()}")
+        print("[+] Developer ID identity verified in keychain.")
+
     if not build_dir.exists():
         sys.exit(f"ERROR: Build directory does not exist: {build_dir}")
 
@@ -195,15 +202,10 @@ exec "${DIR}/kms-server" "$@"
         with open(docs_dir / "README-Architecture.txt", "w", encoding="utf-8") as f:
             f.write("KMS THREE-ROLE ARCHITECTURE:\n1. Server: runs headless on central server host\n2. KMS Console.app: native desktop GUI for faculty\n3. Student Agent: background daemon for student workstations\n")
 
-        with open(staging_dir / "uninstall.command", "w", encoding="utf-8", newline="\n") as f:
-            f.write("""#!/usr/bin/env bash
-pkill -x kms-console 2>/dev/null || true
-pkill -x kms-agent 2>/dev/null || true
-pkill -x kms-server 2>/dev/null || true
-rm -rf "/Applications/KMS Console.app"
-echo "KMS Console removed from /Applications."
-""")
-        (staging_dir / "uninstall.command").chmod(0o755)
+        uninst_src = script_dir / "uninstall.command"
+        if uninst_src.exists():
+            shutil.copy2(uninst_src, staging_dir / "uninstall.command")
+            (staging_dir / "uninstall.command").chmod(0o755)
 
         try:
             os.symlink("/Applications", staging_dir / "Applications")
@@ -211,14 +213,23 @@ echo "KMS Console removed from /Applications."
             pass
 
         # 5. Sign
-        print(f"[*] Applying code signature (Identity: {sign_identity})...")
+        print(f"[*] Applying code signature with hardened runtime (Identity: {sign_identity})...")
         subprocess.run(["xattr", "-cr", str(staging_dir)], capture_output=True)
         for dylib in staging_dir.rglob("*.dylib"):
             subprocess.run(["codesign", "--force", "--sign", sign_identity, str(dylib)], capture_output=True)
-        subprocess.run(["codesign", "--force", "--sign", sign_identity, str(server_dir / "kms-server")], capture_output=True)
-        subprocess.run(["codesign", "--force", "--sign", sign_identity, str(agent_dir / "kms-agent")], capture_output=True)
-        subprocess.run(["codesign", "--force", "--sign", sign_identity, str(macos_dir / "kms-console")], capture_output=True)
-        subprocess.run(["codesign", "--force", "--deep", "--sign", sign_identity, str(app_bundle)], capture_output=True)
+
+        server_ent = script_dir / "server.entitlements"
+        agent_ent = script_dir / "agent.entitlements"
+        console_ent = script_dir / "console.entitlements"
+
+        subprocess.run(["codesign", "--force", "--sign", sign_identity, "--options", "runtime",
+                        "--entitlements", str(server_ent), str(server_dir / "kms-server")], capture_output=True)
+        subprocess.run(["codesign", "--force", "--sign", sign_identity, "--options", "runtime",
+                        "--entitlements", str(agent_ent), str(agent_dir / "kms-agent")], capture_output=True)
+        subprocess.run(["codesign", "--force", "--sign", sign_identity, "--options", "runtime",
+                        "--entitlements", str(console_ent), str(macos_dir / "kms-console")], capture_output=True)
+        subprocess.run(["codesign", "--force", "--deep", "--sign", sign_identity, "--options", "runtime",
+                        "--entitlements", str(console_ent), str(app_bundle)], capture_output=True)
 
         ver = subprocess.run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(app_bundle)], capture_output=True, text=True)
         if ver.returncode == 0:
