@@ -339,7 +339,7 @@ private:
     [[nodiscard]] HttpResponseRaw request(const std::string& method, const std::string& path, const std::string& jsonBody = "") const;
 
     mutable std::mutex m_mutex;
-    mutable std::string m_serverHost{"127.0.0.1"};
+    mutable std::string m_serverHost{""};
     mutable uint16_t m_serverPort{core::constants::DEFAULT_HTTP_PORT};
     std::string m_authToken;
     AuthModel m_currentUser;

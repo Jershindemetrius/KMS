@@ -355,6 +355,21 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
     }
 
     // 4. Embedded Authoritative HTTP REST API Server
+    if (m_config.network.enableTls) {
+        if (m_config.network.tlsCertPath.empty() || !fs::exists(m_config.network.tlsCertPath)) {
+            m_lastError = "KMS Server TLS enabled, but certificate file is missing: " + m_config.network.tlsCertPath;
+            KMS_LOG_ERROR(m_lastError);
+            shutdown();
+            return false;
+        }
+        if (m_config.network.tlsKeyPath.empty() || !fs::exists(m_config.network.tlsKeyPath)) {
+            m_lastError = "KMS Server TLS enabled, but private key file is missing: " + m_config.network.tlsKeyPath;
+            KMS_LOG_ERROR(m_lastError);
+            shutdown();
+            return false;
+        }
+    }
+
     uint16_t effectivePort = m_config.network.enableTls ? m_config.network.httpsPort : m_config.network.httpPort;
     m_httpServer = std::make_unique<http::HttpServer>(
         m_config.network.bindAddress,
@@ -366,7 +381,7 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
     api::ApiController::registerRoutes(m_httpServer->router());
     auto startRes = m_httpServer->start();
     if (!startRes.isOk()) {
-        m_lastError = "KMS API failed to bind port " + std::to_string(effectivePort) + ": " + startRes.error() + ". Another program may already use this port.";
+        m_lastError = "KMS API failed to start on port " + std::to_string(effectivePort) + ": " + startRes.error();
         KMS_LOG_ERROR(m_lastError);
         shutdown();
         return false;
@@ -378,28 +393,6 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
 
     // 5. Start UDP Beacon on port 5353 broadcasting server info and dbVersion
     startBeacon();
-
-    // 6. Auto-launch background workstation agent if present
-    std::string agentExe = core::PathManager::instance().getAgentExecutablePath();
-    if (fs::exists(agentExe)) {
-        std::string agentHost = m_config.network.bindAddress;
-        if (agentHost == "0.0.0.0" || agentHost.empty()) agentHost = "127.0.0.1";
-        std::string agentPort = std::to_string(effectivePort);
-#ifdef _WIN32
-        _putenv(("KMS_SERVER_HOST=" + agentHost).c_str());
-        _putenv(("KMS_SERVER_PORT=" + agentPort).c_str());
-        std::string agentDir = fs::path(agentExe).parent_path().string();
-        std::string quotedExe = "\"" + agentExe + "\"";
-        ShellExecuteA(nullptr, "open", quotedExe.c_str(), "--background", agentDir.c_str(), SW_HIDE);
-        KMS_LOG_INFO("Auto-started background Workstation Agent: " + agentExe);
-#else
-        setenv("KMS_SERVER_HOST", agentHost.c_str(), 1);
-        setenv("KMS_SERVER_PORT", agentPort.c_str(), 1);
-        std::string agentCmd = "\"" + agentExe + "\" --background &";
-        (void)std::system(agentCmd.c_str());
-        KMS_LOG_INFO("Auto-started background Workstation Agent: " + agentExe);
-#endif
-    }
 
     m_running = true;
 
@@ -465,24 +458,6 @@ int ServerApplication::run(int argc, char* argv[]) {
         }
 #endif
         return 1;
-    }
-
-    if (!headless) {
-        std::string consoleExe = core::PathManager::instance().getConsoleExecutablePath();
-        if (fs::exists(consoleExe)) {
-#ifdef _WIN32
-            std::string consoleDir = fs::path(consoleExe).parent_path().string();
-            std::string quotedExe = "\"" + consoleExe + "\"";
-            HINSTANCE hInst = ShellExecuteA(nullptr, "open", quotedExe.c_str(), nullptr, consoleDir.c_str(), SW_SHOWNORMAL);
-            if (reinterpret_cast<INT_PTR>(hInst) <= 32) {
-                KMS_LOG_WARN("Could not auto-start Native Desktop GUI Console (ShellExecute error " + std::to_string(reinterpret_cast<INT_PTR>(hInst)) + "). Please run kms-console.exe directly.");
-            } else {
-                KMS_LOG_INFO("Auto-started Native Desktop GUI Console: " + consoleExe);
-            }
-#endif
-        } else {
-            KMS_LOG_INFO("Console executable not found at " + consoleExe + "; running server in headless mode.");
-        }
     }
 
     KMS_LOG_INFO("KMS Server running in background service mode.");

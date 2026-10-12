@@ -6,6 +6,7 @@ add_executable(kms_unit_tests
     unit/test_agent_lifecycle.cpp
     unit/test_macos_screen_capture.cpp
     unit/test_macos_phase2.cpp
+    unit/test_macos_phase3.cpp
     unit/test_security_negative.cpp
     integration/test_load_60_pcs.cpp
     integration/test_tls_transport.cpp
@@ -57,6 +58,12 @@ add_executable(kms_unit_tests
     ../apps/kms-server/config/ServerConfig.cpp
     ../apps/kms-server/src/ServerApplication.hpp
     ../apps/kms-server/src/ServerApplication.cpp
+    ../apps/kms-console/config/ConsoleConfig.hpp
+    ../apps/kms-console/config/ConsoleConfig.cpp
+    ../apps/kms-console/src/ConsoleApplication.hpp
+    ../apps/kms-console/src/ConsoleApplication.cpp
+    ../apps/kms-agent/src/AgentApplication.hpp
+    ../apps/kms-agent/src/AgentApplication.cpp
 )
 
 target_include_directories(kms_unit_tests PRIVATE

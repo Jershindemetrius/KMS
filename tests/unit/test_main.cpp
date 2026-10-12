@@ -22,6 +22,7 @@ extern "C" {
 
 void runMacOSScreenCaptureTests();
 void runMacOSPhase2Tests();
+void runMacOSPhase3Tests();
 
 void testBulkCsvImport();
 void testPolicyWatchdogFailSafe();
@@ -71,7 +72,7 @@ int main(int argc, char* argv[]) {
         "binding", "agent", "secneg", "crossplatform", "apipaths",
         "offlinedb", "secbound", "bulk", "watchdog", "scale60",
         "frames304", "reconnect", "stress-screen", "stress-res",
-        "tls", "classmgmt", "hardening24", "macscreen", "macphase2"
+        "tls", "classmgmt", "hardening24", "macscreen", "macphase2", "macphase3"
     };
     if (listOnly) {
         for (const char* n : kSuiteNames) std::cout << n << "\n";
@@ -164,6 +165,9 @@ int main(int argc, char* argv[]) {
 
     // 14. macOS AppKit Thread Safety, Policy, and Permissions Suite (PHASE 2)
     if (want("macphase2")) runMacOSPhase2Tests();
+
+    // 15. macOS Role Separation & Lifecycle Repair Suite (PHASE 3)
+    if (want("macphase3")) runMacOSPhase3Tests();
 
     // Clean up test database file
     kms::db::DatabaseManager::instance().disconnect();

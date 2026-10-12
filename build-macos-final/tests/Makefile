@@ -325,6 +325,30 @@ __/apps/kms-agent/services/AgentRegistrationService.cpp.s:
 	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-agent/services/AgentRegistrationService.cpp.s
 .PHONY : __/apps/kms-agent/services/AgentRegistrationService.cpp.s
 
+__/apps/kms-agent/src/AgentApplication.o: __/apps/kms-agent/src/AgentApplication.cpp.o
+.PHONY : __/apps/kms-agent/src/AgentApplication.o
+
+# target to build an object file
+__/apps/kms-agent/src/AgentApplication.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-agent/src/AgentApplication.cpp.o
+.PHONY : __/apps/kms-agent/src/AgentApplication.cpp.o
+
+__/apps/kms-agent/src/AgentApplication.i: __/apps/kms-agent/src/AgentApplication.cpp.i
+.PHONY : __/apps/kms-agent/src/AgentApplication.i
+
+# target to preprocess a source file
+__/apps/kms-agent/src/AgentApplication.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-agent/src/AgentApplication.cpp.i
+.PHONY : __/apps/kms-agent/src/AgentApplication.cpp.i
+
+__/apps/kms-agent/src/AgentApplication.s: __/apps/kms-agent/src/AgentApplication.cpp.s
+.PHONY : __/apps/kms-agent/src/AgentApplication.s
+
+# target to generate assembly for a file
+__/apps/kms-agent/src/AgentApplication.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-agent/src/AgentApplication.cpp.s
+.PHONY : __/apps/kms-agent/src/AgentApplication.cpp.s
+
 __/apps/kms-console/api/FrameRefreshManager.o: __/apps/kms-console/api/FrameRefreshManager.cpp.o
 .PHONY : __/apps/kms-console/api/FrameRefreshManager.o
 
@@ -372,6 +396,54 @@ __/apps/kms-console/api/KmsApiClient.s: __/apps/kms-console/api/KmsApiClient.cpp
 __/apps/kms-console/api/KmsApiClient.cpp.s:
 	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-console/api/KmsApiClient.cpp.s
 .PHONY : __/apps/kms-console/api/KmsApiClient.cpp.s
+
+__/apps/kms-console/config/ConsoleConfig.o: __/apps/kms-console/config/ConsoleConfig.cpp.o
+.PHONY : __/apps/kms-console/config/ConsoleConfig.o
+
+# target to build an object file
+__/apps/kms-console/config/ConsoleConfig.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-console/config/ConsoleConfig.cpp.o
+.PHONY : __/apps/kms-console/config/ConsoleConfig.cpp.o
+
+__/apps/kms-console/config/ConsoleConfig.i: __/apps/kms-console/config/ConsoleConfig.cpp.i
+.PHONY : __/apps/kms-console/config/ConsoleConfig.i
+
+# target to preprocess a source file
+__/apps/kms-console/config/ConsoleConfig.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-console/config/ConsoleConfig.cpp.i
+.PHONY : __/apps/kms-console/config/ConsoleConfig.cpp.i
+
+__/apps/kms-console/config/ConsoleConfig.s: __/apps/kms-console/config/ConsoleConfig.cpp.s
+.PHONY : __/apps/kms-console/config/ConsoleConfig.s
+
+# target to generate assembly for a file
+__/apps/kms-console/config/ConsoleConfig.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-console/config/ConsoleConfig.cpp.s
+.PHONY : __/apps/kms-console/config/ConsoleConfig.cpp.s
+
+__/apps/kms-console/src/ConsoleApplication.o: __/apps/kms-console/src/ConsoleApplication.cpp.o
+.PHONY : __/apps/kms-console/src/ConsoleApplication.o
+
+# target to build an object file
+__/apps/kms-console/src/ConsoleApplication.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-console/src/ConsoleApplication.cpp.o
+.PHONY : __/apps/kms-console/src/ConsoleApplication.cpp.o
+
+__/apps/kms-console/src/ConsoleApplication.i: __/apps/kms-console/src/ConsoleApplication.cpp.i
+.PHONY : __/apps/kms-console/src/ConsoleApplication.i
+
+# target to preprocess a source file
+__/apps/kms-console/src/ConsoleApplication.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-console/src/ConsoleApplication.cpp.i
+.PHONY : __/apps/kms-console/src/ConsoleApplication.cpp.i
+
+__/apps/kms-console/src/ConsoleApplication.s: __/apps/kms-console/src/ConsoleApplication.cpp.s
+.PHONY : __/apps/kms-console/src/ConsoleApplication.s
+
+# target to generate assembly for a file
+__/apps/kms-console/src/ConsoleApplication.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-console/src/ConsoleApplication.cpp.s
+.PHONY : __/apps/kms-console/src/ConsoleApplication.cpp.s
 
 __/apps/kms-server/api/ApiController.o: __/apps/kms-server/api/ApiController.cpp.o
 .PHONY : __/apps/kms-server/api/ApiController.o
@@ -973,6 +1045,30 @@ unit/test_macos_phase2.cpp.s:
 	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_macos_phase2.cpp.s
 .PHONY : unit/test_macos_phase2.cpp.s
 
+unit/test_macos_phase3.o: unit/test_macos_phase3.cpp.o
+.PHONY : unit/test_macos_phase3.o
+
+# target to build an object file
+unit/test_macos_phase3.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_macos_phase3.cpp.o
+.PHONY : unit/test_macos_phase3.cpp.o
+
+unit/test_macos_phase3.i: unit/test_macos_phase3.cpp.i
+.PHONY : unit/test_macos_phase3.i
+
+# target to preprocess a source file
+unit/test_macos_phase3.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_macos_phase3.cpp.i
+.PHONY : unit/test_macos_phase3.cpp.i
+
+unit/test_macos_phase3.s: unit/test_macos_phase3.cpp.s
+.PHONY : unit/test_macos_phase3.s
+
+# target to generate assembly for a file
+unit/test_macos_phase3.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_macos_phase3.cpp.s
+.PHONY : unit/test_macos_phase3.cpp.s
+
 unit/test_macos_screen_capture.o: unit/test_macos_screen_capture.cpp.o
 .PHONY : unit/test_macos_screen_capture.o
 
@@ -1076,12 +1172,21 @@ help:
 	@echo "... __/apps/kms-agent/services/AgentRegistrationService.o"
 	@echo "... __/apps/kms-agent/services/AgentRegistrationService.i"
 	@echo "... __/apps/kms-agent/services/AgentRegistrationService.s"
+	@echo "... __/apps/kms-agent/src/AgentApplication.o"
+	@echo "... __/apps/kms-agent/src/AgentApplication.i"
+	@echo "... __/apps/kms-agent/src/AgentApplication.s"
 	@echo "... __/apps/kms-console/api/FrameRefreshManager.o"
 	@echo "... __/apps/kms-console/api/FrameRefreshManager.i"
 	@echo "... __/apps/kms-console/api/FrameRefreshManager.s"
 	@echo "... __/apps/kms-console/api/KmsApiClient.o"
 	@echo "... __/apps/kms-console/api/KmsApiClient.i"
 	@echo "... __/apps/kms-console/api/KmsApiClient.s"
+	@echo "... __/apps/kms-console/config/ConsoleConfig.o"
+	@echo "... __/apps/kms-console/config/ConsoleConfig.i"
+	@echo "... __/apps/kms-console/config/ConsoleConfig.s"
+	@echo "... __/apps/kms-console/src/ConsoleApplication.o"
+	@echo "... __/apps/kms-console/src/ConsoleApplication.i"
+	@echo "... __/apps/kms-console/src/ConsoleApplication.s"
 	@echo "... __/apps/kms-server/api/ApiController.o"
 	@echo "... __/apps/kms-server/api/ApiController.i"
 	@echo "... __/apps/kms-server/api/ApiController.s"
@@ -1157,6 +1262,9 @@ help:
 	@echo "... unit/test_macos_phase2.o"
 	@echo "... unit/test_macos_phase2.i"
 	@echo "... unit/test_macos_phase2.s"
+	@echo "... unit/test_macos_phase3.o"
+	@echo "... unit/test_macos_phase3.i"
+	@echo "... unit/test_macos_phase3.s"
 	@echo "... unit/test_macos_screen_capture.o"
 	@echo "... unit/test_macos_screen_capture.i"
 	@echo "... unit/test_macos_screen_capture.s"

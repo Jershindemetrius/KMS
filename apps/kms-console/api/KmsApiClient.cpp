@@ -264,7 +264,18 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
         allowSelfSigned = m_allowSelfSigned;
     }
 
-    std::string resolveHost = host.empty() ? "127.0.0.1" : host;
+    if (host.empty()) {
+        res.statusCode = 0;
+        res.body = "KMS Console server endpoint is unconfigured. Localhost fallback is disabled.";
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_serverOnline = false;
+            m_lastConnectionError = res.body;
+        }
+        return res;
+    }
+
+    std::string resolveHost = host;
     std::string portStr = std::to_string(port);
 
     addrinfo hints{};
