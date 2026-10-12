@@ -8,6 +8,7 @@
 #include <thread>
 #include <condition_variable>
 #include <memory>
+#include <functional>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -34,6 +35,13 @@ enum class SessionLockState {
     Unlocking
 };
 
+#ifdef _WIN32
+struct SessionManagerTestHooks {
+    std::function<HWND(DWORD, LPCWSTR, LPCWSTR, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID)> createWindowExW;
+    std::function<ATOM(const WNDCLASSEXW*)> registerClassExW;
+};
+#endif
+
 class WindowsSessionManager : public ISessionManager {
 public:
     WindowsSessionManager();
@@ -46,7 +54,12 @@ public:
 
 #ifdef _WIN32
     static LRESULT CALLBACK CurtainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+    static bool isCurtainClassRegistered();
+    static void setTestHooks(const SessionManagerTestHooks* hooks);
 #endif
+
+    SessionLockState getSessionState() const noexcept;
+    HWND getCurtainHwnd() const noexcept;
 
 private:
 #ifdef _WIN32
@@ -55,7 +68,7 @@ private:
 
     HWND m_curtainHwnd{nullptr};
     std::thread m_curtainThread;
-    std::mutex m_curtainMutex;
+    mutable std::mutex m_curtainMutex;
     std::condition_variable m_curtainCv;
     std::atomic<bool> m_curtainStopRequested{false};
     bool m_curtainReady{false};

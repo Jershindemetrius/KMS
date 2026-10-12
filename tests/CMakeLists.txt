@@ -17,6 +17,7 @@ add_executable(kms_unit_tests
     integration/test_class_management.cpp
     integration/test_windows_threading_lifecycle.cpp
     integration/test_windows_remote_input_clipboard.cpp
+    integration/test_windows_process_restriction_session_ui.cpp
     ../apps/kms-server/http/HttpRequest.hpp
     ../apps/kms-server/http/HttpResponse.hpp
     ../apps/kms-server/http/HttpRouter.hpp

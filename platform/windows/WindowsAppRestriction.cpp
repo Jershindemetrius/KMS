@@ -13,12 +13,199 @@
 #endif
 
 #include "WindowsAppRestriction.hpp"
+#include "core/common/Types.hpp"
 #include "core/logging/Logger.hpp"
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
 
 namespace kms::platform::windows {
+
+static const ProcessRestrictionTestHooks* s_testHooks = nullptr;
+
+void WindowsAppRestriction::setTestHooks(const ProcessRestrictionTestHooks* hooks) {
+    s_testHooks = hooks;
+}
+
+static std::string trimString(std::string_view str) {
+    size_t first = 0;
+    while (first < str.size() && (str[first] == ' ' || str[first] == '\t' || str[first] == '\r' || str[first] == '\n')) {
+        ++first;
+    }
+    if (first == str.size()) return "";
+    size_t last = str.size() - 1;
+    while (last > first && (str[last] == ' ' || str[last] == '\t' || str[last] == '\r' || str[last] == '\n')) {
+        --last;
+    }
+    return std::string(str.substr(first, last - first + 1));
+}
+
+static std::string toLowerAscii(std::string_view str) {
+    std::string result;
+    result.reserve(str.size());
+    for (char c : str) {
+        if (c >= 'A' && c <= 'Z') {
+            result.push_back(static_cast<char>(c + ('a' - 'A')));
+        } else {
+            result.push_back(c);
+        }
+    }
+    return result;
+}
+
+static std::string normalizeSeparators(std::string_view str) {
+    std::string result(str);
+    for (char& c : result) {
+        if (c == '/') c = '\\';
+    }
+    return result;
+}
+
+std::vector<NormalizedProcessRule> WindowsAppRestriction::normalizeRules(const std::vector<std::string>& inputs) {
+    std::vector<NormalizedProcessRule> rules;
+    for (const auto& rawInput : inputs) {
+        std::string trimmed = trimString(rawInput);
+        if (trimmed.empty() || trimmed.size() > 1024) {
+            continue; // Ignore empty, whitespace-only, or excessively long entries
+        }
+
+        bool hasControl = false;
+        for (char c : trimmed) {
+            if (static_cast<unsigned char>(c) < 32) {
+                hasControl = true;
+                break;
+            }
+        }
+        if (hasControl) continue;
+
+        std::string lowerWithSeps = toLowerAscii(normalizeSeparators(trimmed));
+        NormalizedProcessRule rule;
+        rule.raw = rawInput;
+
+        size_t lastSep = lowerWithSeps.rfind('\\');
+        if (lastSep != std::string::npos) {
+            rule.isPathRule = true;
+            rule.normalizedPath = lowerWithSeps;
+            rule.normalizedName = lowerWithSeps.substr(lastSep + 1);
+            if (rule.normalizedName.empty()) {
+                continue; // Malformed path ending with separator
+            }
+            if (rule.normalizedName.rfind('.') == std::string::npos) {
+                rule.matchStemAlso = true;
+            }
+        } else {
+            rule.isPathRule = false;
+            rule.normalizedName = lowerWithSeps;
+            rule.normalizedPath = "";
+            if (rule.normalizedName.rfind('.') == std::string::npos) {
+                rule.matchStemAlso = true;
+            }
+        }
+
+        // Deduplicate entries
+        bool isDuplicate = false;
+        for (const auto& existing : rules) {
+            if (existing.isPathRule == rule.isPathRule &&
+                existing.normalizedName == rule.normalizedName &&
+                existing.normalizedPath == rule.normalizedPath &&
+                existing.matchStemAlso == rule.matchStemAlso) {
+                isDuplicate = true;
+                break;
+            }
+        }
+        if (!isDuplicate) {
+            rules.push_back(std::move(rule));
+        }
+    }
+    return rules;
+}
+
+bool WindowsAppRestriction::matchesRule(const NormalizedProcessRule& rule,
+                                        std::string_view exeName,
+                                        std::string_view fullPath) {
+    std::string lowerExe = toLowerAscii(exeName);
+    std::string lowerPath = toLowerAscii(normalizeSeparators(fullPath));
+
+    if (rule.isPathRule) {
+        if (!lowerPath.empty()) {
+            if (lowerPath == rule.normalizedPath) {
+                return true;
+            }
+            if (rule.matchStemAlso && lowerPath == (rule.normalizedPath + ".exe")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    if (lowerExe == rule.normalizedName) {
+        return true;
+    }
+    if (rule.matchStemAlso && lowerExe == (rule.normalizedName + ".exe")) {
+        return true;
+    }
+    if (rule.normalizedName.size() > 4 &&
+        rule.normalizedName.rfind(".exe") == (rule.normalizedName.size() - 4)) {
+        std::string_view ruleStem(rule.normalizedName.data(), rule.normalizedName.size() - 4);
+        if (lowerExe == ruleStem) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool WindowsAppRestriction::isCriticalSystemApp(std::string_view exeName) {
+    static const char* const criticalSystemApps[] = {
+        "smss.exe", "csrss.exe", "wininit.exe", "services.exe",
+        "lsass.exe", "svchost.exe", "winlogon.exe", "explorer.exe",
+        "dwm.exe", "fontdrvhost.exe", "sihost.exe", "taskhostw.exe",
+        "shellexperiencehost.exe", "searchhost.exe", "ctfmon.exe",
+        "conhost.exe", "kms-agent.exe", "kms-server.exe",
+        "kms-console.exe", "kms_unit_tests.exe", "kms-setup.exe",
+        "system"
+    };
+    for (const auto* sys : criticalSystemApps) {
+        if (core::iequals(exeName, sys)) return true;
+        std::string_view sysView(sys);
+        if (sysView.ends_with(".exe") && core::iequals(exeName, sysView.substr(0, sysView.size() - 4))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool WindowsAppRestriction::isUnauthorizedProcess(
+    std::string_view exeName,
+    std::string_view fullPath,
+    const std::vector<NormalizedProcessRule>& blocked,
+    const std::vector<NormalizedProcessRule>& allowed
+) {
+    if (exeName.empty()) return false;
+    if (isCriticalSystemApp(exeName)) return false;
+
+    // 1. Blacklist check
+    for (const auto& bRule : blocked) {
+        if (matchesRule(bRule, exeName, fullPath)) {
+            return true;
+        }
+    }
+
+    // 2. Whitelist check (if whitelist configured)
+    if (!allowed.empty()) {
+        bool isAllowed = false;
+        for (const auto& aRule : allowed) {
+            if (matchesRule(aRule, exeName, fullPath)) {
+                isAllowed = true;
+                break;
+            }
+        }
+        if (!isAllowed) {
+            return true;
+        }
+    }
+
+    return false;
+}
 
 WindowsAppRestriction::WindowsAppRestriction() = default;
 
@@ -28,6 +215,8 @@ WindowsAppRestriction::~WindowsAppRestriction() {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_blockedApps.clear();
     m_allowedApps.clear();
+    m_normalizedBlocked.clear();
+    m_normalizedAllowed.clear();
     m_blockAppSwitching = false;
 }
 
@@ -69,19 +258,24 @@ core::Result<void> WindowsAppRestriction::applyRestrictions(
 
     stopWorkerInternal();
 
+    auto normBlocked = normalizeRules(blockedApps);
+    auto normAllowed = normalizeRules(allowedApps);
+
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_blockedApps = blockedApps;
         m_allowedApps = allowedApps;
+        m_normalizedBlocked = std::move(normBlocked);
+        m_normalizedAllowed = std::move(normAllowed);
         m_blockAppSwitching = blockAppSwitching;
         m_stopRequested = false;
         m_isActive = true;
         m_workerThread = std::thread(&WindowsAppRestriction::monitorWorker, this);
     }
 
-    core::Logger::instance().info("Application lockdown watchdog started (Blocked: " +
-                                 std::to_string(blockedApps.size()) + ", Allowed: " +
-                                 std::to_string(allowedApps.size()) + ")");
+    core::Logger::instance().info("Application lockdown watchdog started (Blocked rules: " +
+                                 std::to_string(m_normalizedBlocked.size()) + ", Allowed rules: " +
+                                 std::to_string(m_normalizedAllowed.size()) + ")");
 
     return core::Result<void>::ok();
 }
@@ -95,6 +289,8 @@ core::Result<void> WindowsAppRestriction::clearRestrictions() {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_blockedApps.clear();
         m_allowedApps.clear();
+        m_normalizedBlocked.clear();
+        m_normalizedAllowed.clear();
         m_blockAppSwitching = false;
     }
 
@@ -108,113 +304,143 @@ bool WindowsAppRestriction::isRestrictionActive() const noexcept {
 
 void WindowsAppRestriction::monitorWorker() {
     while (!m_stopRequested.load(std::memory_order_relaxed)) {
-        HWND fgWnd = GetForegroundWindow();
+        HWND fgWnd = nullptr;
+        if (s_testHooks && s_testHooks->getForegroundWindow) {
+            fgWnd = s_testHooks->getForegroundWindow();
+        } else {
+            fgWnd = GetForegroundWindow();
+        }
+
         if (fgWnd && fgWnd != GetDesktopWindow() && fgWnd != GetShellWindow()) {
             DWORD pid = 0;
-            GetWindowThreadProcessId(fgWnd, &pid);
+            if (s_testHooks && s_testHooks->getWindowThreadProcessId) {
+                s_testHooks->getWindowThreadProcessId(fgWnd, &pid);
+            } else {
+                GetWindowThreadProcessId(fgWnd, &pid);
+            }
 
-            if (pid != 0 && pid != GetCurrentProcessId()) {
-                HANDLE hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if (pid != 0 && pid != 4 && pid != GetCurrentProcessId()) {
+                // Open handle with minimum necessary access rights
+                HANDLE hProcess = nullptr;
+                bool canTerminate = true;
+                if (s_testHooks && s_testHooks->openProcess) {
+                    hProcess = s_testHooks->openProcess(
+                        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+                } else {
+                    hProcess = OpenProcess(
+                        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+                    if (!hProcess) {
+                        DWORD openErr = GetLastError();
+                        if (openErr == ERROR_ACCESS_DENIED) {
+                            hProcess = OpenProcess(
+                                PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
+                            canTerminate = false;
+                            if (!hProcess) {
+                                hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+                            }
+                        }
+                    }
+                }
+
                 if (hProcess) {
+                    struct HandleGuard {
+                        HANDLE h;
+                        ~HandleGuard() {
+                            if (h && (!s_testHooks || !s_testHooks->openProcess)) {
+                                CloseHandle(h);
+                            }
+                        }
+                    } guard{hProcess};
+
+                    FILETIME creationTime{}, exitTime{}, kernelTime{}, userTime{};
+                    if (s_testHooks && s_testHooks->getProcessTimes) {
+                        s_testHooks->getProcessTimes(hProcess, &creationTime, &exitTime, &kernelTime, &userTime);
+                    } else {
+                        GetProcessTimes(hProcess, &creationTime, &exitTime, &kernelTime, &userTime);
+                    }
+
                     wchar_t fullPath[MAX_PATH]{};
                     DWORD size = MAX_PATH;
-                    if (QueryFullProcessImageNameW(hProcess, 0, fullPath, &size)) {
+                    BOOL queryOk = FALSE;
+                    if (s_testHooks && s_testHooks->queryFullProcessImageName) {
+                        queryOk = s_testHooks->queryFullProcessImageName(hProcess, 0, fullPath, &size);
+                    } else {
+                        queryOk = QueryFullProcessImageNameW(hProcess, 0, fullPath, &size);
+                    }
+
+                    if (queryOk) {
                         std::filesystem::path exePath(fullPath);
                         std::string exeName = exePath.filename().string();
-                        std::transform(exeName.begin(), exeName.end(), exeName.begin(), [](unsigned char c) {
-                            return static_cast<char>(std::tolower(c));
-                        });
+                        char fullPathUtf8[MAX_PATH * 3]{};
+                        WideCharToMultiByte(CP_UTF8, 0, fullPath, -1, fullPathUtf8, sizeof(fullPathUtf8), nullptr, nullptr);
+                        std::string fullPathStr = fullPathUtf8;
 
                         bool isUnauthorized = false;
                         {
                             std::lock_guard<std::mutex> lock(m_mutex);
-
-                            // 1. Blacklist check: exact exe-name match only
-                            // (plus "<name>.exe" / stem boundaries). Substring
-                            // find() is banned here: blocking "test" must not
-                            // match "contest.exe" or "latest.exe".
-                            bool isExplicitlyBlocked = false;
-                            for (const auto& blocked : m_blockedApps) {
-                                std::string bLower = blocked;
-                                std::transform(bLower.begin(), bLower.end(), bLower.begin(), [](unsigned char c) {
-                                    return static_cast<char>(std::tolower(c));
-                                });
-                                if (bLower.empty()) continue;
-
-                                std::string bStem = std::filesystem::path(bLower).stem().string();
-                                std::string bStemExe = bStem.empty() ? "" : (bStem + ".exe");
-
-                                if (exeName == bLower || exeName == (bLower + ".exe") ||
-                                    (!bStem.empty() && (exeName == bStem || exeName == bStemExe))) {
-                                    isExplicitlyBlocked = true;
-                                    break;
-                                }
-                            }
-
-                            // 2. Whitelist check (if whitelist is defined)
-                            isUnauthorized = isExplicitlyBlocked;
-                            if (!isUnauthorized && !m_allowedApps.empty()) {
-                                bool isAllowed = false;
-                                for (const auto& allowed : m_allowedApps) {
-                                    std::string aLower = allowed;
-                                    std::transform(aLower.begin(), aLower.end(), aLower.begin(), [](unsigned char c) {
-                                        return static_cast<char>(std::tolower(c));
-                                    });
-                                    std::string aStem = std::filesystem::path(aLower).stem().string();
-                                    std::string aStemExe = aStem.empty() ? "" : (aStem + ".exe");
-
-                                    if (exeName == aLower || exeName == (aLower + ".exe") ||
-                                        (!aStem.empty() && (exeName == aStem || exeName == aStemExe))) {
-                                        isAllowed = true;
-                                        break;
-                                    }
-                                }
-                                if (!isAllowed) {
-                                    isUnauthorized = true;
-                                }
-                            }
+                            isUnauthorized = isUnauthorizedProcess(
+                                exeName, fullPathStr, m_normalizedBlocked, m_normalizedAllowed);
                         }
 
                         if (isUnauthorized) {
-                            static const std::vector<std::string> criticalSystemApps = {
-                                "explorer.exe", "dwm.exe", "sihost.exe", "taskhostw.exe",
-                                "shellexperiencehost.exe", "searchhost.exe", "fontdrvhost.exe",
-                                "kms-agent.exe", "kms-server.exe", "system"
-                            };
-                            bool isCriticalSystem = false;
-                            for (const auto& sys : criticalSystemApps) {
-                                if (exeName == sys) {
-                                    isCriticalSystem = true;
+                            core::Logger::instance().warn("Restricted application window detected: " + exeName +
+                                                         " (PID " + std::to_string(pid) + ") - enforcing boundary.");
+                            ShowWindow(fgWnd, SW_MINIMIZE);
+                            PostMessageW(fgWnd, WM_CLOSE, 0, 0);
+
+                            // Grace period: Wait up to 500ms using the retained handle to observe voluntary exit
+                            bool exitedGracefully = false;
+                            auto startTime = std::chrono::steady_clock::now();
+                            while (!m_stopRequested.load(std::memory_order_relaxed)) {
+                                auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - startTime).count();
+                                if (elapsed >= 500) {
+                                    break;
+                                }
+                                DWORD slice = static_cast<DWORD>(std::min<int64_t>(50, 500 - elapsed));
+                                DWORD waitRes = WAIT_TIMEOUT;
+                                if (s_testHooks && s_testHooks->waitForSingleObject) {
+                                    waitRes = s_testHooks->waitForSingleObject(hProcess, slice);
+                                } else {
+                                    waitRes = WaitForSingleObject(hProcess, slice);
+                                }
+                                if (waitRes == WAIT_OBJECT_0) {
+                                    exitedGracefully = true;
                                     break;
                                 }
                             }
 
-                            core::Logger::instance().warn("Restricted application window detected: " + exeName + " (PID " + std::to_string(pid) + ") - enforcing lab boundary.");
-                            ShowWindow(fgWnd, SW_MINIMIZE);
-                            PostMessage(fgWnd, WM_CLOSE, 0, 0);
-
-                            // Terminate process to eliminate Alt-Tab bypass (protect critical system processes)
-                            if (!isCriticalSystem) {
-                                // Give process grace period to close gracefully (500ms) with interruptible sleep
-                                {
-                                    std::unique_lock<std::mutex> sLock(m_sleepMutex);
-                                    m_sleepCv.wait_for(sLock, std::chrono::milliseconds(500), [this] {
-                                        return m_stopRequested.load(std::memory_order_relaxed);
-                                    });
+                            // Terminate strictly via the retained handle (prevents PID reuse vulnerability)
+                            if (!exitedGracefully && !m_stopRequested.load(std::memory_order_relaxed) && canTerminate) {
+                                BOOL termOk = FALSE;
+                                if (s_testHooks && s_testHooks->terminateProcess) {
+                                    termOk = s_testHooks->terminateProcess(hProcess, 1);
+                                } else {
+                                    termOk = TerminateProcess(hProcess, 1);
                                 }
 
-                                if (!m_stopRequested.load(std::memory_order_relaxed)) {
-                                    // Force terminate if still running
-                                    HANDLE killHandle = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
-                                    if (killHandle) {
-                                        TerminateProcess(killHandle, 1);
-                                        CloseHandle(killHandle);
+                                if (!termOk) {
+                                    DWORD termErr = GetLastError();
+                                    DWORD exitCode = 0;
+                                    BOOL exitOk = FALSE;
+                                    if (s_testHooks && s_testHooks->getExitCodeProcess) {
+                                        exitOk = s_testHooks->getExitCodeProcess(hProcess, &exitCode);
+                                    } else {
+                                        exitOk = GetExitCodeProcess(hProcess, &exitCode);
+                                    }
+
+                                    if (exitOk && exitCode != STILL_ACTIVE) {
+                                        // Process already exited during race; normal benign outcome
+                                    } else if (termErr == ERROR_ACCESS_DENIED) {
+                                        core::Logger::instance().warn("Access denied terminating restricted process: " + exeName);
+                                    } else {
+                                        core::Logger::instance().warn("Failed to terminate restricted process: " + exeName +
+                                                                     " (Win32 Error " + std::to_string(termErr) + ")");
                                     }
                                 }
                             }
                         }
                     }
-                    CloseHandle(hProcess);
                 }
             }
         }
@@ -234,3 +460,4 @@ void WindowsAppRestriction::monitorWorker() {
 
 } // namespace kms::platform::windows
 #endif
+

@@ -43,6 +43,7 @@ namespace kms::tests {
 #ifdef _WIN32
     void runWindowsThreadingLifecycleTests();
     void runWindowsRemoteInputClipboardTests();
+    void runWindowsProcessRestrictionSessionUiTests();
 #endif
 }
 
@@ -72,7 +73,8 @@ int main(int argc, char* argv[]) {
         "binding", "agent", "secneg", "crossplatform", "apipaths",
         "offlinedb", "secbound", "bulk", "watchdog", "scale60",
         "frames304", "reconnect", "stress-screen", "stress-res",
-        "tls", "classmgmt", "hardening24", "winthread", "wininput"
+        "tls", "classmgmt", "hardening24", "winthread", "wininput",
+        "winproc"
     };
     if (listOnly) {
         for (const char* n : kSuiteNames) std::cout << n << "\n";
@@ -166,6 +168,9 @@ int main(int argc, char* argv[]) {
 
     // 14. Windows Remote Input & Clipboard Reliability Suite (PHASE 3)
     if (want("wininput")) kms::tests::runWindowsRemoteInputClipboardTests();
+
+    // 15. Windows Process Restrictions & Session UI Reliability Suite (PHASE 4)
+    if (want("winproc")) kms::tests::runWindowsProcessRestrictionSessionUiTests();
 #endif
 
     // Clean up test database file

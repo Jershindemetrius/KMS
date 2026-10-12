@@ -45,6 +45,30 @@ static LRESULT CALLBACK DialogCbtProc(int nCode, WPARAM wParam, LPARAM lParam) {
     return CallNextHookEx(s_tlDialogHook, nCode, wParam, lParam);
 }
 
+static const SessionManagerTestHooks* s_sessionHooks = nullptr;
+static std::atomic<int> s_curtainClassRefCount{0};
+static std::mutex s_classRegMutex;
+
+void WindowsSessionManager::setTestHooks(const SessionManagerTestHooks* hooks) {
+    s_sessionHooks = hooks;
+}
+
+bool WindowsSessionManager::isCurtainClassRegistered() {
+    HINSTANCE hInstance = GetModuleHandleW(nullptr);
+    WNDCLASSEXW existingClass{};
+    return GetClassInfoExW(hInstance, CURTAIN_CLASS_NAME, &existingClass) != 0;
+}
+
+SessionLockState WindowsSessionManager::getSessionState() const noexcept {
+    std::lock_guard<std::mutex> lock(m_lifecycleMutex);
+    return m_sessionState;
+}
+
+HWND WindowsSessionManager::getCurtainHwnd() const noexcept {
+    std::lock_guard<std::mutex> lock(m_curtainMutex);
+    return m_curtainHwnd;
+}
+
 LRESULT CALLBACK WindowsSessionManager::CurtainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_PAINT: {
@@ -143,6 +167,20 @@ LRESULT CALLBACK WindowsSessionManager::CurtainWndProc(HWND hWnd, UINT msg, WPAR
             return 0;
         }
 
+        case WM_NCDESTROY: {
+            // Clear tracked handle immediately when window is destroyed (even externally)
+            auto* mgr = reinterpret_cast<WindowsSessionManager*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA));
+            if (mgr) {
+                std::lock_guard<std::mutex> lock(mgr->m_curtainMutex);
+                if (mgr->m_curtainHwnd == hWnd) {
+                    mgr->m_curtainHwnd = nullptr;
+                }
+            }
+            SetWindowLongPtrW(hWnd, GWLP_USERDATA, 0);
+            PostQuitMessage(0);
+            return 0;
+        }
+
         case WM_SETFOCUS: {
             // Maintain topmost focus
             SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
@@ -162,11 +200,13 @@ LRESULT CALLBACK WindowsSessionManager::CurtainWndProc(HWND hWnd, UINT msg, WPAR
     return DefWindowProcW(hWnd, msg, wParam, lParam);
 }
 
-static void registerCurtainClass() {
+static bool registerCurtainClass() {
+    std::lock_guard<std::mutex> lock(s_classRegMutex);
     HINSTANCE hInstance = GetModuleHandleW(nullptr);
     WNDCLASSEXW existingClass{};
     if (GetClassInfoExW(hInstance, CURTAIN_CLASS_NAME, &existingClass)) {
-        return; // Class is already registered in the process
+        s_curtainClassRefCount.fetch_add(1, std::memory_order_relaxed);
+        return true; // Already registered
     }
 
     WNDCLASSEXW wc{};
@@ -177,11 +217,32 @@ static void registerCurtainClass() {
     wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
     wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
     wc.lpszClassName = CURTAIN_CLASS_NAME;
-    if (!RegisterClassExW(&wc)) {
+
+    ATOM atom = 0;
+    if (s_sessionHooks && s_sessionHooks->registerClassExW) {
+        atom = s_sessionHooks->registerClassExW(&wc);
+    } else {
+        atom = RegisterClassExW(&wc);
+    }
+
+    if (!atom) {
         DWORD err = GetLastError();
         if (err != ERROR_CLASS_ALREADY_EXISTS) {
             core::Logger::instance().warn("WindowsSessionManager: RegisterClassExW failed (Error " + std::to_string(err) + ")");
+            return false;
         }
+    }
+    s_curtainClassRefCount.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+static void unregisterCurtainClass() {
+    std::lock_guard<std::mutex> lock(s_classRegMutex);
+    int prev = s_curtainClassRefCount.fetch_sub(1, std::memory_order_relaxed);
+    if (prev <= 1) {
+        s_curtainClassRefCount.store(0, std::memory_order_relaxed);
+        HINSTANCE hInstance = GetModuleHandleW(nullptr);
+        UnregisterClassW(CURTAIN_CLASS_NAME, hInstance);
     }
 }
 
@@ -194,6 +255,26 @@ WindowsSessionManager::~WindowsSessionManager() {
     stopCurtainInternal();
 
     // Deterministically close and join all in-flight dialog tasks without holding lock
+    for (int retry = 0; retry < 15; ++retry) {
+        bool allDone = true;
+        {
+            std::lock_guard<std::mutex> lock(m_dialogMutex);
+            for (auto& task : m_dialogTasks) {
+                if (*(task.done)) continue;
+                allDone = false;
+                if (task.hwnd) {
+                    HWND h = task.hwnd->load();
+                    if (h && IsWindow(h)) {
+                        PostMessageW(h, WM_COMMAND, MAKEWPARAM(IDOK, 0), 0);
+                        PostMessageW(h, WM_CLOSE, 0, 0);
+                    }
+                }
+            }
+        }
+        if (allDone) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+
     std::vector<std::thread> threadsToJoin;
     {
         std::lock_guard<std::mutex> lock(m_dialogMutex);
@@ -201,6 +282,7 @@ WindowsSessionManager::~WindowsSessionManager() {
             if (task.hwnd) {
                 HWND h = task.hwnd->load();
                 if (h && IsWindow(h)) {
+                    PostMessageW(h, WM_COMMAND, MAKEWPARAM(IDOK, 0), 0);
                     PostMessageW(h, WM_CLOSE, 0, 0);
                 }
             }
@@ -215,7 +297,8 @@ WindowsSessionManager::~WindowsSessionManager() {
             t.join();
         }
     }
-    // Note: Do not unregister CURTAIN_CLASS_NAME; process automatically unregisters on exit
+
+    unregisterCurtainClass();
 }
 
 void WindowsSessionManager::curtainWindowThread(std::string message) {
@@ -242,17 +325,30 @@ void WindowsSessionManager::curtainWindowThread(std::string message) {
         vHeight = GetSystemMetrics(SM_CYSCREEN);
     }
 
-    HWND hWnd = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-        CURTAIN_CLASS_NAME,
-        L"KMS Workstation Lock Screen",
-        WS_POPUP,
-        vLeft, vTop, vWidth, vHeight,
-        nullptr, nullptr, hInstance, nullptr
-    );
+    HWND hWnd = nullptr;
+    if (s_sessionHooks && s_sessionHooks->createWindowExW) {
+        hWnd = s_sessionHooks->createWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            CURTAIN_CLASS_NAME,
+            L"KMS Workstation Lock Screen",
+            WS_POPUP,
+            vLeft, vTop, vWidth, vHeight,
+            nullptr, nullptr, hInstance, nullptr
+        );
+    } else {
+        hWnd = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            CURTAIN_CLASS_NAME,
+            L"KMS Workstation Lock Screen",
+            WS_POPUP,
+            vLeft, vTop, vWidth, vHeight,
+            nullptr, nullptr, hInstance, nullptr
+        );
+    }
 
     if (!hWnd) {
         std::lock_guard<std::mutex> lock(m_curtainMutex);
+        m_curtainHwnd = nullptr;
         m_curtainReady = true;
         m_curtainCv.notify_all();
         return;
@@ -362,17 +458,12 @@ core::Result<void> WindowsSessionManager::lockScreen(std::string_view lockMessag
             cLock.unlock();
             stopCurtainInternal();
 
-            core::Logger::instance().warn("WindowsSessionManager: Failed to initialize curtain window, falling back to LockWorkStation.");
-            if (::LockWorkStation()) {
-                m_sessionState = SessionLockState::LockedOs;
-                m_osLockEngaged = true;
-                m_isLocked = true;
-                return core::Result<void>::ok();
-            }
             m_sessionState = SessionLockState::Unlocked;
             m_isLocked = false;
+            m_osLockEngaged = false;
             DWORD err = GetLastError();
-            return core::Result<void>::err("Failed to lock Windows workstation (Error " + std::to_string(err) + ")");
+            core::Logger::instance().warn("WindowsSessionManager: Failed to initialize curtain window (Error " + std::to_string(err) + ")");
+            return core::Result<void>::err("Failed to initialize session lockdown UI window (Win32 Error " + std::to_string(err) + ")");
         }
     }
 
