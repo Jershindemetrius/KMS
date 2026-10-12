@@ -163,6 +163,10 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
     }
 
     if (it != m_devices.end()) {
+        if (it->second.status == core::DeviceStatus::Revoked) {
+            return core::Result<void>::err("Forbidden: Device has been permanently revoked by administrator");
+        }
+
         // Security check: verify device token if existing device is active
         if (!it->second.authToken.empty()) {
             if (!device.authToken.empty() && device.authToken != it->second.authToken) {
@@ -243,6 +247,9 @@ core::Result<void> DeviceRegistryService::approveDevice(const core::DeviceId& de
     if (it == m_devices.end()) {
         return core::Result<void>::err("Device not found: " + deviceId);
     }
+    if (it->second.status == core::DeviceStatus::Revoked) {
+        return core::Result<void>::err("Cannot approve a revoked device; device must be re-enrolled");
+    }
 
     core::DeviceInfo updatedDev = it->second;
     updatedDev.status = core::DeviceStatus::Approved;
@@ -263,6 +270,9 @@ core::Result<void> DeviceRegistryService::rejectDevice(const core::DeviceId& dev
     auto it = m_devices.find(deviceId);
     if (it == m_devices.end()) {
         return core::Result<void>::err("Device not found: " + deviceId);
+    }
+    if (it->second.status == core::DeviceStatus::Revoked) {
+        return core::Result<void>::err("Cannot reject an already revoked device");
     }
 
     core::DeviceInfo updatedDev = it->second;
@@ -309,6 +319,12 @@ core::Result<void> DeviceRegistryService::setDeviceStatus(const core::DeviceId& 
     if (it == m_devices.end()) {
         return core::Result<void>::err("Device not found: " + deviceId);
     }
+    if (it->second.status == core::DeviceStatus::Revoked && status != core::DeviceStatus::Revoked) {
+        return core::Result<void>::err("Forbidden: Cannot change status of a revoked device");
+    }
+    if (it->second.status == core::DeviceStatus::PendingApproval && status == core::DeviceStatus::Online) {
+        return core::Result<void>::err("Forbidden: Cannot transition pending-approval device directly to Online; must be approved first");
+    }
 
     core::DeviceInfo updatedDev = it->second;
     updatedDev.status = status;
@@ -346,8 +362,12 @@ core::Result<void> DeviceRegistryService::assignDeviceToUser(const core::DeviceI
     if (devIt == m_devices.end()) {
         return core::Result<void>::err("Device not found: " + deviceId);
     }
-    if (devIt->second.status == core::DeviceStatus::Disabled) {
-        return core::Result<void>::err("Cannot assign disabled device");
+    if (devIt->second.status == core::DeviceStatus::Disabled ||
+        devIt->second.status == core::DeviceStatus::Revoked) {
+        return core::Result<void>::err("Cannot assign disabled or revoked device");
+    }
+    if (devIt->second.status == core::DeviceStatus::PendingApproval) {
+        devIt->second.status = core::DeviceStatus::Approved;
     }
 
     // Idempotent check
@@ -504,6 +524,12 @@ core::Result<void> DeviceRegistryService::disableDevice(const core::DeviceId& de
     if (it == m_devices.end()) {
         return core::Result<void>::err("Device not found: " + deviceId);
     }
+    if (it->second.status == core::DeviceStatus::Revoked) {
+        return core::Result<void>::err("Cannot disable an already revoked device");
+    }
+    if (it->second.status == core::DeviceStatus::PendingApproval) {
+        return core::Result<void>::err("Cannot disable a pending device; device has not been approved");
+    }
     core::DeviceInfo updatedDev = it->second;
     updatedDev.status = core::DeviceStatus::Disabled;
     updatedDev.revision++;
@@ -522,6 +548,12 @@ core::Result<void> DeviceRegistryService::enableDevice(const core::DeviceId& dev
     auto it = m_devices.find(deviceId);
     if (it == m_devices.end()) {
         return core::Result<void>::err("Device not found: " + deviceId);
+    }
+    if (it->second.status == core::DeviceStatus::Revoked) {
+        return core::Result<void>::err("Cannot enable a revoked device; credentials have been permanently revoked");
+    }
+    if (it->second.status == core::DeviceStatus::PendingApproval) {
+        return core::Result<void>::err("Cannot enable a pending-approval device; use approve endpoint");
     }
     core::DeviceInfo updatedDev = it->second;
     updatedDev.status = core::DeviceStatus::Approved;

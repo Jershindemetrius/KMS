@@ -1365,7 +1365,7 @@ void testDeviceBindingAndAuthorization() {
     KMS_TEST_CHECK(reloadedDev2.has_value(), "Device 2 must exist after reload");
     KMS_TEST_CHECK(reloadedDev2->assignedUserId == student2UserId, "Device assignment must persist across database reload");
 
-    // 16. Scenario 17 (Phase 6.4): Device Revocation and Pending State Immobility under Remote Lock/Unlock
+    // 16. Scenario 17: Revoked Device Remote Lock/Unlock Immobility
     std::string devRevId = "dev-lab-rev-" + core::Uuid::generateV4().substr(0, 8);
     HttpRequest regDevRev;
     regDevRev.method = HttpMethod::Post;
@@ -1413,7 +1413,7 @@ void testDeviceBindingAndAuthorization() {
     KMS_TEST_CHECK(unlockRevResp.statusCode == 403, "Unlock on revoked device must fail with HTTP 403 Forbidden");
     KMS_TEST_CHECK(DeviceRegistryService::instance().getDevice(devRevId)->status == core::DeviceStatus::Revoked, "Revoked status must remain preserved");
 
-    // Register a PendingApproval device (not approved yet)
+    // 17. Scenario 18: PendingApproval Device Remote Lock/Unlock Immobility
     std::string devPendingId = "dev-lab-pend-" + core::Uuid::generateV4().substr(0, 8);
     HttpRequest regDevPend;
     regDevPend.method = HttpMethod::Post;
@@ -1452,7 +1452,7 @@ void testDeviceBindingAndAuthorization() {
     KMS_TEST_CHECK(unlockPendResp.statusCode == 403, "Unlock on pending-approval device must fail with HTTP 403 Forbidden");
     KMS_TEST_CHECK(DeviceRegistryService::instance().getDevice(devPendingId)->status == core::DeviceStatus::PendingApproval, "PendingApproval status must remain preserved");
 
-    // 17. Scenario 18 (Phase 6.4): Heartbeat Rejection for Disabled, Revoked, and Pending Devices
+    // 18. Scenario 19: Heartbeat Rejection for Disabled, Revoked, and Pending Devices
     HttpRequest hbRevReq;
     hbRevReq.method = HttpMethod::Post;
     hbRevReq.path = "/api/v1/heartbeat";
@@ -1475,8 +1475,9 @@ void testDeviceBindingAndAuthorization() {
     auto hbPendResp = router.route(hbPendReq);
     KMS_TEST_CHECK(hbPendResp.statusCode == 403, "Heartbeat from PendingApproval device must fail with HTTP 403");
 
-    // 18. Scenario 19 (Phase 6.4): Global lock-all and unlock-all State Invariant Preservation
-    // Set Device 3 to Online
+    // 19. Scenario 20: Global lock-all and unlock-all State Invariant Preservation
+    // Approve Device 3 and set to Online
+    (void)DeviceRegistryService::instance().approveDevice(dev3Id);
     (void)DeviceRegistryService::instance().setDeviceStatus(dev3Id, core::DeviceStatus::Online);
 
     HttpRequest lockAllReq;
@@ -1508,7 +1509,7 @@ void testDeviceBindingAndAuthorization() {
     // PendingApproval device must STILL be PendingApproval (NEVER unlocked to Online)!
     KMS_TEST_CHECK(DeviceRegistryService::instance().getDevice(devPendingId)->status == core::DeviceStatus::PendingApproval, "PendingApproval device must NOT be unlocked by unlock-all");
 
-    // 19. Scenario 20 (Phase 6.4): Role-Based Status Modification Authorization
+    // 20. Scenario 21: Role-Based Status Modification Authorization
     std::string facEmail = "prof.phase64." + core::Uuid::generateV4().substr(0, 6) + "@karunya.edu";
     HttpRequest createFacReq;
     createFacReq.method = HttpMethod::Post;
@@ -1554,7 +1555,130 @@ void testDeviceBindingAndAuthorization() {
     auto facSetStatusPendResp = router.route(facSetStatusPend);
     KMS_TEST_CHECK(facSetStatusPendResp.statusCode == 403, "Faculty cannot approve a PendingApproval device (HTTP 403)");
 
-    std::cout << "[PASS] testDeviceBindingAndAuthorization (30 physical device binding & authorization scenarios passed cleanly)" << std::endl;
+    // 21. Scenario 22 (Phase 6.5): Permanent Revocation Re-registration Rejection
+    HttpRequest reRegRevReq;
+    reRegRevReq.method = HttpMethod::Post;
+    reRegRevReq.path = "/api/v1/devices/register";
+    core::json::Value reRegBody(core::json::Object{});
+    reRegBody["deviceId"] = devRevId;
+    reRegBody["hostname"] = "LAB-PC-REV";
+    reRegBody["macAddress"] = "00:1A:2B:3C:4D:99";
+    reRegBody["platform"] = "macOS";
+    reRegBody["os"] = "macOS";
+    reRegBody["osVersion"] = "15.3.1";
+    reRegBody["agentVersion"] = "1.0.0";
+    reRegBody["currentIp"] = "192.168.1.199";
+    reRegRevReq.body = reRegBody.serialize();
+    auto reRegResp = router.route(reRegRevReq);
+    KMS_TEST_CHECK(reRegResp.statusCode == 400 || reRegResp.statusCode == 403, "Re-registration of permanently revoked device must be rejected");
+    KMS_TEST_CHECK(DeviceRegistryService::instance().getDevice(devRevId)->status == core::DeviceStatus::Revoked, "Device must remain strictly in Revoked status");
+
+    // 22. Scenario 23 (Phase 6.5): Strict Lifecycle Transition Validation on Revoked & Pending Devices
+    // Cannot approve an already Revoked device
+    HttpRequest approveRevReq;
+    approveRevReq.method = HttpMethod::Post;
+    approveRevReq.path = "/api/v1/devices/" + devRevId + "/approve";
+    approveRevReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto approveRevResp = router.route(approveRevReq);
+    KMS_TEST_CHECK(approveRevResp.statusCode == 400 || approveRevResp.statusCode == 404, "Approving a revoked device must fail");
+
+    // Cannot enable a Revoked device
+    HttpRequest enableRevReq;
+    enableRevReq.method = HttpMethod::Post;
+    enableRevReq.path = "/api/v1/devices/" + devRevId + "/enable";
+    enableRevReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto enableRevResp = router.route(enableRevReq);
+    KMS_TEST_CHECK(enableRevResp.statusCode == 400 || enableRevResp.statusCode == 404, "Enabling a revoked device must fail");
+
+    // Cannot disable an already Revoked device
+    HttpRequest disableRevReq;
+    disableRevReq.method = HttpMethod::Post;
+    disableRevReq.path = "/api/v1/devices/" + devRevId + "/disable";
+    disableRevReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto disableRevResp = router.route(disableRevReq);
+    KMS_TEST_CHECK(disableRevResp.statusCode == 400 || disableRevResp.statusCode == 404, "Disabling a revoked device must fail");
+
+    // Cannot enable a PendingApproval device directly (must use approve)
+    HttpRequest enablePendReq;
+    enablePendReq.method = HttpMethod::Post;
+    enablePendReq.path = "/api/v1/devices/" + devPendingId + "/enable";
+    enablePendReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto enablePendResp = router.route(enablePendReq);
+    KMS_TEST_CHECK(enablePendResp.statusCode == 400 || enablePendResp.statusCode == 404, "Enabling a pending device without approval must fail");
+
+    // Cannot disable a PendingApproval device
+    HttpRequest disablePendReq;
+    disablePendReq.method = HttpMethod::Post;
+    disablePendReq.path = "/api/v1/devices/" + devPendingId + "/disable";
+    disablePendReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto disablePendResp = router.route(disablePendReq);
+    KMS_TEST_CHECK(disablePendResp.statusCode == 400 || disablePendResp.statusCode == 404, "Disabling a pending device must fail");
+
+    // 23. Scenario 24 (Phase 6.5): User-Device Assignment Lifecycle Invariants
+    HttpRequest assignRevReq;
+    assignRevReq.method = HttpMethod::Post;
+    assignRevReq.path = "/api/v1/devices/" + devRevId + "/assign";
+    assignRevReq.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value assignRevBody(core::json::Object{});
+    assignRevBody["userId"] = studentUserId;
+    assignRevReq.body = assignRevBody.serialize();
+    auto assignRevResp = router.route(assignRevReq);
+    KMS_TEST_CHECK(assignRevResp.statusCode == 400, "Assigning a revoked device to user must be rejected with HTTP 400");
+
+    (void)DeviceRegistryService::instance().setDeviceStatus(dev3Id, core::DeviceStatus::Disabled);
+    HttpRequest assignDisReq;
+    assignDisReq.method = HttpMethod::Post;
+    assignDisReq.path = "/api/v1/devices/" + dev3Id + "/assign";
+    assignDisReq.headers["Authorization"] = "Bearer " + adminToken;
+    assignDisReq.body = assignRevBody.serialize();
+    auto assignDisResp = router.route(assignDisReq);
+    KMS_TEST_CHECK(assignDisResp.statusCode == 400, "Assigning a disabled device to user must be rejected with HTTP 400");
+
+    // 24. Scenario 25 (Phase 6.5): Remote Input Operational State Invariant
+    HttpRequest inputRevReq;
+    inputRevReq.method = HttpMethod::Post;
+    inputRevReq.path = "/api/v1/devices/" + devRevId + "/input";
+    inputRevReq.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value inputBody(core::json::Object{});
+    inputBody["kind"] = "mouse_move";
+    inputBody["x"] = 5000;
+    inputBody["y"] = 5000;
+    inputRevReq.body = inputBody.serialize();
+    auto inputRevResp = router.route(inputRevReq);
+    KMS_TEST_CHECK(inputRevResp.statusCode == 403, "Sending remote input to a revoked device must be rejected with HTTP 403");
+
+    HttpRequest inputPendReq;
+    inputPendReq.method = HttpMethod::Post;
+    inputPendReq.path = "/api/v1/devices/" + devPendingId + "/input";
+    inputPendReq.headers["Authorization"] = "Bearer " + adminToken;
+    inputPendReq.body = inputBody.serialize();
+    auto inputPendResp = router.route(inputPendReq);
+    KMS_TEST_CHECK(inputPendResp.statusCode == 403, "Sending remote input to a pending-approval device must be rejected with HTTP 403");
+
+    // 25. Scenario 26 (Phase 6.5): Screen Capture Ingestion and WebRTC Stream Rejection on Inactive Devices
+    HttpRequest screenRevReq;
+    screenRevReq.method = HttpMethod::Post;
+    screenRevReq.path = "/api/v1/devices/" + devRevId + "/screen";
+    screenRevReq.headers["X-Device-Token"] = devRevToken;
+    screenRevReq.body = "BMFakeBmpDataHeader1234";
+    auto screenRevResp = router.route(screenRevReq);
+    KMS_TEST_CHECK(screenRevResp.statusCode == 403, "Uploading screen frame from a revoked device must be rejected with HTTP 403");
+
+    HttpRequest getScreenRevReq;
+    getScreenRevReq.method = HttpMethod::Get;
+    getScreenRevReq.path = "/api/v1/devices/" + devRevId + "/screen";
+    getScreenRevReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto getScreenRevResp = router.route(getScreenRevReq);
+    KMS_TEST_CHECK(getScreenRevResp.statusCode == 403, "Retrieving screen frame for a revoked device must be rejected with HTTP 403");
+
+    HttpRequest webrtcRevReq;
+    webrtcRevReq.method = HttpMethod::Post;
+    webrtcRevReq.path = "/api/v1/streams/" + devRevId + "/start";
+    webrtcRevReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto webrtcRevResp = router.route(webrtcRevReq);
+    KMS_TEST_CHECK(webrtcRevResp.statusCode == 403, "Starting WebRTC stream for a revoked device must be rejected with HTTP 403");
+
+    std::cout << "[PASS] testDeviceBindingAndAuthorization (35 physical device binding & authorization scenarios passed cleanly)" << std::endl;
 }
 
 void testCompleteHardeningIntegration24Scenarios() {

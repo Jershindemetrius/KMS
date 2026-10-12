@@ -2098,6 +2098,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (!devOpt) {
             return HttpResponse::error(404, "Device not registered");
         }
+        if (devOpt->status == core::DeviceStatus::Disabled ||
+            devOpt->status == core::DeviceStatus::Revoked ||
+            devOpt->status == core::DeviceStatus::PendingApproval) {
+            return HttpResponse::error(403, "Forbidden: Cannot send remote input to disabled, revoked, or unapproved device");
+        }
 
         auto authRes = StreamSignalingService::instance().authorizeStreamAccess(devOpt->deviceId, sess->userId, sess->role);
         if (!authRes.isOk()) {

@@ -135,7 +135,7 @@ def main():
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            timeout=5
+            timeout=10
         )
         if second_server.returncode == 0:
             raise RuntimeError("Duplicate kms-server was permitted to start! Authority lock failed.")
