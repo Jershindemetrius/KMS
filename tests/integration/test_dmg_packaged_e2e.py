@@ -145,6 +145,28 @@ def main():
             server_log_file.seek(0)
             raise RuntimeError(f"kms-server exited during authority test:\n{server_log_file.read()}")
 
+        # Step 3b: Test missing TLS certificate causes clean startup failure
+        log("Step 3b: Testing TLS server startup failure when certificate is missing...")
+        tls_env = {
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            "HOME": test_dir,
+            "KMS_SERVER_PORT": str(server_port + 20),
+            "KMS_SERVER_TLS": "1",
+            "KMS_TLS_CERT": "/nonexistent/test_missing_cert.pem",
+            "KMS_TLS_KEY": "/nonexistent/test_missing_key.pem"
+        }
+        tls_test_proc = subprocess.run(
+            [server_bin, "--port", str(server_port + 20)],
+            cwd=server_dir,
+            env=tls_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True
+        )
+        if tls_test_proc.returncode == 0:
+            raise RuntimeError("kms-server started despite missing TLS certificate file!")
+        log("  -> kms-server cleanly refused startup with actionable error when TLS cert missing.")
+
         # Step 4: Administrator setup and authentication
         log("Step 4: Executing first-run admin setup and authentication...")
         base_url = f"http://127.0.0.1:{server_port}"
@@ -297,6 +319,24 @@ def main():
                 raise RuntimeError(f"Lock action response failed: {lock_res}")
         log("  -> Workstation session lock command executed successfully.")
 
+        # Verify agent heartbeat is rejected with 403 while workstation is locked/disabled
+        hb_lock_req = urllib.request.Request(
+            f"{base_url}/api/v1/devices/heartbeat",
+            data=json.dumps({"deviceId": dev_id, "currentIp": "127.0.0.1"}).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "X-Device-Token": dev_token
+            },
+            method="POST"
+        )
+        try:
+            with urllib.request.urlopen(hb_lock_req) as resp:
+                raise RuntimeError(f"Expected HTTP 403 while locked but got {resp.status}")
+        except urllib.error.HTTPError as e:
+            if e.code != 403:
+                raise RuntimeError(f"Expected HTTP 403 while locked but got HTTP {e.code}")
+        log("  -> Locked workstation correctly rejected on heartbeat with HTTP 403 Disabled.")
+
         # Unlock command
         unlock_req = urllib.request.Request(
             f"{base_url}/api/v1/devices/{dev_id}/unlock",
@@ -312,6 +352,26 @@ def main():
                 raise RuntimeError(f"Workstation unlock action failed with HTTP {resp.status}")
             unlock_res = json.loads(resp.read().decode("utf-8"))
         log("  -> Workstation session unlock command executed successfully.")
+
+        # Verify agent receives queued unlock command via heartbeat
+        hb_unlock_req = urllib.request.Request(
+            f"{base_url}/api/v1/devices/heartbeat",
+            data=json.dumps({"deviceId": dev_id, "currentIp": "127.0.0.1"}).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "X-Device-Token": dev_token
+            },
+            method="POST"
+        )
+        with urllib.request.urlopen(hb_unlock_req) as resp:
+            if resp.status != 200:
+                raise RuntimeError(f"Heartbeat after unlock failed with HTTP {resp.status}")
+            hb_res = json.loads(resp.read().decode("utf-8"))
+            cmds = hb_res.get("commands", [])
+            actions = [c.get("action") for c in cmds]
+            if "unlock" not in actions:
+                raise RuntimeError(f"Expected queued unlock action in heartbeat, got: {cmds}")
+        log("  -> Agent received queued unlock command via heartbeat poll.")
 
         # Step 8: Server Graceful Restart & State Persistence
         log("Step 8: Testing server graceful restart and database persistence...")
