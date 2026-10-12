@@ -1365,7 +1365,196 @@ void testDeviceBindingAndAuthorization() {
     KMS_TEST_CHECK(reloadedDev2.has_value(), "Device 2 must exist after reload");
     KMS_TEST_CHECK(reloadedDev2->assignedUserId == student2UserId, "Device assignment must persist across database reload");
 
-    std::cout << "[PASS] testDeviceBindingAndAuthorization (25 physical device binding & authorization scenarios passed cleanly)" << std::endl;
+    // 16. Scenario 17 (Phase 6.4): Device Revocation and Pending State Immobility under Remote Lock/Unlock
+    std::string devRevId = "dev-lab-rev-" + core::Uuid::generateV4().substr(0, 8);
+    HttpRequest regDevRev;
+    regDevRev.method = HttpMethod::Post;
+    regDevRev.path = "/api/v1/devices/register";
+    core::json::Value devRevBody(core::json::Object{});
+    devRevBody["deviceId"] = devRevId;
+    devRevBody["hostname"] = "LAB-PC-REV";
+    devRevBody["macAddress"] = "00:1A:2B:3C:4D:99";
+    devRevBody["platform"] = "macOS";
+    devRevBody["os"] = "macOS";
+    devRevBody["osVersion"] = "15.3.1";
+    devRevBody["agentVersion"] = "1.0.0";
+    devRevBody["currentIp"] = "192.168.1.199";
+    regDevRev.body = devRevBody.serialize();
+    auto regRevResp = router.route(regDevRev);
+    KMS_TEST_CHECK(regRevResp.statusCode == 200, "Device Rev registration must succeed");
+    std::string devRevToken = core::json::Value::parse(regRevResp.body)["authToken"].asString();
+
+    // Revoke devRevId as Admin
+    HttpRequest revokeReq;
+    revokeReq.method = HttpMethod::Post;
+    revokeReq.path = "/api/v1/devices/" + devRevId + "/revoke";
+    revokeReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto revokeResp = router.route(revokeReq);
+    KMS_TEST_CHECK(revokeResp.statusCode == 200, "Admin revoking device must succeed");
+
+    auto revDevOpt = DeviceRegistryService::instance().getDevice(devRevId);
+    KMS_TEST_CHECK(revDevOpt.has_value() && revDevOpt->status == core::DeviceStatus::Revoked, "Device must be in Revoked status");
+
+    // Attempting to lock a revoked device must fail with HTTP 400
+    HttpRequest lockRevReq;
+    lockRevReq.method = HttpMethod::Post;
+    lockRevReq.path = "/api/v1/devices/" + devRevId + "/lock";
+    lockRevReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto lockRevResp = router.route(lockRevReq);
+    KMS_TEST_CHECK(lockRevResp.statusCode == 400, "Lock on revoked device must fail with HTTP 400");
+    KMS_TEST_CHECK(DeviceRegistryService::instance().getDevice(devRevId)->status == core::DeviceStatus::Revoked, "Revoked status must be preserved");
+
+    // Attempting to unlock a revoked device must fail with HTTP 403 Forbidden
+    HttpRequest unlockRevReq;
+    unlockRevReq.method = HttpMethod::Post;
+    unlockRevReq.path = "/api/v1/devices/" + devRevId + "/unlock";
+    unlockRevReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto unlockRevResp = router.route(unlockRevReq);
+    KMS_TEST_CHECK(unlockRevResp.statusCode == 403, "Unlock on revoked device must fail with HTTP 403 Forbidden");
+    KMS_TEST_CHECK(DeviceRegistryService::instance().getDevice(devRevId)->status == core::DeviceStatus::Revoked, "Revoked status must remain preserved");
+
+    // Register a PendingApproval device (not approved yet)
+    std::string devPendingId = "dev-lab-pend-" + core::Uuid::generateV4().substr(0, 8);
+    HttpRequest regDevPend;
+    regDevPend.method = HttpMethod::Post;
+    regDevPend.path = "/api/v1/devices/register";
+    core::json::Value devPendBody(core::json::Object{});
+    devPendBody["deviceId"] = devPendingId;
+    devPendBody["hostname"] = "LAB-PC-PEND";
+    devPendBody["macAddress"] = "00:1A:2B:3C:4D:98";
+    devPendBody["platform"] = "macOS";
+    devPendBody["os"] = "macOS";
+    devPendBody["osVersion"] = "15.3.1";
+    devPendBody["agentVersion"] = "1.0.0";
+    devPendBody["currentIp"] = "192.168.1.198";
+    regDevPend.body = devPendBody.serialize();
+    auto regPendResp = router.route(regDevPend);
+    KMS_TEST_CHECK(regPendResp.statusCode == 200, "Pending device registration must succeed");
+    std::string devPendToken = core::json::Value::parse(regPendResp.body)["authToken"].asString();
+
+    // Set device to PendingApproval to simulate an unapproved device state
+    (void)DeviceRegistryService::instance().setDeviceStatus(devPendingId, core::DeviceStatus::PendingApproval);
+    KMS_TEST_CHECK(DeviceRegistryService::instance().getDevice(devPendingId)->status == core::DeviceStatus::PendingApproval, "Device must be in PendingApproval status");
+
+    // Attempting to lock/unlock a pending approval device must fail
+    HttpRequest lockPendReq;
+    lockPendReq.method = HttpMethod::Post;
+    lockPendReq.path = "/api/v1/devices/" + devPendingId + "/lock";
+    lockPendReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto lockPendResp = router.route(lockPendReq);
+    KMS_TEST_CHECK(lockPendResp.statusCode == 400, "Lock on pending-approval device must fail with HTTP 400");
+
+    HttpRequest unlockPendReq;
+    unlockPendReq.method = HttpMethod::Post;
+    unlockPendReq.path = "/api/v1/devices/" + devPendingId + "/unlock";
+    unlockPendReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto unlockPendResp = router.route(unlockPendReq);
+    KMS_TEST_CHECK(unlockPendResp.statusCode == 403, "Unlock on pending-approval device must fail with HTTP 403 Forbidden");
+    KMS_TEST_CHECK(DeviceRegistryService::instance().getDevice(devPendingId)->status == core::DeviceStatus::PendingApproval, "PendingApproval status must remain preserved");
+
+    // 17. Scenario 18 (Phase 6.4): Heartbeat Rejection for Disabled, Revoked, and Pending Devices
+    HttpRequest hbRevReq;
+    hbRevReq.method = HttpMethod::Post;
+    hbRevReq.path = "/api/v1/heartbeat";
+    hbRevReq.headers["X-Device-Token"] = devRevToken;
+    core::json::Value hbRevBody(core::json::Object{});
+    hbRevBody["deviceId"] = devRevId;
+    hbRevBody["currentIp"] = "192.168.1.199";
+    hbRevReq.body = hbRevBody.serialize();
+    auto hbRevResp = router.route(hbRevReq);
+    KMS_TEST_CHECK(hbRevResp.statusCode == 403, "Heartbeat from Revoked device must fail with HTTP 403");
+
+    HttpRequest hbPendReq;
+    hbPendReq.method = HttpMethod::Post;
+    hbPendReq.path = "/api/v1/heartbeat";
+    hbPendReq.headers["X-Device-Token"] = devPendToken;
+    core::json::Value hbPendBody(core::json::Object{});
+    hbPendBody["deviceId"] = devPendingId;
+    hbPendBody["currentIp"] = "192.168.1.198";
+    hbPendReq.body = hbPendBody.serialize();
+    auto hbPendResp = router.route(hbPendReq);
+    KMS_TEST_CHECK(hbPendResp.statusCode == 403, "Heartbeat from PendingApproval device must fail with HTTP 403");
+
+    // 18. Scenario 19 (Phase 6.4): Global lock-all and unlock-all State Invariant Preservation
+    // Set Device 3 to Online
+    (void)DeviceRegistryService::instance().setDeviceStatus(dev3Id, core::DeviceStatus::Online);
+
+    HttpRequest lockAllReq;
+    lockAllReq.method = HttpMethod::Post;
+    lockAllReq.path = "/api/v1/remote/lock-all";
+    lockAllReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto lockAllResp = router.route(lockAllReq);
+    KMS_TEST_CHECK(lockAllResp.statusCode == 200, "Lock all must succeed");
+
+    // Device 3 should now be Disabled
+    KMS_TEST_CHECK(DeviceRegistryService::instance().getDevice(dev3Id)->status == core::DeviceStatus::Disabled, "Active device must transition to Disabled on lock-all");
+    // Revoked device must STILL be Revoked!
+    KMS_TEST_CHECK(DeviceRegistryService::instance().getDevice(devRevId)->status == core::DeviceStatus::Revoked, "Revoked device status must NOT be modified by lock-all");
+    // PendingApproval device must STILL be PendingApproval!
+    KMS_TEST_CHECK(DeviceRegistryService::instance().getDevice(devPendingId)->status == core::DeviceStatus::PendingApproval, "PendingApproval device status must NOT be modified by lock-all");
+
+    // Execute unlock-all
+    HttpRequest unlockAllReq;
+    unlockAllReq.method = HttpMethod::Post;
+    unlockAllReq.path = "/api/v1/remote/unlock-all";
+    unlockAllReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto unlockAllResp = router.route(unlockAllReq);
+    KMS_TEST_CHECK(unlockAllResp.statusCode == 200, "Unlock all must succeed");
+
+    // Device 3 should transition back to Online
+    KMS_TEST_CHECK(DeviceRegistryService::instance().getDevice(dev3Id)->status == core::DeviceStatus::Online, "Disabled device must transition to Online on unlock-all");
+    // Revoked device must STILL be Revoked (NEVER unlocked to Online)!
+    KMS_TEST_CHECK(DeviceRegistryService::instance().getDevice(devRevId)->status == core::DeviceStatus::Revoked, "Revoked device must NOT be unlocked by unlock-all");
+    // PendingApproval device must STILL be PendingApproval (NEVER unlocked to Online)!
+    KMS_TEST_CHECK(DeviceRegistryService::instance().getDevice(devPendingId)->status == core::DeviceStatus::PendingApproval, "PendingApproval device must NOT be unlocked by unlock-all");
+
+    // 19. Scenario 20 (Phase 6.4): Role-Based Status Modification Authorization
+    std::string facEmail = "prof.phase64." + core::Uuid::generateV4().substr(0, 6) + "@karunya.edu";
+    HttpRequest createFacReq;
+    createFacReq.method = HttpMethod::Post;
+    createFacReq.path = "/api/v1/users";
+    createFacReq.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value facObj(core::json::Object{});
+    facObj["fullName"] = "Prof. Phase Sixfour";
+    facObj["email"] = facEmail;
+    facObj["role"] = "Faculty";
+    facObj["initialPassword"] = "FacPass#642026";
+    createFacReq.body = facObj.serialize();
+    auto createFacResp = router.route(createFacReq);
+    KMS_TEST_CHECK(createFacResp.statusCode == 200, "Create faculty for authorization testing must succeed");
+
+    HttpRequest facLogin;
+    facLogin.method = HttpMethod::Post;
+    facLogin.path = "/api/v1/auth/login";
+    core::json::Value facLogBody(core::json::Object{});
+    facLogBody["email"] = facEmail;
+    facLogBody["password"] = "FacPass#642026";
+    facLogin.body = facLogBody.serialize();
+    auto facLoginResp = router.route(facLogin);
+    KMS_TEST_CHECK(facLoginResp.statusCode == 200, "Faculty login must succeed");
+    std::string facultyToken = core::json::Value::parse(facLoginResp.body)["token"].asString();
+
+    // Faculty attempts to alter status of Revoked device -> MUST FAIL with HTTP 403 Forbidden
+    HttpRequest facSetStatusRev;
+    facSetStatusRev.method = HttpMethod::Put;
+    facSetStatusRev.path = "/api/v1/devices/" + devRevId + "/status";
+    facSetStatusRev.headers["Authorization"] = "Bearer " + facultyToken;
+    core::json::Value facStatusBody(core::json::Object{});
+    facStatusBody["status"] = "Online";
+    facSetStatusRev.body = facStatusBody.serialize();
+    auto facSetStatusRevResp = router.route(facSetStatusRev);
+    KMS_TEST_CHECK(facSetStatusRevResp.statusCode == 403, "Faculty cannot change status of a Revoked device (HTTP 403)");
+
+    // Faculty attempts to alter status of PendingApproval device -> MUST FAIL with HTTP 403 Forbidden
+    HttpRequest facSetStatusPend;
+    facSetStatusPend.method = HttpMethod::Put;
+    facSetStatusPend.path = "/api/v1/devices/" + devPendingId + "/status";
+    facSetStatusPend.headers["Authorization"] = "Bearer " + facultyToken;
+    facSetStatusPend.body = facStatusBody.serialize();
+    auto facSetStatusPendResp = router.route(facSetStatusPend);
+    KMS_TEST_CHECK(facSetStatusPendResp.statusCode == 403, "Faculty cannot approve a PendingApproval device (HTTP 403)");
+
+    std::cout << "[PASS] testDeviceBindingAndAuthorization (30 physical device binding & authorization scenarios passed cleanly)" << std::endl;
 }
 
 void testCompleteHardeningIntegration24Scenarios() {

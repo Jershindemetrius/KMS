@@ -2023,8 +2023,20 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         std::string deviceId = req.getPathParam("id");
         if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
+        if (deviceId.empty()) return HttpResponse::error(400, "deviceId is required");
+
+        auto devOpt = services::DeviceRegistryService::instance().getDevice(deviceId);
+        if (!devOpt) {
+            return HttpResponse::error(404, "Device not registered: " + deviceId);
+        }
+        if (devOpt->status == core::DeviceStatus::Revoked || devOpt->status == core::DeviceStatus::PendingApproval) {
+            return HttpResponse::error(400, "Cannot lock a revoked or pending-approval device");
+        }
+
         AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_LOCKED", "SUCCESS", "{}", deviceId, req.clientIp);
-        (void)services::DeviceRegistryService::instance().setDeviceStatus(deviceId, core::DeviceStatus::Disabled);
+        if (devOpt->status != core::DeviceStatus::Disabled) {
+            (void)services::DeviceRegistryService::instance().setDeviceStatus(deviceId, core::DeviceStatus::Disabled);
+        }
         services::DeviceRegistryService::instance().queueCommand(deviceId, "lock", "{}");
 
         core::json::Value resp(core::json::Object{});
@@ -2045,8 +2057,20 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         std::string deviceId = req.getPathParam("id");
         if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
+        if (deviceId.empty()) return HttpResponse::error(400, "deviceId is required");
+
+        auto devOpt = services::DeviceRegistryService::instance().getDevice(deviceId);
+        if (!devOpt) {
+            return HttpResponse::error(404, "Device not registered: " + deviceId);
+        }
+        if (devOpt->status == core::DeviceStatus::Revoked || devOpt->status == core::DeviceStatus::PendingApproval) {
+            return HttpResponse::error(403, "Forbidden: Cannot unlock a revoked or unapproved device");
+        }
+
         AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UNLOCKED", "SUCCESS", "{}", deviceId, req.clientIp);
-        (void)services::DeviceRegistryService::instance().setDeviceStatus(deviceId, core::DeviceStatus::Online);
+        if (devOpt->status == core::DeviceStatus::Disabled) {
+            (void)services::DeviceRegistryService::instance().setDeviceStatus(deviceId, core::DeviceStatus::Online);
+        }
         services::DeviceRegistryService::instance().queueCommand(deviceId, "unlock", "{}");
 
         core::json::Value resp(core::json::Object{});
@@ -2179,6 +2203,17 @@ void ApiController::registerRoutes(HttpRouter& router) {
         else if (core::iequals(statusStr, "Disabled")) status = core::DeviceStatus::Disabled;
         else {
             return HttpResponse::error(400, "Invalid status. Allowed: Online, Offline, Approved, Disabled");
+        }
+
+        auto currentDev = services::DeviceRegistryService::instance().getDevice(deviceId);
+        if (!currentDev) {
+            return HttpResponse::error(404, "Device not found: " + deviceId);
+        }
+        if (currentDev->status == core::DeviceStatus::Revoked && sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Only administrator can change status of a revoked device");
+        }
+        if (currentDev->status == core::DeviceStatus::PendingApproval && sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Only administrator can approve a pending device");
         }
 
         auto setRes = services::DeviceRegistryService::instance().setDeviceStatus(deviceId, status);
@@ -2547,8 +2582,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (!devOpt) {
             return HttpResponse::error(404, "Device not registered");
         }
-        if (devOpt->status == core::DeviceStatus::Disabled) {
-            return HttpResponse::error(403, "Device disabled by administrator");
+        if (devOpt->status == core::DeviceStatus::Disabled ||
+            devOpt->status == core::DeviceStatus::Revoked ||
+            devOpt->status == core::DeviceStatus::PendingApproval) {
+            return HttpResponse::error(403, "Device is disabled, revoked, or pending approval");
         }
 
         // Validate agent authentication token
@@ -3778,9 +3815,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         auto devices = DeviceRegistryService::instance().getAllDevices();
         for (const auto& d : devices) {
-            (void)DeviceRegistryService::instance().setDeviceStatus(d.deviceId, core::DeviceStatus::Disabled);
+            if (d.status == core::DeviceStatus::Online || d.status == core::DeviceStatus::Approved || d.status == core::DeviceStatus::InSession) {
+                (void)DeviceRegistryService::instance().setDeviceStatus(d.deviceId, core::DeviceStatus::Disabled);
+                DeviceRegistryService::instance().queueCommand(d.deviceId, "lock", "{}");
+            }
         }
-        DeviceRegistryService::instance().queueBroadcastCommand("lock", "{}");
         AuditService::instance().recordEvent(sess->userId, sess->role, "LOCK_ALL_SCREENS", "SUCCESS", "All student workstation screens locked", "", req.clientIp);
 
         core::json::Value resp(core::json::Object{});
@@ -3800,9 +3839,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         auto devices = DeviceRegistryService::instance().getAllDevices();
         for (const auto& d : devices) {
-            (void)DeviceRegistryService::instance().setDeviceStatus(d.deviceId, core::DeviceStatus::Online);
+            if (d.status == core::DeviceStatus::Disabled) {
+                (void)DeviceRegistryService::instance().setDeviceStatus(d.deviceId, core::DeviceStatus::Online);
+                DeviceRegistryService::instance().queueCommand(d.deviceId, "unlock", "{}");
+            }
         }
-        DeviceRegistryService::instance().queueBroadcastCommand("unlock", "{}");
         AuditService::instance().recordEvent(sess->userId, sess->role, "UNLOCK_ALL_SCREENS", "SUCCESS", "All student workstation screens unlocked", "", req.clientIp);
 
         core::json::Value resp(core::json::Object{});
