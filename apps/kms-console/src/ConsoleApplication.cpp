@@ -69,14 +69,14 @@ void ConsoleApplication::parseArguments(int argc, char* argv[]) {
                 try {
                     int rawPort = std::stoi(serverStr.substr(colonPos + 1));
                     if (rawPort < 1 || rawPort > 65535) {
-                        KMS_LOG_WARN("Invalid port number: " + serverStr.substr(colonPos + 1) + "; resetting to default 8080");
-                        m_config.network.serverPort = 8080;
+                        KMS_LOG_WARN("Invalid port number: " + serverStr.substr(colonPos + 1));
+                        m_config.network.serverPort = 0;
                     } else {
                         m_config.network.serverPort = static_cast<uint16_t>(rawPort);
                     }
                 } catch (...) {
-                    KMS_LOG_WARN("Invalid port number: " + serverStr.substr(colonPos + 1) + "; resetting to default 8080");
-                    m_config.network.serverPort = 8080;
+                    KMS_LOG_WARN("Invalid port number: " + serverStr.substr(colonPos + 1));
+                    m_config.network.serverPort = 0;
                 }
             } else {
                 m_config.network.serverHost = serverStr;
@@ -90,14 +90,14 @@ void ConsoleApplication::parseArguments(int argc, char* argv[]) {
             try {
                 int rawPort = std::stoi(portStr);
                 if (rawPort < 1 || rawPort > 65535) {
-                    KMS_LOG_WARN("Invalid port number '" + portStr + "'; resetting to default 8080");
-                    m_config.network.serverPort = 8080;
+                    KMS_LOG_WARN("Invalid port number '" + portStr + "'");
+                    m_config.network.serverPort = 0;
                 } else {
                     m_config.network.serverPort = static_cast<uint16_t>(rawPort);
                 }
             } catch (...) {
-                KMS_LOG_WARN("Invalid port number '" + portStr + "'; resetting to default 8080");
-                m_config.network.serverPort = 8080;
+                KMS_LOG_WARN("Invalid port number '" + portStr + "'");
+                m_config.network.serverPort = 0;
             }
         }
     }

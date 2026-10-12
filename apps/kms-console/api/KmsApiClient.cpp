@@ -114,7 +114,7 @@ void KmsApiClient::setServerEndpoint(std::string host, uint16_t port) {
     if (!host.empty() && host.front() == '[' && host.back() == ']') {
         host = host.substr(1, host.size() - 2);
     }
-    m_serverHost = host.empty() ? "127.0.0.1" : host;
+    m_serverHost = host;
     m_serverPort = (port == 0) ? core::constants::DEFAULT_HTTP_PORT : port;
 }
 
@@ -761,7 +761,9 @@ core::Result<AuthModel> KmsApiClient::getMe() {
 }
 
 core::Result<void> KmsApiClient::logout() {
-    (void)request("POST", "/api/v1/auth/logout");
+    if (isAuthenticated()) {
+        (void)request("POST", "/api/v1/auth/logout");
+    }
     clearAuth();
     return core::Result<void>::ok();
 }

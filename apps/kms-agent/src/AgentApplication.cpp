@@ -74,30 +74,34 @@ bool AgentApplication::acquireInstanceLock() {
 
         bool ownerAlive = false;
         bool livenessIndeterminate = false;
-        if (pidParseOk && ownerPid != static_cast<unsigned long long>(core::getCurrentProcessId())) {
-#ifdef _WIN32
-            HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(ownerPid));
-            if (process) {
-                DWORD exitCode = 0;
-                if (GetExitCodeProcess(process, &exitCode) && exitCode == STILL_ACTIVE) {
-                    ownerAlive = true;
-                }
-                CloseHandle(process);
+        if (pidParseOk) {
+            if (ownerPid == static_cast<unsigned long long>(core::getCurrentProcessId())) {
+                ownerAlive = true;
             } else {
-                DWORD err = GetLastError();
-                if (err == ERROR_ACCESS_DENIED) {
+#ifdef _WIN32
+                HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(ownerPid));
+                if (process) {
+                    DWORD exitCode = 0;
+                    if (GetExitCodeProcess(process, &exitCode) && exitCode == STILL_ACTIVE) {
+                        ownerAlive = true;
+                    }
+                    CloseHandle(process);
+                } else {
+                    DWORD err = GetLastError();
+                    if (err == ERROR_ACCESS_DENIED) {
+                        ownerAlive = true;
+                    } else if (err != ERROR_INVALID_PARAMETER && err != ERROR_NOT_FOUND) {
+                        livenessIndeterminate = true;
+                    }
+                }
+#else
+                if (kill(static_cast<pid_t>(ownerPid), 0) == 0 || errno == EPERM) {
                     ownerAlive = true;
-                } else if (err != ERROR_INVALID_PARAMETER && err != ERROR_NOT_FOUND) {
+                } else if (errno != ESRCH) {
                     livenessIndeterminate = true;
                 }
-            }
-#else
-            if (kill(static_cast<pid_t>(ownerPid), 0) == 0 || errno == EPERM) {
-                ownerAlive = true;
-            } else if (errno != ESRCH) {
-                livenessIndeterminate = true;
-            }
 #endif
+            }
         }
 
         if (livenessIndeterminate) {

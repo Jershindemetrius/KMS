@@ -401,13 +401,12 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
 }
 
 int ServerApplication::run(int argc, char* argv[]) {
-    bool headless = false;
     config::ServerConfig cfg = config::ServerConfig::loadFromFileOrDefault(core::PathManager::instance().getServerConfigFilePath());
 
     for (int i = 1; i < argc; ++i) {
         std::string_view arg(argv[i]);
         if (arg == "--headless" || arg == "--no-gui") {
-            headless = true;
+            // Server is always headless; retain flag for backward compatibility
         } else if (arg == "--viewer" || arg == "--role=viewer" || arg == "-viewer") {
             cfg.role = "viewer";
         } else if (arg == "--role" && i + 1 < argc) {

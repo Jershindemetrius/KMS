@@ -49,7 +49,12 @@ void runMacOSPhase3Tests() {
         } else {
             unsetenv("KMS_SERVER_PORT");
         }
+        std::error_code ec;
+        std::string agentLock = (fs::path(kms::core::PathManager::instance().getDataDirectory()) / "kms-agent.instance.lock").string();
+        fs::remove_all(agentLock, ec);
     };
+
+    restoreEnv();
 
     // ---------------------------------------------------------------------------------------------
     // TEST 1: Launching console does not start server or agent processes
