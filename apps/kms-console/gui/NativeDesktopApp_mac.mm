@@ -169,6 +169,8 @@ enum class ServerState {
     std::vector<UiUserRecord> m_adminUsers;
     std::vector<UiClassRecord> m_adminClasses;
     std::vector<UiAuditEvent> m_auditEvents;
+    std::vector<UiClassRecord> m_facultyClasses;
+    std::vector<UiUserRecord> m_facultyRoster;
 
     BOOL m_focusModalActive;
     int m_focusStationIndex;
@@ -529,10 +531,38 @@ enum class ServerState {
             [self setNeedsDisplay:YES];
         }];
     } else if (m_userRole == kms::core::UserRole::Faculty) {
-        // Fetch Faculty Classes & Active Session
+        // Fetch Faculty Classes & Active Session (prefer the class assigned to
+        // this faculty; fall back to the first — server already scopes the list).
         [client fetchClasses:^(BOOL success, NSArray<NSDictionary *> * _Nullable classes, NSString * _Nullable errorMessage) {
             (void)errorMessage;
-            if (!success || !classes || classes.count == 0) {
+            self->m_facultyClasses.clear();
+            if (classes) {
+                for (NSDictionary *c in classes) {
+                    UiClassRecord rec;
+                    rec.classId = nsToStdString(c[@"classId"]);
+                    rec.courseCode = nsToStdString(c[@"courseCode"]);
+                    rec.courseName = nsToStdString(c[@"courseName"]);
+                    rec.section = nsToStdString(c[@"section"], "Section A");
+                    rec.labRoom = nsToStdString(c[@"labRoom"]);
+                    rec.scheduleTiming = c[@"timing"] ? nsToStdString(c[@"timing"]) : nsToStdString(c[@"scheduleTiming"]);
+                    rec.assignedFacultyEmail = nsToStdString(c[@"assignedFacultyEmail"]);
+                    rec.assignedFacultyName = nsToStdString(c[@"assignedFacultyName"]);
+                    self->m_facultyClasses.push_back(rec);
+                }
+            }
+            const UiClassRecord *own = nullptr;
+            for (const auto &c : self->m_facultyClasses) {
+                if (!c.assignedFacultyEmail.empty() &&
+                    [[[NSString stringWithUTF8String:c.assignedFacultyEmail.c_str()] lowercaseString] isEqualToString:
+                     [[NSString stringWithUTF8String:self->m_authEmail.c_str()] lowercaseString]]) {
+                    own = &c;
+                    break;
+                }
+            }
+            if (!own && !self->m_facultyClasses.empty()) {
+                own = &self->m_facultyClasses.front();
+            }
+            if (!own) {
                 self->m_activeCourseCode = "No active laboratory session.";
                 self->m_activeCourseName.clear();
                 self->m_activeSection.clear();
@@ -541,36 +571,52 @@ enum class ServerState {
                 self->m_activeFacultyName.clear();
                 self->m_activeFacultyEmail.clear();
             } else {
-                NSDictionary *c = classes[0];
-                self->m_activeCourseCode = nsToStdString(c[@"courseCode"]);
-                self->m_activeCourseName = nsToStdString(c[@"courseName"]);
-                self->m_activeSection = nsToStdString(c[@"section"], "Section A");
-                self->m_activeTiming = c[@"timing"] ? nsToStdString(c[@"timing"]) : nsToStdString(c[@"scheduleTiming"]);
-                self->m_activeRoom = nsToStdString(c[@"labRoom"]);
-                self->m_activeFacultyName = c[@"assignedFacultyName"] ? nsToStdString(c[@"assignedFacultyName"]) : self->m_authFullName;
-                self->m_activeFacultyEmail = c[@"assignedFacultyEmail"] ? nsToStdString(c[@"assignedFacultyEmail"]) : self->m_authEmail;
+                self->m_activeCourseCode = own->courseCode;
+                self->m_activeCourseName = own->courseName;
+                self->m_activeSection = own->section;
+                self->m_activeTiming = own->scheduleTiming;
+                self->m_activeRoom = own->labRoom;
+                self->m_activeFacultyName = own->assignedFacultyName.empty() ? self->m_authFullName : own->assignedFacultyName;
+                self->m_activeFacultyEmail = own->assignedFacultyEmail.empty() ? self->m_authEmail : own->assignedFacultyEmail;
             }
-            [self setNeedsDisplay:YES];
-        }];
 
-        // Also fetch students for Faculty student roster tab
-        [client fetchUsers:^(BOOL success, NSArray<NSDictionary *> * _Nullable users, NSString * _Nullable errorMessage) {
-            (void)errorMessage;
-            if (!success) return;
-            self->m_adminUsers.clear();
-            if (users) {
-                for (NSDictionary *u in users) {
-                    UiUserRecord rec;
-                    rec.userId = nsToStdString(u[@"userId"]);
-                    rec.email = nsToStdString(u[@"email"]);
-                    rec.fullName = nsToStdString(u[@"fullName"]);
-                    rec.role = nsToStdString(u[@"role"]);
-                    rec.department = nsToStdString(u[@"department"]);
-                    rec.registrationNumber = nsToStdString(u[@"registrationNumber"]);
-                    rec.employeeId = nsToStdString(u[@"employeeId"]);
-                    rec.courseCoordinator = nsToStdString(u[@"courseCoordinator"]);
-                    rec.isActive = [u[@"isActive"] boolValue];
-                    self->m_adminUsers.push_back(rec);
+            // Faculty-scoped roster: students per own class. (GET /users is
+            // Admin-only and always comes back empty for faculty.)
+            self->m_facultyRoster.clear();
+            if (!self->m_facultyClasses.empty()) {
+                __block NSUInteger pending = self->m_facultyClasses.size();
+                for (const auto &cls : self->m_facultyClasses) {
+                    UiClassRecord clsCopy = cls;
+                    NSString *cid = [NSString stringWithUTF8String:clsCopy.classId.c_str()];
+                    std::string clsLabel = clsCopy.courseCode + " (" + clsCopy.section + ")";
+                    [client getClassStudents:cid completion:^(BOOL ok, NSArray<NSDictionary *> * _Nullable students, NSString * _Nullable errMsg) {
+                        (void)errMsg;
+                        if (ok && students) {
+                            for (NSDictionary *u in students) {
+                                std::string uid = nsToStdString(u[@"userId"]);
+                                BOOL seen = NO;
+                                for (const auto &ex : self->m_facultyRoster) {
+                                    if (ex.userId == uid) { seen = YES; break; }
+                                }
+                                if (seen) continue;
+                                UiUserRecord rec;
+                                rec.userId = uid;
+                                rec.email = nsToStdString(u[@"email"]);
+                                rec.fullName = nsToStdString(u[@"fullName"]);
+                                rec.role = "Student";
+                                rec.department = nsToStdString(u[@"department"]);
+                                rec.registrationNumber = nsToStdString(u[@"registrationNumber"]);
+                                rec.macAddress = nsToStdString(u[@"macAddress"]);
+                                rec.ipOrHostname = nsToStdString(u[@"ipOrHostname"]);
+                                rec.assignedClassName = clsLabel;
+                                rec.isActive = [u[@"isActive"] boolValue];
+                                self->m_facultyRoster.push_back(rec);
+                            }
+                        }
+                        if (--pending == 0) {
+                            [self setNeedsDisplay:YES];
+                        }
+                    }];
                 }
             }
             [self setNeedsDisplay:YES];
@@ -1188,6 +1234,63 @@ enum class ServerState {
     }
 }
 
+- (void)renderFacultyStudentsTab:(CGFloat)width {
+    // Faculty-scoped roster from per-class endpoints. (GET /users is
+    // Admin-only and always comes back empty for faculty.)
+    const auto &students = m_facultyRoster;
+
+    NSString *statStr = [NSString stringWithFormat:@"Enrolled: %zu Students", students.size()];
+    drawPill(NSMakeRect(width - 200, 118, 180, 28), statStr, NSColorFromRGB(241, 245, 249), NSColorFromRGB(51, 65, 85), [NSFont boldSystemFontOfSize:12]);
+
+    CGFloat tableY = 165;
+    CGFloat tableH = 40 + (students.empty() ? 1 : students.size()) * 36;
+    drawRoundedCard(NSMakeRect(20, tableY, width - 40, tableH), 10, [NSColor whiteColor], NSColorFromRGB(226, 232, 240), 1.0);
+
+    drawRoundedCard(NSMakeRect(20, tableY, width - 40, 38), 10, NSColorFromRGB(241, 245, 249), NSColorFromRGB(226, 232, 240), 1.0);
+    drawText(@"KARUNYA MAIL", NSMakeRect(35, tableY + 10, 190, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"REGISTER NO", NSMakeRect(230, tableY + 10, 140, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"ASSIGNED CLASS / SECTION", NSMakeRect(380, tableY + 10, 190, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"MAC ADDRESS", NSMakeRect(580, tableY + 10, 180, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"IP / HOSTNAME", NSMakeRect(770, tableY + 10, 180, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+    drawText(@"STATUS", NSMakeRect(width - 300, tableY + 10, 100, 20), [NSFont boldSystemFontOfSize:12], NSColorFromRGB(71, 85, 105));
+
+    if (students.empty()) {
+        drawText(@"No students enrolled in your classes yet. Students appear here once the Administrator assigns them to your class.",
+                 NSMakeRect(35, tableY + 48, width - 70, 24), [NSFont systemFontOfSize:13], NSColorFromRGB(148, 163, 184), NSTextAlignmentCenter);
+        return;
+    }
+
+    CGFloat rowY = tableY + 38;
+    for (size_t i = 0; i < students.size(); ++i) {
+        const auto& s = students[i];
+        if (i % 2 == 1) {
+            [NSColorFromRGB(248, 250, 252) setFill];
+            NSRectFill(NSMakeRect(20, rowY, width - 40, 36));
+        }
+
+        drawText([NSString stringWithUTF8String:s.email.c_str()], NSMakeRect(35, rowY + 8, 190, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(15, 23, 42));
+        NSString *reg = s.registrationNumber.empty() ? @"-" : [NSString stringWithUTF8String:s.registrationNumber.c_str()];
+        drawText(reg, NSMakeRect(230, rowY + 8, 140, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(15, 23, 42));
+        NSString *cls = s.assignedClassName.empty() ? @"-" : [NSString stringWithUTF8String:s.assignedClassName.c_str()];
+        drawText(cls, NSMakeRect(380, rowY + 8, 190, 20), [NSFont systemFontOfSize:13], NSColorFromRGB(15, 23, 42));
+
+        NSString *mac = s.macAddress.empty() ? @"-" : [NSString stringWithUTF8String:s.macAddress.c_str()];
+        NSString *ip = s.ipOrHostname.empty() ? @"-" : [NSString stringWithUTF8String:s.ipOrHostname.c_str()];
+        NSFont *codeFont = [NSFont fontWithName:@"Menlo" size:12];
+        if (!codeFont) codeFont = [NSFont systemFontOfSize:12];
+        drawText(mac, NSMakeRect(580, rowY + 8, 180, 20), codeFont, NSColorFromRGB(71, 85, 105));
+        drawText(ip, NSMakeRect(770, rowY + 8, 180, 20), codeFont, NSColorFromRGB(71, 85, 105));
+
+        if (s.isActive) {
+            drawPill(NSMakeRect(width - 310, rowY + 6, 95, 22), @"● Active", NSColorFromRGB(236, 253, 245), NSColorFromRGB(5, 150, 105), [NSFont boldSystemFontOfSize:11]);
+        } else {
+            drawPill(NSMakeRect(width - 310, rowY + 6, 95, 22), @"● Disabled", NSColorFromRGB(254, 242, 242), NSColorFromRGB(220, 38, 38), [NSFont boldSystemFontOfSize:11]);
+        }
+
+        rowY += 36;
+    }
+}
+
 - (void)renderAdminClassesTab:(CGFloat)width {
     drawButton(NSMakeRect(20, 115, 150, 36), @"+ Create Class", NSColorFromRGB(37, 99, 235), [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
     drawButton(NSMakeRect(180, 115, 160, 36), @"🔗 Assign Faculty", NSColorFromRGB(124, 58, 237), [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
@@ -1385,7 +1488,7 @@ enum class ServerState {
     switch (m_activeFacultyTab) {
     case FacultyTab::LiveGrid: [self renderFacultyGridTab:width height:height]; break;
     case FacultyTab::ClassSectionTiming: [self renderFacultySectionTimingTab:width]; break;
-    case FacultyTab::StudentManagement: [self renderAdminStudentTab:width]; break;
+    case FacultyTab::StudentManagement: [self renderFacultyStudentsTab:width]; break;
     case FacultyTab::RemoteControls: [self renderFacultyControlsTab:width]; break;
     case FacultyTab::HandRaises: [self renderFacultyHandRaisesTab:width]; break;
     case FacultyTab::Profile: [self renderFacultyProfileTab:width]; break;

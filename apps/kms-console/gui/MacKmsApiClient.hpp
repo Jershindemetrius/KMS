@@ -65,6 +65,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 // Academic Classes & Sections
 - (void)fetchClasses:(void (^)(BOOL success, NSArray<NSDictionary *> * _Nullable classes, NSString * _Nullable errorMessage))completion;
+- (void)getClassStudents:(NSString *)classId completion:(void (^)(BOOL success, NSArray<NSDictionary *> * _Nullable students, NSString * _Nullable errorMessage))completion;
 - (void)createClass:(NSDictionary *)classDict completion:(void (^)(BOOL success, NSDictionary * _Nullable createdClass, NSString * _Nullable errorMessage))completion;
 - (void)updateClass:(NSString *)classId data:(NSDictionary *)classDict completion:(void (^)(BOOL success, NSString * _Nullable errorMessage))completion;
 - (void)deleteClass:(NSString *)classId completion:(void (^)(BOOL success, NSString * _Nullable errorMessage))completion;

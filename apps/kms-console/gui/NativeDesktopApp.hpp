@@ -177,6 +177,8 @@ private:
     void drawSoftCard(HDC hdc, const RECT& rc, int radius = 10, COLORREF bg = RGB(255, 255, 255), COLORREF border = RGB(226, 232, 240));
     void drawModernButton(HDC hdc, const RECT& rc, const std::wstring& text, COLORREF bg, COLORREF textColor, HFONT font, int radius = 8, COLORREF border = 0);
     void drawPillBadge(HDC hdc, const RECT& rc, const std::wstring& text, COLORREF bg, COLORREF textColor, HFONT font, int radius = 12);
+    // Custom glass alert dialog (replaces MessageBoxW; same IDOK/IDYES/IDNO/IDCANCEL contract).
+    static int showKmsAlert(HWND parent, const std::wstring& title, const std::wstring& message, UINT uType);
     void drawStatusDot(HDC hdc, int cx, int cy, int radius, COLORREF color);
     void drawMetricStatCard(HDC hdc, const RECT& rc, const std::wstring& label, const std::wstring& value, const std::wstring& subtext, COLORREF accentColor, const std::wstring& icon = L"");
 

@@ -8,6 +8,7 @@
 #include <chrono>
 #include <algorithm>
 #include <sstream>
+#include <random>
 
 #include "core/networking/WinsockGuard.hpp"
 #include "core/networking/SocketCompat.hpp"
@@ -40,6 +41,16 @@ struct HttpAgentResponse {
     int statusCode{0};
     std::string body;
 };
+
+// Bounded exponential backoff with jitter: doubling prevents tight reconnect
+// loops, jitter (up to +25%) prevents a lab of agents reconnecting in lockstep
+// after a server restart (thundering herd).
+static int nextBackoffWithJitter(int currentMs) {
+    int doubled = (std::min)(currentMs * 2, core::constants::RECONNECT_MAX_DELAY_MS);
+    thread_local std::mt19937 rng{std::random_device{}()};
+    std::uniform_int_distribution<int> jitter(0, doubled / 4);
+    return (std::min)(doubled + jitter(rng), core::constants::RECONNECT_MAX_DELAY_MS);
+}
 
 static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port, const std::string& path, const void* data, size_t dataLen, const std::string& contentType, const std::string& token = "", const std::string& method = "POST") {
     HttpAgentResponse resp{};
@@ -397,12 +408,33 @@ AgentConnectionManager::AgentConnectionManager() {
                                 std::system("shutdown /s /t 5");
                             } else if (subAction == "logoff") {
                                 std::system("shutdown /l");
+                            } else if (!subAction.empty()) {
+                                KMS_LOG_WARN("Unknown power sub-action ignored: " + subAction);
                             }
 #else
+                            // No shell: fixed argument invocation only; unknown actions are
+                            // logged and ignored instead of silently dropped.
+                            auto runShutdown = [](const char* arg1, const char* arg2) {
+                                pid_t pid = fork();
+                                if (pid == 0) {
+                                    int devNull = open("/dev/null", O_RDWR);
+                                    if (devNull >= 0) {
+                                        dup2(devNull, STDOUT_FILENO);
+                                        dup2(devNull, STDERR_FILENO);
+                                        close(devNull);
+                                    }
+                                    execlp("shutdown", "shutdown", arg1, arg2, (char*)nullptr);
+                                    _exit(1);
+                                } else if (pid > 0) {
+                                    waitpid(pid, nullptr, 0);
+                                }
+                            };
                             if (subAction == "reboot") {
-                                std::system("shutdown -r now");
+                                runShutdown("-r", "now");
                             } else if (subAction == "shutdown") {
-                                std::system("shutdown -h now");
+                                runShutdown("-h", "now");
+                            } else if (!subAction.empty()) {
+                                KMS_LOG_WARN("Unknown power sub-action ignored: " + subAction);
                             }
 #endif
                         }
@@ -533,7 +565,7 @@ void AgentConnectionManager::stateMachineLoop() {
                 } else {
                     m_discoveryService.stopDiscovery();
                     std::this_thread::sleep_for(std::chrono::milliseconds(m_backoffMs));
-                    m_backoffMs = (std::min)(m_backoffMs * 2, core::constants::RECONNECT_MAX_DELAY_MS);
+                    m_backoffMs = nextBackoffWithJitter(m_backoffMs);
                 }
                 break;
             }
@@ -613,7 +645,7 @@ void AgentConnectionManager::stateMachineLoop() {
                     m_heartbeatService->stop();
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(m_backoffMs));
-                m_backoffMs = (std::min)(m_backoffMs * 2, core::constants::RECONNECT_MAX_DELAY_MS);
+                m_backoffMs = nextBackoffWithJitter(m_backoffMs);
                 {
                     std::lock_guard<std::mutex> lock(m_serverMutex);
                     if (!m_activeServer.ipAddress.empty()) {

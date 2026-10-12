@@ -23,6 +23,26 @@ struct AuthModel {
     std::string fullName;
     core::UserRole role{core::UserRole::Unknown};
     bool mustChangePassword{false};
+    // Self-profile fields (from /auth/me; empty when the server predates them).
+    std::string department;
+    std::string registrationNumber;
+    std::string employeeId;
+    std::string macAddress;
+    std::string ipOrHostname;
+    std::string assignedClassId;
+    std::string assignedClassName;
+    std::string assignedDeviceId;
+    bool isActive{true};
+};
+
+struct RaisedHandModel {
+    std::string userId;
+    std::string email;
+    std::string fullName;
+    std::string registrationNumber;
+    std::string classId;
+    std::string className;
+    int64_t raisedAtMs{0};
 };
 
 struct UserModel {
@@ -279,6 +299,8 @@ public:
     [[nodiscard]] core::Result<void> remotePowerAction(const std::string& action, const std::string& target = "");
     [[nodiscard]] core::Result<void> remoteEnforceRules(const PolicyModel& rules);
     [[nodiscard]] core::Result<void> setStudentHandRaised(bool raised);
+    [[nodiscard]] core::Result<std::vector<RaisedHandModel>> fetchRaisedHands();
+    [[nodiscard]] core::Result<void> lowerHandRaise(const std::string& userId);
 
     struct ScreenFrameResult {
         int statusCode{0};

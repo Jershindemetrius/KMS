@@ -30,7 +30,7 @@
 #include <fstream>
 #include <functional>
 #include <thread>
-#include "platform/windows/WindowsClipboardControl.hpp"
+#include <chrono>
 
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "comdlg32.lib")
@@ -197,33 +197,99 @@ NativeDesktopApp::~NativeDesktopApp() {
     if (m_fontCode) DeleteObject(m_fontCode);
 }
 
-void NativeDesktopApp::drawSoftCard(HDC hdc, const RECT& rc, int radius, COLORREF bg, COLORREF border) {
+// -----------------------------------------------------------------------------
+// Glassmorphism primitives (theme unchanged: same whites/slates/blues).
+// Central helpers so every card, button, pill, input and alert upgrades at once.
+// -----------------------------------------------------------------------------
+static COLORREF kmsLighten(COLORREF c, int amt) {
+    auto ch = [amt](BYTE v) -> BYTE {
+        int x = static_cast<int>(v) + amt;
+        return static_cast<BYTE>(x > 255 ? 255 : x);
+    };
+    return RGB(ch(GetRValue(c)), ch(GetGValue(c)), ch(GetBValue(c)));
+}
+
+static COLORREF kmsDarken(COLORREF c, int amt) {
+    auto ch = [amt](BYTE v) -> BYTE {
+        int x = static_cast<int>(v) - amt;
+        return static_cast<BYTE>(x < 0 ? 0 : x);
+    };
+    return RGB(ch(GetRValue(c)), ch(GetGValue(c)), ch(GetBValue(c)));
+}
+
+static void paintGlassCard(HDC hdc, const RECT& rc, int radius, COLORREF base, COLORREF border) {
+    // 1. Visible soft drop shadow: two stacked slate layers beneath the surface.
+    {
+        HPEN pen = CreatePen(PS_SOLID, 1, RGB(226, 232, 240));
+        HBRUSH brush = CreateSolidBrush(RGB(226, 232, 240));
+        HGDIOBJ op = SelectObject(hdc, pen), ob = SelectObject(hdc, brush);
+        RoundRect(hdc, rc.left - 1, rc.top + 5, rc.right + 1, rc.bottom + 5, radius, radius);
+        SelectObject(hdc, op);
+        SelectObject(hdc, ob);
+        DeleteObject(pen);
+        DeleteObject(brush);
+    }
+    {
+        HPEN pen = CreatePen(PS_SOLID, 1, RGB(241, 245, 249));
+        HBRUSH brush = CreateSolidBrush(RGB(241, 245, 249));
+        HGDIOBJ op = SelectObject(hdc, pen), ob = SelectObject(hdc, brush);
+        RoundRect(hdc, rc.left - 1, rc.top + 2, rc.right + 1, rc.bottom + 2, radius, radius);
+        SelectObject(hdc, op);
+        SelectObject(hdc, ob);
+        DeleteObject(pen);
+        DeleteObject(brush);
+    }
+
+    // 2. Frosted vertical gradient clipped to the rounded shape. Near-white
+    // surfaces shade toward light slate so the frost reads on white windows;
+    // saturated surfaces shade from a lightened top toward the base color.
+    int lum = (GetRValue(base) * 299 + GetGValue(base) * 587 + GetBValue(base) * 114) / 1000;
+    COLORREF top = (lum > 200) ? RGB(255, 255, 255) : kmsLighten(base, 56);
+    COLORREF bottom = (lum > 200) ? RGB(241, 245, 249) : base;
+    HRGN clip = CreateRoundRectRgn(rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+    int saved = SaveDC(hdc);
+    if (clip) SelectClipRgn(hdc, clip);
+    TRIVERTEX v[2] = {};
+    v[0].x = rc.left;
+    v[0].y = rc.top;
+    v[0].Red = static_cast<COLOR16>(GetRValue(top) << 8);
+    v[0].Green = static_cast<COLOR16>(GetGValue(top) << 8);
+    v[0].Blue = static_cast<COLOR16>(GetBValue(top) << 8);
+    v[1].x = rc.right;
+    v[1].y = rc.bottom;
+    v[1].Red = static_cast<COLOR16>(GetRValue(bottom) << 8);
+    v[1].Green = static_cast<COLOR16>(GetGValue(bottom) << 8);
+    v[1].Blue = static_cast<COLOR16>(GetBValue(bottom) << 8);
+    GRADIENT_RECT gr = {0, 1};
+    GradientFill(hdc, v, 2, &gr, 1, GRADIENT_FILL_RECT_V);
+    RestoreDC(hdc, saved);
+    if (clip) DeleteObject(clip);
+
+    // 3. Glass top highlight (1px near-white inner line).
+    HPEN hiPen = CreatePen(PS_SOLID, 1, RGB(255, 255, 255));
+    HGDIOBJ ohp = SelectObject(hdc, hiPen);
+    MoveToEx(hdc, rc.left + radius / 2 + 1, rc.top + 1, nullptr);
+    LineTo(hdc, rc.right - radius / 2 - 1, rc.top + 1);
+    SelectObject(hdc, ohp);
+    DeleteObject(hiPen);
+
+    // 4. Border outline.
     HPEN pen = CreatePen(PS_SOLID, 1, border);
-    HBRUSH brush = CreateSolidBrush(bg);
-    HGDIOBJ oldPen = SelectObject(hdc, pen);
-    HGDIOBJ oldBrush = SelectObject(hdc, brush);
-
+    HGDIOBJ op = SelectObject(hdc, pen);
+    HGDIOBJ ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
     RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
-
-    SelectObject(hdc, oldPen);
-    SelectObject(hdc, oldBrush);
+    SelectObject(hdc, op);
+    SelectObject(hdc, ob);
     DeleteObject(pen);
-    DeleteObject(brush);
+}
+
+void NativeDesktopApp::drawSoftCard(HDC hdc, const RECT& rc, int radius, COLORREF bg, COLORREF border) {
+    paintGlassCard(hdc, rc, radius, bg, border);
 }
 
 void NativeDesktopApp::drawModernButton(HDC hdc, const RECT& rc, const std::wstring& text, COLORREF bg, COLORREF textColor, HFONT font, int radius, COLORREF border) {
-    COLORREF borderCol = (border != 0) ? border : bg;
-    HPEN pen = CreatePen(PS_SOLID, 1, borderCol);
-    HBRUSH brush = CreateSolidBrush(bg);
-    HGDIOBJ oldPen = SelectObject(hdc, pen);
-    HGDIOBJ oldBrush = SelectObject(hdc, brush);
-
-    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
-
-    SelectObject(hdc, oldPen);
-    SelectObject(hdc, oldBrush);
-    DeleteObject(pen);
-    DeleteObject(brush);
+    COLORREF borderCol = (border != 0) ? border : kmsDarken(bg, 24);
+    paintGlassCard(hdc, rc, radius, bg, borderCol);
 
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, textColor);
@@ -233,17 +299,7 @@ void NativeDesktopApp::drawModernButton(HDC hdc, const RECT& rc, const std::wstr
 }
 
 void NativeDesktopApp::drawPillBadge(HDC hdc, const RECT& rc, const std::wstring& text, COLORREF bg, COLORREF textColor, HFONT font, int radius) {
-    HPEN pen = CreatePen(PS_SOLID, 1, bg);
-    HBRUSH brush = CreateSolidBrush(bg);
-    HGDIOBJ oldPen = SelectObject(hdc, pen);
-    HGDIOBJ oldBrush = SelectObject(hdc, brush);
-
-    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
-
-    SelectObject(hdc, oldPen);
-    SelectObject(hdc, oldBrush);
-    DeleteObject(pen);
-    DeleteObject(brush);
+    paintGlassCard(hdc, rc, radius, bg, kmsDarken(bg, 14));
 
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, textColor);
@@ -253,17 +309,32 @@ void NativeDesktopApp::drawPillBadge(HDC hdc, const RECT& rc, const std::wstring
 }
 
 void NativeDesktopApp::drawStatusDot(HDC hdc, int cx, int cy, int radius, COLORREF color) {
+    // Soft outer glow + solid core + tiny specular highlight.
+    HPEN glowPen = CreatePen(PS_SOLID, 1, kmsLighten(color, 120));
+    HBRUSH glowBrush = CreateSolidBrush(kmsLighten(color, 120));
+    HGDIOBJ op = SelectObject(hdc, glowPen), ob = SelectObject(hdc, glowBrush);
+    Ellipse(hdc, cx - radius - 3, cy - radius - 3, cx + radius + 3, cy + radius + 3);
+    SelectObject(hdc, op);
+    SelectObject(hdc, ob);
+    DeleteObject(glowPen);
+    DeleteObject(glowBrush);
+
     HPEN pen = CreatePen(PS_SOLID, 1, color);
     HBRUSH brush = CreateSolidBrush(color);
-    HGDIOBJ oldPen = SelectObject(hdc, pen);
-    HGDIOBJ oldBrush = SelectObject(hdc, brush);
-
+    op = SelectObject(hdc, pen);
+    ob = SelectObject(hdc, brush);
     Ellipse(hdc, cx - radius, cy - radius, cx + radius, cy + radius);
-
-    SelectObject(hdc, oldPen);
-    SelectObject(hdc, oldBrush);
+    SelectObject(hdc, op);
+    SelectObject(hdc, ob);
     DeleteObject(pen);
     DeleteObject(brush);
+
+    HPEN hiPen = CreatePen(PS_SOLID, 1, RGB(255, 255, 255));
+    HGDIOBJ ohp = SelectObject(hdc, hiPen);
+    MoveToEx(hdc, cx - radius / 2, cy - radius / 2, nullptr);
+    LineTo(hdc, cx + 1, cy - radius / 2);
+    SelectObject(hdc, ohp);
+    DeleteObject(hiPen);
 }
 
 void NativeDesktopApp::drawMetricStatCard(HDC hdc, const RECT& rc, const std::wstring& label, const std::wstring& value, const std::wstring& subtext, COLORREF accentColor, const std::wstring& icon) {
@@ -544,7 +615,7 @@ void NativeDesktopApp::performLogin() {
 
 void NativeDesktopApp::performLogout() {
     if (m_isAuthenticated) {
-        KmsApiClient::instance().recordEvent(
+        (void)KmsApiClient::instance().recordEvent(
             m_authEmail, m_userRole, "LOGOUT", "SUCCESS",
             "Native desktop logout: " + m_authEmail, "", "127.0.0.1"
         );
@@ -565,9 +636,20 @@ void NativeDesktopApp::performLogout() {
 }
 
 void NativeDesktopApp::refreshDataFromServices() {
-    m_stations.clear();
+    // Never refresh (or pop failure dialogs) while logged out: without a
+    // session token every fetch 401s, which used to raise "Refresh Failed"
+    // over the login screen and block sign-in.
+    if (!m_isAuthenticated) {
+        return;
+    }
+    // Build into a temp list and swap only on success: a failed fetch must
+    // never wipe the grid (previously the page went blank with no message).
     auto devRes = KmsApiClient::instance().fetchDevices();
-    if (devRes.isOk()) {
+    if (!devRes.isOk()) {
+        std::wstring wErr(devRes.error().begin(), devRes.error().end());
+        MessageBoxW(m_hwnd, (L"Could not refresh workstations:\n\n" + wErr + L"\n\nShowing last known data.").c_str(), L"Refresh Failed", MB_OK | MB_ICONERROR);
+    } else {
+        std::vector<UiStationCard> fresh;
         for (const auto& d : devRes.value()) {
             UiStationCard card;
             card.deviceId = d.deviceId;
@@ -581,11 +663,11 @@ void NativeDesktopApp::refreshDataFromServices() {
             if (d.status == "Offline") card.isOnline = false;
             card.isLocked = (d.status == "Disabled");
             card.handRaised = false;
-            m_stations.push_back(card);
+            fresh.push_back(card);
         }
 
         std::vector<std::string> gridDeviceIds;
-        for (const auto& st : m_stations) {
+        for (const auto& st : fresh) {
             if (!st.deviceId.empty()) {
                 gridDeviceIds.push_back(st.deviceId);
             }
@@ -593,7 +675,7 @@ void NativeDesktopApp::refreshDataFromServices() {
         api::FrameRefreshManager::instance().setGridDevices(gridDeviceIds);
 
         // Sort viewer grid by assignedSeat, then MAC
-        std::sort(m_stations.begin(), m_stations.end(), [](const UiStationCard& a, const UiStationCard& b) {
+        std::sort(fresh.begin(), fresh.end(), [](const UiStationCard& a, const UiStationCard& b) {
             bool aHasSeat = !a.studentName.empty() && a.studentName != "Unassigned";
             bool bHasSeat = !b.studentName.empty() && b.studentName != "Unassigned";
             if (aHasSeat && bHasSeat) {
@@ -607,6 +689,7 @@ void NativeDesktopApp::refreshDataFromServices() {
             if (!macB.empty()) return false;
             return a.hostname < b.hostname;
         });
+        m_stations.swap(fresh);
     }
 
     if (m_isAuthenticated) {
@@ -940,6 +1023,22 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
             else if (PtInRect(&btnMsgRc, POINT{x, y})) promptVeyonSendMessage(-1);
             else if (PtInRect(&btnUrlRc, POINT{x, y})) promptVeyonOpenUrl(-1);
             else if (PtInRect(&btnPwrRc, POINT{x, y})) promptVeyonPowerAction(-1);
+        } else if (m_activeFacultyTab == FacultyTab::HandRaises) {
+            auto handsRes = KmsApiClient::instance().fetchRaisedHands();
+            auto hands = handsRes.valueOr({});
+            int rowY = 120 + 38;
+            for (const auto& h : hands) {
+                if (x >= 1050 && x <= 1180 && y >= rowY + 6 && y <= rowY + 34) {
+                    auto res = KmsApiClient::instance().lowerHandRaise(h.userId);
+                    if (!res.isOk()) {
+                        std::wstring wErr(res.error().begin(), res.error().end());
+                        MessageBoxW(m_hwnd, (L"Could not resolve hand request:\n\n" + wErr).c_str(), L"Error", MB_OK | MB_ICONERROR);
+                    }
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                    return;
+                }
+                rowY += 40;
+            }
         } else if (m_activeFacultyTab == FacultyTab::Profile) {
             int cardW = 680;
             int cardH = 410;
@@ -1927,6 +2026,18 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
     }
 }
 
+// Prefer the class assigned to the logged-in faculty; fall back to the first
+// class (the server already scopes faculty listings to their own classes).
+// Fixes arbitrary classes[0] selection when a faculty owns several classes.
+static const ClassModel* pickOwnClass(const std::vector<ClassModel>& classes, const std::string& facultyEmail) {
+    for (const auto& c : classes) {
+        if (core::iequals(c.assignedFacultyEmail, facultyEmail)) {
+            return &c;
+        }
+    }
+    return classes.empty() ? nullptr : &classes[0];
+}
+
 void NativeDesktopApp::renderFacultySectionTimingTab(HDC hdc, int width, int /*height*/) {
     RECT btnCfgRc = {20, 115, 240, 150};
     drawModernButton(hdc, btnCfgRc, L"⚙ Configure Section & Timing", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
@@ -1949,13 +2060,14 @@ void NativeDesktopApp::renderFacultySectionTimingTab(HDC hdc, int width, int /*h
 
     auto classesRes = KmsApiClient::instance().getAllClasses();
     auto classes = classesRes.valueOr({});
-    if (classes.empty()) {
+    const ClassModel* ownClass = pickOwnClass(classes, m_authEmail);
+    if (ownClass == nullptr) {
         SetTextColor(hdc, RGB(100, 116, 139));
         SelectObject(hdc, m_fontRegular);
         RECT noClassRc = {cardX + 30, cardY + 70, cardX + cardW - 30, cardY + 200};
         DrawTextW(hdc, L"No academic laboratory classes configured yet.\n\nClick '⚙ Configure Section & Timing' above or ask the Administrator to create a class in the Admin Portal.", -1, &noClassRc, DT_LEFT);
     } else {
-        const auto& c = classes[0];
+        const auto& c = *ownClass;
 
         // 2 Column Soft Details Grid
         int midW = (cardW - 80) / 2;
@@ -2000,7 +2112,96 @@ void NativeDesktopApp::renderFacultySectionTimingTab(HDC hdc, int width, int /*h
 }
 
 void NativeDesktopApp::renderFacultyStudentsTab(HDC hdc, int width, int height) {
-    renderAdminStudentTab(hdc, width, height);
+    (void)height;
+    RECT btnAddRc = {20, 115, 180, 150};
+    drawModernButton(hdc, btnAddRc, L"+ Add Student", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
+
+    RECT btnCsvRc = {190, 115, 390, 150};
+    drawModernButton(hdc, btnCsvRc, L"📁 Bulk Import Student (CSV)", RGB(5, 150, 105), RGB(255, 255, 255), m_fontBold, 8);
+
+    // Faculty-scoped roster: own classes only, students per class.
+    // (The admin tab's getUsersByRole call is Admin-only server-side and
+    // always comes back empty for faculty — that was the blank roster.)
+    struct RosterRow {
+        UserModel student;
+        std::string classLabel;
+    };
+    std::vector<RosterRow> rows;
+    std::vector<std::string> seenUserIds;
+    auto classesRes = KmsApiClient::instance().fetchClasses();
+    if (classesRes.isOk()) {
+        for (const auto& c : classesRes.value()) {
+            std::string label = c.courseCode + " (" + c.section + ")";
+            auto stuRes = KmsApiClient::instance().getClassStudents(c.classId);
+            if (!stuRes.isOk()) continue;
+            for (const auto& st : stuRes.value()) {
+                if (std::find(seenUserIds.begin(), seenUserIds.end(), st.userId) != seenUserIds.end()) continue;
+                seenUserIds.push_back(st.userId);
+                rows.push_back(RosterRow{st, label});
+            }
+        }
+    }
+
+    RECT statPillRc = {width - 200, 118, width - 20, 146};
+    drawPillBadge(hdc, statPillRc, L"Enrolled: " + std::to_wstring(rows.size()) + L" Students", RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
+
+    int tableY = 165;
+    int tableH = 40 + static_cast<int>(rows.empty() ? 1 : rows.size()) * 36;
+    RECT tableCardRc = {20, tableY, width - 20, tableY + tableH};
+    drawSoftCard(hdc, tableCardRc, 10, RGB(255, 255, 255), RGB(226, 232, 240));
+
+    RECT thRc = {20, tableY, width - 20, tableY + 38};
+    drawSoftCard(hdc, thRc, 10, RGB(241, 245, 249), RGB(226, 232, 240));
+
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, RGB(71, 85, 105));
+    SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontBold);
+    TextOutW(hdc, 35, tableY + 10, L"KARUNYA MAIL", 12);
+    TextOutW(hdc, 230, tableY + 10, L"REGISTER NO", 11);
+    TextOutW(hdc, 380, tableY + 10, L"ASSIGNED CLASS / SECTION", 24);
+    TextOutW(hdc, 580, tableY + 10, L"MAC ADDRESS", 11);
+    TextOutW(hdc, 770, tableY + 10, L"IP / HOSTNAME", 13);
+    TextOutW(hdc, width - 300, tableY + 10, L"STATUS", 6);
+
+    int rowY = tableY + 38;
+
+    if (rows.empty()) {
+        RECT emptyRc = {20, rowY, width - 20, rowY + 50};
+        SetTextColor(hdc, RGB(148, 163, 184));
+        SelectObject(hdc, m_fontRegular);
+        DrawTextW(hdc, L"No students enrolled in your classes yet. Students appear here once the Administrator assigns them to your class.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    } else {
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const auto& st = rows[i].student;
+            RECT rowRc = {20, rowY, width - 20, rowY + 36};
+            if (i % 2 == 1) {
+                HBRUSH zebraBrush = CreateSolidBrush(RGB(248, 250, 252));
+                FillRect(hdc, &rowRc, zebraBrush);
+                DeleteObject(zebraBrush);
+            }
+
+            SetTextColor(hdc, RGB(15, 23, 42));
+            SelectObject(hdc, m_fontRegular);
+            std::wstring wEmail(st.email.begin(), st.email.end());
+            std::wstring wReg(st.registrationNumber.begin(), st.registrationNumber.end());
+            std::wstring wClass(rows[i].classLabel.begin(), rows[i].classLabel.end());
+            std::wstring wMac(st.macAddress.begin(), st.macAddress.end());
+            std::wstring wIp(st.ipOrHostname.begin(), st.ipOrHostname.end());
+            TextOutW(hdc, 35, rowY + 8, wEmail.c_str(), static_cast<int>(wEmail.size()));
+            TextOutW(hdc, 230, rowY + 8, wReg.c_str(), static_cast<int>(wReg.size()));
+            TextOutW(hdc, 380, rowY + 8, wClass.c_str(), static_cast<int>(wClass.size()));
+            TextOutW(hdc, 580, rowY + 8, wMac.c_str(), static_cast<int>(wMac.size()));
+            TextOutW(hdc, 770, rowY + 8, wIp.c_str(), static_cast<int>(wIp.size()));
+
+            RECT statusPillRc = {width - 310, rowY + 6, width - 215, rowY + 28};
+            if (st.isActive) {
+                drawPillBadge(hdc, statusPillRc, L"● Active", RGB(236, 253, 245), RGB(5, 150, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 10);
+            } else {
+                drawPillBadge(hdc, statusPillRc, L"● Disabled", RGB(254, 242, 242), RGB(220, 38, 38), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 10);
+            }
+            rowY += 36;
+        }
+    }
 }
 
 void NativeDesktopApp::renderFacultyControlsTab(HDC hdc, int width, int /*height*/) {
@@ -2069,30 +2270,33 @@ void NativeDesktopApp::renderFacultyHandRaisesTab(HDC hdc, int width, int /*heig
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, RGB(71, 85, 105));
     SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontBold);
-    TextOutW(hdc, 35, tableY + 10, L"WORKSTATION HOSTNAME", 20);
-    TextOutW(hdc, 260, tableY + 10, L"STUDENT NAME & REG NO", 21);
-    TextOutW(hdc, 550, tableY + 10, L"QUERY / TOPIC", 13);
-    TextOutW(hdc, 850, tableY + 10, L"TIME RAISED", 11);
+    TextOutW(hdc, 35, tableY + 10, L"STUDENT NAME & REG NO", 21);
+    TextOutW(hdc, 350, tableY + 10, L"CLASS", 5);
+    TextOutW(hdc, 650, tableY + 10, L"TIME RAISED", 11);
     TextOutW(hdc, 1050, tableY + 10, L"ACTION", 6);
 
+    auto handsRes = KmsApiClient::instance().fetchRaisedHands();
+    auto hands = handsRes.valueOr({});
+    int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+
     int rowY = tableY + 38;
-    bool anyRaised = false;
-    for (const auto& st : m_stations) {
-        if (st.handRaised) {
-            anyRaised = true;
+    for (const auto& h : hands) {
+        {
             RECT rowRc = {20, rowY, width - 20, rowY + 40};
             drawSoftCard(hdc, rowRc, 0, RGB(254, 243, 199), RGB(253, 230, 138));
 
             SetTextColor(hdc, RGB(15, 23, 42));
             SelectObject(hdc, m_fontBold);
-            std::wstring wHost(st.hostname.begin(), st.hostname.end());
-            TextOutW(hdc, 35, rowY + 10, wHost.c_str(), static_cast<int>(wHost.size()));
+            std::wstring wStud = std::wstring(h.fullName.begin(), h.fullName.end()) + L" (" + std::wstring(h.registrationNumber.begin(), h.registrationNumber.end()) + L")";
+            TextOutW(hdc, 35, rowY + 10, wStud.c_str(), static_cast<int>(wStud.size()));
 
             SelectObject(hdc, m_fontRegular);
-            std::wstring wStud = std::wstring(st.studentName.begin(), st.studentName.end()) + L" (" + std::wstring(st.studentReg.begin(), st.studentReg.end()) + L")";
-            TextOutW(hdc, 260, rowY + 10, wStud.c_str(), static_cast<int>(wStud.size()));
-            TextOutW(hdc, 550, rowY + 10, L"Laboratory Assistance Query", 27);
-            TextOutW(hdc, 850, rowY + 10, L"Just now", 8);
+            std::wstring wClass(h.className.begin(), h.className.end());
+            TextOutW(hdc, 350, rowY + 10, wClass.c_str(), static_cast<int>(wClass.size()));
+            int64_t ageMin = (h.raisedAtMs > 0 && nowMs > h.raisedAtMs) ? ((nowMs - h.raisedAtMs) / 60000) : 0;
+            std::wstring wAge = (ageMin <= 0) ? L"Just now" : (std::to_wstring(ageMin) + L" min ago");
+            TextOutW(hdc, 650, rowY + 10, wAge.c_str(), static_cast<int>(wAge.size()));
 
             RECT assistRc = {1050, rowY + 6, 1180, rowY + 34};
             drawModernButton(hdc, assistRc, L"✋ Assist", RGB(37, 99, 235), RGB(255, 255, 255), m_fontSmallBold ? m_fontSmallBold : m_fontBold, 6);
@@ -2101,7 +2305,7 @@ void NativeDesktopApp::renderFacultyHandRaisesTab(HDC hdc, int width, int /*heig
         }
     }
 
-    if (!anyRaised) {
+    if (hands.empty()) {
         RECT emptyRc = {20, rowY, width - 20, rowY + 50};
         SetTextColor(hdc, RGB(148, 163, 184));
         SelectObject(hdc, m_fontRegular);
@@ -2154,7 +2358,10 @@ void NativeDesktopApp::renderFacultyProfileTab(HDC hdc, int width, int /*height*
     TextOutW(hdc, sub2.left + 14, sub2.top + 10, L"DEPARTMENT / DIVISION", 21);
     SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontBold);
-    TextOutW(hdc, sub2.left + 14, sub2.top + 32, L"Computer Science & Engineering", 30);
+    auto meRes = KmsApiClient::instance().getMe();
+    std::string deptStr = (meRes.isOk() && !meRes.value().department.empty()) ? meRes.value().department : "-";
+    std::wstring wDept(deptStr.begin(), deptStr.end());
+    TextOutW(hdc, sub2.left + 14, sub2.top + 32, wDept.c_str(), static_cast<int>(wDept.size()));
 
     RECT sub3 = {cardX + 24, gridY + 76, cardX + (cardW / 2) - 10, gridY + 140};
     drawSoftCard(hdc, sub3, 10, RGB(248, 250, 252), RGB(241, 245, 249));
@@ -2162,9 +2369,18 @@ void NativeDesktopApp::renderFacultyProfileTab(HDC hdc, int width, int /*height*
     SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
     TextOutW(hdc, sub3.left + 14, sub3.top + 10, L"ASSIGNED LABORATORY SECTION", 27);
     SetTextColor(hdc, RGB(15, 23, 42));
-    std::wstring wSection = m_activeCourseCode.empty() || m_activeCourseCode == "No active laboratory session." 
-        ? L"No active session" 
-        : std::wstring(m_activeCourseCode.begin(), m_activeCourseCode.end()) + L" — " + std::wstring(m_activeSection.begin(), m_activeSection.end());
+    SelectObject(hdc, m_fontBold);
+    std::wstring wSection;
+    {
+        auto profClassesRes = KmsApiClient::instance().fetchClasses();
+        auto profClasses = profClassesRes.valueOr({});
+        const ClassModel* profOwn = pickOwnClass(profClasses, m_authEmail);
+        if (profOwn != nullptr) {
+            wSection = std::wstring(profOwn->courseCode.begin(), profOwn->courseCode.end()) + L" — " + std::wstring(profOwn->section.begin(), profOwn->section.end());
+        } else {
+            wSection = L"No assigned class";
+        }
+    }
     TextOutW(hdc, sub3.left + 14, sub3.top + 32, wSection.c_str(), static_cast<int>(wSection.size()));
 
     RECT sub4 = {cardX + (cardW / 2) + 10, gridY + 76, cardX + cardW - 24, gridY + 140};
@@ -2523,10 +2739,11 @@ void NativeDesktopApp::renderStudentTelemetryTab(HDC hdc, int width, int /*heigh
     SelectObject(hdc, m_fontHeader);
     TextOutW(hdc, cardX + 30, cardY + 24, L"Local Workstation Telemetry & Network Identity", 46);
 
-    auto studentOpt = KmsApiClient::instance().getUserByEmail(m_authEmail);
-    std::string regNo = studentOpt.isOk() ? studentOpt.value().registrationNumber : "URK20CS101";
-    std::string mac = studentOpt.isOk() && !studentOpt.value().macAddress.empty() ? studentOpt.value().macAddress : "00:1A:2B:3C:4D:01";
-    std::string ip = studentOpt.isOk() && !studentOpt.value().ipOrHostname.empty() ? studentOpt.value().ipOrHostname : "192.168.10.101 / LAB-PC01";
+    auto studentOpt = KmsApiClient::instance().getMe();
+    std::string regNo = studentOpt.isOk() ? studentOpt.value().registrationNumber : "-";
+    std::string mac = studentOpt.isOk() && !studentOpt.value().macAddress.empty() ? studentOpt.value().macAddress : "-";
+    std::string ip = studentOpt.isOk() && !studentOpt.value().ipOrHostname.empty() ? studentOpt.value().ipOrHostname : "-";
+    std::string assignedClass = studentOpt.isOk() && !studentOpt.value().assignedClassName.empty() ? studentOpt.value().assignedClassName : "-";
 
     // 4 Metric Stat Cards
     int statW = (cardW - 80) / 2;
@@ -2540,7 +2757,7 @@ void NativeDesktopApp::renderStudentTelemetryTab(HDC hdc, int width, int /*heigh
     drawMetricStatCard(hdc, st3, L"STUDENT REGISTER NUMBER", std::wstring(regNo.begin(), regNo.end()), L"University Student Database", RGB(5, 150, 105), L"🎓");
 
     RECT st4 = {cardX + 50 + statW, cardY + 190, cardX + cardW - 30, cardY + 295};
-    drawMetricStatCard(hdc, st4, L"AGENT CONNECTION STATUS", L"CONNECTED & SYNCHRONIZED", L"Round-trip latency: 1 ms", RGB(16, 185, 129), L"⚡");
+    drawMetricStatCard(hdc, st4, L"ASSIGNED LAB CLASS", std::wstring(assignedClass.begin(), assignedClass.end()), L"Class Enrollment", RGB(16, 185, 129), L"\u25CB");
 
     SetTextColor(hdc, RGB(148, 163, 184));
     SelectObject(hdc, m_fontSmall);
@@ -2564,8 +2781,8 @@ void NativeDesktopApp::renderStudentProfileTab(HDC hdc, int width, int /*height*
     RECT avRc = {cardX + 40, cardY + 36, cardX + 96, cardY + 92};
     drawModernButton(hdc, avRc, L"ST", RGB(5, 150, 105), RGB(255, 255, 255), m_fontHeader, 28);
 
-    auto studentOpt = KmsApiClient::instance().getUserByEmail(m_authEmail);
-    std::string regNo = studentOpt.isOk() ? studentOpt.value().registrationNumber : "URK20CS101";
+    auto studentOpt = KmsApiClient::instance().getMe();
+    std::string regNo = studentOpt.isOk() ? studentOpt.value().registrationNumber : "-";
     std::string mac = studentOpt.isOk() && !studentOpt.value().macAddress.empty() ? studentOpt.value().macAddress : "-";
     std::string ip = studentOpt.isOk() && !studentOpt.value().ipOrHostname.empty() ? studentOpt.value().ipOrHostname : "-";
     std::string assignedClass = studentOpt.isOk() && !studentOpt.value().assignedClassName.empty() ? studentOpt.value().assignedClassName : "Unassigned";
@@ -2782,16 +2999,71 @@ static std::wstring promptOpenCsvFileDialog(HWND parentHwnd, const wchar_t* titl
     return L"";
 }
 
+static LRESULT CALLBACK KmsEditFrameProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR /*subId*/, DWORD_PTR /*refData*/) {
+    switch (msg) {
+    case WM_NCCALCSIZE: {
+        // Reserve a 2px non-client border band around the text area so the
+        // custom rounded frame below is never painted over by the edit itself.
+        // (A borderless edit's client area covers the whole window; without
+        // this the frame is invisible and inputs look broken.)
+        if (wParam) {
+            NCCALCSIZE_PARAMS* p = reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam);
+            p->rgrc[0].left += 2;
+            p->rgrc[0].top += 2;
+            p->rgrc[0].right -= 2;
+            p->rgrc[0].bottom -= 2;
+            return 0;
+        }
+        break;
+    }
+    case WM_NCPAINT: {
+        // Custom rounded glass frame; blue ring when focused, slate otherwise.
+        BOOL focused = (GetFocus() == hwnd);
+        HDC hdc = GetDCEx(hwnd, static_cast<HRGN>(nullptr), DCX_WINDOW);
+        if (hdc) {
+            RECT rc;
+            GetWindowRect(hwnd, &rc);
+            OffsetRect(&rc, -rc.left, -rc.top);
+            HPEN pen = CreatePen(PS_SOLID, focused ? 2 : 1, focused ? RGB(37, 99, 235) : RGB(203, 213, 225));
+            HGDIOBJ op = SelectObject(hdc, pen);
+            HGDIOBJ ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+            RoundRect(hdc, rc.left, rc.top, rc.right - 1, rc.bottom - 1, 12, 12);
+            SelectObject(hdc, op);
+            SelectObject(hdc, ob);
+            DeleteObject(pen);
+            ReleaseDC(hwnd, hdc);
+        }
+        return 0;
+    }
+    case WM_SETFOCUS:
+    case WM_KILLFOCUS: {
+        LRESULT res = DefSubclassProc(hwnd, msg, wParam, lParam);
+        RedrawWindow(hwnd, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW);
+        return res;
+    }
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(hwnd, KmsEditFrameProc, 0);
+        break;
+    }
+    return DefSubclassProc(hwnd, msg, wParam, lParam);
+}
+
 static HWND createModernEdit(HWND hDlg, int x, int y, int w, int h, int ctrlId, HINSTANCE hInst, HFONT font, const wchar_t* placeholder = nullptr, const wchar_t* initialVal = L"", bool isPassword = false, bool isReadOnly = false) {
-    DWORD style = WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_BORDER;
+    DWORD style = WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL;
     if (isPassword) style |= ES_PASSWORD;
     if (isReadOnly) style |= ES_READONLY;
     HWND hEdit = CreateWindowExW(0, L"EDIT", initialVal ? initialVal : L"", style, x, y, w, h, hDlg, toHMenu(ctrlId), hInst, nullptr);
     if (font) SendMessageW(hEdit, WM_SETFONT, (WPARAM)font, TRUE);
-    SendMessageW(hEdit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(10, 10));
+    SendMessageW(hEdit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(12, 10));
     if (placeholder && placeholder[0]) {
         Edit_SetCueBannerTextFocused(hEdit, placeholder, TRUE);
     }
+    // Rounded glass frame: round the window itself and paint a custom border.
+    HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, 12, 12);
+    if (rgn) SetWindowRgn(hEdit, rgn, TRUE);
+    SetWindowSubclass(hEdit, KmsEditFrameProc, 0, 0);
+    // Force non-client recalc so WM_NCCALCSIZE reserves the border band.
+    SetWindowPos(hEdit, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
     return hEdit;
 }
 
@@ -2807,6 +3079,195 @@ static HWND createModernButtonControl(HWND hDlg, int x, int y, int w, int h, int
     if (font) SendMessageW(hBtn, WM_SETFONT, (WPARAM)font, TRUE);
     return hBtn;
 }
+
+// -----------------------------------------------------------------------------
+// Custom glass alert dialog. Same contract as MessageBoxW (returns
+// IDOK/IDYES/IDNO/IDCANCEL) so every existing call site keeps its semantics,
+// but rendered in KMS glass style: accent banner, glyph badge, wrapped text.
+// All MessageBoxW uses in this TU are redirected here (see macro below).
+// -----------------------------------------------------------------------------
+struct KmsAlertBannerData {
+    COLORREF accent{RGB(37, 99, 235)};
+    std::wstring glyph{L"i"};
+    std::wstring title;
+    HFONT glyphFont{nullptr};
+    HFONT titleFont{nullptr};
+};
+
+static LRESULT CALLBACK KmsAlertBannerProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR /*subId*/, DWORD_PTR refData) {
+    if (msg == WM_PAINT) {
+        auto* b = reinterpret_cast<KmsAlertBannerData*>(refData);
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        if (hdc && b) {
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            // Accent glass band.
+            TRIVERTEX v[2] = {};
+            v[0].x = rc.left;
+            v[0].y = rc.top;
+            v[0].Red = static_cast<COLOR16>(GetRValue(kmsLighten(b->accent, 60)) << 8);
+            v[0].Green = static_cast<COLOR16>(GetGValue(kmsLighten(b->accent, 60)) << 8);
+            v[0].Blue = static_cast<COLOR16>(GetBValue(kmsLighten(b->accent, 60)) << 8);
+            v[1].x = rc.right;
+            v[1].y = rc.bottom;
+            v[1].Red = static_cast<COLOR16>(GetRValue(b->accent) << 8);
+            v[1].Green = static_cast<COLOR16>(GetGValue(b->accent) << 8);
+            v[1].Blue = static_cast<COLOR16>(GetBValue(b->accent) << 8);
+            GRADIENT_RECT gr = {0, 1};
+            GradientFill(hdc, v, 2, &gr, 1, GRADIENT_FILL_RECT_V);
+            // White glyph badge circle.
+            int d = rc.bottom - 24;
+            int cx = 16 + d / 2, cy = rc.bottom / 2;
+            HPEN pen = CreatePen(PS_SOLID, 1, RGB(255, 255, 255));
+            HBRUSH brush = CreateSolidBrush(RGB(255, 255, 255));
+            HGDIOBJ op = SelectObject(hdc, pen), ob = SelectObject(hdc, brush);
+            Ellipse(hdc, cx - d / 2, cy - d / 2, cx + d / 2, cy + d / 2);
+            SelectObject(hdc, op);
+            SelectObject(hdc, ob);
+            DeleteObject(pen);
+            DeleteObject(brush);
+            // Glyph + title in white.
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, b->accent);
+            if (b->glyphFont) SelectObject(hdc, b->glyphFont);
+            RECT glyphRc = {cx - d / 2, cy - d / 2, cx + d / 2, cy + d / 2};
+            DrawTextW(hdc, b->glyph.c_str(), -1, &glyphRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            SetTextColor(hdc, RGB(255, 255, 255));
+            if (b->titleFont) SelectObject(hdc, b->titleFont);
+            RECT titleRc = {cx + d / 2 + 12, 0, rc.right - 12, rc.bottom};
+            DrawTextW(hdc, b->title.c_str(), -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    if (msg == WM_NCDESTROY) {
+        delete reinterpret_cast<KmsAlertBannerData*>(refData);
+        RemoveWindowSubclass(hwnd, KmsAlertBannerProc, 0);
+    }
+    return DefSubclassProc(hwnd, msg, wParam, lParam);
+}
+
+int NativeDesktopApp::showKmsAlert(HWND hParent, const std::wstring& title, const std::wstring& message, UINT uType) {
+    COLORREF accent = RGB(37, 99, 235);
+    std::wstring glyph = L"i";
+    switch (uType & 0xF0) {
+    case MB_ICONERROR:
+        accent = RGB(220, 38, 38);
+        glyph = L"\u2715";
+        break;
+    case MB_ICONWARNING:
+        accent = RGB(217, 119, 6);
+        glyph = L"!";
+        break;
+    case MB_ICONQUESTION:
+        accent = RGB(37, 99, 235);
+        glyph = L"?";
+        break;
+    case MB_ICONINFORMATION:
+        accent = RGB(37, 99, 235);
+        glyph = (title.find(L"Success") != std::wstring::npos) ? L"\u2713" : L"i";
+        break;
+    default:
+        break;
+    }
+
+    int buttonSet = uType & 0xF;
+    int choice = (buttonSet == MB_YESNO) ? IDNO : ((buttonSet == MB_YESNOCANCEL) ? IDCANCEL : IDOK);
+
+    HFONT hGlyphFont = CreateFontW(26, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                   OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+    HFONT hTitleFont = CreateFontW(17, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                   OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+    HFONT hMsgFont = CreateFontW(15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+
+    // Rough wrapped-line estimate for dialog sizing (message STATIC wraps words).
+    size_t estLines = 1;
+    {
+        size_t count = 0;
+        for (wchar_t ch : message) {
+            if (ch == L'\n') {
+                estLines++;
+                count = 0;
+            } else if (++count >= 58) {
+                estLines++;
+                count = 0;
+            }
+        }
+    }
+    if (estLines < 2) estLines = 2;
+    if (estLines > 10) estLines = 10;
+    const int msgH = static_cast<int>(estLines) * 22;
+    const int dlgW = 500;
+    const int dlgH = 96 + msgH + 78;
+
+    HINSTANCE hInst = GetModuleHandleW(nullptr);
+    KmsModalConfig cfg;
+    cfg.title = title;
+    cfg.width = dlgW;
+    cfg.height = dlgH;
+    cfg.parentHwnd = hParent;
+    cfg.hInstance = hInst;
+    cfg.fontRegular = hMsgFont;
+    cfg.fontBold = hTitleFont;
+
+    auto* banner = new KmsAlertBannerData{accent, glyph, title, hGlyphFont, hTitleFont};
+    const int btnY = 84 + msgH + 14;
+    cfg.onInit = [banner, hMsgFont, hTitleFont, message, msgH, btnY, buttonSet, uType](HWND hDlg) {
+        HWND hBanner = CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE, 0, 0, 500, 72, hDlg, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (hBanner) {
+            SetWindowSubclass(hBanner, KmsAlertBannerProc, 0, reinterpret_cast<DWORD_PTR>(banner));
+        }
+        HWND hMsg = CreateWindowW(L"STATIC", message.c_str(), WS_CHILD | WS_VISIBLE, 24, 84, 452, msgH, hDlg, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (hMsg) SendMessageW(hMsg, WM_SETFONT, reinterpret_cast<WPARAM>(hMsgFont), TRUE);
+
+        if (buttonSet == MB_YESNOCANCEL) {
+            createModernButtonControl(hDlg, 130, btnY, 100, 34, IDYES, L"Yes", GetModuleHandleW(nullptr), hMsgFont, true);
+            createModernButtonControl(hDlg, 240, btnY, 100, 34, IDNO, L"No", GetModuleHandleW(nullptr), hMsgFont);
+            createModernButtonControl(hDlg, 350, btnY, 100, 34, IDCANCEL, L"Cancel", GetModuleHandleW(nullptr), hMsgFont);
+        } else if (buttonSet == MB_YESNO) {
+            createModernButtonControl(hDlg, 240, btnY, 100, 34, IDYES, L"Yes", GetModuleHandleW(nullptr), hMsgFont, true);
+            createModernButtonControl(hDlg, 350, btnY, 100, 34, IDNO, L"No", GetModuleHandleW(nullptr), hMsgFont);
+        } else {
+            createModernButtonControl(hDlg, 350, btnY, 100, 34, IDOK, L"OK", GetModuleHandleW(nullptr), hMsgFont, true);
+        }
+        // Honor MB_DEFBUTTON2 by focusing the second button; otherwise focus the primary.
+        int focusId = IDOK;
+        if (buttonSet == MB_YESNOCANCEL) focusId = ((uType & 0xF00) == MB_DEFBUTTON2) ? IDNO : IDYES;
+        else if (buttonSet == MB_YESNO) focusId = ((uType & 0xF00) == MB_DEFBUTTON2) ? IDNO : IDYES;
+        if (HWND hFocus = GetDlgItem(hDlg, focusId)) SetFocus(hFocus);
+        (void)hTitleFont;
+    };
+    cfg.onSave = [](HWND /*hDlg*/) -> bool {
+        return true; // OK path: confirmed.
+    };
+    cfg.onCommand = [&choice](HWND hDlg, int id) {
+        if (id == IDYES || id == IDNO || id == IDCANCEL) {
+            choice = id;
+            auto* state = reinterpret_cast<KmsModalState*>(GetWindowLongPtrW(hDlg, GWLP_USERDATA));
+            if (state) state->confirmed = true;
+            DestroyWindow(hDlg);
+        }
+    };
+
+    bool confirmed = runKmsModalDialog(cfg);
+    DeleteObject(hGlyphFont);
+    DeleteObject(hTitleFont);
+    DeleteObject(hMsgFont);
+    (void)confirmed;
+    if (buttonSet == MB_OK) return IDOK;
+    return choice;
+}
+
+// Redirect every MessageBoxW in this TU to the custom glass alert above.
+// Same buttons and return contract (IDOK/IDYES/IDNO/IDCANCEL); MB_DEFBUTTON2
+// focuses the second button, MB_TOPMOST/MB_SETFOREGROUND are inherent to the modal.
+#ifdef MessageBoxW
+#undef MessageBoxW
+#endif
+#define MessageBoxW(hWnd, lpText, lpCaption, uType) \
+    (NativeDesktopApp::showKmsAlert((hWnd), (lpCaption), (lpText), (uType)))
 
 // 1. Add Faculty (Manual Input) Modal
 void NativeDesktopApp::promptAddFacultyModal() {
@@ -3038,10 +3499,10 @@ void NativeDesktopApp::promptAddStudentModal() {
         SendMessageW(hClassCombo, CB_SETCURSEL, 0, 0);
 
         createModernLabel(hDlg, 30, 274, 460, 18, L"Workstation MAC Address:", m_hInstance, m_fontBold);
-        hMac = createModernEdit(hDlg, 30, 294, 460, 34, IDD_EDIT_5, m_hInstance, m_fontRegular, L"00:1A:2B:3C:4D:01", L"00:1A:2B:3C:4D:01");
+        hMac = createModernEdit(hDlg, 30, 294, 460, 34, IDD_EDIT_5, m_hInstance, m_fontRegular, L"e.g. 00:1A:2B:3C:4D:01", L"");
 
         createModernLabel(hDlg, 30, 338, 460, 18, L"Workstation IP Address / Hostname:", m_hInstance, m_fontBold);
-        hIpHdr = createModernEdit(hDlg, 30, 358, 460, 34, IDD_EDIT_6, m_hInstance, m_fontRegular, L"192.168.10.101 / LAB3-PC01", L"192.168.10.101 / LAB3-PC01");
+        hIpHdr = createModernEdit(hDlg, 30, 358, 460, 34, IDD_EDIT_6, m_hInstance, m_fontRegular, L"e.g. 192.168.10.101 or LAB3-PC01", L"");
 
         createModernButtonControl(hDlg, 220, 425, 130, 36, IDD_BTN_OK, L"Add Student", m_hInstance, m_fontBold, true);
         createModernButtonControl(hDlg, 360, 425, 130, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
@@ -3088,18 +3549,13 @@ void NativeDesktopApp::promptAddStudentModal() {
 
         auto res = KmsApiClient::instance().createUser(u, sP);
         if (res.isOk()) {
-            if (bufIp[0]) {
-                DeviceModel dev;
-                dev.deviceId = core::Uuid::generateV4();
-                dev.hostname = (strchr(bufIp, '.') == nullptr) ? bufIp : ("LAB-" + sR);
-                dev.currentIp = (strchr(bufIp, '.') != nullptr) ? bufIp : "192.168.10.101";
-                dev.macAddress = bufM[0] ? bufM : "00:1A:2B:3C:4D:01";
-                dev.os = "Windows";
-                dev.status = "Approved";
-                dev.assignedSeat = sR;
-                (void)KmsApiClient::instance().registerOrUpdateDevice(dev);
+            // Workstation provisioning happens server-side from the same
+            // MAC/IP details (no second device, no fake fallback IP/MAC).
+            if (!res.value().assignedDeviceId.empty()) {
+                MessageBoxW(hDlg, L"Student successfully registered and workstation linked.", L"Success", MB_OK | MB_ICONINFORMATION);
+            } else {
+                MessageBoxW(hDlg, L"Student registered successfully.\n\nNo workstation details were provided, so no workstation was linked.", L"Success", MB_OK | MB_ICONINFORMATION);
             }
-            MessageBoxW(hDlg, L"Student successfully registered and workstation linked.", L"Success", MB_OK | MB_ICONINFORMATION);
             return true;
         } else {
             std::wstring wErr(res.error().begin(), res.error().end());
@@ -3473,7 +3929,7 @@ void NativeDesktopApp::promptManageClassRosterModal(const std::string& classId) 
     std::vector<EligibleStudentModel> eligibleStudents;
     std::vector<EligibleStudentModel> filteredEligible;
 
-    auto reloadLists = [&](HWND hDlg) {
+    auto reloadLists = [&](HWND /*hDlg*/) {
         enrolledStudents = KmsApiClient::instance().getClassStudents(classId).valueOr({});
         eligibleStudents = KmsApiClient::instance().getEligibleStudents(classId).valueOr({});
 
@@ -3853,7 +4309,12 @@ void NativeDesktopApp::promptEditFacultyModal(const std::string& userId) {
         auto res = KmsApiClient::instance().updateUser(userId, u);
         if (res.isOk()) {
             if (bufP[0]) {
-                (void)KmsApiClient::instance().changePasswordByEmail(u.email, "", bufP);
+                auto pwdRes = KmsApiClient::instance().changePasswordByEmail(u.email, "", bufP);
+                if (!pwdRes.isOk()) {
+                    std::wstring wErr(pwdRes.error().begin(), pwdRes.error().end());
+                    MessageBoxW(hDlg, (L"Faculty details updated, but password reset failed:\n\n" + wErr).c_str(), L"Warning", MB_OK | MB_ICONWARNING);
+                    return true;
+                }
             }
             MessageBoxW(hDlg, L"Faculty details updated successfully and synchronized across campus network.", L"Success", MB_OK | MB_ICONINFORMATION);
             return true;
@@ -3976,7 +4437,12 @@ void NativeDesktopApp::promptEditStudentModal(const std::string& userId) {
         auto res = KmsApiClient::instance().updateUser(userId, u);
         if (res.isOk()) {
             if (bufP[0]) {
-                (void)KmsApiClient::instance().changePasswordByEmail(u.email, "", bufP);
+                auto pwdRes = KmsApiClient::instance().changePasswordByEmail(u.email, "", bufP);
+                if (!pwdRes.isOk()) {
+                    std::wstring wErr(pwdRes.error().begin(), pwdRes.error().end());
+                    MessageBoxW(hDlg, (L"Student record updated, but password reset failed:\n\n" + wErr).c_str(), L"Warning", MB_OK | MB_ICONWARNING);
+                    return true;
+                }
             }
             MessageBoxW(hDlg, L"Student record updated successfully and synchronized across campus network.", L"Success", MB_OK | MB_ICONINFORMATION);
             return true;
@@ -4155,7 +4621,8 @@ void NativeDesktopApp::promptDeleteClassModal(const std::string& classId) {
 void NativeDesktopApp::promptEditDeviceModal(const std::string& deviceId) {
     auto dOpt = KmsApiClient::instance().getDevice(deviceId);
     if (!dOpt.isOk()) {
-        MessageBoxW(m_hwnd, L"Workstation system not found.", L"Error", MB_OK | MB_ICONERROR);
+        std::wstring wErr(dOpt.error().begin(), dOpt.error().end());
+        MessageBoxW(m_hwnd, (L"Could not load workstation details:\n\n" + wErr).c_str(), L"Error", MB_OK | MB_ICONERROR);
         return;
     }
     DeviceModel dev = dOpt.value();
@@ -4299,8 +4766,14 @@ void NativeDesktopApp::promptConfigureSectionTimingModal() {
 
         auto classesRes = KmsApiClient::instance().getAllClasses();
         auto classes = classesRes.valueOr({});
-        if (!classes.empty()) {
-            (void)KmsApiClient::instance().configureActiveTiming(classes[0].courseCode, classes[0].courseName, bufS, bufT, bufR, m_authEmail, m_authFullName);
+        const ClassModel* ownClass = pickOwnClass(classes, m_authEmail);
+        if (ownClass != nullptr) {
+            auto cfgRes = KmsApiClient::instance().configureActiveTiming(ownClass->courseCode, ownClass->courseName, bufS, bufT, bufR, m_authEmail, m_authFullName);
+            if (!cfgRes.isOk()) {
+                std::wstring wErr(cfgRes.error().begin(), cfgRes.error().end());
+                MessageBoxW(m_hwnd, (L"Failed to configure section & timing:\n\n" + wErr).c_str(), L"Error", MB_OK | MB_ICONERROR);
+                return false;
+            }
         } else {
             ClassModel rec;
             rec.classId = core::Uuid::generateV4();
@@ -4310,7 +4783,12 @@ void NativeDesktopApp::promptConfigureSectionTimingModal() {
             rec.scheduleTiming = bufT;
             rec.labRoom = bufR;
             rec.assignedFacultyEmail = m_authEmail;
-            (void)KmsApiClient::instance().createClass(rec);
+            auto createRes = KmsApiClient::instance().createClass(rec);
+            if (!createRes.isOk()) {
+                std::wstring wErr(createRes.error().begin(), createRes.error().end());
+                MessageBoxW(m_hwnd, (L"Failed to create class:\n\n" + wErr).c_str(), L"Error", MB_OK | MB_ICONERROR);
+                return false;
+            }
         }
 
         MessageBoxW(m_hwnd, L"Monitoring class section and timing configured successfully.", L"Success", MB_OK | MB_ICONINFORMATION);
@@ -4382,12 +4860,16 @@ void NativeDesktopApp::promptChangePasswordModal() {
 }
 
 void NativeDesktopApp::promptVeyonLockAll() {
+    auto res = KmsApiClient::instance().remoteLockAll();
+    if (!res.isOk()) {
+        std::wstring wErr(res.error().begin(), res.error().end());
+        MessageBoxW(m_hwnd, (L"Failed to lock workstations:\n\n" + wErr).c_str(), L"KMS Lab Security", MB_OK | MB_ICONERROR);
+        return;
+    }
     for (auto& st : m_stations) {
         st.isLocked = true;
-        (void)KmsApiClient::instance().setDeviceStatus(st.deviceId, core::DeviceStatus::Disabled);
     }
-    KmsApiClient::instance().recordEvent(m_authEmail, m_userRole, "LOCK_ALL_SCREENS", "SUCCESS", "All student workstation screens locked", "", "127.0.0.1");
-    int choice = MessageBoxW(m_hwnd, L"All Student Workstations Locked in KMS.\n\nWould you also like to engage Windows OS Desktop Lock (LockWorkStation) on this PC now?", L"KMS Lab Security", MB_YESNO | MB_ICONQUESTION);
+    int choice = MessageBoxW(m_hwnd, L"Lock command queued on server for all workstations.\nAgents apply it on next heartbeat.\n\nWould you also like to engage Windows OS Desktop Lock (LockWorkStation) on this PC now?", L"KMS Lab Security", MB_YESNO | MB_ICONQUESTION);
     if (choice == IDYES) {
         ::LockWorkStation();
     }
@@ -4395,23 +4877,31 @@ void NativeDesktopApp::promptVeyonLockAll() {
 }
 
 void NativeDesktopApp::promptVeyonUnlockAll() {
+    auto res = KmsApiClient::instance().remoteUnlockAll();
+    if (!res.isOk()) {
+        std::wstring wErr(res.error().begin(), res.error().end());
+        MessageBoxW(m_hwnd, (L"Failed to unlock workstations:\n\n" + wErr).c_str(), L"KMS Remote Control", MB_OK | MB_ICONERROR);
+        return;
+    }
     for (auto& st : m_stations) {
         st.isLocked = false;
-        (void)KmsApiClient::instance().setDeviceStatus(st.deviceId, core::DeviceStatus::Online);
     }
-    KmsApiClient::instance().recordEvent(m_authEmail, m_userRole, "UNLOCK_ALL_SCREENS", "SUCCESS", "All student workstation screens unlocked", "", "127.0.0.1");
-    MessageBoxW(m_hwnd, L"All student workstations unlocked.\n\nFull desktop interactivity restored across the laboratory.", L"KMS Remote Control", MB_OK | MB_ICONINFORMATION);
+    MessageBoxW(m_hwnd, L"Unlock command queued on server for all workstations.\nAgents apply it on next heartbeat.", L"KMS Remote Control", MB_OK | MB_ICONINFORMATION);
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
 void NativeDesktopApp::promptVeyonLockSingle(int stationIdx) {
     if (stationIdx < 0 || stationIdx >= static_cast<int>(m_stations.size())) return;
     auto& st = m_stations[stationIdx];
+    auto res = KmsApiClient::instance().lockDevice(st.deviceId);
+    if (!res.isOk()) {
+        std::wstring wErr(res.error().begin(), res.error().end());
+        MessageBoxW(m_hwnd, (L"Failed to lock workstation:\n\n" + wErr).c_str(), L"KMS Workstation Security", MB_OK | MB_ICONERROR);
+        return;
+    }
     st.isLocked = true;
-    (void)KmsApiClient::instance().setDeviceStatus(st.deviceId, core::DeviceStatus::Disabled);
-    KmsApiClient::instance().recordEvent(m_authEmail, m_userRole, "LOCK_STATION", "SUCCESS", "Workstation lock engaged: " + st.hostname, st.deviceId, "127.0.0.1");
     std::wstring wHost(st.hostname.begin(), st.hostname.end());
-    int choice = MessageBoxW(m_hwnd, (L"Workstation " + wHost + L" locked in KMS.\n\nWould you also like to engage Windows OS Desktop Lock (LockWorkStation) on this PC now?").c_str(), L"KMS Workstation Security", MB_YESNO | MB_ICONQUESTION);
+    int choice = MessageBoxW(m_hwnd, (L"Lock command queued for workstation " + wHost + L".\nThe agent applies it on next heartbeat.\n\nWould you also like to engage Windows OS Desktop Lock (LockWorkStation) on this PC now?").c_str(), L"KMS Workstation Security", MB_YESNO | MB_ICONQUESTION);
     if (choice == IDYES) {
         ::LockWorkStation();
     }
@@ -4421,11 +4911,15 @@ void NativeDesktopApp::promptVeyonLockSingle(int stationIdx) {
 void NativeDesktopApp::promptVeyonUnlockSingle(int stationIdx) {
     if (stationIdx < 0 || stationIdx >= static_cast<int>(m_stations.size())) return;
     auto& st = m_stations[stationIdx];
+    auto res = KmsApiClient::instance().unlockDevice(st.deviceId);
+    if (!res.isOk()) {
+        std::wstring wErr(res.error().begin(), res.error().end());
+        MessageBoxW(m_hwnd, (L"Failed to unlock workstation:\n\n" + wErr).c_str(), L"KMS Remote Control", MB_OK | MB_ICONERROR);
+        return;
+    }
     st.isLocked = false;
-    (void)KmsApiClient::instance().setDeviceStatus(st.deviceId, core::DeviceStatus::Online);
-    KmsApiClient::instance().recordEvent(m_authEmail, m_userRole, "UNLOCK_STATION", "SUCCESS", "Workstation unlocked: " + st.hostname, st.deviceId, "127.0.0.1");
     std::wstring wHost(st.hostname.begin(), st.hostname.end());
-    MessageBoxW(m_hwnd, (L"Workstation " + wHost + L" is now unlocked.\n\nDesktop interaction and screen stream restored.").c_str(), L"KMS Remote Control", MB_OK | MB_ICONINFORMATION);
+    MessageBoxW(m_hwnd, (L"Unlock command queued for workstation " + wHost + L".\nThe agent applies it on next heartbeat.").c_str(), L"KMS Remote Control", MB_OK | MB_ICONINFORMATION);
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -4439,7 +4933,7 @@ void NativeDesktopApp::promptVeyonRemoteControl(int stationIdx) {
 
     std::string action = m_isRemoteControlActive ? "REMOTE_TAKEOVER_START" : "REMOTE_TAKEOVER_END";
     std::string desc = m_isRemoteControlActive ? "Interactive takeover engaged for " + st.hostname : "Interactive takeover released for " + st.hostname;
-    KmsApiClient::instance().recordEvent(m_authEmail, m_userRole, action, "SUCCESS", desc, st.deviceId, "127.0.0.1");
+    (void)KmsApiClient::instance().recordEvent(m_authEmail, m_userRole, action, "SUCCESS", desc, st.deviceId, "127.0.0.1");
 
     std::wstring wHost(st.hostname.begin(), st.hostname.end());
     if (m_isRemoteControlActive) {
@@ -4492,7 +4986,21 @@ void NativeDesktopApp::promptVeyonSendMessage(int stationIdx) {
         WideCharToMultiByte(CP_UTF8, 0, szM, -1, bufM, 512, nullptr, nullptr);
         std::string msg = bufM;
 
-        KmsApiClient::instance().recordEvent(m_authEmail, m_userRole, "SEND_MESSAGE", "SUCCESS", "Broadcast message dispatched: " + msg, "", "127.0.0.1");
+        if (msg.empty()) {
+            MessageBoxW(hDlg, L"Please enter a message before sending.", L"Input Error", MB_OK | MB_ICONWARNING);
+            return false;
+        }
+
+        // Server treats "all"/empty as broadcast; otherwise the target must be a deviceId.
+        std::string apiTarget = (stationIdx >= 0 && stationIdx < static_cast<int>(m_stations.size()))
+            ? m_stations[stationIdx].deviceId
+            : "all";
+        auto res = KmsApiClient::instance().remoteSendMessage(msg, apiTarget);
+        if (!res.isOk()) {
+            std::wstring wErr(res.error().begin(), res.error().end());
+            MessageBoxW(hDlg, (L"Failed to queue announcement:\n\n" + wErr).c_str(), L"KMS Message Dispatcher", MB_OK | MB_ICONERROR);
+            return false;
+        }
 
         // Display notification window on screen
         std::wstring wMsg = szM;
@@ -4500,7 +5008,7 @@ void NativeDesktopApp::promptVeyonSendMessage(int stationIdx) {
         MessageBoxW(m_hwnd, wMsg.c_str(), wTitle.c_str(), MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
 
         std::wstring wTarget(targetDesc.begin(), targetDesc.end());
-        MessageBoxW(hDlg, (L"Instant Message Dispatched:\n\nTarget: " + wTarget + L"\nMessage: " + szM + L"\n\nBroadcast successfully delivered across connected workstations.").c_str(), L"KMS Message Dispatcher", MB_OK | MB_ICONINFORMATION);
+        MessageBoxW(hDlg, (L"Announcement queued on server:\n\nTarget: " + wTarget + L"\nMessage: " + szM + L"\n\nAgents display it on next heartbeat.").c_str(), L"KMS Message Dispatcher", MB_OK | MB_ICONINFORMATION);
         return true;
     };
 
@@ -4542,10 +5050,23 @@ void NativeDesktopApp::promptVeyonOpenUrl(int stationIdx) {
         WideCharToMultiByte(CP_UTF8, 0, szU, -1, bufU, 512, nullptr, nullptr);
         std::string url = bufU;
 
-        KmsApiClient::instance().recordEvent(m_authEmail, m_userRole, "REMOTE_LAUNCH_URL", "SUCCESS", "URL dispatched: " + url, "", "127.0.0.1");
-        ShellExecuteW(nullptr, L"open", szU, nullptr, nullptr, SW_SHOWNORMAL);
+        if (url.empty() || (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0)) {
+            MessageBoxW(hDlg, L"Please enter a valid http:// or https:// URL.", L"Input Error", MB_OK | MB_ICONWARNING);
+            return false;
+        }
+
+        std::string apiTarget = (stationIdx >= 0 && stationIdx < static_cast<int>(m_stations.size()))
+            ? m_stations[stationIdx].deviceId
+            : "all";
+        auto res = KmsApiClient::instance().remoteOpenUrl(url, apiTarget);
+        if (!res.isOk()) {
+            std::wstring wErr(res.error().begin(), res.error().end());
+            MessageBoxW(hDlg, (L"Failed to queue URL launch:\n\n" + wErr).c_str(), L"KMS Remote App Launcher", MB_OK | MB_ICONERROR);
+            return false;
+        }
+
         std::wstring wTarget(targetDesc.begin(), targetDesc.end());
-        MessageBoxW(hDlg, (L"Remote URL Launched:\n\nTarget: " + wTarget + L"\nURL: " + szU + L"\n\nWebsite opened successfully on target workstations.").c_str(), L"KMS Remote App Launcher", MB_OK | MB_ICONINFORMATION);
+        MessageBoxW(hDlg, (L"URL launch queued on server:\n\nTarget: " + wTarget + L"\nURL: " + szU + L"\n\nAgents open it on next heartbeat.").c_str(), L"KMS Remote App Launcher", MB_OK | MB_ICONINFORMATION);
         return true;
     };
 
@@ -4558,36 +5079,52 @@ void NativeDesktopApp::promptVeyonPowerAction(int stationIdx) {
         : "All Lab Workstations";
 
     std::wstring wTarget(targetDesc.begin(), targetDesc.end());
+    std::string apiTarget = (stationIdx >= 0 && stationIdx < static_cast<int>(m_stations.size()))
+        ? m_stations[stationIdx].deviceId
+        : "all";
     int choice = MessageBoxW(m_hwnd, (L"Select Power Management Action for " + wTarget + L":\n\n[ YES ] — Reboot Workstations\n[ NO ] — Shutdown Workstations\n[ CANCEL ] — Abort").c_str(), L"KMS Power Management", MB_YESNOCANCEL | MB_ICONQUESTION);
     if (choice == IDYES) {
-        KmsApiClient::instance().recordEvent(m_authEmail, m_userRole, "POWER_REBOOT", "SUCCESS", "Reboot command sent to " + targetDesc, "", "127.0.0.1");
-        int confirm = MessageBoxW(m_hwnd, (L"Confirm Reboot Action for " + wTarget + L":\n\nA 60-second warning countdown will be scheduled on this machine.\n(You can cancel any countdown by running 'shutdown /a' in command prompt).\n\nProceed with reboot?").c_str(), L"Confirm Reboot", MB_YESNO | MB_ICONWARNING);
+        int confirm = MessageBoxW(m_hwnd, (L"Confirm Reboot Action for " + wTarget + L":\n\nThe command is queued on the server and agents execute it on next heartbeat.\n\nProceed with reboot?").c_str(), L"Confirm Reboot", MB_YESNO | MB_ICONWARNING);
         if (confirm == IDYES) {
-            _wsystem(L"shutdown /r /t 60 /c \"KMS Remote Laboratory Reboot Initiated by Faculty\"");
-            MessageBoxW(m_hwnd, L"Reboot countdown initiated (60s). Workstation reboot is scheduled.\nRun 'shutdown /a' to cancel if needed.", L"KMS Remote Power", MB_OK | MB_ICONINFORMATION);
+            auto res = KmsApiClient::instance().remotePowerAction("reboot", apiTarget);
+            if (!res.isOk()) {
+                std::wstring wErr(res.error().begin(), res.error().end());
+                MessageBoxW(m_hwnd, (L"Failed to queue reboot:\n\n" + wErr).c_str(), L"KMS Remote Power", MB_OK | MB_ICONERROR);
+            } else {
+                MessageBoxW(m_hwnd, L"Reboot command queued on server.\nAgents execute it on next heartbeat.", L"KMS Remote Power", MB_OK | MB_ICONINFORMATION);
+            }
         }
     } else if (choice == IDNO) {
-        KmsApiClient::instance().recordEvent(m_authEmail, m_userRole, "POWER_SHUTDOWN", "SUCCESS", "Shutdown command sent to " + targetDesc, "", "127.0.0.1");
-        int confirm = MessageBoxW(m_hwnd, (L"Confirm Shutdown Action for " + wTarget + L":\n\nA 60-second warning countdown will be scheduled on this machine.\n(You can cancel any countdown by running 'shutdown /a' in command prompt).\n\nProceed with shutdown?").c_str(), L"Confirm Shutdown", MB_YESNO | MB_ICONWARNING);
+        int confirm = MessageBoxW(m_hwnd, (L"Confirm Shutdown Action for " + wTarget + L":\n\nThe command is queued on the server and agents execute it on next heartbeat.\n\nProceed with shutdown?").c_str(), L"Confirm Shutdown", MB_YESNO | MB_ICONWARNING);
         if (confirm == IDYES) {
-            _wsystem(L"shutdown /s /t 60 /c \"KMS Remote Laboratory Shutdown Initiated by Faculty\"");
-            MessageBoxW(m_hwnd, L"Shutdown countdown initiated (60s). Workstation shutdown is scheduled.\nRun 'shutdown /a' to cancel if needed.", L"KMS Remote Power", MB_OK | MB_ICONINFORMATION);
+            auto res = KmsApiClient::instance().remotePowerAction("shutdown", apiTarget);
+            if (!res.isOk()) {
+                std::wstring wErr(res.error().begin(), res.error().end());
+                MessageBoxW(m_hwnd, (L"Failed to queue shutdown:\n\n" + wErr).c_str(), L"KMS Remote Power", MB_OK | MB_ICONERROR);
+            } else {
+                MessageBoxW(m_hwnd, L"Shutdown command queued on server.\nAgents execute it on next heartbeat.", L"KMS Remote Power", MB_OK | MB_ICONINFORMATION);
+            }
         }
     }
 }
 
 void NativeDesktopApp::promptVeyonEnforceRules() {
-    KmsApiClient::instance().recordEvent(m_authEmail, m_userRole, "ENFORCE_LAB_RULES", "SUCCESS", "Lab security rules enforced in session policy", "", "127.0.0.1");
-    kms::platform::windows::WindowsClipboardControl clip;
-    (void)clip.clearClipboard();
-    (void)clip.lockClipboard();
-    MessageBoxW(m_hwnd, L"Lab Security Rules Enforced Successfully:\n\n• App Switching: Monitored & Enforced\n• System Clipboard: Cleared & Locked\n• Network Security: Active Boundary\n\nSecurity policies synchronized across all active lab sessions.", L"KMS Security Enforcement", MB_OK | MB_ICONINFORMATION);
+    api::PolicyModel rules;
+    rules.lockScreens = true;
+    rules.blockUsb = false;
+    rules.restrictInternet = false;
+    auto res = KmsApiClient::instance().remoteEnforceRules(rules);
+    if (!res.isOk()) {
+        std::wstring wErr(res.error().begin(), res.error().end());
+        MessageBoxW(m_hwnd, (L"Failed to record lab security rules:\n\n" + wErr).c_str(), L"KMS Security Enforcement", MB_OK | MB_ICONERROR);
+        return;
+    }
+    MessageBoxW(m_hwnd, L"Lab security rules recorded on the server audit log.\n\nNote: workstation clipboard and app restrictions are applied by agents through session policy on next heartbeat.", L"KMS Security Enforcement", MB_OK | MB_ICONINFORMATION);
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
 void NativeDesktopApp::promptBroadcastModal() {
-    KmsApiClient::instance().recordEvent(m_authEmail, m_userRole, "BROADCAST_SCREEN", "SUCCESS", "Faculty desktop broadcast active", "", "127.0.0.1");
-    MessageBoxW(m_hwnd, L"Faculty screen broadcast is now streaming live across all student monitors.", L"📢 KMS Faculty Desktop Broadcast", MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
+    MessageBoxW(m_hwnd, L"Live faculty-desktop broadcast is not available in this build.\n\nUse Send Announcement to reach student workstations; agents display queued messages on next heartbeat.", L"KMS Faculty Desktop Broadcast", MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
 }
 
 void NativeDesktopApp::promptRegisterDeviceModal() {
@@ -4604,19 +5141,19 @@ void NativeDesktopApp::promptRegisterDeviceModal() {
 
     cfg.onInit = [&](HWND hDlg) {
         createModernLabel(hDlg, 30, 20, 460, 18, L"Workstation Hostname (e.g. LAB-WS-02):", m_hInstance, m_fontBold);
-        hHost = createModernEdit(hDlg, 30, 40, 460, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"Hostname", L"LAB-WS-02");
+        hHost = createModernEdit(hDlg, 30, 40, 460, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"e.g. LAB-WS-02", L"");
 
         createModernLabel(hDlg, 30, 80, 460, 18, L"Static / Wi-Fi IP Address:", m_hInstance, m_fontBold);
-        hIp = createModernEdit(hDlg, 30, 100, 460, 34, IDD_EDIT_2, m_hInstance, m_fontRegular, L"IP Address", L"192.168.1.102");
+        hIp = createModernEdit(hDlg, 30, 100, 460, 34, IDD_EDIT_2, m_hInstance, m_fontRegular, L"e.g. 192.168.1.102", L"");
 
         createModernLabel(hDlg, 30, 140, 460, 18, L"Physical MAC Address:", m_hInstance, m_fontBold);
-        hMac = createModernEdit(hDlg, 30, 160, 460, 34, 0, m_hInstance, m_fontRegular, L"MAC Address", L"00:1A:2B:3C:4D:5F");
+        hMac = createModernEdit(hDlg, 30, 160, 460, 34, 0, m_hInstance, m_fontRegular, L"e.g. 00:1A:2B:3C:4D:5F", L"");
 
         createModernLabel(hDlg, 30, 200, 460, 18, L"Assigned Seat / Student Reg:", m_hInstance, m_fontBold);
-        hSeat = createModernEdit(hDlg, 30, 220, 460, 34, IDD_EDIT_3, m_hInstance, m_fontRegular, L"Assigned Seat", L"Seat 02");
+        hSeat = createModernEdit(hDlg, 30, 220, 460, 34, IDD_EDIT_3, m_hInstance, m_fontRegular, L"e.g. Seat 02 / URK23CS101", L"");
 
         createModernLabel(hDlg, 30, 260, 460, 18, L"Operating System:", m_hInstance, m_fontBold);
-        hOs = createModernEdit(hDlg, 30, 280, 460, 34, IDD_EDIT_4, m_hInstance, m_fontRegular, L"Operating System", L"Windows 11 Enterprise");
+        hOs = createModernEdit(hDlg, 30, 280, 460, 34, IDD_EDIT_4, m_hInstance, m_fontRegular, L"e.g. Windows, Linux, macOS", L"");
 
         createModernButtonControl(hDlg, 220, 330, 150, 36, IDD_BTN_OK, L"Register Station", m_hInstance, m_fontBold, true);
         createModernButtonControl(hDlg, 380, 330, 100, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
@@ -4646,14 +5183,16 @@ void NativeDesktopApp::promptRegisterDeviceModal() {
         DeviceModel newDev;
         newDev.deviceId = core::Uuid::generateV4();
         newDev.hostname = bufH;
-        newDev.currentIp = bufIp[0] ? bufIp : "127.0.0.1";
-        newDev.macAddress = bufMac[0] ? bufMac : "00:1A:2B:3C:4D:01";
-        newDev.assignedSeat = bufS[0] ? bufS : "Seat 02";
-        std::string osStr = bufOs[0] ? bufOs : "Windows 11";
+        // No fabricated fallbacks: empty stays empty (server uses the socket
+        // peer IP when unset, and blank MAC/seat display as "-").
+        newDev.currentIp = bufIp;
+        newDev.macAddress = bufMac;
+        newDev.assignedSeat = bufS;
+        std::string osStr = bufOs;
         newDev.os = osStr;
         newDev.osVersion = osStr;
-        newDev.status = "Online";
-        newDev.isOnline = true;
+        newDev.status = "PendingApproval";
+        newDev.isOnline = false;
 
         auto res = KmsApiClient::instance().registerOrUpdateDevice(newDev);
         if (res.isOk()) {
@@ -4679,18 +5218,32 @@ void NativeDesktopApp::promptStartSession() {
         return;
     }
 
-    (void)KmsApiClient::instance().startSession(classes[0].classId, classes[0].courseCode + " — " + classes[0].section + " Lab Session");
-    std::wstring wCourse(classes[0].courseCode.begin(), classes[0].courseCode.end());
-    std::wstring wSec(classes[0].section.begin(), classes[0].section.end());
+    const ClassModel* ownClass = pickOwnClass(classes, m_authEmail);
+    if (ownClass == nullptr) {
+        MessageBoxW(m_hwnd, L"No class available for session start.", L"KMS Session Coordinator", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    auto startRes = KmsApiClient::instance().startSession(ownClass->classId, ownClass->courseCode + " — " + ownClass->section + " Lab Session");
+    if (!startRes.isOk()) {
+        std::wstring wErr(startRes.error().begin(), startRes.error().end());
+        MessageBoxW(m_hwnd, (L"Failed to start laboratory session:\n\n" + wErr).c_str(), L"KMS Session Coordinator", MB_OK | MB_ICONERROR);
+        return;
+    }
+    std::wstring wCourse(ownClass->courseCode.begin(), ownClass->courseCode.end());
+    std::wstring wSec(ownClass->section.begin(), ownClass->section.end());
     MessageBoxW(m_hwnd, (L"Laboratory Session Active:\n\n• Course: " + wCourse + L" (" + wSec + L")\n• Status: Active\n\nSession policies and real-time monitoring active across all workstations.").c_str(), L"KMS Session Coordinator", MB_OK | MB_ICONINFORMATION);
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
 void NativeDesktopApp::toggleStudentHandRaise() {
-    m_studentHandRaised = !m_studentHandRaised;
-    if (m_studentHandRaised) {
-        KmsApiClient::instance().recordEvent(m_authEmail, m_userRole, "HAND_RAISE", "SUCCESS", "Student requested faculty assistance", "", "127.0.0.1");
+    bool target = !m_studentHandRaised;
+    auto res = KmsApiClient::instance().setStudentHandRaised(target);
+    if (!res.isOk()) {
+        std::wstring wErr(res.error().begin(), res.error().end());
+        MessageBoxW(m_hwnd, (L"Failed to update hand-raise status:\n\n" + wErr).c_str(), L"KMS Assistance", MB_OK | MB_ICONERROR);
+        return;
     }
+    m_studentHandRaised = target;
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 

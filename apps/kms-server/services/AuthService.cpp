@@ -314,6 +314,14 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
         return core::Result<ActiveSession>::err("ACCOUNT_DISABLED: Account has been disabled or deactivated by administrator");
     }
 
+    // Defense in depth: enforce user-to-device binding here as well, not only
+    // in the API route. Any caller of login() gets the same guarantee: an account
+    // bound to a workstation cannot authenticate from a different one.
+    // Uses only data already held under m_mutex (no cross-service calls, no lock-order risk).
+    if (!deviceId.empty() && !foundUser->assignedDeviceId.empty() && deviceId != foundUser->assignedDeviceId) {
+        return core::Result<ActiveSession>::err("DEVICE_NOT_ASSIGNED_TO_USER: This account is bound to workstation " + foundUser->assignedDeviceId + " and is not authorized to log in from this machine.");
+    }
+
     // Verify password strictly against stored hash
     bool passValid = core::security::CryptoUtils::verifyPassword(passwordPlaintext, foundUser->passwordHash);
 
@@ -446,17 +454,38 @@ core::Result<void> AuthService::createUser(const UserRecord& user) {
     std::string lowerRegNo = toLowerKey(user.registrationNumber);
     std::string lowerEmpId = toLowerKey(user.employeeId);
 
-    if (!lowerEmail.empty() && m_emailIndex.count(lowerEmail)) {
-        return core::Result<void>::err("Email already exists: " + user.email);
+    auto describeHolder = [&](const std::string& holderId) {
+        auto it = m_users.find(holderId);
+        if (it == m_users.end() || it->second.deleted) return std::string(" (inactive record)");
+        std::string desc = " (registered as ";
+        desc += std::string(core::roleToString(it->second.role));
+        desc += it->second.isActive ? ", active)" : ", DISABLED)";
+        return desc;
+    };
+
+    if (!lowerEmail.empty()) {
+        auto itE = m_emailIndex.find(lowerEmail);
+        if (itE != m_emailIndex.end()) {
+            return core::Result<void>::err("Email already exists: " + user.email + describeHolder(itE->second));
+        }
     }
-    if (!lowerUsername.empty() && m_usernameIndex.count(lowerUsername)) {
-        return core::Result<void>::err("Username already exists: " + user.username);
+    if (!lowerUsername.empty()) {
+        auto itU = m_usernameIndex.find(lowerUsername);
+        if (itU != m_usernameIndex.end()) {
+            return core::Result<void>::err("Username already exists: " + user.username + describeHolder(itU->second));
+        }
     }
-    if (!lowerRegNo.empty() && m_regNoIndex.count(lowerRegNo)) {
-        return core::Result<void>::err("Registration number already exists: " + user.registrationNumber);
+    if (!lowerRegNo.empty()) {
+        auto itR = m_regNoIndex.find(lowerRegNo);
+        if (itR != m_regNoIndex.end()) {
+            return core::Result<void>::err("Registration number already exists: " + user.registrationNumber + describeHolder(itR->second));
+        }
     }
-    if (!lowerEmpId.empty() && m_employeeIdIndex.count(lowerEmpId)) {
-        return core::Result<void>::err("Employee ID already exists: " + user.employeeId);
+    if (!lowerEmpId.empty()) {
+        auto itM = m_employeeIdIndex.find(lowerEmpId);
+        if (itM != m_employeeIdIndex.end()) {
+            return core::Result<void>::err("Employee ID already exists: " + user.employeeId + describeHolder(itM->second));
+        }
     }
 
     UserRecord newRecord = user;
@@ -494,28 +523,37 @@ core::Result<void> AuthService::updateUser(const UserRecord& user) {
     std::string lowerRegNo = toLowerKey(user.registrationNumber);
     std::string lowerEmpId = toLowerKey(user.employeeId);
 
+    auto describeOther = [&](const std::string& holderId) {
+        auto hit = m_users.find(holderId);
+        if (hit == m_users.end() || hit->second.deleted) return std::string(" (inactive record)");
+        std::string desc = " (registered as ";
+        desc += std::string(core::roleToString(hit->second.role));
+        desc += hit->second.isActive ? ", active)" : ", DISABLED)";
+        return desc;
+    };
+
     if (!lowerEmail.empty()) {
         auto itE = m_emailIndex.find(lowerEmail);
         if (itE != m_emailIndex.end() && itE->second != user.userId) {
-            return core::Result<void>::err("Email already exists: " + user.email);
+            return core::Result<void>::err("Email already exists: " + user.email + describeOther(itE->second));
         }
     }
     if (!lowerUsername.empty()) {
         auto itU = m_usernameIndex.find(lowerUsername);
         if (itU != m_usernameIndex.end() && itU->second != user.userId) {
-            return core::Result<void>::err("Username already exists: " + user.username);
+            return core::Result<void>::err("Username already exists: " + user.username + describeOther(itU->second));
         }
     }
     if (!lowerRegNo.empty()) {
         auto itR = m_regNoIndex.find(lowerRegNo);
         if (itR != m_regNoIndex.end() && itR->second != user.userId) {
-            return core::Result<void>::err("Registration number already exists: " + user.registrationNumber);
+            return core::Result<void>::err("Registration number already exists: " + user.registrationNumber + describeOther(itR->second));
         }
     }
     if (!lowerEmpId.empty()) {
         auto itEmp = m_employeeIdIndex.find(lowerEmpId);
         if (itEmp != m_employeeIdIndex.end() && itEmp->second != user.userId) {
-            return core::Result<void>::err("Employee ID already exists: " + user.employeeId);
+            return core::Result<void>::err("Employee ID already exists: " + user.employeeId + describeOther(itEmp->second));
         }
     }
 

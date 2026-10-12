@@ -1,6 +1,7 @@
 #include "DeviceRegistryService.hpp"
 #include "AuditService.hpp"
 #include "AuthService.hpp"
+#include "StreamSignalingService.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "core/logging/Logger.hpp"
 #include "core/common/Uuid.hpp"
@@ -120,6 +121,9 @@ core::Result<void> DeviceRegistryService::deleteDevice(const core::DeviceId& dev
         }
         return dbRes;
     }
+
+    // Drop ephemeral stream state post-commit (transient by design; rebuilt on next offer).
+    StreamSignalingService::instance().clearDeviceSession(deviceId);
 
     KMS_LOG_INFO("Device deleted from registry & database: " + deviceId);
     return core::Result<void>::ok();
@@ -397,6 +401,12 @@ core::Result<void> DeviceRegistryService::assignDeviceToUser(const core::DeviceI
         return userDbRes;
     }
     (void)AuthService::instance().updateUser(updatedUser);
+
+    // Transfer/revoke safety: old sessions were issued for the previous device
+    // binding. Invalidate them so the previous workstation is rejected immediately
+    // and the single-active-session rule cannot block login on the new device.
+    // Same dependency direction as the updateUser call above (no new lock order).
+    AuthService::instance().invalidateUserSessions(updatedUser.userId);
 
     devIt->second = updatedDev;
     AuditService::instance().recordEvent(actorId.empty() ? "admin" : actorId, core::UserRole::Admin, "DEVICE_ASSIGNED", "SUCCESS", "Assigned device " + deviceId + " to user " + updatedUser.email, deviceId);

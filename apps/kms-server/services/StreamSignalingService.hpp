@@ -98,6 +98,15 @@ public:
 private:
     StreamSignalingService() = default;
 
+    // Ingest caps: signaling stores text blobs per device, so bound them.
+    // (HTTP layer caps total body size; these stop slow memory growth.)
+    static constexpr size_t kMaxSdpBytes = 65536;
+    static constexpr size_t kMaxSdpTypeChars = 32;
+    static constexpr size_t kMaxIceCandidateBytes = 4096;
+    static constexpr size_t kMaxIceFieldChars = 256;
+    static constexpr int64_t kStreamIdleTtlMs = 10 * 60 * 1000;
+    static constexpr size_t kMaxStreamEntries = 1024;
+
     struct DeviceStreamState {
         core::media::StreamSessionMetrics metrics;
         std::optional<core::media::SdpSessionDescription> currentOffer;
@@ -108,6 +117,9 @@ private:
 
     mutable std::mutex m_mutex;
     std::map<core::DeviceId, DeviceStreamState> m_streams;
+
+    // Evict idle entries and enforce the entry cap. Call with m_mutex held.
+    void pruneStaleSessionsLocked(int64_t nowMs);
 };
 
 } // namespace kms::server::services

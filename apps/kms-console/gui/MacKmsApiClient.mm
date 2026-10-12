@@ -481,6 +481,23 @@
 
 #pragma mark - Classes
 
+- (void)getClassStudents:(NSString *)classId completion:(void (^)(BOOL success, NSArray<NSDictionary *> * _Nullable students, NSString * _Nullable errorMessage))completion {
+    NSString *path = [NSString stringWithFormat:@"/api/v1/classes/%@/students", classId];
+    [self sendRequestToPath:path
+                     method:@"GET"
+                       body:nil
+                 customHost:nil
+                 customPort:0
+                 completion:^(BOOL success, id  _Nullable json, NSString * _Nullable errorMessage, NSInteger statusCode) {
+        (void)statusCode;
+        if (success && [json isKindOfClass:[NSDictionary class]] && [json[@"students"] isKindOfClass:[NSArray class]]) {
+            completion(YES, json[@"students"], nil);
+        } else {
+            completion(NO, nil, errorMessage);
+        }
+    }];
+}
+
 - (void)fetchClasses:(void (^)(BOOL success, NSArray<NSDictionary *> * _Nullable classes, NSString * _Nullable errorMessage))completion {
     [self sendRequestToPath:@"/api/v1/classes"
                      method:@"GET"

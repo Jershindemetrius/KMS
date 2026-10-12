@@ -373,13 +373,22 @@ core::Result<void> WindowsSessionManager::displayBroadcastMessage(std::string_vi
         task.done = doneFlag;
 
         task.thread = std::thread([sTitle, sBody, doneFlag]() {
-            int wideTitleLen = MultiByteToWideChar(CP_UTF8, 0, sTitle.data(), static_cast<int>(sTitle.size()), nullptr, 0);
-            std::wstring wTitle(wideTitleLen, 0);
-            MultiByteToWideChar(CP_UTF8, 0, sTitle.data(), static_cast<int>(sTitle.size()), wTitle.data(), wideTitleLen);
-
-            int wideBodyLen = MultiByteToWideChar(CP_UTF8, 0, sBody.data(), static_cast<int>(sBody.size()), nullptr, 0);
-            std::wstring wBody(wideBodyLen, 0);
-            MultiByteToWideChar(CP_UTF8, 0, sBody.data(), static_cast<int>(sBody.size()), wBody.data(), wideBodyLen);
+            std::wstring wTitle;
+            std::wstring wBody;
+            if (!sTitle.empty()) {
+                int wideTitleLen = MultiByteToWideChar(CP_UTF8, 0, sTitle.data(), static_cast<int>(sTitle.size()), nullptr, 0);
+                if (wideTitleLen > 0) {
+                    wTitle.resize(wideTitleLen);
+                    MultiByteToWideChar(CP_UTF8, 0, sTitle.data(), static_cast<int>(sTitle.size()), wTitle.data(), wideTitleLen);
+                }
+            }
+            if (!sBody.empty()) {
+                int wideBodyLen = MultiByteToWideChar(CP_UTF8, 0, sBody.data(), static_cast<int>(sBody.size()), nullptr, 0);
+                if (wideBodyLen > 0) {
+                    wBody.resize(wideBodyLen);
+                    MultiByteToWideChar(CP_UTF8, 0, sBody.data(), static_cast<int>(sBody.size()), wBody.data(), wideBodyLen);
+                }
+            }
 
             // Attempt MessageBoxTimeoutW (auto-dismiss after 45 seconds to prevent hung threads)
             HMODULE hUser32 = GetModuleHandleW(L"user32.dll");

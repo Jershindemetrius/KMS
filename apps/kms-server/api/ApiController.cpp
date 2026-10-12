@@ -20,6 +20,92 @@ namespace kms::server::api {
 using namespace http;
 using namespace services;
 
+// Display status: staleness only overrides statuses that imply liveness
+// (Online/InSession/Approved). PendingApproval, Unregistered and Disabled
+// always show their stored state — otherwise devices awaiting approval read
+// as Offline and admins cannot distinguish the approval queue from dead PCs.
+static std::string deriveDisplayStatus(core::DeviceStatus stored,
+                                       const std::chrono::system_clock::time_point& lastSeen) {
+    if (stored == core::DeviceStatus::Online || stored == core::DeviceStatus::InSession ||
+        stored == core::DeviceStatus::Approved) {
+        auto elapsedSec = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now() - lastSeen).count();
+        if (elapsedSec > core::constants::HEARTBEAT_TIMEOUT_SECONDS) {
+            return "Offline";
+        }
+    }
+    return std::string(core::deviceStatusToString(stored));
+}
+
+// Map a user/agent-supplied OS string to the enum. Accepts the canonical
+// osTypeToString values ("Windows", "macOS", "Linux") plus common variants;
+// anything else stays Unknown rather than guessing (e.g. never infer from TTL).
+static core::OperatingSystemType parseOsType(const core::json::Value& body) {
+    std::string osStr;
+    if (body.hasKey("os") && body["os"].isString()) {
+        osStr = body["os"].asString();
+    } else if (body.hasKey("osType") && body["osType"].isString()) {
+        osStr = body["osType"].asString();
+    }
+    if (osStr == "Windows" || osStr == "windows" || osStr == "WIN") return core::OperatingSystemType::Windows;
+    if (osStr == "Linux" || osStr == "linux") return core::OperatingSystemType::Linux;
+    if (osStr == "macOS" || osStr == "MacOS" || osStr == "macos" || osStr == "Darwin" || osStr == "darwin")
+        return core::OperatingSystemType::MacOS;
+    // Fallback: match distinctive substrings so free-text entries such as
+    // "Windows 11 Enterprise" or "Ubuntu Linux 24.04" still classify.
+    std::string lowered = osStr;
+    for (char& ch : lowered) {
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch + ('a' - 'A'));
+    }
+    if (lowered.find("windows") != std::string::npos || lowered.find("microsoft") != std::string::npos)
+        return core::OperatingSystemType::Windows;
+    if (lowered.find("macos") != std::string::npos || lowered.find("mac os") != std::string::npos ||
+        lowered.find("darwin") != std::string::npos || lowered.find("apple") != std::string::npos)
+        return core::OperatingSystemType::MacOS;
+    if (lowered.find("linux") != std::string::npos || lowered.find("ubuntu") != std::string::npos ||
+        lowered.find("debian") != std::string::npos || lowered.find("fedora") != std::string::npos)
+        return core::OperatingSystemType::Linux;
+    return core::OperatingSystemType::Unknown;
+}
+
+// Auto-provision a workstation device from user-form network details (MAC,
+// IP/hostname) and bind it to the user. Returns the bound deviceId, or ""
+// when no details were supplied or provisioning failed (best-effort: the user
+// record itself is unaffected). Mirrors the bulk-import path so single-user
+// creation behaves identically: register as PendingApproval, then assign
+// (which approves and binds). Without this, MAC/IP typed into the student
+// form only lands on the user record and never appears under Lab Workstations.
+static std::string provisionDeviceFromUserDetails(const core::UserRecord& u, const std::string& actorId,
+                                                    core::OperatingSystemType osHint = core::OperatingSystemType::Unknown) {
+    if (u.userId.empty() || (u.macAddress.empty() && u.ipOrHostname.empty())) {
+        return "";
+    }
+    core::DeviceInfo dev;
+    dev.deviceId = core::Uuid::generateV4();
+    const bool looksHostname = !u.ipOrHostname.empty() && u.ipOrHostname.find('.') == std::string::npos;
+    if (looksHostname) {
+        dev.hostname = u.ipOrHostname;
+    } else if (!u.registrationNumber.empty()) {
+        dev.hostname = "LAB-" + u.registrationNumber;
+    } else {
+        dev.hostname = "LAB-WS-" + dev.deviceId.substr(0, 8);
+    }
+    dev.currentIpAddress = (!u.ipOrHostname.empty() && !looksHostname) ? u.ipOrHostname : "";
+    if (!u.macAddress.empty()) {
+        dev.macAddresses = { u.macAddress };
+    }
+    dev.osType = osHint;
+    dev.status = core::DeviceStatus::PendingApproval;
+    dev.assignedSeat = u.registrationNumber;
+    if (!DeviceRegistryService::instance().registerOrUpdateDevice(dev).isOk()) {
+        return "";
+    }
+    if (!DeviceRegistryService::instance().assignDeviceToUser(dev.deviceId, u.userId, actorId).isOk()) {
+        return "";
+    }
+    return dev.deviceId;
+}
+
 void ApiController::registerRoutes(HttpRouter& router) {
     // 1. Health Status
     router.get("/api/v1/health", [](const HttpRequest&) {
@@ -289,6 +375,19 @@ void ApiController::registerRoutes(HttpRouter& router) {
         resp["fullName"] = sess->fullName;
         resp["role"] = std::string(core::roleToString(sess->role));
         resp["mustChangePassword"] = sess->mustChangePassword;
+        // Self-profile fields so student/faculty panels never need the
+        // Admin-only user routes for their own data.
+        if (auto selfOpt = AuthService::instance().getUserById(sess->userId)) {
+            resp["department"] = selfOpt->department;
+            resp["registrationNumber"] = selfOpt->registrationNumber;
+            resp["employeeId"] = selfOpt->employeeId;
+            resp["macAddress"] = selfOpt->macAddress;
+            resp["ipOrHostname"] = selfOpt->ipOrHostname;
+            resp["assignedClassId"] = selfOpt->assignedClassId;
+            resp["assignedClassName"] = selfOpt->assignedClassName;
+            resp["assignedDeviceId"] = selfOpt->assignedDeviceId;
+            resp["isActive"] = selfOpt->isActive;
+        }
         return HttpResponse::ok(resp);
     });
 
@@ -333,10 +432,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             obj["platform"] = d.platform.empty() ? std::string(core::osTypeToString(d.osType)) : d.platform;
             obj["osVersion"] = d.osVersion;
             obj["cpuArch"] = d.cpuArchitecture;
-            auto elapsedSec = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now() - d.lastSeen).count();
-            std::string statusStr = (elapsedSec > core::constants::HEARTBEAT_TIMEOUT_SECONDS && d.status != core::DeviceStatus::Disabled && d.status != core::DeviceStatus::Unregistered)
-                                  ? "Offline" : std::string(core::deviceStatusToString(d.status));
-            obj["status"] = statusStr;
+            obj["status"] = deriveDisplayStatus(d.status, d.lastSeen);
             obj["lastSeen"] = core::DateTime::toIso8601(d.lastSeen);
 
             core::json::Value caps(core::json::Object{});
@@ -355,6 +451,61 @@ void ApiController::registerRoutes(HttpRouter& router) {
         resp["devices"] = arr;
         resp["total"] = static_cast<int>(devices.size());
         return HttpResponse::ok(resp);
+    });
+
+    // 5b. Device Registry: Get Single Device (used by console Edit/details views)
+    router.get("/api/v1/devices/:id", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+        if (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty) {
+            return HttpResponse::error(403, "Forbidden: Admin or Faculty role required");
+        }
+
+        std::string deviceId = req.getPathParam("id");
+        if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
+        auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
+        if (!devOpt.has_value()) {
+            return HttpResponse::error(404, "Device not found: " + deviceId);
+        }
+        const auto& d = devOpt.value();
+
+        core::json::Value obj(core::json::Object{});
+        obj["deviceId"] = d.deviceId;
+        obj["deviceUuid"] = d.deviceUuid.empty() ? d.deviceId : d.deviceUuid;
+        obj["hostname"] = d.hostname;
+        obj["currentIp"] = d.currentIpAddress;
+        std::string primMac = d.macAddress;
+        if (primMac.empty() && !d.macAddresses.empty()) primMac = d.macAddresses.front();
+        obj["macAddress"] = primMac;
+        core::json::Value macs(core::json::Array{});
+        for (const auto& m : d.macAddresses) macs.push_back(core::json::Value(m));
+        obj["macAddresses"] = macs;
+        obj["assignedLab"] = d.assignedLab;
+        obj["assignedSeat"] = d.assignedSeat;
+        obj["assignedUserId"] = d.currentUserId;
+        obj["currentUserId"] = d.currentUserId;
+        obj["assignedUserRole"] = d.assignedUserRole;
+        obj["os"] = std::string(core::osTypeToString(d.osType));
+        obj["platform"] = d.platform.empty() ? std::string(core::osTypeToString(d.osType)) : d.platform;
+        obj["osVersion"] = d.osVersion;
+        obj["cpuArch"] = d.cpuArchitecture;
+        obj["agentVersion"] = d.agentVersion;
+        obj["status"] = deriveDisplayStatus(d.status, d.lastSeen);
+        obj["lastSeen"] = core::DateTime::toIso8601(d.lastSeen);
+
+        core::json::Value caps(core::json::Object{});
+        caps["canCaptureScreen"] = d.capabilities.canCaptureScreen;
+        caps["canInjectKeyboard"] = d.capabilities.canInjectKeyboard;
+        caps["canInjectMouse"] = d.capabilities.canInjectMouse;
+        caps["canLockScreen"] = d.capabilities.canLockScreen;
+        caps["canRestrictAppSwitching"] = d.capabilities.canRestrictAppSwitching;
+        caps["canBlockClipboard"] = d.capabilities.canBlockClipboard;
+        obj["capabilities"] = caps;
+
+        return HttpResponse::ok(obj);
     });
 
     // 6. Device Registry: Approve Device
@@ -1234,7 +1385,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         auto res = SessionCoordinatorService::instance().startSession(classId, sess->userId, title, policy);
         if (!res.isOk()) {
-            return HttpResponse::error(400, res.error());
+            int code = (res.error().find("Forbidden") != std::string::npos) ? 403 : 400;
+            return HttpResponse::error(code, res.error());
         }
 
         AuditService::instance().recordEvent(sess->userId, sess->role, "SESSION_STARTED", "SUCCESS", body.serialize(), "", req.clientIp);
@@ -1414,11 +1566,16 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.get("/api/v1/users/email/:email", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
-            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized or session expired");
         }
 
         std::string email = req.getPathParam("email");
+        // Admins may look up anyone; everyone else only themselves.
+        if (sess->role != core::UserRole::Admin &&
+            !core::iequals(email, sess->email) && !core::iequals(email, sess->username)) {
+            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        }
         auto userOpt = AuthService::instance().getUserByEmail(email);
         if (!userOpt) {
             return HttpResponse::error(404, "User not found");
@@ -1435,6 +1592,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
         obj["department"] = dto.department;
         obj["registrationNumber"] = dto.registrationNumber;
         obj["employeeId"] = dto.employeeId;
+        obj["macAddress"] = u.macAddress;
+        obj["ipOrHostname"] = u.ipOrHostname;
+        obj["assignedClassId"] = dto.assignedClassId;
+        obj["assignedClassName"] = dto.assignedClassName;
+        obj["assignedDeviceId"] = u.assignedDeviceId;
         obj["isActive"] = dto.isActive;
 
         return HttpResponse::ok(obj);
@@ -1521,6 +1683,15 @@ void ApiController::registerRoutes(HttpRouter& router) {
             auto devAssignRes = DeviceRegistryService::instance().assignDeviceToUser(requestedDeviceId, u.userId, sess->userId);
             if (!devAssignRes.isOk()) {
                 KMS_LOG_WARN("Could not assign device on user creation: " + devAssignRes.error());
+            }
+        } else {
+            // No existing device selected: provision one from the form's
+            // MAC/IP/hostname so it shows up under Lab Workstations, bound.
+            // An explicit "os" form value is honored; otherwise Unknown until
+            // the real agent checks in and overwrites it at registration.
+            std::string provisioned = provisionDeviceFromUserDetails(u, sess->userId, parseOsType(body));
+            if (!provisioned.empty()) {
+                u.assignedDeviceId = provisioned;
             }
         }
 
@@ -1663,10 +1834,83 @@ void ApiController::registerRoutes(HttpRouter& router) {
             raised ? "STUDENT_HAND_RAISED" : "STUDENT_HAND_LOWERED",
             "SUCCESS", body.serialize(), "", req.clientIp
         );
+        SessionCoordinatorService::instance().setHandRaised(sess->userId, raised);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["handRaised"] = raised;
+        return HttpResponse::ok(resp);
+    });
+
+    // 15b. Hand Raises: List raised hands (Faculty sees own classes, Admin sees all)
+    router.get("/api/v1/hand-raises", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+            return HttpResponse::error(403, "Forbidden: Faculty or Admin privileges required");
+        }
+
+        std::map<std::string, bool> visibleClassIds;
+        bool allVisible = (sess->role == core::UserRole::Admin);
+        if (!allVisible) {
+            for (const auto& c : SessionCoordinatorService::instance().getClassesForFaculty(sess->userId)) {
+                visibleClassIds[c.classId] = true;
+            }
+        }
+
+        core::json::Value arr(core::json::Array{});
+        for (const auto& h : SessionCoordinatorService::instance().getRaisedHands()) {
+            auto uOpt = AuthService::instance().getUserById(h.userId);
+            if (!uOpt || uOpt->deleted || !uOpt->isActive) continue;
+            if (!allVisible) {
+                if (uOpt->assignedClassId.empty() || !visibleClassIds.count(uOpt->assignedClassId)) continue;
+            }
+            core::json::Value obj(core::json::Object{});
+            obj["userId"] = uOpt->userId;
+            obj["email"] = uOpt->email;
+            obj["fullName"] = uOpt->fullName;
+            obj["registrationNumber"] = uOpt->registrationNumber;
+            obj["classId"] = uOpt->assignedClassId;
+            obj["className"] = uOpt->assignedClassName;
+            obj["raisedAtMs"] = h.raisedAtMs;
+            arr.push_back(obj);
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["raisedHands"] = arr;
+        resp["count"] = static_cast<int>(arr.asArray().size());
+        return HttpResponse::ok(resp);
+    });
+
+    // 15c. Hand Raises: Lower a student's hand (Faculty for own classes, Admin for all)
+    router.post("/api/v1/hand-raises/:userId/lower", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+            return HttpResponse::error(403, "Forbidden: Faculty or Admin privileges required");
+        }
+
+        std::string targetId = req.getPathParam("userId");
+        if (targetId.empty() && req.queryParams.count("userId")) targetId = req.queryParams.at("userId");
+        auto uOpt = AuthService::instance().getUserById(targetId);
+        if (!uOpt || uOpt->deleted) {
+            return HttpResponse::error(404, "User not found: " + targetId);
+        }
+        if (sess->role == core::UserRole::Faculty) {
+            bool owns = false;
+            for (const auto& c : SessionCoordinatorService::instance().getClassesForFaculty(sess->userId)) {
+                if (c.classId == uOpt->assignedClassId) { owns = true; break; }
+            }
+            if (!owns) {
+                return HttpResponse::error(403, "Forbidden: student is not in your classes");
+            }
+        }
+
+        SessionCoordinatorService::instance().setHandRaised(targetId, false);
+        AuditService::instance().recordEvent(sess->userId, sess->role, "HAND_LOWERED_BY_FACULTY", "SUCCESS", uOpt->email, targetId, req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
         return HttpResponse::ok(resp);
     });
 
@@ -1777,12 +2021,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
         if (body.hasKey("currentIp")) dev.currentIpAddress = body["currentIp"].asString();
         if (body.hasKey("os")) {
-            std::string osStr = body["os"].asString();
-            // Parse OS type string to OperatingSystemType
-            if (osStr == "Windows") dev.osType = core::OperatingSystemType::Windows;
-            else if (osStr == "Linux") dev.osType = core::OperatingSystemType::Linux;
-            else if (osStr == "macOS") dev.osType = core::OperatingSystemType::MacOS;
-            else dev.osType = core::OperatingSystemType::Unknown;
+            dev.osType = parseOsType(body);
         }
         if (body.hasKey("osVersion")) dev.osVersion = body["osVersion"].asString();
         if (body.hasKey("cpuArch")) dev.cpuArchitecture = body["cpuArch"].asString();
@@ -1795,14 +2034,6 @@ void ApiController::registerRoutes(HttpRouter& router) {
             else if (core::iequals(statusStr, "Approved")) dev.status = core::DeviceStatus::Approved;
             else if (core::iequals(statusStr, "Disabled")) dev.status = core::DeviceStatus::Disabled;
             else dev.status = core::DeviceStatus::PendingApproval;
-        }
-        if (body.hasKey("os")) {
-            std::string osStr = body["os"].asString();
-            // Parse OS type string to OperatingSystemType
-            if (osStr == "Windows") dev.osType = core::OperatingSystemType::Windows;
-            else if (osStr == "Linux") dev.osType = core::OperatingSystemType::Linux;
-            else if (osStr == "macOS") dev.osType = core::OperatingSystemType::MacOS;
-            else dev.osType = core::OperatingSystemType::Unknown;
         }
         if (body.hasKey("assignedSeat")) dev.assignedSeat = body["assignedSeat"].asString();
 
@@ -2023,6 +2254,14 @@ void ApiController::registerRoutes(HttpRouter& router) {
             dev.currentIpAddress = reqIp;
         }
         dev.agentVersion = body["agentVersion"].isString() ? body["agentVersion"].asString() : "1.0.0";
+        // The agent reports its platform accurately; honor it so the grid stops
+        // showing Unknown after check-in (PUT routes already parse these keys).
+        dev.osType = parseOsType(body);
+        if (body["osVersion"].isString()) dev.osVersion = body["osVersion"].asString();
+        if (body["cpuArch"].isString()) dev.cpuArchitecture = body["cpuArch"].asString();
+        else if (body["cpuArchitecture"].isString()) dev.cpuArchitecture = body["cpuArchitecture"].asString();
+        if (body["platform"].isString()) dev.platform = body["platform"].asString();
+        else if (body["os"].isString()) dev.platform = body["os"].asString();
 
         std::string campusToken = req.headers.count("x-campus-token") ? req.headers.at("x-campus-token") : req.getBearerToken();
         bool isAuthenticated = false;
@@ -2237,7 +2476,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(404, "Device not registered");
         }
 
-        bool isDevOwner = (!devOpt->authToken.empty() && devOpt->authToken == token);
+        bool isDevOwner = (!devOpt->authToken.empty() &&
+                           core::security::CryptoUtils::constantTimeCompare(devOpt->authToken, token));
         auto authUser = AuthService::instance().validateToken(token);
 
         if (!isDevOwner && !authUser) {
@@ -2364,7 +2604,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (!authUser) {
             bool validDev = false;
             for (const auto& d : DeviceRegistryService::instance().getAllDevices()) {
-                if (!d.authToken.empty() && d.authToken == token) {
+                if (!d.authToken.empty() && core::security::CryptoUtils::constantTimeCompare(d.authToken, token)) {
                     validDev = true;
                     break;
                 }
@@ -2388,7 +2628,6 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return macA < macB;
         });
 
-        auto now = std::chrono::system_clock::now();
         core::json::Array arr;
 
         for (const auto& dev : allDevs) {
@@ -2400,14 +2639,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             item["deviceId"] = dev.deviceId;
             item["assignedSeat"] = dev.assignedSeat;
 
-            auto elapsedSec = std::chrono::duration_cast<std::chrono::seconds>(now - dev.lastSeen).count();
-            std::string statusStr;
-            if (elapsedSec > core::constants::HEARTBEAT_TIMEOUT_SECONDS && dev.status != core::DeviceStatus::Disabled) {
-                statusStr = "Offline";
-            } else {
-                statusStr = std::string(core::deviceStatusToString(dev.status));
-            }
-            item["status"] = statusStr;
+            item["status"] = deriveDisplayStatus(dev.status, dev.lastSeen);
 
             std::string macOrId = !normMac.empty() ? normMac : dev.deviceId;
             item["thumbUrl"] = "/api/v1/devices/by-mac/" + macOrId + "/screen?thumb=320x180";
@@ -3140,6 +3372,17 @@ void ApiController::registerRoutes(HttpRouter& router) {
         auto updateRes = AuthService::instance().updateUser(u);
         if (!updateRes.isOk()) return HttpResponse::error(400, updateRes.error());
 
+        // Same provisioning as creation: MAC/IP/hostname edits on an unbound
+        // user materialize a bound workstation instead of dying as strings.
+        if (u.assignedDeviceId.empty() && (body.hasKey("macAddress") || body.hasKey("ipOrHostname")) &&
+            (!u.macAddress.empty() || !u.ipOrHostname.empty())) {
+            std::string provisioned = provisionDeviceFromUserDetails(u, sess->userId);
+            if (!provisioned.empty()) {
+                u.assignedDeviceId = provisioned;
+                (void)AuthService::instance().updateUser(u);
+            }
+        }
+
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["userId"] = userId;
@@ -3193,7 +3436,9 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(404, "User not found");
         }
 
-        auto pwdRes = AuthService::instance().changePassword(userOpt->userId, oldPassword, newPassword);
+        core::Result<void> pwdRes = oldPassword.empty()
+            ? AuthService::instance().adminResetPassword(userOpt->userId, newPassword)
+            : AuthService::instance().changePassword(userOpt->userId, oldPassword, newPassword);
         if (!pwdRes.isOk()) {
             AuditService::instance().recordEvent(sess->userId, sess->role, "PASSWORD_RESET_FAILED", "FAILURE", "Failed to reset password for " + email, userOpt->userId, req.clientIp);
             return HttpResponse::error(400, pwdRes.error());
@@ -3472,15 +3717,26 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         auto body = req.json();
         std::string classId = body["classId"].asString();
+        if (classId.empty()) {
+            return HttpResponse::error(400, "classId is required");
+        }
         auto classOpt = db::DatabaseManager::instance().getClassById(classId);
-        if (classOpt) {
-            core::ClassRecord c = *classOpt;
-            if (body.hasKey("courseCode")) c.courseCode = body["courseCode"].asString();
-            if (body.hasKey("courseName")) c.courseName = body["courseName"].asString();
-            if (body.hasKey("section")) c.section = body["section"].asString();
-            if (body.hasKey("labRoom")) c.labRoom = body["labRoom"].asString();
-            if (body.hasKey("scheduleTiming")) c.scheduleTiming = body["scheduleTiming"].asString();
-            (void)db::DatabaseManager::instance().saveClass(c);
+        if (!classOpt.has_value()) {
+            return HttpResponse::error(404, "Class not found: " + classId);
+        }
+        // Route through updateClass so faculty ownership is enforced and
+        // persistence failures are reported (previously any faculty could
+        // rewrite any class and errors were swallowed).
+        core::ClassRecord c = classOpt.value();
+        if (body.hasKey("courseCode")) c.courseCode = body["courseCode"].asString();
+        if (body.hasKey("courseName")) c.courseName = body["courseName"].asString();
+        if (body.hasKey("section")) c.section = body["section"].asString();
+        if (body.hasKey("labRoom")) c.labRoom = body["labRoom"].asString();
+        if (body.hasKey("scheduleTiming")) c.scheduleTiming = body["scheduleTiming"].asString();
+        auto updRes = SessionCoordinatorService::instance().updateClass(c, sess->userId, sess->role);
+        if (!updRes.isOk()) {
+            int code = (updRes.error().find("Forbidden") != std::string::npos) ? 403 : 400;
+            return HttpResponse::error(code, updRes.error());
         }
 
         AuditService::instance().recordEvent(sess->userId, sess->role, "CONFIGURE_SECTION_TIMING", "SUCCESS", body.serialize(), classId, req.clientIp);

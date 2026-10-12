@@ -10,9 +10,13 @@
 #include "apps/kms-console/api/KmsApiClient.hpp"
 #include "core/common/Uuid.hpp"
 #include "core/common/PathManager.hpp"
+#include "core/security/CryptoUtils.hpp"
 #include <iostream>
 #include <cstdlib>
 #include <filesystem>
+#include <thread>
+#include <vector>
+#include <atomic>
 
 #ifndef KMS_TEST_CHECK
 #define KMS_TEST_CHECK(cond, msg) \
@@ -1590,6 +1594,93 @@ void testCompleteHardeningIntegration24Scenarios() {
     std::cout << "\n========================================================" << std::endl;
     std::cout << "SUCCESS: ALL 24 COMPLETE HARDENING INTEGRATION SCENARIOS PASSED 100%!" << std::endl;
     std::cout << "========================================================\n" << std::endl;
+}
+
+void testConcurrentAssignConsistency() {
+    using namespace server::services;
+
+    std::cout << "[INFO] Starting testConcurrentAssignConsistency (simultaneous reassign + login)..." << std::endl;
+
+    AuthService::instance().reloadFromDatabase();
+    DeviceRegistryService::instance().reloadFromDatabase();
+
+    const std::string tag = core::Uuid::generateV4().substr(0, 8);
+    const std::string devId = "dev-conc-" + tag;
+
+    core::DeviceInfo dev;
+    dev.deviceId = devId;
+    dev.hostname = "LAB-PC-CONC";
+    dev.currentIpAddress = "192.168.1.200";
+    dev.osType = core::OperatingSystemType::Windows;
+    dev.status = core::DeviceStatus::Approved;
+    KMS_TEST_CHECK(DeviceRegistryService::instance().registerOrUpdateDevice(dev).isOk(), "Concurrent test device registration must succeed");
+
+    auto makeStudent = [&](const std::string& uname, const std::string& email) {
+        core::UserRecord u;
+        u.email = email;
+        u.username = uname;
+        u.fullName = uname;
+        u.role = core::UserRole::Student;
+        u.passwordHash = core::security::CryptoUtils::hashPassword("ConcPass#2026!");
+        u.isActive = true;
+        auto res = AuthService::instance().createUser(u);
+        KMS_TEST_CHECK(res.isOk(), "Concurrent test student creation must succeed");
+        auto got = AuthService::instance().getUserByEmail(email);
+        KMS_TEST_CHECK(got.has_value(), "Concurrent test student must be retrievable");
+        return got->userId;
+    };
+
+    const std::string emailA = "concA-" + tag + "@karunya.edu";
+    const std::string emailB = "concB-" + tag + "@karunya.edu";
+    const std::string userA = makeStudent("concA-" + tag, emailA);
+    const std::string userB = makeStudent("concB-" + tag, emailB);
+
+    // Hammer competing assignments plus concurrent logins. Completion without
+    // crash/hang is asserted; the winner is not predetermined.
+    constexpr int kThreads = 8;
+    constexpr int kIters = 25;
+    std::atomic<int> successes{0};
+    std::atomic<int> nonConflictFailures{0};
+    std::vector<std::thread> workers;
+    for (int t = 0; t < kThreads; ++t) {
+        workers.emplace_back([&, t]() {
+            for (int i = 0; i < kIters; ++i) {
+                const std::string& target = ((t + i) % 2 == 0) ? userA : userB;
+                auto r = DeviceRegistryService::instance().assignDeviceToUser(devId, target, "concurrency-test");
+                if (r.isOk()) {
+                    successes.fetch_add(1);
+                } else if (r.error().find("Conflict") == std::string::npos) {
+                    nonConflictFailures.fetch_add(1);
+                }
+                // Concurrent login attempts must never crash or deadlock.
+                (void)AuthService::instance().login(emailA, "ConcPass#2026!", 60, devId, "127.0.0.1");
+            }
+        });
+    }
+    for (auto& th : workers) th.join();
+    KMS_TEST_CHECK(successes.load() >= 1, "At least one concurrent assignment must succeed");
+    KMS_TEST_CHECK(nonConflictFailures.load() == 0, "All assignment failures must be Conflict rejections, never errors");
+
+    // Invariants: exactly one binding, consistent on both sides.
+    auto finDev = DeviceRegistryService::instance().getDevice(devId);
+    KMS_TEST_CHECK(finDev.has_value(), "Device must exist after concurrent assignment");
+    const std::string boundUser = finDev->currentUserId;
+    KMS_TEST_CHECK(!boundUser.empty() && (boundUser == userA || boundUser == userB), "Device must be bound to exactly one contender");
+    KMS_TEST_CHECK(finDev->assignedUserId == boundUser, "Device canonical and current assignment must agree");
+
+    auto boundRec = AuthService::instance().getUserById(boundUser);
+    KMS_TEST_CHECK(boundRec.has_value() && boundRec->assignedDeviceId == devId, "Bound user's record must reference the device");
+    const std::string otherUser = (boundUser == userA) ? userB : userA;
+    auto otherRec = AuthService::instance().getUserById(otherUser);
+    KMS_TEST_CHECK(otherRec.has_value() && otherRec->assignedDeviceId != devId, "Losing contender must not reference the device");
+
+    // Login works from the bound device, rejected from a rogue one (service-level binding).
+    auto okLogin = AuthService::instance().login(boundRec->email, "ConcPass#2026!", 60, devId, "127.0.0.1");
+    KMS_TEST_CHECK(okLogin.isOk(), "Login from the bound device must succeed after concurrent reassignment");
+    auto badLogin = AuthService::instance().login(boundRec->email, "ConcPass#2026!", 60, "rogue-device-xyz", "127.0.0.1");
+    KMS_TEST_CHECK(!badLogin.isOk() && badLogin.error().find("DEVICE_NOT_ASSIGNED_TO_USER") != std::string::npos, "Login from rogue device must be rejected with binding error");
+
+    std::cout << "[PASS] testConcurrentAssignConsistency" << std::endl;
 }
 
 } // namespace kms::tests

@@ -61,15 +61,15 @@ core::Result<void> LinuxScreenCapture::startCapture(int targetFps, int targetWid
 
     if (m_isCapturing) stopCapture();
 
-    m_targetFps = (targetFps > 0) ? targetFps : 2;
-    m_targetWidth = (targetWidth > 0) ? targetWidth : 1280;
-    m_targetHeight = (targetHeight > 0) ? targetHeight : 720;
+    m_targetFps.store((targetFps > 0) ? targetFps : 2);
+    m_targetWidth.store((targetWidth > 0) ? targetWidth : 1280);
+    m_targetHeight.store((targetHeight > 0) ? targetHeight : 720);
     m_stopRequested = false;
     m_isCapturing = true;
 
     m_workerThread = std::thread(&LinuxScreenCapture::captureWorker, this);
-    core::Logger::instance().info("Linux Screen capture pipeline active (" + std::to_string(m_targetWidth) + "x" +
-                                 std::to_string(m_targetHeight) + " @" + std::to_string(m_targetFps) + " FPS)");
+    core::Logger::instance().info("Linux Screen capture pipeline active (" + std::to_string(m_targetWidth.load()) + "x" +
+                                 std::to_string(m_targetHeight.load()) + " @" + std::to_string(m_targetFps.load()) + " FPS)");
     return core::Result<void>::ok();
 }
 
@@ -107,7 +107,6 @@ void LinuxScreenCapture::onFrameAvailable(FrameCallback callback) {
 
 void LinuxScreenCapture::captureWorker() {
     using namespace std::chrono;
-    auto frameInterval = milliseconds(1000 / m_targetFps);
 
 #if defined(__linux__) && defined(HAVE_X11)
     Display* dpy = XOpenDisplay(nullptr);
@@ -115,6 +114,12 @@ void LinuxScreenCapture::captureWorker() {
 
     while (!m_stopRequested) {
         auto startTime = steady_clock::now();
+
+        int fps = m_targetFps.load();
+        if (fps <= 0) fps = 2;
+        auto frameInterval = milliseconds(1000 / fps);
+        int curWidth = m_targetWidth.load();
+        int curHeight = m_targetHeight.load();
 
 #if defined(__linux__) && defined(HAVE_X11)
         if (dpy) {
@@ -127,21 +132,21 @@ void LinuxScreenCapture::captureWorker() {
             XImage* image = XGetImage(dpy, root, 0, 0, rootW, rootH, AllPlanes, ZPixmap);
             if (image) {
                 CapturedFrame frame;
-                frame.width = m_targetWidth;
-                frame.height = m_targetHeight;
-                frame.stride = m_targetWidth * 4;
+                frame.width = curWidth;
+                frame.height = curHeight;
+                frame.stride = curWidth * 4;
                 frame.buffer.resize(frame.stride * frame.height);
                 frame.timestampMs = static_cast<uint64_t>(duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count());
                 frame.isKeyFrame = true;
 
                 // High-performance direct buffer row-sampling (replaces 921k XGetPixel calls/frame)
                 int bytesPerPixel = (image->bits_per_pixel > 0) ? (image->bits_per_pixel / 8) : 4;
-                for (int y = 0; y < m_targetHeight; ++y) {
-                    int srcY = (rootH > 0) ? (y * rootH / m_targetHeight) : y;
+                for (int y = 0; y < curHeight; ++y) {
+                    int srcY = (rootH > 0) ? (y * rootH / curHeight) : y;
                     const uint8_t* srcRow = reinterpret_cast<const uint8_t*>(image->data) + (srcY * image->bytes_per_line);
                     uint8_t* dstRow = frame.buffer.data() + (y * frame.stride);
-                    for (int x = 0; x < m_targetWidth; ++x) {
-                        int srcX = (rootW > 0) ? (x * rootW / m_targetWidth) : x;
+                    for (int x = 0; x < curWidth; ++x) {
+                        int srcX = (rootW > 0) ? (x * rootW / curWidth) : x;
                         const uint8_t* p = srcRow + (srcX * bytesPerPixel);
                         dstRow[x * 4 + 0] = p[0];        // B
                         dstRow[x * 4 + 1] = p[1];        // G
@@ -823,17 +828,25 @@ core::Result<void> LinuxSessionManager::displayBroadcastMessage(std::string_view
     std::string sBody = std::string(body);
     core::Logger::instance().info("[Linux Broadcast Alert] " + sTitle + ": " + sBody);
 #if defined(__linux__) && !defined(__APPLE__)
+    // Double-fork so the notify child is reaped by init (no zombie),
+    // parent reaps the intermediate synchronously.
     pid_t pid = fork();
     if (pid == 0) {
-        int devNull = open("/dev/null", O_RDWR);
-        if (devNull >= 0) {
-            dup2(devNull, STDOUT_FILENO);
-            dup2(devNull, STDERR_FILENO);
-            close(devNull);
+        pid_t grandchild = fork();
+        if (grandchild == 0) {
+            int devNull = open("/dev/null", O_RDWR);
+            if (devNull >= 0) {
+                dup2(devNull, STDOUT_FILENO);
+                dup2(devNull, STDERR_FILENO);
+                if (devNull != STDOUT_FILENO && devNull != STDERR_FILENO) close(devNull);
+            }
+            // Direct argument invocation - NO shell expansion - eliminates RCE
+            execlp("notify-send", "notify-send", sTitle.c_str(), sBody.c_str(), (char*)nullptr);
+            _exit(1);
         }
-        // Direct argument invocation - NO shell expansion - eliminates RCE
-        execlp("notify-send", "notify-send", sTitle.c_str(), sBody.c_str(), (char*)nullptr);
-        _exit(1);
+        _exit(0);
+    } else if (pid > 0) {
+        waitpid(pid, nullptr, 0);
     }
 #endif
     return core::Result<void>::ok();

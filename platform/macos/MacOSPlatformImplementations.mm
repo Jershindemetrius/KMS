@@ -160,6 +160,12 @@ core::Result<void> MacOSScreenCapture::startCapture(int targetFps, int targetWid
 void MacOSScreenCapture::stopCapture() {
 #ifdef __APPLE__
     m_stopRequested = true;
+    // Invalidate the stream output owner first so late sample-buffer callbacks
+    // are dropped by the owner guard instead of touching a torn-down object.
+    if (m_streamOutput) {
+        KMSScreenStreamOutput* output = (__bridge KMSScreenStreamOutput*)m_streamOutput;
+        output.owner = nil;
+    }
     if (m_stream) {
         SCStream* stream = (__bridge SCStream*)m_stream;
         [stream stopCaptureWithCompletionHandler:^(__unused NSError* error) {}];

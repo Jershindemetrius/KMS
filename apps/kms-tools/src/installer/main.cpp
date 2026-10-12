@@ -107,6 +107,7 @@ static std::wstring findSourceFile(const std::wstring& relPath) {
     if (fs::exists(baseDir.parent_path() / relPath)) return (baseDir.parent_path() / relPath).wstring();
     // Check build tree
     if (fs::exists(baseDir.parent_path() / "apps" / "kms-server" / relPath)) return (baseDir.parent_path() / "apps" / "kms-server" / relPath).wstring();
+    if (fs::exists(baseDir.parent_path() / "apps" / "kms-console" / relPath)) return (baseDir.parent_path() / "apps" / "kms-console" / relPath).wstring();
     if (fs::exists(baseDir.parent_path() / "apps" / "kms-agent" / relPath)) return (baseDir.parent_path() / "apps" / "kms-agent" / relPath).wstring();
     if (fs::exists(baseDir.parent_path() / "apps" / "kms-tools" / relPath)) return (baseDir.parent_path() / "apps" / "kms-tools" / relPath).wstring();
 
@@ -123,6 +124,7 @@ static std::wstring findSourceFile(const std::wstring& relPath) {
 #define IDR_PAYLOAD_AGENT      102
 #define IDR_PAYLOAD_CERTGEN    103
 #define IDR_PAYLOAD_UNINSTALL  104
+#define IDR_PAYLOAD_CONSOLE    105
 
 static void registerUninstallInRegistry(const std::wstring& installDir, const std::wstring& uninstExe, const std::wstring& mainExe) {
     HKEY hKey = nullptr;
@@ -207,38 +209,85 @@ static void writeCleanDatabaseIfMissing(const std::wstring& dbPath) {
             if (p.has_parent_path()) {
                 fs::create_directories(p.parent_path());
             }
+            // Fresh install starts EMPTY: no users, so first-run admin setup
+            // activates (requiresSetup). Never seed hardcoded credentials —
+            // the previous embedded Argon2id admin hash could not be verified
+            // by the current password verifier and locked fresh installs out.
             std::ofstream f(dbPath);
             f << "{\n"
               << "  \"metadata\": {\n"
               << "    \"format\": \"kms-database\",\n"
-              << "    \"lastUpdated\": \"2026-09-12T12:00:00.000Z\",\n"
-              << "    \"version\": \"1.0.0\"\n"
+              << "    \"lastUpdated\": \"2026-10-12T00:00:00.000Z\",\n"
+              << "    \"version\": \"1.0.0\",\n"
+              << "    \"dbVersion\": 1\n"
               << "  },\n"
-              << "  \"users\": [\n"
-              << "    {\n"
-              << "      \"assignedClassId\": \"\",\n"
-              << "      \"assignedClassName\": \"\",\n"
-              << "      \"courseCoordinator\": \"\",\n"
-              << "      \"department\": \"IT Infrastructure & Security\",\n"
-              << "      \"email\": \"admin@karunya.edu\",\n"
-              << "      \"employeeId\": \"\",\n"
-              << "      \"fullName\": \"System Administrator\",\n"
-              << "      \"ipOrHostname\": \"\",\n"
-              << "      \"isActive\": true,\n"
-              << "      \"macAddress\": \"\",\n"
-              << "      \"passwordHash\": \"$argon2id$v=19$m=65536,t=3,p=4$142e1797721880415d33f1732a75b815$4f1282c3732abd260e9ffc7c3f40605dd8791f53c50def7293afc3cd835ea945\",\n"
-              << "      \"registrationNumber\": \"\",\n"
-              << "      \"role\": \"Admin\",\n"
-              << "      \"userId\": \"admin-001\",\n"
-              << "      \"username\": \"admin@karunya.edu\"\n"
-              << "    }\n"
-              << "  ],\n"
+              << "  \"users\": [],\n"
               << "  \"classes\": [],\n"
               << "  \"devices\": [],\n"
-              << "  \"auditEvents\": []\n"
+              << "  \"auditEvents\": [],\n"
+              << "  \"sessions\": []\n"
               << "}\n";
         } catch (...) {}
     }
+}
+
+static bool runNetshHidden(const std::wstring& args) {
+    std::wstring cmd = L"netsh.exe " + args;
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi = {};
+    std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+    buf.push_back(L'\0');
+    if (!CreateProcessW(nullptr, buf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        return false;
+    }
+    WaitForSingleObject(pi.hProcess, 15000);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return code == 0;
+}
+
+static void writeLabTestReadme(const fs::path& target) {
+    try {
+        std::ofstream f(target / "README-LAB-TEST.txt", std::ios::trunc);
+        if (!f.is_open()) return;
+        f << "KMS Two-PC Lab Network Test (Windows)\n"
+          << "=====================================\n"
+          << "One shared database lives on PC1 (the primary server). PC2 runs\n"
+          << "only the agent (+ console pointed at PC1). Never start a second\n"
+          << "server on PC2: two primaries never share data.\n\n"
+          << "PC1 (primary):\n"
+          << "  1. Install, launch via the Desktop shortcut (starts server,\n"
+          << "     auto-opens kms-console.exe from bin\\).\n"
+          << "  2. First-run admin setup in the console; note PC1's LAN IP\n"
+          << "     (run ipconfig, e.g. 192.168.10.10).\n"
+          << "  3. Verify: curl http://192.168.10.10:8080/api/v1/health\n\n"
+          << "PC2 (workstation):\n"
+          << "  1. Install. Do NOT start kms-server.exe there.\n"
+          << "  2. In a console window (PC2):\n"
+          << "       set KMS_SERVER_HOST=192.168.10.10\n"
+          << "       set KMS_SERVER_PORT=8080\n"
+          << "       \"C:\\Program Files\\KMS\\bin\\kms-agent.exe\"\n"
+          << "     (Agent also auto-discovers via UDP beacon on port 5353.)\n"
+          << "  3. On PC2, open bin\\kms-console.exe and set the server\n"
+          << "     endpoint to 192.168.10.10:8080 in Connection Settings.\n\n"
+          << "Verify sharing:\n"
+          << "  - Approve PC2's device on PC1 (Lab Workstations -> Pending).\n"
+          << "  - Create a student on PC1; it appears on PC2's console too.\n"
+          << "  - Heartbeats every ~5s keep PC2 Online; screen frames stream\n"
+          << "    to the faculty Live Grid on either console.\n\n"
+          << "Firewall (auto-added by installer when the checkbox is set):\n"
+          << "  netsh advfirewall firewall add rule name=\"KMS Server API (TCP)\"\n"
+          << "    dir=in action=allow protocol=TCP localport=8080,8443,8444\n"
+          << "  netsh advfirewall firewall add rule name=\"KMS Discovery Beacon (UDP)\"\n"
+          << "    dir=in action=allow protocol=UDP localport=5353\n\n"
+          << "Notes: university Wi-Fi often isolates clients; use a wired lab\n"
+          << "LAN or hotspot on one subnet if PCs cannot reach each other.\n";
+    } catch (...) {}
 }
 
 static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
@@ -277,6 +326,17 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
     if (!extractResourceToFile(IDR_PAYLOAD_AGENT, agentDst)) {
         std::wstring agentSrc = findSourceFile(L"kms-agent.exe");
         copyFileSafe(agentSrc, agentDst);
+    }
+    Sleep(100);
+
+    // Extract or Copy Console (Native Desktop GUI) Binary
+    if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 58, 0);
+    g_statusText = L"Extracting KMS Native Desktop Console...";
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+    std::wstring consoleDst = (binDir / "kms-console.exe").wstring();
+    if (!extractResourceToFile(IDR_PAYLOAD_CONSOLE, consoleDst)) {
+        std::wstring consoleSrc = findSourceFile(L"kms-console.exe");
+        copyFileSafe(consoleSrc, consoleDst);
     }
     Sleep(100);
 
@@ -343,18 +403,25 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
     // Register with Windows Installed Apps (Settings / Control Panel)
     registerUninstallInRegistry(target.wstring(), uninstDst, exeTarget);
 
-    // Configure Firewall Rules
-    // PHASE 6 FIX: Do NOT hardcode firewall rules for obsolete UDP 8081 discovery.
-    // Production uses explicit server configuration (KMS_SERVER_HOST, KMS_SERVER_PORT env vars).
-    // Administrators must configure firewall rules for their specific deployment.
+    // Lab network test guide (two-PC shared-database verification steps)
+    writeLabTestReadme(target);
+
+    // Configure Firewall Rules (required for LAN operation: HTTP API + UDP discovery)
     if (g_configFirewall) {
         if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 95, 0);
-        g_statusText = L"Firewall configuration note: manually configure based on your server settings...";
+        g_statusText = L"Configuring Windows Defender Firewall for Lab LAN...";
         if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
 
-        // NOTE: UDP 8081 discovery is DISABLED in production (Phase 5).
-        // Do not add firewall rules for deprecated discovery mechanism.
-        // Installation now includes a README with firewall configuration instructions.
+        // Remove stale rules first so reinstalls stay idempotent.
+        runNetshHidden(L"advfirewall firewall delete rule name=\"KMS Server API (TCP)\"");
+        runNetshHidden(L"advfirewall firewall delete rule name=\"KMS Discovery Beacon (UDP)\"");
+        bool tcpOk = runNetshHidden(L"advfirewall firewall add rule name=\"KMS Server API (TCP)\" dir=in action=allow protocol=TCP localport=8080,8443,8444");
+        bool udpOk = runNetshHidden(L"advfirewall firewall add rule name=\"KMS Discovery Beacon (UDP)\" dir=in action=allow protocol=UDP localport=5353");
+        if (!tcpOk || !udpOk) {
+            g_statusText = L"Warning: automatic firewall configuration may have failed. See README-LAB-TEST.txt for manual netsh rules.";
+            if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+            Sleep(800);
+        }
     }
 
     if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 100, 0);

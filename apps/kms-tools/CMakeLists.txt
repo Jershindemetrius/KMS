@@ -56,11 +56,13 @@ if(WIN32)
             set(CONFIG_SUBDIR "${CMAKE_BUILD_TYPE}")
         endif()
         set(SERVER_EXE_PATH "${CMAKE_BINARY_DIR}/apps/kms-server/${CONFIG_SUBDIR}/kms-server.exe")
+        set(CONSOLE_EXE_PATH "${CMAKE_BINARY_DIR}/apps/kms-console/${CONFIG_SUBDIR}/kms-console.exe")
         set(AGENT_EXE_PATH "${CMAKE_BINARY_DIR}/apps/kms-agent/${CONFIG_SUBDIR}/kms-agent.exe")
         set(CERTGEN_EXE_PATH "${CMAKE_BINARY_DIR}/apps/kms-tools/${CONFIG_SUBDIR}/kms-certgen.exe")
         set(UNINSTALL_EXE_PATH "${CMAKE_BINARY_DIR}/apps/kms-tools/${CONFIG_SUBDIR}/kms-uninstall.exe")
     else()
         set(SERVER_EXE_PATH "${CMAKE_BINARY_DIR}/apps/kms-server/kms-server.exe")
+        set(CONSOLE_EXE_PATH "${CMAKE_BINARY_DIR}/apps/kms-console/kms-console.exe")
         set(AGENT_EXE_PATH "${CMAKE_BINARY_DIR}/apps/kms-agent/kms-agent.exe")
         set(CERTGEN_EXE_PATH "${CMAKE_BINARY_DIR}/apps/kms-tools/kms-certgen.exe")
         set(UNINSTALL_EXE_PATH "${CMAKE_BINARY_DIR}/apps/kms-tools/kms-uninstall.exe")
@@ -69,7 +71,7 @@ if(WIN32)
     configure_file(${RC_INPUT} ${RC_OUTPUT} @ONLY)
 
     set_source_files_properties(${RC_OUTPUT} PROPERTIES
-        OBJECT_DEPENDS "${SERVER_EXE_PATH};${AGENT_EXE_PATH};${CERTGEN_EXE_PATH};${UNINSTALL_EXE_PATH};${CMAKE_CURRENT_SOURCE_DIR}/src/installer/main.cpp"
+        OBJECT_DEPENDS "${SERVER_EXE_PATH};${CONSOLE_EXE_PATH};${AGENT_EXE_PATH};${CERTGEN_EXE_PATH};${UNINSTALL_EXE_PATH};${CMAKE_CURRENT_SOURCE_DIR}/src/installer/main.cpp"
     )
 
     add_executable(kms-setup WIN32
@@ -77,7 +79,7 @@ if(WIN32)
         ${RC_OUTPUT}
     )
 
-    add_dependencies(kms-setup kms-server kms-agent kms-certgen kms-uninstall)
+    add_dependencies(kms-setup kms-server kms-console kms-agent kms-certgen kms-uninstall)
 
     target_include_directories(kms-setup PRIVATE
         ${CMAKE_SOURCE_DIR}

@@ -24,6 +24,9 @@ std::string ServerConfig::serialize() const {
     dbObj["port"] = static_cast<int>(database.port);
     dbObj["dbName"] = database.dbName;
     dbObj["user"] = database.user;
+    // NOTE: database password is intentionally never serialized.
+    // Provide it via config file "password" key (uncommitted local file only)
+    // or the KMS_DB_PASSWORD environment variable.
     dbObj["maxPoolSize"] = database.maxPoolSize;
     root["database"] = dbObj;
 
@@ -78,7 +81,14 @@ ServerConfig ServerConfig::deserialize(std::string_view jsonStr) {
         cfg.database.port = static_cast<uint16_t>(db["port"].asInt(5432));
         cfg.database.dbName = db["dbName"].asStringOr("kms_db");
         cfg.database.user = db["user"].asStringOr("postgres");
+        cfg.database.password = db["password"].asStringOr(cfg.database.password);
         cfg.database.maxPoolSize = db["maxPoolSize"].asInt(20);
+    }
+
+    if (const char* envDbPass = std::getenv("KMS_DB_PASSWORD")) {
+        if (envDbPass && std::strlen(envDbPass) > 0) {
+            cfg.database.password = std::string(envDbPass);
+        }
     }
 
     if (root.hasKey("network")) {
@@ -170,6 +180,11 @@ ServerConfig ServerConfig::loadFromFileOrDefault(const std::string& filePath) {
         if (envTls && std::strlen(envTls) > 0) {
             std::string tlsStr(envTls);
             cfg.network.enableTls = (tlsStr == "1" || tlsStr == "true" || tlsStr == "TRUE" || tlsStr == "yes");
+        }
+    }
+    if (const char* envDbPass = std::getenv("KMS_DB_PASSWORD")) {
+        if (envDbPass && std::strlen(envDbPass) > 0) {
+            cfg.database.password = std::string(envDbPass);
         }
     }
 

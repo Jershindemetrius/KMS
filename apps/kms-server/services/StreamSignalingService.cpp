@@ -149,6 +149,7 @@ core::Result<void> StreamSignalingService::updateStreamMetrics(
     state.metrics.latencyMs = latencyMs;
     state.metrics.lastFrameTimestampMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     state.lastActivityMs = state.metrics.lastFrameTimestampMs;
+    pruneStaleSessionsLocked(state.lastActivityMs);
     return core::Result<void>::ok();
 }
 
@@ -185,6 +186,10 @@ core::Result<void> StreamSignalingService::postOffer(
         return auth;
     }
 
+    if (offer.type.size() > kMaxSdpTypeChars || offer.sdp.size() > kMaxSdpBytes) {
+        return core::Result<void>::err("SDP offer payload too large");
+    }
+
     std::lock_guard<std::mutex> lock(m_mutex);
     auto& state = m_streams[deviceId];
     state.metrics.deviceId = deviceId;
@@ -193,6 +198,7 @@ core::Result<void> StreamSignalingService::postOffer(
     state.currentOffer->targetDeviceId = deviceId;
     state.currentOffer->timestampMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     state.lastActivityMs = state.currentOffer->timestampMs;
+    pruneStaleSessionsLocked(state.lastActivityMs);
 
     AuditService::instance().recordEvent(requestingUserId, requestingRole, "WEBRTC_OFFER_POSTED", "SUCCESS", "Type: " + offer.type, deviceId);
     return core::Result<void>::ok();
@@ -227,6 +233,10 @@ core::Result<void> StreamSignalingService::postAnswer(
         return auth;
     }
 
+    if (answer.type.size() > kMaxSdpTypeChars || answer.sdp.size() > kMaxSdpBytes) {
+        return core::Result<void>::err("SDP answer payload too large");
+    }
+
     std::lock_guard<std::mutex> lock(m_mutex);
     auto& state = m_streams[deviceId];
     state.metrics.deviceId = deviceId;
@@ -235,6 +245,7 @@ core::Result<void> StreamSignalingService::postAnswer(
     state.currentAnswer->targetDeviceId = deviceId;
     state.currentAnswer->timestampMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     state.lastActivityMs = state.currentAnswer->timestampMs;
+    pruneStaleSessionsLocked(state.lastActivityMs);
 
     AuditService::instance().recordEvent(requestingUserId, requestingRole, "WEBRTC_ANSWER_POSTED", "SUCCESS", "Type: " + answer.type, deviceId);
     return core::Result<void>::ok();
@@ -269,6 +280,11 @@ core::Result<void> StreamSignalingService::addIceCandidate(
         return auth;
     }
 
+    if (candidate.candidate.size() > kMaxIceCandidateBytes || candidate.sdpMid.size() > kMaxIceFieldChars ||
+        candidate.usernameFragment.size() > kMaxIceFieldChars) {
+        return core::Result<void>::err("ICE candidate payload too large");
+    }
+
     std::lock_guard<std::mutex> lock(m_mutex);
     auto& state = m_streams[deviceId];
     auto cand = candidate;
@@ -280,6 +296,7 @@ core::Result<void> StreamSignalingService::addIceCandidate(
     }
     state.iceCandidates.push_back(cand);
     state.lastActivityMs = cand.timestampMs;
+    pruneStaleSessionsLocked(state.lastActivityMs);
     return core::Result<void>::ok();
 }
 
@@ -307,6 +324,25 @@ std::vector<core::media::IceCandidate> StreamSignalingService::getAndClearIceCan
 void StreamSignalingService::clearDeviceSession(const core::DeviceId& deviceId) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_streams.erase(deviceId);
+}
+
+void StreamSignalingService::pruneStaleSessionsLocked(int64_t nowMs) {
+    for (auto it = m_streams.begin(); it != m_streams.end(); ) {
+        if (nowMs - it->second.lastActivityMs > kStreamIdleTtlMs) {
+            it = m_streams.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    while (m_streams.size() > kMaxStreamEntries) {
+        auto oldest = m_streams.begin();
+        for (auto it = m_streams.begin(); it != m_streams.end(); ++it) {
+            if (it->second.lastActivityMs < oldest->second.lastActivityMs) {
+                oldest = it;
+            }
+        }
+        m_streams.erase(oldest);
+    }
 }
 
 } // namespace kms::server::services

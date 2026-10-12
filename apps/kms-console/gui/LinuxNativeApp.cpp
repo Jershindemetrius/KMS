@@ -979,11 +979,69 @@ private:
         drawString(cardX + 70, cardY + cardH - 34, "Change Password", getColor(255, 255, 255));
     }
 
+    void renderFacultyStudentsTab() {
+        unsigned long cWhite = getColor(255, 255, 255);
+        unsigned long cGreen = getColor(5, 150, 105);
+        unsigned long cBorder = getColor(226, 232, 240);
+        unsigned long cDark = getColor(15, 23, 42);
+        unsigned long cMuted = getColor(100, 116, 139);
+
+        // Faculty-scoped roster: own classes only, students per class.
+        // (getUsersByRole is Admin-only server-side and always comes back
+        // empty for faculty — that was the blank roster.)
+        struct RosterRow {
+            kms::console::api::UserModel student;
+            std::string classLabel;
+        };
+        std::vector<RosterRow> rows;
+        std::vector<std::string> seen;
+        auto classesRes = KmsApiClient::instance().fetchClasses();
+        if (classesRes.isOk()) {
+            for (const auto& c : classesRes.value()) {
+                std::string label = c.courseCode + " (" + c.section + ")";
+                auto stuRes = KmsApiClient::instance().getClassStudents(c.classId);
+                if (!stuRes.isOk()) continue;
+                for (const auto& st : stuRes.value()) {
+                    if (std::find(seen.begin(), seen.end(), st.userId) != seen.end()) continue;
+                    seen.push_back(st.userId);
+                    rows.push_back(RosterRow{st, label});
+                }
+            }
+        }
+        std::string statStr = "Enrolled: " + std::to_string(rows.size()) + " Students";
+        drawString(m_width - 220, 137, statStr, getColor(51, 65, 85));
+
+        int tableY = 165;
+        int tableH = 40 + (rows.empty() ? 1 : static_cast<int>(rows.size())) * 38;
+        drawRect(20, tableY, m_width - 40, tableH, cWhite, cBorder);
+
+        drawRect(20, tableY, m_width - 40, 38, getColor(241, 245, 249), cBorder);
+        drawString(35, tableY + 24, "REGISTER / SEAT", getColor(71, 85, 105));
+        drawString(225, tableY + 24, "STUDENT NAME", getColor(71, 85, 105));
+        drawString(455, tableY + 24, "KARUNYA MAIL", getColor(71, 85, 105));
+        drawString(700, tableY + 24, "CLASS / SECTION", getColor(71, 85, 105));
+
+        int rowY = tableY + 38;
+        if (rows.empty()) {
+            drawString(35, rowY + 24, "No students enrolled in your classes yet.", cMuted);
+        } else {
+            for (size_t i = 0; i < rows.size(); ++i) {
+                const auto& st = rows[i].student;
+                drawString(35, rowY + 24, st.registrationNumber.empty() ? "-" : st.registrationNumber, cDark);
+                drawString(225, rowY + 24, st.fullName, cDark);
+                drawString(455, rowY + 24, st.email, cMuted);
+                drawString(700, rowY + 24, rows[i].classLabel, cMuted);
+                drawString(m_width - 180, rowY + 24, st.isActive ? "Active" : "Disabled", st.isActive ? cGreen : getColor(220, 38, 38));
+                rowY += 38;
+            }
+        }
+    }
+
     void renderFacultyDashboard() {
         switch (m_activeFacultyTab) {
         case FacultyTab::LiveGrid: renderFacultyGridTab(); break;
         case FacultyTab::ClassSectionTiming: renderFacultySectionTimingTab(); break;
-        case FacultyTab::StudentManagement: renderAdminStudentTab(); break;
+        case FacultyTab::StudentManagement: renderFacultyStudentsTab(); break;
         case FacultyTab::RemoteControls: renderFacultyControlsTab(); break;
         case FacultyTab::HandRaises: renderFacultyHandRaisesTab(); break;
         case FacultyTab::Profile: renderFacultyProfileTab(); break;
@@ -1068,6 +1126,35 @@ private:
     }
 
     void renderFacultySectionTimingTab() {
+        // Populate from the faculty's own class (server-scoped listing);
+        // never show hardcoded defaults when real data is available.
+        auto ownRes = KmsApiClient::instance().fetchClasses();
+        if (ownRes.isOk() && !ownRes.value().empty()) {
+            const auto& list = ownRes.value();
+            size_t pick = 0;
+            for (size_t i = 0; i < list.size(); ++i) {
+                const std::string& e = list[i].assignedFacultyEmail;
+                if (e.size() == m_authEmail.size()) {
+                    bool same = true;
+                    for (size_t k = 0; k < e.size(); ++k) {
+                        char a = e[k], b = m_authEmail[k];
+                        if (a >= 'A' && a <= 'Z') a = static_cast<char>(a + 32);
+                        if (b >= 'A' && b <= 'Z') b = static_cast<char>(b + 32);
+                        if (a != b) { same = false; break; }
+                    }
+                    if (same) { pick = i; break; }
+                }
+            }
+            const auto& c = list[pick];
+            m_activeCourseCode = c.courseCode;
+            m_activeCourseName = c.courseName;
+            m_activeSection = c.section;
+            m_activeTiming = c.scheduleTiming;
+            m_activeRoom = c.labRoom;
+            m_activeFacultyName = c.assignedFacultyName;
+            m_activeFacultyEmail = c.assignedFacultyEmail;
+        }
+
         int cardW = m_width - 40;
         int cardH = 320;
         int cardX = 20;
@@ -1255,11 +1342,13 @@ private:
 
                 // Lock/Unlock button
                 if (x >= modalX + 24 && x <= modalX + 194 && y >= btnY && y <= btnY + 38) {
-                    kms::core::DeviceStatus newSt = st.isLocked ? kms::core::DeviceStatus::Online : kms::core::DeviceStatus::Disabled;
-                    (void)KmsApiClient::instance().setDeviceStatus(st.deviceId, newSt);
+                    auto res = st.isLocked ? KmsApiClient::instance().unlockDevice(st.deviceId)
+                                           : KmsApiClient::instance().lockDevice(st.deviceId);
+                    std::string statusStr = res.isOk() ? "SUCCESS" : "FAILURE";
                     KmsApiClient::instance().recordEvent(
-                        m_authEmail, m_userRole, st.isLocked ? "UNLOCK_STATION" : "LOCK_STATION", "SUCCESS",
-                        "Station state toggled from modal: " + st.hostname, st.deviceId, st.ipAddress
+                        m_authEmail, m_userRole, st.isLocked ? "UNLOCK_STATION" : "LOCK_STATION", statusStr,
+                        res.isOk() ? ("Station state toggled from modal: " + st.hostname) : ("Lock toggle failed: " + res.error()),
+                        st.deviceId, st.ipAddress
                     );
                     refreshData();
                     render();
@@ -1294,9 +1383,12 @@ private:
                 }
                 // Reboot button
                 if (x >= modalX + 694 && x <= modalX + 844 && y >= btnY && y <= btnY + 38) {
+                    auto res = KmsApiClient::instance().remotePowerAction("reboot", st.deviceId);
+                    std::string statusStr = res.isOk() ? "SUCCESS" : "FAILURE";
                     KmsApiClient::instance().recordEvent(
-                        m_authEmail, m_userRole, "REBOOT_COMMAND", "SUCCESS",
-                        "Reboot signal transmitted to " + st.hostname, st.deviceId, st.ipAddress
+                        m_authEmail, m_userRole, "REBOOT_COMMAND", statusStr,
+                        res.isOk() ? ("Reboot signal transmitted to " + st.hostname) : ("Reboot failed: " + res.error()),
+                        st.deviceId, st.ipAddress
                     );
                     render();
                     return;
@@ -1457,46 +1549,98 @@ private:
                 int cardY = 215;
                 // Launch Live Lab Session
                 if (x >= cardX + 260 && x <= cardX + 500 && y >= cardY + 220 && y <= cardY + 258) {
+                    auto clsRes = KmsApiClient::instance().fetchClasses();
+                    std::string launchStatus = "FAILURE";
+                    std::string launchDetails = "No class available for session start";
+                    if (clsRes.isOk() && !clsRes.value().empty()) {
+                        const auto& list = clsRes.value();
+                        size_t pick = 0;
+                        for (size_t i = 0; i < list.size(); ++i) {
+                            const std::string& e = list[i].assignedFacultyEmail;
+                            if (e.size() == m_authEmail.size()) {
+                                bool same = true;
+                                for (size_t k = 0; k < e.size(); ++k) {
+                                    char a = e[k], b = m_authEmail[k];
+                                    if (a >= 'A' && a <= 'Z') a = static_cast<char>(a + 32);
+                                    if (b >= 'A' && b <= 'Z') b = static_cast<char>(b + 32);
+                                    if (a != b) { same = false; break; }
+                                }
+                                if (same) { pick = i; break; }
+                            }
+                        }
+                        const auto& c = list[pick];
+                        auto startRes = KmsApiClient::instance().startSession(c.classId, c.courseCode + " - " + c.section + " Lab Session");
+                        if (startRes.isOk()) {
+                            launchStatus = "SUCCESS";
+                            launchDetails = "Live lab session launched: " + c.courseCode;
+                        } else {
+                            launchDetails = "Session start failed: " + startRes.error();
+                        }
+                    }
                     KmsApiClient::instance().recordEvent(
-                        m_authEmail, m_userRole, "SESSION_LAUNCHED", "SUCCESS", "Live lab session launched: " + m_activeCourseCode, "", ""
+                        m_authEmail, m_userRole, "SESSION_LAUNCHED", launchStatus, launchDetails, "", ""
                     );
                     render();
                     return;
                 }
             } else if (m_activeFacultyTab == FacultyTab::RemoteControls) {
                 if (x >= 20 && x <= 200 && y >= 170 && y <= 218) { // Lock All
-                    for (const auto& d : m_stations) {
-                        (void)KmsApiClient::instance().setDeviceStatus(d.deviceId, kms::core::DeviceStatus::Disabled);
-                    }
+                    auto res = KmsApiClient::instance().remoteLockAll();
+                    std::string statusStr = res.isOk() ? "SUCCESS" : "FAILURE";
+                    (void)KmsApiClient::instance().recordEvent(
+                        m_authEmail, m_userRole, "LOCK_ALL", statusStr, res.isOk() ? "All lab workstations locked" : ("Lock All failed: " + res.error()), "", ""
+                    );
                     refreshData();
                     render();
                     return;
                 }
                 if (x >= 215 && x <= 395 && y >= 170 && y <= 218) { // Unlock All
-                    for (const auto& d : m_stations) {
-                        (void)KmsApiClient::instance().setDeviceStatus(d.deviceId, kms::core::DeviceStatus::Online);
-                    }
+                    auto res = KmsApiClient::instance().remoteUnlockAll();
+                    std::string statusStr = res.isOk() ? "SUCCESS" : "FAILURE";
+                    (void)KmsApiClient::instance().recordEvent(
+                        m_authEmail, m_userRole, "UNLOCK_ALL", statusStr, res.isOk() ? "All lab workstations unlocked" : ("Unlock All failed: " + res.error()), "", ""
+                    );
                     refreshData();
                     render();
                     return;
                 }
                 if (x >= 410 && x <= 610 && y >= 170 && y <= 218) { // Enforce Rules
-                    KmsApiClient::instance().recordEvent(m_authEmail, m_userRole, "POLICY_ENFORCE", "SUCCESS", "Enforce policies", "", "");
+                    kms::console::api::PolicyModel policy;
+                    policy.lockScreens = true;
+                    policy.blockUsb = true;
+                    policy.restrictInternet = true;
+                    auto res = KmsApiClient::instance().remoteEnforceRules(policy);
+                    std::string statusStr = res.isOk() ? "SUCCESS" : "FAILURE";
+                    (void)KmsApiClient::instance().recordEvent(
+                        m_authEmail, m_userRole, "POLICY_ENFORCE", statusStr, res.isOk() ? "Lab security rules pushed to all workstations" : ("Enforce rules failed: " + res.error()), "", ""
+                    );
                     render();
                     return;
                 }
                 if (x >= 20 && x <= 200 && y >= 235 && y <= 283) { // Push Announcement
-                    KmsApiClient::instance().recordEvent(m_authEmail, m_userRole, "ANNOUNCEMENT_PUSHED", "SUCCESS", "Announcement", "", "");
+                    auto res = KmsApiClient::instance().remoteSendMessage("Classroom announcement broadcasted");
+                    std::string statusStr = res.isOk() ? "SUCCESS" : "FAILURE";
+                    (void)KmsApiClient::instance().recordEvent(
+                        m_authEmail, m_userRole, "ANNOUNCEMENT_PUSHED", statusStr, res.isOk() ? "Classroom announcement broadcasted" : ("Announcement failed: " + res.error()), "", ""
+                    );
                     render();
                     return;
                 }
                 if (x >= 215 && x <= 395 && y >= 235 && y <= 283) { // Remote URL
-                    KmsApiClient::instance().recordEvent(m_authEmail, m_userRole, "URL_PUSHED", "SUCCESS", "URL push", "", "");
+                    auto res = KmsApiClient::instance().remoteOpenUrl("https://kms.edu");
+                    std::string statusStr = res.isOk() ? "SUCCESS" : "FAILURE";
+                    (void)KmsApiClient::instance().recordEvent(
+                        m_authEmail, m_userRole, "URL_PUSHED", statusStr, res.isOk() ? "Course URL sent to all workstations" : ("URL push failed: " + res.error()), "", ""
+                    );
                     render();
                     return;
                 }
                 if (x >= 410 && x <= 610 && y >= 235 && y <= 283) { // Reboot Entire Lab
-                    KmsApiClient::instance().recordEvent(m_authEmail, m_userRole, "REBOOT_ALL", "SUCCESS", "Reboot lab", "", "");
+                    auto res = KmsApiClient::instance().remotePowerAction("reboot");
+                    std::string statusStr = res.isOk() ? "SUCCESS" : "FAILURE";
+                    (void)KmsApiClient::instance().recordEvent(
+                        m_authEmail, m_userRole, "REBOOT_ALL", statusStr, res.isOk() ? "Lab reboot signal sent to all workstations" : ("Reboot lab failed: " + res.error()), "", ""
+                    );
                     render();
                     return;
                 }
@@ -1520,11 +1664,17 @@ private:
             int cardX = (m_width - cardW) / 2;
             int cardY = 130;
             if (x >= cardX + 30 && x <= cardX + 330 && y >= cardY + 200 && y <= cardY + 248) {
-                m_studentHandRaised = !m_studentHandRaised;
-                KmsApiClient::instance().recordEvent(
-                    m_authEmail, m_userRole, m_studentHandRaised ? "HAND_RAISED" : "HAND_LOWERED", "SUCCESS",
-                    m_studentHandRaised ? "Assistance requested by student" : "Assistance request withdrawn by student", "", ""
-                );
+                bool target = !m_studentHandRaised;
+                auto res = KmsApiClient::instance().setStudentHandRaised(target);
+                if (!res.isOk()) {
+                    KMS_LOG_WARN("Hand-raise update failed: " + res.error());
+                } else {
+                    m_studentHandRaised = target;
+                    KmsApiClient::instance().recordEvent(
+                        m_authEmail, m_userRole, target ? "HAND_RAISED" : "HAND_LOWERED", "SUCCESS",
+                        target ? "Assistance requested by student" : "Assistance request withdrawn by student", "", ""
+                    );
+                }
                 refreshData();
                 render();
                 return;

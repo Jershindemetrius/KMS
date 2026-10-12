@@ -626,6 +626,15 @@ core::Result<AuthModel> KmsApiClient::getMe() {
     auth.fullName = json["fullName"].asStringOr("");
     auth.role = core::stringToRole(json["role"].asStringOr("Student"));
     auth.mustChangePassword = json["mustChangePassword"].asBool(false);
+    auth.department = json["department"].asStringOr("");
+    auth.registrationNumber = json["registrationNumber"].asStringOr("");
+    auth.employeeId = json["employeeId"].asStringOr("");
+    auth.macAddress = json["macAddress"].asStringOr("");
+    auth.ipOrHostname = json["ipOrHostname"].asStringOr("");
+    auth.assignedClassId = json["assignedClassId"].asStringOr("");
+    auth.assignedClassName = json["assignedClassName"].asStringOr("");
+    auth.assignedDeviceId = json["assignedDeviceId"].asStringOr("");
+    auth.isActive = json["isActive"].asBool(true);
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         auth.token = m_authToken;
@@ -740,12 +749,12 @@ core::Result<DeviceModel> KmsApiClient::getDevice(const std::string& deviceId) {
 
 core::Result<void> KmsApiClient::lockDevice(const std::string& deviceId) {
     auto r = request("POST", "/api/v1/devices/" + deviceId + "/lock");
-    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to lock device");
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
 }
 
 core::Result<void> KmsApiClient::unlockDevice(const std::string& deviceId) {
     auto r = request("POST", "/api/v1/devices/" + deviceId + "/unlock");
-    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to unlock device");
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
 }
 
 core::Result<void> KmsApiClient::deleteDevice(const std::string& deviceId) {
@@ -770,8 +779,13 @@ core::Result<void> KmsApiClient::updateDevice(const std::string& deviceId, const
     core::json::Value body(core::json::Object{});
     body["hostname"] = device.hostname;
     body["assignedSeat"] = device.assignedSeat;
+    body["currentIp"] = device.currentIp;
+    body["macAddress"] = device.macAddress;
+    body["os"] = device.os;
+    body["osVersion"] = device.osVersion;
+    body["cpuArch"] = device.cpuArch;
     auto r = request("PUT", "/api/v1/devices/" + deviceId, body.serialize());
-    return (r.statusCode == 200 || r.statusCode == 204) ? core::Result<void>::ok() : core::Result<void>::err("Failed to update device");
+    return (r.statusCode == 200 || r.statusCode == 204) ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
 }
 
 core::Result<void> KmsApiClient::setDeviceStatus(const std::string& deviceId, core::DeviceStatus status) {
@@ -1540,12 +1554,12 @@ core::Result<void> KmsApiClient::recordEvent(const std::string& userId, core::Us
     body["userId"] = userId;
     body["role"] = std::string(core::roleToString(role));
     body["action"] = action;
-    body["status"] = status;
+    body["outcome"] = status;
     body["details"] = details;
     body["resourceId"] = resourceId;
     body["clientIp"] = clientIp;
-    auto r = request("POST", "/api/v1/audit/record", body.serialize());
-    return (r.statusCode == 200 || r.statusCode == 201) ? core::Result<void>::ok() : core::Result<void>::err("Failed to record event");
+    auto r = request("POST", "/api/v1/audit/events", body.serialize());
+    return (r.statusCode == 200 || r.statusCode == 201) ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
 }
 
 core::Result<void> KmsApiClient::importFacultyCsv(const std::string& filePath) {
@@ -1569,37 +1583,37 @@ core::Result<void> KmsApiClient::importStudentsCsv(const std::string& filePath) 
 }
 
 core::Result<void> KmsApiClient::remoteLockAll() {
-    auto r = request("POST", "/api/v1/devices/lock-all");
-    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to lock all devices");
+    auto r = request("POST", "/api/v1/remote/lock-all");
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
 }
 
 core::Result<void> KmsApiClient::remoteUnlockAll() {
-    auto r = request("POST", "/api/v1/devices/unlock-all");
-    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to unlock all devices");
+    auto r = request("POST", "/api/v1/remote/unlock-all");
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
 }
 
 core::Result<void> KmsApiClient::remoteSendMessage(const std::string& message, const std::string& target) {
     core::json::Value body(core::json::Object{});
     body["message"] = message;
     if (!target.empty()) body["target"] = target;
-    auto r = request("POST", "/api/v1/devices/send-message", body.serialize());
-    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to send message");
+    auto r = request("POST", "/api/v1/remote/message", body.serialize());
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
 }
 
 core::Result<void> KmsApiClient::remoteOpenUrl(const std::string& url, const std::string& target) {
     core::json::Value body(core::json::Object{});
     body["url"] = url;
     if (!target.empty()) body["target"] = target;
-    auto r = request("POST", "/api/v1/devices/open-url", body.serialize());
-    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to open URL");
+    auto r = request("POST", "/api/v1/remote/open-url", body.serialize());
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
 }
 
 core::Result<void> KmsApiClient::remotePowerAction(const std::string& action, const std::string& target) {
     core::json::Value body(core::json::Object{});
     body["action"] = action;
     if (!target.empty()) body["target"] = target;
-    auto r = request("POST", "/api/v1/devices/power-action", body.serialize());
-    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to execute power action");
+    auto r = request("POST", "/api/v1/remote/power", body.serialize());
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
 }
 
 core::Result<void> KmsApiClient::remoteEnforceRules(const PolicyModel& rules) {
@@ -1607,8 +1621,8 @@ core::Result<void> KmsApiClient::remoteEnforceRules(const PolicyModel& rules) {
     body["lockScreens"] = rules.lockScreens;
     body["blockUsb"] = rules.blockUsb;
     body["restrictInternet"] = rules.restrictInternet;
-    auto r = request("POST", "/api/v1/devices/enforce-rules", body.serialize());
-    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to enforce rules");
+    auto r = request("POST", "/api/v1/remote/enforce-rules", body.serialize());
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
 }
 
 core::Result<void> KmsApiClient::setStudentHandRaised(bool raised) {
@@ -1616,6 +1630,35 @@ core::Result<void> KmsApiClient::setStudentHandRaised(bool raised) {
     body["raised"] = raised;
     auto r = request("POST", "/api/v1/student/hand-raise", body.serialize());
     return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to set hand raise");
+}
+
+core::Result<std::vector<RaisedHandModel>> KmsApiClient::fetchRaisedHands() {
+    auto r = request("GET", "/api/v1/hand-raises");
+    if (r.statusCode != 200) {
+        return core::Result<std::vector<RaisedHandModel>>::err(extractErrorMessage(r));
+    }
+    auto json = core::json::Value::parse(r.body);
+    std::vector<RaisedHandModel> list;
+    if (json.isObject() && json.hasKey("raisedHands") && json["raisedHands"].isArray()) {
+        for (const auto& item : json["raisedHands"].asArray()) {
+            if (!item.isObject()) continue;
+            RaisedHandModel h;
+            h.userId = item["userId"].asStringOr("");
+            h.email = item["email"].asStringOr("");
+            h.fullName = item["fullName"].asStringOr("");
+            h.registrationNumber = item["registrationNumber"].asStringOr("");
+            h.classId = item["classId"].asStringOr("");
+            h.className = item["className"].asStringOr("");
+            h.raisedAtMs = item["raisedAtMs"].asInt64(0);
+            list.push_back(h);
+        }
+    }
+    return core::Result<std::vector<RaisedHandModel>>::ok(list);
+}
+
+core::Result<void> KmsApiClient::lowerHandRaise(const std::string& userId) {
+    auto r = request("POST", "/api/v1/hand-raises/" + userId + "/lower");
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
 }
 
 KmsApiClient::ScreenFrameResult KmsApiClient::fetchScreenFrame(const std::string& macOrId, bool thumb, int64_t sinceMs) {

@@ -25,7 +25,7 @@ core::Result<void> MacOSClipboardControl::unlockClipboard() { m_isLocked = false
 bool MacOSClipboardControl::isClipboardLocked() const noexcept { return m_isLocked.load(); }
 core::Result<void> MacOSClipboardControl::clearClipboard() { std::lock_guard<std::mutex> lock(m_mutex); m_clipboardText.clear(); return core::Result<void>::ok(); }
 core::Result<std::string> MacOSClipboardControl::getText() { std::lock_guard<std::mutex> lock(m_mutex); return core::Result<std::string>::ok(m_clipboardText); }
-core::Result<void> MacOSClipboardControl::setText(std::string_view text) { std::lock_guard<std::mutex> lock(m_mutex); m_clipboardText = std::string(text); return core::Result<void>::ok(); }
+core::Result<void> MacOSClipboardControl::setText(std::string_view text) { if (m_isLocked.load()) return core::Result<void>::err("Clipboard is locked by policy"); std::lock_guard<std::mutex> lock(m_mutex); m_clipboardText = std::string(text); return core::Result<void>::ok(); }
 
 MacOSAppRestriction::MacOSAppRestriction() = default;
 MacOSAppRestriction::~MacOSAppRestriction() { (void)clearRestrictions(); }
@@ -75,7 +75,7 @@ core::Result<void> MacOSSessionManager::unlockScreen() {
     return core::Result<void>::ok();
 }
 bool MacOSSessionManager::isScreenLocked() const noexcept { return m_isLocked.load(); }
-core::Result<void> MacOSSessionManager::displayBroadcastMessage(std::string_view, std::string_view) { return core::Result<void>::ok(); }
+core::Result<void> MacOSSessionManager::displayBroadcastMessage(std::string_view, std::string_view) { return core::Result<void>::err("Unsupported on non-macOS"); }
 
 } // namespace kms::platform::macos
 

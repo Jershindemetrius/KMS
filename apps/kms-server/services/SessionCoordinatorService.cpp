@@ -77,6 +77,20 @@ core::Result<void> SessionCoordinatorService::createClass(const ClassRecord& cla
         return core::Result<void>::err("Class already exists with ID: " + rec.classId);
     }
 
+    if (existing.has_value() && existing->deleted) {
+        // Deliberate recreate of a deleted class. Class IDs are deterministic
+        // (CLS-<COURSE>-<SECTION>), so recreating the "same class" reuses the
+        // tombstone ID by design. Move past the tombstone revision — otherwise
+        // the resurrection guard rejects the save — and drop stale roster and
+        // faculty references; enrollments were unassigned at delete time and
+        // faculty is resolved fresh below for either requesting faculty.
+        rec.revision = existing->revision + 1;
+        rec.enrolledStudentIds.clear();
+        rec.assignedFacultyId.clear();
+        rec.assignedFacultyEmail.clear();
+        rec.assignedFacultyName.clear();
+    }
+
     // Role-based faculty resolution
     if (requestingRole == core::UserRole::Faculty) {
         auto facOpt = db::DatabaseManager::instance().getUserById(requestingUserId);
@@ -182,6 +196,22 @@ core::Result<void> SessionCoordinatorService::deleteClass(const core::ClassId& c
     }
 
     m_classes.erase(classId);
+
+    // Unassign EVERY user pointing at this class — enrolled students, students
+    // assigned through other paths (roster only covers one of them), and the
+    // assigned faculty — so no record references the deleted class and the
+    // class can later be recreated cleanly by the same or another faculty.
+    // Best-effort per user, mirroring the faculty cleanup in assignFacultyToClass.
+    for (const auto& u : db::DatabaseManager::instance().getAllUsers()) {
+        if (!u.deleted && u.assignedClassId == classId) {
+            core::UserRecord su = u;
+            su.assignedClassId.clear();
+            su.assignedClassName.clear();
+            (void)db::DatabaseManager::instance().saveUser(su);
+            (void)AuthService::instance().updateUser(su);
+        }
+    }
+
     AuditService::instance().recordEvent(requestingUserId, requestingRole, "CLASS_DELETED", "SUCCESS", "Class deleted and students unassigned", classId);
     KMS_LOG_INFO("Deleted class " + classId + " and cleared enrolled student assignments");
     return core::Result<void>::ok();
@@ -366,8 +396,10 @@ AssignStudentResult SessionCoordinatorService::assignStudentToClass(const core::
 
     // Step 7: Add to target class roster
     ClassRecord updatedClass = targetClass;
+    bool addedToRoster = false;
     if (std::find(updatedClass.enrolledStudentIds.begin(), updatedClass.enrolledStudentIds.end(), studentOpt->userId) == updatedClass.enrolledStudentIds.end()) {
         updatedClass.enrolledStudentIds.push_back(studentOpt->userId);
+        addedToRoster = true;
     }
 
     // Step 8: Update student record
@@ -375,13 +407,22 @@ AssignStudentResult SessionCoordinatorService::assignStudentToClass(const core::
     updatedStudent.assignedClassId = classId;
     updatedStudent.assignedClassName = targetClass.courseCode + " (" + targetClass.section + ")";
 
-    // Step 9: Atomic persistence
+    // Step 9: Persist roster and assignment. The two writes are not a single
+    // transaction, so roll back the roster addition if the user save fails —
+    // otherwise the class lists a student whose record points elsewhere.
     auto classSaveRes = db::DatabaseManager::instance().saveClass(updatedClass);
     if (!classSaveRes.isOk()) {
         return { AssignStudentResult::Status::DatabaseError, "Failed to update class roster: " + classSaveRes.error(), studentOpt->userId, studentOpt->email, "", "" };
     }
     auto studentSaveRes = db::DatabaseManager::instance().saveUser(updatedStudent);
     if (!studentSaveRes.isOk()) {
+        if (addedToRoster) {
+            auto itRb = std::find(updatedClass.enrolledStudentIds.begin(), updatedClass.enrolledStudentIds.end(), studentOpt->userId);
+            if (itRb != updatedClass.enrolledStudentIds.end()) {
+                updatedClass.enrolledStudentIds.erase(itRb);
+                (void)db::DatabaseManager::instance().saveClass(updatedClass);
+            }
+        }
         return { AssignStudentResult::Status::DatabaseError, "Failed to update student assignment: " + studentSaveRes.error(), studentOpt->userId, studentOpt->email, "", "" };
     }
     (void)AuthService::instance().updateUser(updatedStudent);
@@ -444,6 +485,13 @@ core::Result<void> SessionCoordinatorService::removeStudentFromClass(const core:
 
     auto dbRes = db::DatabaseManager::instance().saveClass(updatedClass);
     if (!dbRes.isOk()) {
+        // Roll back the user-side clear so roster and record stay consistent.
+        // Retry of the removal remains safe afterwards.
+        if (studentOpt && studentOpt->assignedClassId == classId) {
+            core::UserRecord restoreStudent = studentOpt.value();
+            (void)db::DatabaseManager::instance().saveUser(restoreStudent);
+            (void)AuthService::instance().updateUser(restoreStudent);
+        }
         return dbRes;
     }
 
@@ -496,17 +544,34 @@ core::Result<void> SessionCoordinatorService::transferStudentClass(const std::st
 
     // Add to target class
     ClassRecord targetClass = targetClassOpt.value();
+    bool addedToTarget = false;
     if (std::find(targetClass.enrolledStudentIds.begin(), targetClass.enrolledStudentIds.end(), studentOpt->userId) == targetClass.enrolledStudentIds.end()) {
         targetClass.enrolledStudentIds.push_back(studentOpt->userId);
+        addedToTarget = true;
     }
-    (void)db::DatabaseManager::instance().saveClass(targetClass);
+    auto targetSaveRes = db::DatabaseManager::instance().saveClass(targetClass);
+    if (!targetSaveRes.isOk()) {
+        return core::Result<void>::err("Failed to update target class roster: " + targetSaveRes.error());
+    }
     m_classes[targetClassId] = targetClass;
 
     // Update student
     core::UserRecord updatedStudent = studentOpt.value();
     updatedStudent.assignedClassId = targetClassId;
     updatedStudent.assignedClassName = targetClass.courseCode + " (" + targetClass.section + ")";
-    (void)db::DatabaseManager::instance().saveUser(updatedStudent);
+    auto stuSaveRes = db::DatabaseManager::instance().saveUser(updatedStudent);
+    if (!stuSaveRes.isOk()) {
+        // Roll back the target roster addition so a retry starts clean.
+        if (addedToTarget) {
+            auto itRb = std::find(targetClass.enrolledStudentIds.begin(), targetClass.enrolledStudentIds.end(), studentOpt->userId);
+            if (itRb != targetClass.enrolledStudentIds.end()) {
+                targetClass.enrolledStudentIds.erase(itRb);
+                (void)db::DatabaseManager::instance().saveClass(targetClass);
+                m_classes[targetClassId] = targetClass;
+            }
+        }
+        return core::Result<void>::err("Failed to update student assignment: " + stuSaveRes.error());
+    }
     (void)AuthService::instance().updateUser(updatedStudent);
 
     AuditService::instance().recordEvent(requestingUserId, requestingRole, "STUDENT_CLASS_TRANSFERRED", "SUCCESS", updatedStudent.email + " -> " + targetClass.courseCode, targetClassId);
@@ -666,6 +731,17 @@ core::Result<core::SessionId> SessionCoordinatorService::startSession(
     }
 
     const auto& targetClass = classOpt.value();
+    // Faculty may only start sessions for classes assigned to them; admins are unrestricted.
+    {
+        auto reqUserOpt = AuthService::instance().getUserById(facultyId);
+        if (reqUserOpt && reqUserOpt->role == core::UserRole::Faculty) {
+            if (targetClass.assignedFacultyId != facultyId &&
+                !core::iequals(targetClass.assignedFacultyEmail, reqUserOpt->email)) {
+                return core::Result<core::SessionId>::err("Forbidden: Faculty can only start sessions for their own classes");
+            }
+        }
+    }
+
     core::MonitoringSession sess;
     sess.sessionId = core::Uuid::generateV4();
     sess.classId = classId;
@@ -820,6 +896,28 @@ std::vector<core::MonitoringSession> SessionCoordinatorService::getActiveSession
         if (s.status == core::SessionStatus::Active) {
             list.push_back(s);
         }
+    }
+    return list;
+}
+
+void SessionCoordinatorService::setHandRaised(const core::UserId& userId, bool raised) {
+    if (userId.empty()) return;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (raised) {
+        int64_t nowMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
+        m_raisedHands[userId] = nowMs;
+    } else {
+        m_raisedHands.erase(userId);
+    }
+}
+
+std::vector<RaisedHand> SessionCoordinatorService::getRaisedHands() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<RaisedHand> list;
+    list.reserve(m_raisedHands.size());
+    for (const auto& [uid, ts] : m_raisedHands) {
+        list.push_back(RaisedHand{uid, ts});
     }
     return list;
 }

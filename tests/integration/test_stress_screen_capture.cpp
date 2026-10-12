@@ -192,6 +192,8 @@ void testSessionLockUnlockCycles() {
     cl.courseName = "Session Locking Stress";
     cl.section = "B";
     (void)sessionCoord.createClass(cl);
+    // Session start requires class ownership: assign the stress faculty first.
+    KMS_TEST_CHECK(sessionCoord.assignFacultyToClass("class_lock_stress", userId).isOk(), "Stress faculty assignment must succeed");
 
     // Setup: Create test devices
     std::vector<std::string> deviceIds;
@@ -320,6 +322,8 @@ void testConcurrentMultiDeviceSessions() {
     cl.courseName = "Concurrent Scale Stress";
     cl.section = "C";
     (void)sessionCoord.createClass(cl);
+    // Session start requires class ownership: assign the stress faculty first.
+    KMS_TEST_CHECK(sessionCoord.assignFacultyToClass("class_concurrent_stress", userId).isOk(), "Stress faculty assignment must succeed");
 
     // Setup: Create many devices
     std::vector<std::string> deviceIds;

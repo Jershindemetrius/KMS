@@ -5,6 +5,7 @@
 #include <iomanip>
 #include <vector>
 #include <fstream>
+#include <random>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -55,6 +56,15 @@ public:
                 if (urandom.gcount() == 16) filled = true;
             }
 #endif
+        }
+
+        if (!filled) {
+            // Last-resort fallback: random_device (never emit deterministic zero UUID)
+            std::random_device rd;
+            for (int i = 0; i < 16; ++i) {
+                bytes[i] = static_cast<uint8_t>(rd() & 0xFF);
+            }
+            filled = true;
         }
 
         // Set UUID v4 variant & version bits per RFC 4122

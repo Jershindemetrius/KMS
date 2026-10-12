@@ -72,6 +72,11 @@ struct EligibleStudentItem {
     std::string currentClassName;
 };
 
+struct RaisedHand {
+    std::string userId;
+    int64_t raisedAtMs{0};
+};
+
 class SessionCoordinatorService {
 public:
     static SessionCoordinatorService& instance();
@@ -114,6 +119,12 @@ public:
     [[nodiscard]] std::vector<core::MonitoringSession> getAllSessions() const;
     [[nodiscard]] std::vector<core::MonitoringSession> getActiveSessions() const;
 
+    // Student hand-raise state (ephemeral, in-memory; cleared only by explicit
+    // lower. Readers must filter stale entries by user existence themselves
+    // to avoid a SessionCoordinator -> AuthService lock cycle on every write).
+    void setHandRaised(const core::UserId& userId, bool raised);
+    [[nodiscard]] std::vector<RaisedHand> getRaisedHands() const;
+
     void reloadFromDatabase();
 
 private:
@@ -123,6 +134,7 @@ private:
     mutable std::mutex m_mutex;
     std::map<core::ClassId, ClassRecord> m_classes;
     std::map<core::SessionId, core::MonitoringSession> m_sessions;
+    std::map<core::UserId, int64_t> m_raisedHands;
 };
 
 } // namespace kms::server::services

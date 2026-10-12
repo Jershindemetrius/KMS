@@ -98,3 +98,14 @@ if(MSVC)
 endif()
 
 add_test(NAME KMS_UnitTests COMMAND kms_unit_tests)
+
+# Bound the single-binary suite so a hang fails instead of blocking CI forever.
+# Use kms_unit_tests --suite=<name> (--list-suites) to bisect slow suites.
+set_tests_properties(KMS_UnitTests PROPERTIES TIMEOUT 1200)
+
+# Opt-in sanitizers for GCC/Clang (OFF by default; MSVC unaffected).
+option(KMS_ENABLE_SANITIZERS "Enable AddressSanitizer/UBSan for kms_unit_tests (GCC/Clang only)" OFF)
+if(KMS_ENABLE_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(kms_unit_tests PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(kms_unit_tests PRIVATE -fsanitize=address,undefined)
+endif()

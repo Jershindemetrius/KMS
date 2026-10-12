@@ -55,6 +55,9 @@ void AgentPolicyWatchdog::stop() {
     if (!m_running) return;
 
     m_running = false;
+    // Detach the capture callback first so no new frames can reference this
+    // object while workers shut down (prevents callback-after-destruction).
+    if (m_screenCapture) m_screenCapture->onFrameAvailable(nullptr);
     if (m_watchdogThread.joinable()) {
         m_watchdogThread.join();
     }

@@ -281,6 +281,7 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
 
     // 2. Server Authority Lock Acquisition (Primary only)
     if (!acquireAuthorityLock()) {
+        m_lastError = "Another KMS Server instance is already running (authority lock held at " + m_authorityLockPath + "). Close the existing server first.";
         KMS_LOG_ERROR("KMS Server Authority lock acquisition failed. Aborting startup.");
         return false;
     }
@@ -300,7 +301,8 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
     api::ApiController::registerRoutes(m_httpServer->router());
     auto startRes = m_httpServer->start();
     if (!startRes.isOk()) {
-        KMS_LOG_ERROR("KMS API failed to bind configured port " + std::to_string(effectivePort) + ": " + startRes.error());
+        m_lastError = "KMS API failed to bind port " + std::to_string(effectivePort) + ": " + startRes.error() + ". Another program may already use this port.";
+        KMS_LOG_ERROR(m_lastError);
         shutdown();
         return false;
     }
@@ -364,6 +366,15 @@ int ServerApplication::run(int argc, char* argv[]) {
     }
 
     if (!start(&cfg)) {
+#ifdef _WIN32
+        if (!headless) {
+            std::wstring wErr(m_lastError.begin(), m_lastError.end());
+            if (wErr.empty()) wErr = L"KMS Server failed to start. See the server log for details.";
+            std::wstring wLog(core::PathManager::instance().getServerLogFilePath().begin(),
+                              core::PathManager::instance().getServerLogFilePath().end());
+            MessageBoxW(nullptr, (wErr + L"\n\nLog: " + wLog).c_str(), L"KMS Server failed to start", MB_OK | MB_ICONERROR);
+        }
+#endif
         return 1;
     }
 
