@@ -6,8 +6,27 @@
 #include <mutex>
 #include <condition_variable>
 #include <vector>
+#include <functional>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace kms::platform::windows {
+
+/**
+ * Screen capture bounds and constants
+ */
+constexpr int MIN_CAPTURE_DIMENSION = 16;
+constexpr int MAX_CAPTURE_WIDTH = 7680;      // 8K UHD maximum bound
+constexpr int MAX_CAPTURE_HEIGHT = 4320;
+constexpr int MAX_CAPTURE_FPS = 60;
+constexpr int DEFAULT_CAPTURE_WIDTH = 320;
+constexpr int DEFAULT_CAPTURE_HEIGHT = 180;
+constexpr int DEFAULT_CAPTURE_FPS = 2;
 
 /**
  * Screen capture lifecycle states:
@@ -29,6 +48,20 @@ enum class ScreenCaptureState {
     Stopping
 };
 
+#ifdef _WIN32
+/**
+ * Injectable test hooks for deterministic unit testing of Win32 failure modes.
+ * In production, all hook pointers are null and real Win32 APIs are invoked directly.
+ */
+struct CaptureTestHooks {
+    std::function<HDC()> getDcHook{nullptr};
+    std::function<HDC(HDC)> createCompatibleDcHook{nullptr};
+    std::function<HBITMAP(HDC, int, int)> createCompatibleBitmapHook{nullptr};
+    std::function<BOOL(HDC, int, int, int, int, HDC, int, int, int, int, DWORD)> stretchBltHook{nullptr};
+    std::function<int(HDC, HBITMAP, UINT, UINT, LPVOID, LPBITMAPINFO, UINT)> getDiBitsHook{nullptr};
+};
+#endif
+
 class WindowsScreenCapture : public IScreenCapture {
 public:
     WindowsScreenCapture();
@@ -38,8 +71,14 @@ public:
     [[nodiscard]] core::Result<void> startCapture(int targetFps, int targetWidth, int targetHeight) override;
     void stopCapture() override;
     [[nodiscard]] bool isCapturing() const noexcept override;
+    [[nodiscard]] ScreenCaptureState getLifecycleState() const noexcept;
     [[nodiscard]] std::vector<ScreenResolution> getAvailableDisplays() const override;
     void onFrameAvailable(FrameCallback callback) override;
+
+#ifdef _WIN32
+    void setTestHooks(CaptureTestHooks hooks);
+    void clearTestHooks();
+#endif
 
 private:
     void captureWorker();
@@ -47,9 +86,9 @@ private:
 
     std::atomic<bool> m_isCapturing{false};
     std::atomic<bool> m_stopRequested{false};
-    std::atomic<int> m_targetFps{2};
-    std::atomic<int> m_targetWidth{320};
-    std::atomic<int> m_targetHeight{180};
+    std::atomic<int> m_targetFps{DEFAULT_CAPTURE_FPS};
+    std::atomic<int> m_targetWidth{DEFAULT_CAPTURE_WIDTH};
+    std::atomic<int> m_targetHeight{DEFAULT_CAPTURE_HEIGHT};
 
     // Lifecycle state management
     mutable std::mutex m_stateMutex;
@@ -66,9 +105,17 @@ private:
     std::condition_variable m_workerExitCv;
     bool m_workerExited{false};
 
-    // Callback protection
+    // Callback protection & in-flight execution synchronization
     mutable std::mutex m_callbackMutex;
-    FrameCallback m_callback;
+    std::condition_variable m_callbackCv;
+    FrameCallback m_callback{nullptr};
+    bool m_callbackInFlight{false};
+
+#ifdef _WIN32
+    std::mutex m_hooksMutex;
+    CaptureTestHooks m_testHooks{};
+#endif
 };
 
 } // namespace kms::platform::windows
+

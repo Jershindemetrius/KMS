@@ -29,8 +29,8 @@ core::Result<void> StreamSignalingService::authorizeStreamAccess(
     const auto& dev = devOpt.value();
 
     if (requestingRole == core::UserRole::Student) {
-        // Require authenticated student OR device token verification
-        if (!dev.currentUserId.empty() && dev.currentUserId == requestingUserId) {
+        // Workstation device itself uploading/accessing its stream or authenticated student
+        if (requestingUserId == deviceId || (!dev.currentUserId.empty() && dev.currentUserId == requestingUserId)) {
             return core::Result<void>::ok();
         }
         auto stuOpt = db::DatabaseManager::instance().getUserById(requestingUserId);

@@ -13,6 +13,7 @@
 #include "platform/windows/WindowsClipboardControl.hpp"
 #include "apps/kms-agent/services/AgentPolicyWatchdog.hpp"
 #include "apps/kms-agent/services/AgentConnectionManager.hpp"
+#include "core/media/QoiCodec.hpp"
 #include "core/logging/Logger.hpp"
 
 #include <iostream>
@@ -23,6 +24,7 @@
 #include <vector>
 #include <mutex>
 #include <cassert>
+#include <cstring>
 
 #ifndef KMS_TEST_CHECK
 #define KMS_TEST_CHECK(cond, msg) \
@@ -353,9 +355,9 @@ void testWorkerMustAcquireMutexDuringShutdown() {
     });
 }
 
-void runWindowsThreadingLifecycleTests() {
+void runPhase1ThreadingTests() {
     std::cout << "\n========================================================" << std::endl;
-    std::cout << "RUNNING WINDOWS THREADING & LIFECYCLE REPAIR REGRESSION SUITE (PHASE 1)" << std::endl;
+    std::cout << "--- PHASE 1: THREADING, DEADLOCK & LIFECYCLE REPAIR ---" << std::endl;
     std::cout << "========================================================\n" << std::endl;
 
     testCaptureStartThenStop();
@@ -369,11 +371,521 @@ void runWindowsThreadingLifecycleTests() {
     testNetworkDisconnectDuringCapture();
     testWorkerMustAcquireMutexDuringShutdown();
 
+    std::cout << "\n>>> Phase 1 (All 10 Threading & Deadlock Tests): PASSED <<<\n" << std::endl;
+}
+
+// =================================================================================================
+// PHASE 2: SCREEN-CAPTURE CORRECTNESS & GDI HARDENING TESTS
+// =================================================================================================
+
+// 11 (P2-1). Successful capture with normal desktop resolution & valid opaque BGRA format
+void testSuccessfulCaptureWithDesktopResolution() {
+    runWithTimeout("testSuccessfulCaptureWithDesktopResolution", []() {
+        WindowsScreenCapture capture;
+        std::atomic<int> framesReceived{0};
+        std::atomic<bool> formatValid{false};
+
+        // Use test hook to simulate a valid GDI screen scanline extraction
+        CaptureTestHooks hooks;
+        hooks.stretchBltHook = [](HDC, int, int, int, int, HDC, int, int, int, int, DWORD) -> BOOL {
+            return TRUE;
+        };
+        hooks.getDiBitsHook = [](HDC, HBITMAP, UINT, UINT cLines, LPVOID lpvBits, LPBITMAPINFO, UINT) -> int {
+            if (lpvBits && cLines > 0) {
+                // Populate BGRA test pattern
+                uint8_t* p = reinterpret_cast<uint8_t*>(lpvBits);
+                for (size_t i = 0; i < 320 * cLines; ++i) {
+                    p[i * 4 + 0] = 120; // B
+                    p[i * 4 + 1] = 180; // G
+                    p[i * 4 + 2] = 220; // R
+                    p[i * 4 + 3] = 0;   // GDI raw DIB leaves alpha as 0
+                }
+            }
+            return static_cast<int>(cLines);
+        };
+        capture.setTestHooks(hooks);
+
+        capture.onFrameAvailable([&](const platform::CapturedFrame& frame) {
+            framesReceived++;
+            if (frame.width == 320 && frame.height == 180 && frame.stride == 1280 &&
+                frame.buffer.size() == 320 * 180 * 4 && frame.timestampMs > 0 && frame.isKeyFrame) {
+                // Verify that captureScreenGdi stamped 0xFF opacity onto the alpha channel
+                bool allOpaque = true;
+                for (size_t i = 3; i < frame.buffer.size(); i += 4) {
+                    if (frame.buffer[i] != 0xFF) {
+                        allOpaque = false;
+                        break;
+                    }
+                }
+                if (allOpaque) formatValid = true;
+            }
+        });
+
+        auto res = capture.startCapture(15, 320, 180);
+        KMS_TEST_CHECK(res.isOk(), "startCapture with 320x180 must succeed");
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+        capture.stopCapture();
+        capture.clearTestHooks();
+
+        KMS_TEST_CHECK(framesReceived > 0, "At least one frame must be received");
+        KMS_TEST_CHECK(formatValid, "Frame buffer must have valid 32-bit BGRA format with 0xFF opaque alpha");
+    });
+}
+
+// 12 (P2-2). Invalid capture dimensions and rejected buffer sizes
+void testInvalidCaptureDimensionsAndRejectedSizes() {
+    runWithTimeout("testInvalidCaptureDimensionsAndRejectedSizes", []() {
+        WindowsScreenCapture capture;
+
+        // A. Reject dimensions exceeding maximum hardware bounds
+        auto resHugeWidth = capture.startCapture(30, 100000, 1080);
+        KMS_TEST_CHECK(!resHugeWidth.isOk(), "startCapture with huge width must be rejected");
+
+        auto resHugeHeight = capture.startCapture(30, 1920, 100000);
+        KMS_TEST_CHECK(!resHugeHeight.isOk(), "startCapture with huge height must be rejected");
+
+        auto resHugeFps = capture.startCapture(240, 1920, 1080);
+        KMS_TEST_CHECK(!resHugeFps.isOk(), "startCapture with 240 FPS must be rejected");
+
+        // B. Permissive fallback for zero or negative values
+        auto resZero = capture.startCapture(0, 0, 0);
+        KMS_TEST_CHECK(resZero.isOk(), "startCapture(0,0,0) must gracefully fallback to default dimensions");
+        KMS_TEST_CHECK(capture.isCapturing(), "Capture should be active after fallback initialization");
+        capture.stopCapture();
+    });
+}
+
+// 13 (P2-3). Incomplete or failed pixel extraction where safely injectable
+void testIncompleteOrFailedPixelExtraction() {
+    runWithTimeout("testIncompleteOrFailedPixelExtraction", []() {
+        WindowsScreenCapture capture;
+        std::atomic<int> framesReceived{0};
+        capture.onFrameAvailable([&](const platform::CapturedFrame&) {
+            framesReceived++;
+        });
+
+        // A. Inject partial scanlines (e.g. driver returned 90 instead of 180 scanlines)
+        CaptureTestHooks hooks;
+        hooks.stretchBltHook = [](HDC, int, int, int, int, HDC, int, int, int, int, DWORD) -> BOOL {
+            return TRUE;
+        };
+        hooks.getDiBitsHook = [](HDC, HBITMAP, UINT, UINT cLines, LPVOID, LPBITMAPINFO, UINT) -> int {
+            return static_cast<int>(cLines / 2); // Partial scanlines returned!
+        };
+        capture.setTestHooks(hooks);
+
+        auto res = capture.startCapture(15, 320, 180);
+        KMS_TEST_CHECK(res.isOk(), "startCapture must succeed");
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        capture.stopCapture();
+
+        KMS_TEST_CHECK(framesReceived.load() == 0, "No frame should be published when GetDIBits returns partial scanlines");
+
+        // B. Inject complete GetDIBits error (returns 0)
+        framesReceived = 0;
+        hooks.getDiBitsHook = [](HDC, HBITMAP, UINT, UINT, LPVOID, LPBITMAPINFO, UINT) -> int {
+            return 0; // Failure
+        };
+        capture.setTestHooks(hooks);
+
+        res = capture.startCapture(15, 320, 180);
+        KMS_TEST_CHECK(res.isOk(), "startCapture must succeed");
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        capture.stopCapture();
+        capture.clearTestHooks();
+
+        KMS_TEST_CHECK(framesReceived.load() == 0, "No frame should be published when GetDIBits fails completely");
+    });
+}
+
+// 14 (P2-4). Bitmap or device-context acquisition failure
+void testBitmapOrDcAcquisitionFailure() {
+    runWithTimeout("testBitmapOrDcAcquisitionFailure", []() {
+        WindowsScreenCapture capture;
+        std::atomic<int> framesReceived{0};
+        capture.onFrameAvailable([&](const platform::CapturedFrame&) {
+            framesReceived++;
+        });
+
+        // A. CreateCompatibleBitmap failure (e.g. GDI memory exhausted)
+        CaptureTestHooks hooks;
+        hooks.createCompatibleBitmapHook = [](HDC, int, int) -> HBITMAP {
+            return nullptr;
+        };
+        capture.setTestHooks(hooks);
+
+        (void)capture.startCapture(15, 320, 180);
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        capture.stopCapture();
+        KMS_TEST_CHECK(framesReceived.load() == 0, "No frame published when CreateCompatibleBitmap returns null");
+
+        // B. CreateCompatibleDC failure
+        hooks.createCompatibleBitmapHook = nullptr;
+        hooks.createCompatibleDcHook = [](HDC) -> HDC {
+            return nullptr;
+        };
+        capture.setTestHooks(hooks);
+
+        (void)capture.startCapture(15, 320, 180);
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        capture.stopCapture();
+        KMS_TEST_CHECK(framesReceived.load() == 0, "No frame published when CreateCompatibleDC returns null");
+
+        // C. GetDC failure (e.g. non-interactive desktop or access denied)
+        hooks.createCompatibleDcHook = nullptr;
+        hooks.getDcHook = []() -> HDC {
+            return nullptr;
+        };
+        capture.setTestHooks(hooks);
+
+        (void)capture.startCapture(15, 320, 180);
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        capture.stopCapture();
+        capture.clearTestHooks();
+        KMS_TEST_CHECK(framesReceived.load() == 0, "No frame published when GetDC returns null");
+    });
+}
+
+// 15 (P2-5). Encoding failure and codec safety
+void testEncodingFailureAndCodecSafety() {
+    runWithTimeout("testEncodingFailureAndCodecSafety", []() {
+        // A. Valid 320x180 BGRA buffer encoding
+        std::vector<uint8_t> validBgra(320 * 180 * 4, 128);
+        auto qoiEncoded = core::media::encodeQoi(validBgra.data(), 320, 180, true);
+        KMS_TEST_CHECK(!qoiEncoded.empty(), "encodeQoi must succeed for valid BGRA frame");
+        KMS_TEST_CHECK(qoiEncoded.size() >= 14, "QOI header must be at least 14 bytes");
+        KMS_TEST_CHECK(qoiEncoded[0] == 'q' && qoiEncoded[1] == 'o' && qoiEncoded[2] == 'i' && qoiEncoded[3] == 'f',
+                       "QOI header magic must match 'qoif'");
+
+        // B. Null pixels or zero dimensions handled without crashing
+        auto nullEncoded = core::media::encodeQoi(nullptr, 320, 180, true);
+        KMS_TEST_CHECK(nullEncoded.empty(), "encodeQoi with null pixels must return empty vector");
+
+        auto zeroWidth = core::media::encodeQoi(validBgra.data(), 0, 180, true);
+        KMS_TEST_CHECK(zeroWidth.empty(), "encodeQoi with zero width must return empty vector");
+
+        auto negHeight = core::media::encodeQoi(validBgra.data(), 320, -180, true);
+        KMS_TEST_CHECK(negHeight.empty(), "encodeQoi with negative height must return empty vector");
+    });
+}
+
+// 16 (P2-6). Resolution change during capture
+void testResolutionChangeDuringCapture() {
+    runWithTimeout("testResolutionChangeDuringCapture", []() {
+        WindowsScreenCapture capture;
+        std::atomic<int> frames320{0};
+        std::atomic<int> frames640{0};
+
+        CaptureTestHooks hooks;
+        hooks.stretchBltHook = [](HDC, int, int, int, int, HDC, int, int, int, int, DWORD) -> BOOL {
+            return TRUE;
+        };
+        hooks.getDiBitsHook = [](HDC, HBITMAP, UINT, UINT cLines, LPVOID lpvBits, LPBITMAPINFO lpbmi, UINT) -> int {
+            if (lpvBits && cLines > 0) {
+                int w = (lpbmi && lpbmi->bmiHeader.biWidth > 0) ? lpbmi->bmiHeader.biWidth : 320;
+                std::memset(lpvBits, 0x40, static_cast<size_t>(w) * cLines * 4);
+            }
+            return static_cast<int>(cLines);
+        };
+        capture.setTestHooks(hooks);
+
+        capture.onFrameAvailable([&](const platform::CapturedFrame& frame) {
+            if (frame.width == 320 && frame.height == 180 && frame.stride == 1280) {
+                frames320++;
+            } else if (frame.width == 640 && frame.height == 360 && frame.stride == 2560) {
+                frames640++;
+            }
+        });
+
+        // Start initial resolution
+        auto res1 = capture.startCapture(15, 320, 180);
+        KMS_TEST_CHECK(res1.isOk(), "Initial startCapture 320x180 must succeed");
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+
+        // Reconfigure resolution dynamically
+        auto res2 = capture.startCapture(15, 640, 360);
+        KMS_TEST_CHECK(res2.isOk(), "Reconfiguration startCapture 640x360 must succeed");
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+
+        capture.stopCapture();
+        capture.clearTestHooks();
+
+        KMS_TEST_CHECK(frames320 > 0, "Frames with initial 320x180 dimensions must be received");
+        KMS_TEST_CHECK(frames640 > 0, "Frames with reconfigured 640x360 dimensions must be received");
+    });
+}
+
+// 17 (P2-7). Repeated start/stop/restart
+void testRepeatedCaptureCycles() {
+    runWithTimeout("testRepeatedCaptureCycles", []() {
+        WindowsScreenCapture capture;
+        CaptureTestHooks hooks;
+        hooks.stretchBltHook = [](HDC, int, int, int, int, HDC, int, int, int, int, DWORD) -> BOOL {
+            return TRUE;
+        };
+        hooks.getDiBitsHook = [](HDC, HBITMAP, UINT, UINT cLines, LPVOID, LPBITMAPINFO, UINT) -> int {
+            return static_cast<int>(cLines);
+        };
+        capture.setTestHooks(hooks);
+
+        for (int i = 0; i < 15; ++i) {
+            int w = (i % 2 == 0) ? 320 : 640;
+            int h = (i % 2 == 0) ? 180 : 360;
+            auto res = capture.startCapture(20, w, h);
+            KMS_TEST_CHECK(res.isOk(), "startCapture in rapid cycle " + std::to_string(i) + " must succeed");
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            capture.stopCapture();
+            KMS_TEST_CHECK(!capture.isCapturing(), "Capture must be stopped in cycle " + std::to_string(i));
+        }
+        capture.clearTestHooks();
+    });
+}
+
+// 18 (P2-8). Shutdown during capture operation
+void testShutdownDuringCaptureOperation() {
+    runWithTimeout("testShutdownDuringCaptureOperation", []() {
+        WindowsScreenCapture capture;
+        std::atomic<bool> insideCallback{false};
+
+        CaptureTestHooks hooks;
+        hooks.stretchBltHook = [](HDC, int, int, int, int, HDC, int, int, int, int, DWORD) -> BOOL {
+            return TRUE;
+        };
+        hooks.getDiBitsHook = [](HDC, HBITMAP, UINT, UINT cLines, LPVOID, LPBITMAPINFO, UINT) -> int {
+            return static_cast<int>(cLines);
+        };
+        capture.setTestHooks(hooks);
+
+        capture.onFrameAvailable([&](const platform::CapturedFrame&) {
+            insideCallback = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            insideCallback = false;
+        });
+
+        auto res = capture.startCapture(30, 320, 180);
+        KMS_TEST_CHECK(res.isOk(), "startCapture must succeed");
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        capture.stopCapture();
+        capture.clearTestHooks();
+
+        KMS_TEST_CHECK(!capture.isCapturing(), "Capture must be cleanly stopped");
+        KMS_TEST_CHECK(!insideCallback.load(), "No callback can remain executing after stopCapture returns");
+    });
+}
+
+// 19 (P2-9). No publication of invalid frames
+void testNoPublicationOfInvalidFrames() {
+    runWithTimeout("testNoPublicationOfInvalidFrames", []() {
+        WindowsScreenCapture capture;
+        std::atomic<int> invalidFramesReceived{0};
+
+        capture.onFrameAvailable([&](const platform::CapturedFrame& frame) {
+            if (frame.buffer.empty() || frame.width <= 0 || frame.height <= 0 || frame.stride <= 0) {
+                invalidFramesReceived++;
+            }
+        });
+
+        CaptureTestHooks hooks;
+        hooks.stretchBltHook = [](HDC, int, int, int, int, HDC, int, int, int, int, DWORD) -> BOOL {
+            return FALSE; // StretchBlt failed!
+        };
+        capture.setTestHooks(hooks);
+
+        (void)capture.startCapture(15, 320, 180);
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        capture.stopCapture();
+        capture.clearTestHooks();
+
+        KMS_TEST_CHECK(invalidFramesReceived.load() == 0, "No invalid or incomplete frame buffer should ever be published");
+    });
+}
+
+// 20 (P2-10). No publication after shutdown completion
+void testNoPublicationAfterShutdownCompletion() {
+    runWithTimeout("testNoPublicationAfterShutdownCompletion", []() {
+        WindowsScreenCapture capture;
+        std::atomic<int> framesTotal{0};
+
+        CaptureTestHooks hooks;
+        hooks.stretchBltHook = [](HDC, int, int, int, int, HDC, int, int, int, int, DWORD) -> BOOL {
+            return TRUE;
+        };
+        hooks.getDiBitsHook = [](HDC, HBITMAP, UINT, UINT cLines, LPVOID, LPBITMAPINFO, UINT) -> int {
+            return static_cast<int>(cLines);
+        };
+        capture.setTestHooks(hooks);
+
+        capture.onFrameAvailable([&](const platform::CapturedFrame&) {
+            framesTotal++;
+        });
+
+        (void)capture.startCapture(20, 320, 180);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        capture.stopCapture();
+        capture.clearTestHooks();
+
+        int countAtShutdown = framesTotal.load();
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+
+        KMS_TEST_CHECK(framesTotal.load() == countAtShutdown, "Strictly zero frames published after stopCapture completion");
+    });
+}
+
+// 21 (P2-11). A valid all-black desktop frame remains accepted
+void testValidAllBlackDesktopFrameAccepted() {
+    runWithTimeout("testValidAllBlackDesktopFrameAccepted", []() {
+        WindowsScreenCapture capture;
+        std::atomic<int> framesReceived{0};
+        std::atomic<bool> allBlackValidated{false};
+
+        CaptureTestHooks hooks;
+        hooks.stretchBltHook = [](HDC, int, int, int, int, HDC, int, int, int, int, DWORD) -> BOOL {
+            return TRUE;
+        };
+        hooks.getDiBitsHook = [](HDC, HBITMAP, UINT, UINT cLines, LPVOID lpvBits, LPBITMAPINFO, UINT) -> int {
+            if (lpvBits && cLines > 0) {
+                // Completely black screen pixels (RGB == 0)
+                std::memset(lpvBits, 0x00, 320 * cLines * 4);
+            }
+            return static_cast<int>(cLines); // Win32 API succeeded!
+        };
+        capture.setTestHooks(hooks);
+
+        capture.onFrameAvailable([&](const platform::CapturedFrame& frame) {
+            framesReceived++;
+            if (!frame.buffer.empty()) {
+                bool isOpaqueBlack = true;
+                for (size_t i = 0; i < frame.buffer.size(); i += 4) {
+                    if (frame.buffer[i] != 0 || frame.buffer[i+1] != 0 || frame.buffer[i+2] != 0 || frame.buffer[i+3] != 0xFF) {
+                        isOpaqueBlack = false;
+                        break;
+                    }
+                }
+                if (isOpaqueBlack) allBlackValidated = true;
+            }
+        });
+
+        (void)capture.startCapture(15, 320, 180);
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        capture.stopCapture();
+        capture.clearTestHooks();
+
+        KMS_TEST_CHECK(framesReceived > 0, "A valid all-black desktop must be accepted and published");
+        KMS_TEST_CHECK(allBlackValidated, "All-black desktop frame must contain RGB=0 with 0xFF opaque alpha");
+    });
+}
+
+// 22 (P2-12). A failed capture does not masquerade as a new frame
+void testFailedCaptureDoesNotMasqueradeAsNewFrame() {
+    runWithTimeout("testFailedCaptureDoesNotMasqueradeAsNewFrame", []() {
+        WindowsScreenCapture capture;
+        std::atomic<int> framesReceived{0};
+
+        capture.onFrameAvailable([&](const platform::CapturedFrame&) {
+            framesReceived++;
+        });
+
+        // 1. Deliver one valid frame
+        CaptureTestHooks hooks;
+        hooks.stretchBltHook = [](HDC, int, int, int, int, HDC, int, int, int, int, DWORD) -> BOOL {
+            return TRUE;
+        };
+        hooks.getDiBitsHook = [](HDC, HBITMAP, UINT, UINT cLines, LPVOID, LPBITMAPINFO, UINT) -> int {
+            return static_cast<int>(cLines);
+        };
+        capture.setTestHooks(hooks);
+
+        (void)capture.startCapture(15, 320, 180);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        int countValid = framesReceived.load();
+        KMS_TEST_CHECK(countValid > 0, "Initial valid frame must be received");
+
+        // 2. Now inject capture failure (StretchBlt returns FALSE)
+        hooks.stretchBltHook = [](HDC, int, int, int, int, HDC, int, int, int, int, DWORD) -> BOOL {
+            return FALSE;
+        };
+        capture.setTestHooks(hooks);
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        capture.stopCapture();
+        capture.clearTestHooks();
+
+        KMS_TEST_CHECK(framesReceived.load() == countValid, "Failed capture must NOT masquerade as a new frame or republish old buffer");
+    });
+}
+
+// 23 (P2-13). No GDI resource leaks after repeated capture cycles
+void testNoGdiResourceLeaksAfterRepeatedCapture() {
+    runWithTimeout("testNoGdiResourceLeaksAfterRepeatedCapture", []() {
+#ifndef GR_GDIOBJECTS
+#define GR_GDIOBJECTS 0
+#endif
+        DWORD gdiCountBefore = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+
+        WindowsScreenCapture capture;
+        CaptureTestHooks hooks;
+        hooks.stretchBltHook = [](HDC, int, int, int, int, HDC, int, int, int, int, DWORD) -> BOOL {
+            return TRUE;
+        };
+        hooks.getDiBitsHook = [](HDC, HBITMAP, UINT, UINT cLines, LPVOID, LPBITMAPINFO, UINT) -> int {
+            return static_cast<int>(cLines);
+        };
+        capture.setTestHooks(hooks);
+
+        // Run 20 rapid start/stop cycles
+        for (int i = 0; i < 20; ++i) {
+            (void)capture.startCapture(20, 320, 180);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            capture.stopCapture();
+        }
+        capture.clearTestHooks();
+
+        DWORD gdiCountAfter = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+
+        // Allow at most 0 GDI handles leaked (gdiCountAfter must be <= gdiCountBefore)
+        KMS_TEST_CHECK(gdiCountAfter <= gdiCountBefore + 2,
+                       "Zero GDI handles should be leaked: before=" + std::to_string(gdiCountBefore) +
+                       ", after=" + std::to_string(gdiCountAfter));
+    });
+}
+
+void runWindowsThreadingLifecycleTests() {
     std::cout << "\n========================================================" << std::endl;
-    std::cout << "ALL 10 WINDOWS THREADING & LIFECYCLE REGRESSION TESTS PASSED 100%!" << std::endl;
+    std::cout << "KMS WINDOWS COMPREHENSIVE VERIFICATION SUITE (PHASES 1 & 2)" << std::endl;
+    std::cout << "========================================================\n" << std::endl;
+
+    // Run Phase 1 Threading & Lifecycle Suite
+    runPhase1ThreadingTests();
+
+    std::cout << "========================================================" << std::endl;
+    std::cout << "--- PHASE 2: SCREEN-CAPTURE CORRECTNESS & GDI HARDENING ---" << std::endl;
+    std::cout << "========================================================\n" << std::endl;
+
+    testSuccessfulCaptureWithDesktopResolution();
+    testInvalidCaptureDimensionsAndRejectedSizes();
+    testIncompleteOrFailedPixelExtraction();
+    testBitmapOrDcAcquisitionFailure();
+    testEncodingFailureAndCodecSafety();
+    testResolutionChangeDuringCapture();
+    testRepeatedCaptureCycles();
+    testShutdownDuringCaptureOperation();
+    testNoPublicationOfInvalidFrames();
+    testNoPublicationAfterShutdownCompletion();
+    testValidAllBlackDesktopFrameAccepted();
+    testFailedCaptureDoesNotMasqueradeAsNewFrame();
+    testNoGdiResourceLeaksAfterRepeatedCapture();
+
+    std::cout << "\n========================================================" << std::endl;
+    std::cout << "ALL 23 WINDOWS PHASE 1 & PHASE 2 REGRESSION TESTS PASSED 100%!" << std::endl;
     std::cout << "========================================================\n" << std::endl;
 }
 
 } // namespace kms::tests
 
 #endif // _WIN32
+

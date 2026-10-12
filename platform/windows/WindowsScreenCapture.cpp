@@ -19,6 +19,47 @@
 
 namespace kms::platform::windows {
 
+namespace {
+// RAII guards for Win32 GDI objects
+struct ScopedDC {
+    HDC hdc{nullptr};
+    HWND hwnd{nullptr};
+    ~ScopedDC() {
+        if (hdc) {
+            ::ReleaseDC(hwnd, hdc);
+        }
+    }
+};
+
+struct ScopedMemDC {
+    HDC hdc{nullptr};
+    ~ScopedMemDC() {
+        if (hdc) {
+            ::DeleteDC(hdc);
+        }
+    }
+};
+
+struct ScopedBitmap {
+    HBITMAP hbm{nullptr};
+    ~ScopedBitmap() {
+        if (hbm) {
+            ::DeleteObject(hbm);
+        }
+    }
+};
+
+struct ScopedSelect {
+    HDC hdc{nullptr};
+    HGDIOBJ hOld{nullptr};
+    ~ScopedSelect() {
+        if (hdc && hOld) {
+            ::SelectObject(hdc, hOld);
+        }
+    }
+};
+} // namespace
+
 WindowsScreenCapture::WindowsScreenCapture() = default;
 
 WindowsScreenCapture::~WindowsScreenCapture() {
@@ -44,6 +85,13 @@ core::Result<void> WindowsScreenCapture::initialize() {
 core::Result<void> WindowsScreenCapture::startCapture(int targetFps, int targetWidth, int targetHeight) {
     (void)initialize();
 
+    // Bounds check: reject configurations that exceed maximum supported hardware boundaries
+    if (targetWidth > MAX_CAPTURE_WIDTH || targetHeight > MAX_CAPTURE_HEIGHT || targetFps > MAX_CAPTURE_FPS) {
+        return core::Result<void>::err("Requested capture parameters exceed maximum supported limits (Max: " +
+                                     std::to_string(MAX_CAPTURE_WIDTH) + "x" + std::to_string(MAX_CAPTURE_HEIGHT) +
+                                     " @" + std::to_string(MAX_CAPTURE_FPS) + " FPS)");
+    }
+
     {
         std::unique_lock<std::mutex> lock(m_stateMutex);
 
@@ -62,9 +110,9 @@ core::Result<void> WindowsScreenCapture::startCapture(int targetFps, int targetW
         }
 
         m_state = ScreenCaptureState::Starting;
-        m_targetFps = (targetFps > 0) ? targetFps : 2;
-        m_targetWidth = (targetWidth > 0) ? targetWidth : 320;
-        m_targetHeight = (targetHeight > 0) ? targetHeight : 180;
+        m_targetFps = (targetFps > 0) ? targetFps : DEFAULT_CAPTURE_FPS;
+        m_targetWidth = (targetWidth > 0) ? targetWidth : DEFAULT_CAPTURE_WIDTH;
+        m_targetHeight = (targetHeight > 0) ? targetHeight : DEFAULT_CAPTURE_HEIGHT;
 
         m_stopRequested = false;
         m_workerExited = false;
@@ -129,7 +177,16 @@ void WindowsScreenCapture::stopCapture() {
                 }
             }
             threadToJoin.join();
+        } else {
+            // Re-entrant call from worker itself: thread cannot join itself
+            threadToJoin.detach();
         }
+    }
+
+    // Synchronously wait for any in-flight callback execution to finish
+    {
+        std::unique_lock<std::mutex> cbLock(m_callbackMutex);
+        m_callbackCv.wait(cbLock, [this] { return !m_callbackInFlight; });
     }
 
     {
@@ -145,6 +202,11 @@ void WindowsScreenCapture::stopCapture() {
 
 bool WindowsScreenCapture::isCapturing() const noexcept {
     return m_isCapturing.load(std::memory_order_relaxed);
+}
+
+ScreenCaptureState WindowsScreenCapture::getLifecycleState() const noexcept {
+    std::lock_guard<std::mutex> lock(m_stateMutex);
+    return m_state;
 }
 
 std::vector<ScreenResolution> WindowsScreenCapture::getAvailableDisplays() const {
@@ -169,8 +231,20 @@ std::vector<ScreenResolution> WindowsScreenCapture::getAvailableDisplays() const
 }
 
 void WindowsScreenCapture::onFrameAvailable(FrameCallback callback) {
-    std::lock_guard<std::mutex> lock(m_callbackMutex);
+    std::unique_lock<std::mutex> lock(m_callbackMutex);
+    // If updating or clearing callback, wait for any in-flight invocation to finish
+    m_callbackCv.wait(lock, [this] { return !m_callbackInFlight; });
     m_callback = std::move(callback);
+}
+
+void WindowsScreenCapture::setTestHooks(CaptureTestHooks hooks) {
+    std::lock_guard<std::mutex> lock(m_hooksMutex);
+    m_testHooks = std::move(hooks);
+}
+
+void WindowsScreenCapture::clearTestHooks() {
+    std::lock_guard<std::mutex> lock(m_hooksMutex);
+    m_testHooks = {};
 }
 
 void WindowsScreenCapture::captureWorker() {
@@ -180,7 +254,7 @@ void WindowsScreenCapture::captureWorker() {
         auto startTime = steady_clock::now();
 
         int fps = m_targetFps.load(std::memory_order_relaxed);
-        if (fps <= 0) fps = 2;
+        if (fps <= 0) fps = DEFAULT_CAPTURE_FPS;
         auto frameInterval = milliseconds(1000 / fps);
 
         int curWidth = m_targetWidth.load(std::memory_order_relaxed);
@@ -191,12 +265,20 @@ void WindowsScreenCapture::captureWorker() {
             if (!m_stopRequested.load(std::memory_order_relaxed)) {
                 FrameCallback cb;
                 {
-                    std::lock_guard<std::mutex> lock(m_callbackMutex);
-                    cb = m_callback;
+                    std::unique_lock<std::mutex> lock(m_callbackMutex);
+                    if (!m_stopRequested.load(std::memory_order_relaxed) && m_callback) {
+                        cb = m_callback;
+                        m_callbackInFlight = true;
+                    }
                 }
                 // Invoke callback outside m_callbackMutex and verify stop has not been requested
                 if (cb && !m_stopRequested.load(std::memory_order_relaxed)) {
                     cb(frame);
+                }
+                if (cb) {
+                    std::lock_guard<std::mutex> lock(m_callbackMutex);
+                    m_callbackInFlight = false;
+                    m_callbackCv.notify_all();
                 }
             }
         }
@@ -222,8 +304,28 @@ void WindowsScreenCapture::captureWorker() {
 }
 
 bool WindowsScreenCapture::captureScreenGdi(CapturedFrame& outFrame, int targetWidth, int targetHeight) {
-    HDC hdcScreen = GetDC(nullptr);
-    if (!hdcScreen) return false;
+    if (targetWidth <= 0 || targetHeight <= 0 || targetWidth > MAX_CAPTURE_WIDTH || targetHeight > MAX_CAPTURE_HEIGHT) {
+        return false;
+    }
+
+    // Check safe arithmetic for buffer allocation (avoid integer overflow)
+    uint64_t totalBytes = static_cast<uint64_t>(targetWidth) * static_cast<uint64_t>(targetHeight) * 4ULL;
+    if (totalBytes > 128ULL * 1024ULL * 1024ULL) {
+        core::Logger::instance().warn("Screen capture rejected: buffer size " + std::to_string(totalBytes) + " exceeds limit");
+        return false;
+    }
+
+    CaptureTestHooks hooks;
+    {
+        std::lock_guard<std::mutex> hLock(m_hooksMutex);
+        hooks = m_testHooks;
+    }
+
+    HDC rawScreenDc = hooks.getDcHook ? hooks.getDcHook() : ::GetDC(nullptr);
+    if (!rawScreenDc) {
+        return false;
+    }
+    ScopedDC hdcScreen{rawScreenDc, nullptr};
 
     int vLeft = GetSystemMetrics(SM_XVIRTUALSCREEN);
     int vTop = GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -238,64 +340,74 @@ bool WindowsScreenCapture::captureScreenGdi(CapturedFrame& outFrame, int targetW
     }
 
     if (vWidth <= 0 || vHeight <= 0) {
-        ReleaseDC(nullptr, hdcScreen);
         return false;
     }
 
-    HDC hdcMem = CreateCompatibleDC(hdcScreen);
-    if (!hdcMem) {
-        ReleaseDC(nullptr, hdcScreen);
+    HDC rawMemDc = hooks.createCompatibleDcHook ? hooks.createCompatibleDcHook(hdcScreen.hdc) : ::CreateCompatibleDC(hdcScreen.hdc);
+    if (!rawMemDc) {
         return false;
     }
+    ScopedMemDC hdcMem{rawMemDc};
 
-    HBITMAP hBitmap = CreateCompatibleBitmap(hdcScreen, targetWidth, targetHeight);
-    if (!hBitmap) {
-        DeleteDC(hdcMem);
-        ReleaseDC(nullptr, hdcScreen);
+    HBITMAP rawBitmap = hooks.createCompatibleBitmapHook ? hooks.createCompatibleBitmapHook(hdcScreen.hdc, targetWidth, targetHeight)
+                                                         : ::CreateCompatibleBitmap(hdcScreen.hdc, targetWidth, targetHeight);
+    if (!rawBitmap) {
         return false;
     }
+    ScopedBitmap hBitmap{rawBitmap};
 
-    HGDIOBJ hOldBitmap = SelectObject(hdcMem, hBitmap);
-    SetStretchBltMode(hdcMem, HALFTONE);
-    SetBrushOrgEx(hdcMem, 0, 0, nullptr);
+    HGDIOBJ rawOldBitmap = ::SelectObject(hdcMem.hdc, hBitmap.hbm);
+    if (!rawOldBitmap || rawOldBitmap == HGDI_ERROR) {
+        return false;
+    }
+    ScopedSelect selectGuard{hdcMem.hdc, rawOldBitmap};
+
+    ::SetStretchBltMode(hdcMem.hdc, HALFTONE);
+    ::SetBrushOrgEx(hdcMem.hdc, 0, 0, nullptr);
 
     // Blit and downscale in single operation from virtual desktop coordinates
-    BOOL bltOk = StretchBlt(hdcMem, 0, 0, targetWidth, targetHeight,
-                            hdcScreen, vLeft, vTop, vWidth, vHeight,
-                            SRCCOPY);
+    BOOL bltOk = hooks.stretchBltHook ? hooks.stretchBltHook(hdcMem.hdc, 0, 0, targetWidth, targetHeight,
+                                                            hdcScreen.hdc, vLeft, vTop, vWidth, vHeight, SRCCOPY)
+                                      : ::StretchBlt(hdcMem.hdc, 0, 0, targetWidth, targetHeight,
+                                                     hdcScreen.hdc, vLeft, vTop, vWidth, vHeight, SRCCOPY);
 
     if (!bltOk) {
-        SelectObject(hdcMem, hOldBitmap);
-        DeleteObject(hBitmap);
-        DeleteDC(hdcMem);
-        ReleaseDC(nullptr, hdcScreen);
         return false;
     }
 
     BITMAPINFO bmi{};
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     bmi.bmiHeader.biWidth = targetWidth;
-    bmi.bmiHeader.biHeight = -targetHeight; // Top-down DIB
+    bmi.bmiHeader.biHeight = -targetHeight; // Top-down uncompressed DIB
     bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32; // 32-bit BGRA
+    bmi.bmiHeader.biBitCount = 32;          // 32-bit BGRA
     bmi.bmiHeader.biCompression = BI_RGB;
 
-    size_t dataSize = targetWidth * targetHeight * 4;
-    outFrame.buffer.resize(dataSize);
+    try {
+        outFrame.buffer.resize(static_cast<size_t>(totalBytes));
+    } catch (const std::bad_alloc&) {
+        core::Logger::instance().warn("Screen capture failed: buffer memory allocation failure");
+        return false;
+    }
 
-    int dibRes = GetDIBits(hdcMem, hBitmap, 0, targetHeight, outFrame.buffer.data(), &bmi, DIB_RGB_COLORS);
+    int dibRes = hooks.getDiBitsHook ? hooks.getDiBitsHook(hdcMem.hdc, hBitmap.hbm, 0, targetHeight,
+                                                           outFrame.buffer.data(), &bmi, DIB_RGB_COLORS)
+                                     : ::GetDIBits(hdcMem.hdc, hBitmap.hbm, 0, targetHeight,
+                                                   outFrame.buffer.data(), &bmi, DIB_RGB_COLORS);
 
-    // Cleanup GDI handles
-    SelectObject(hdcMem, hOldBitmap);
-    DeleteObject(hBitmap);
-    DeleteDC(hdcMem);
-    ReleaseDC(nullptr, hdcScreen);
-
-    // Reject frame if GetDIBits didn't read full height
-    if (dibRes != targetHeight) {
+    // Reject frame if GetDIBits failed or didn't read full expected height
+    if (dibRes != targetHeight || dibRes <= 0) {
+        outFrame.buffer.clear();
         core::Logger::instance().warn("GetDIBits incomplete: got " + std::to_string(dibRes) + 
                                      " scanlines, expected " + std::to_string(targetHeight));
         return false;
+    }
+
+    // Enforce full alpha opacity (0xFF) on 32-bit BGRA buffer so pixels are not rendered transparent
+    uint8_t* p = outFrame.buffer.data();
+    size_t numPixels = static_cast<size_t>(targetWidth) * static_cast<size_t>(targetHeight);
+    for (size_t i = 0; i < numPixels; ++i) {
+        p[i * 4 + 3] = 0xFF;
     }
 
     outFrame.width = targetWidth;
@@ -312,3 +424,4 @@ bool WindowsScreenCapture::captureScreenGdi(CapturedFrame& outFrame, int targetW
 
 } // namespace kms::platform::windows
 #endif
+

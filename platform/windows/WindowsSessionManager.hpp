@@ -69,14 +69,20 @@ private:
     std::vector<DialogTask> m_dialogTasks;
 #endif
 
-    // Lifecycle state management
+    // Lock Ordering Hierarchy:
+    // Level 1: m_lifecycleMutex (coarse session state transitions: lockScreen, unlockScreen)
+    // Level 2: m_curtainMutex   (curtain thread coordination and HWND lifecycle)
+    // Level 3: m_dialogMutex    (dialog task collection and thread extraction)
+    // Level 4: m_messageMutex   (leaf lock: string read/write only; NEVER held across joins, waits, or other locks)
+
+    // Level 1: Lifecycle state management
     mutable std::mutex m_lifecycleMutex;
     SessionLockState m_sessionState{SessionLockState::Unlocked};
 
     std::atomic<bool> m_isLocked{false};
     std::atomic<bool> m_osLockEngaged{false};
 
-    // Separate message lock: NEVER held across thread joins
+    // Level 4: Leaf message lock
     mutable std::mutex m_messageMutex;
     std::string m_lockMessage;
 };

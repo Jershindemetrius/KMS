@@ -51,6 +51,8 @@ void WindowsClipboardControl::stopWatchdogInternal() {
     if (threadToJoin.joinable()) {
         if (std::this_thread::get_id() != threadToJoin.get_id()) {
             threadToJoin.join();
+        } else {
+            threadToJoin.detach();
         }
     }
 }

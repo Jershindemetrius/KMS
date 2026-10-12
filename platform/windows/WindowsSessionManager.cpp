@@ -36,6 +36,11 @@ static LRESULT CALLBACK DialogCbtProc(int nCode, WPARAM wParam, LPARAM lParam) {
                 s_tlDialogHwnd->store(hWnd);
             }
         }
+    } else if (nCode == HCBT_DESTROYWND) {
+        HWND hWnd = reinterpret_cast<HWND>(wParam);
+        if (s_tlDialogHwnd && s_tlDialogHwnd->load() == hWnd) {
+            s_tlDialogHwnd->store(nullptr);
+        }
     }
     return CallNextHookEx(s_tlDialogHook, nCode, wParam, lParam);
 }
@@ -301,6 +306,8 @@ void WindowsSessionManager::stopCurtainInternal() {
     if (threadToJoin.joinable()) {
         if (std::this_thread::get_id() != threadToJoin.get_id()) {
             threadToJoin.join();
+        } else {
+            threadToJoin.detach();
         }
     }
 }
