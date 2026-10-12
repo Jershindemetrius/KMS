@@ -212,7 +212,10 @@ core::Result<void> DatabaseManager::initialize(const std::string& dbFilePath) {
     }
 
     if (!dbFilePath.empty()) {
-        m_config.filePath = dbFilePath;
+        if (m_config.filePath != dbFilePath) {
+            m_config.filePath = dbFilePath;
+            m_initialized = false;
+        }
     } else if (m_config.filePath == "data/kms_database.json" || m_config.filePath.empty()) {
         m_config.filePath = resolveSafeDatabasePath("");
     }
@@ -224,6 +227,13 @@ core::Result<void> DatabaseManager::initialize(const std::string& dbFilePath) {
     auto loadRes = loadFromDisk_locked();
     if (!loadRes.isOk()) {
         std::error_code ec;
+        // If error indicates unrecoverable corruption or quarantine, fail closed immediately
+        if (loadRes.error().find("Corrupted database") != std::string::npos ||
+            loadRes.error().find("DATABASE_CORRUPTION") != std::string::npos) {
+            KMS_LOG_ERROR("Database file exists but could not be loaded or recovered: " + loadRes.error());
+            return loadRes;
+        }
+
         if (!fs::exists(m_config.filePath, ec)) {
             KMS_LOG_INFO("Database file does not exist (" + loadRes.error() + "). Creating fresh database file.");
             (void)seedInitialDataIfEmpty_locked();
@@ -254,6 +264,7 @@ void DatabaseManager::disconnect() {
         m_connected = false;
         KMS_LOG_INFO("KMS Database Engine disconnected and flushed to disk.");
     }
+    m_initialized = false;
 }
 
 bool DatabaseManager::isConnected() const noexcept {
@@ -489,6 +500,7 @@ core::Result<void> DatabaseManager::loadFromDisk_locked() {
             d.currentUserId = d.assignedUserId;
             d.assignedUserRole = dVal["assignedUserRole"].asStringOr("");
             d.authToken = dVal["authToken"].asStringOr("");
+            d.provisioningSecret = dVal["provisioningSecret"].asStringOr("");
             d.registeredAtMs = dVal["registeredAtMs"].asInt64(0);
             d.lastSeenAtMs = dVal["lastSeenAtMs"].asInt64(0);
             d.revision = static_cast<uint64_t>(dVal["revision"].asInt64(1));
@@ -765,6 +777,7 @@ core::Result<void> DatabaseManager::commitCandidateState_locked(
         dObj["currentUserId"] = d.currentUserId;
         dObj["assignedUserRole"] = d.assignedUserRole;
         dObj["authToken"] = d.authToken;
+        dObj["provisioningSecret"] = d.provisioningSecret;
         dObj["registeredAtMs"] = d.registeredAtMs;
         dObj["lastSeenEpochMs"] = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(d.lastSeen.time_since_epoch()).count());
         dObj["lastSeenAtMs"] = dObj["lastSeenEpochMs"];

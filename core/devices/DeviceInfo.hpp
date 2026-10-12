@@ -31,6 +31,7 @@ struct DeviceInfo {
     std::string assignedUserId;             // Alias / mirror of currentUserId
     std::string assignedUserRole;           // Assigned User Role ("Student", "Faculty")
     std::string authToken;                  // Cryptographic bearer token issued upon registration for secure agent APIs
+    std::string provisioningSecret;         // Single-use enrollment secret for secure initial workstation claiming
 
     uint64_t revision{1};
     int64_t updatedAtMs{0};

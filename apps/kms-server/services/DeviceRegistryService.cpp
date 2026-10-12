@@ -26,6 +26,36 @@ DeviceRegistryService::DeviceRegistryService() {
     reloadFromDatabase();
 }
 
+DeviceRegistryService::~DeviceRegistryService() {
+    stopPeriodicSweep();
+}
+
+void DeviceRegistryService::startPeriodicSweep(std::chrono::seconds interval) {
+    if (m_sweepRunning.load()) return;
+    m_sweepRunning.store(true);
+    m_sweepThread = std::thread([this, interval]() {
+        while (m_sweepRunning.load()) {
+            {
+                std::unique_lock<std::mutex> lk(m_sweepCvMutex);
+                m_sweepCv.wait_for(lk, interval, [this]() { return !m_sweepRunning.load(); });
+            }
+            if (!m_sweepRunning.load()) break;
+            sweepOfflineDevices(std::chrono::seconds(core::constants::HEARTBEAT_TIMEOUT_SECONDS));
+        }
+    });
+    KMS_LOG_INFO("DeviceRegistryService: Periodic background offline sweep started (interval=" + std::to_string(interval.count()) + "s)");
+}
+
+void DeviceRegistryService::stopPeriodicSweep() {
+    if (m_sweepRunning.exchange(false)) {
+        m_sweepCv.notify_all();
+        if (m_sweepThread.joinable()) {
+            m_sweepThread.join();
+        }
+        KMS_LOG_INFO("DeviceRegistryService: Periodic background offline sweep stopped.");
+    }
+}
+
 void DeviceRegistryService::reloadFromDatabase() {
     std::lock_guard<std::mutex> lock(m_mutex);
     (void)db::DatabaseManager::instance().initialize();
@@ -174,9 +204,23 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
         bool isEnrolled = (it->second.registeredAtMs > 0) ||
                           (it->second.status == core::DeviceStatus::Online) ||
                           (it->second.status == core::DeviceStatus::InSession);
-        if (isEnrolled && !it->second.authToken.empty()) {
-            if (device.authToken.empty() || !core::security::CryptoUtils::constantTimeCompare(device.authToken, it->second.authToken)) {
-                return core::Result<void>::err("Device token mismatch: unauthorized device update attempt");
+        if (isEnrolled) {
+            // Replay protection: if client provided a provisioning secret for already-enrolled device
+            if (!device.provisioningSecret.empty() && it->second.provisioningSecret.empty()) {
+                return core::Result<void>::err("Provisioning secret already consumed for enrolled device");
+            }
+            if (!it->second.authToken.empty()) {
+                if (device.authToken.empty() || !core::security::CryptoUtils::constantTimeCompare(device.authToken, it->second.authToken)) {
+                    return core::Result<void>::err("Device token mismatch: unauthorized device update attempt");
+                }
+            }
+        } else {
+            // Pre-provisioned device initial claiming
+            if (!it->second.provisioningSecret.empty()) {
+                if (device.provisioningSecret.empty() ||
+                    !core::security::CryptoUtils::constantTimeCompare(device.provisioningSecret, it->second.provisioningSecret)) {
+                    return core::Result<void>::err("Invalid or missing provisioning secret for pre-provisioned device");
+                }
             }
         }
 
@@ -195,13 +239,22 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
         }
         if (!device.authToken.empty()) {
             updatedDev.authToken = device.authToken;
+        } else if (updatedDev.authToken.empty()) {
+            updatedDev.authToken = core::security::CryptoUtils::generateSalt(32);
+        }
+        // Consume single-use provisioning secret on successful enrollment
+        if (!it->second.provisioningSecret.empty() && !device.provisioningSecret.empty()) {
+            updatedDev.provisioningSecret.clear();
         }
         if (device.registeredAtMs > 0) {
             updatedDev.registeredAtMs = device.registeredAtMs;
+        } else if (updatedDev.registeredAtMs == 0) {
+            updatedDev.registeredAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         }
 
-        if (updatedDev.status == core::DeviceStatus::Approved || updatedDev.status == core::DeviceStatus::Offline) {
-            updatedDev.status = core::DeviceStatus::Online;
+        if (updatedDev.status == core::DeviceStatus::Approved || updatedDev.status == core::DeviceStatus::Offline ||
+            (!it->second.provisioningSecret.empty())) {
+            updatedDev.status = core::DeviceStatus::Approved;
         }
 
         auto dbRes = db::DatabaseManager::instance().saveDevice(updatedDev);
@@ -221,11 +274,15 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
     } else {
         // New registration
         core::DeviceInfo newDev = device;
-        if (newDev.status == core::DeviceStatus::Unregistered) {
+        bool isPreProvisioned = !newDev.provisioningSecret.empty() && newDev.registeredAtMs == 0;
+        if (!isPreProvisioned && newDev.status == core::DeviceStatus::Unregistered) {
             newDev.status = core::DeviceStatus::PendingApproval;
         }
-        if (newDev.authToken.empty()) {
-            newDev.authToken = core::Uuid::generateV4();
+        if (!isPreProvisioned && newDev.authToken.empty()) {
+            newDev.authToken = core::security::CryptoUtils::generateSalt(32);
+        }
+        if (!isPreProvisioned && newDev.registeredAtMs == 0) {
+            newDev.registeredAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         }
         newDev.lastSeen = std::chrono::system_clock::now();
 
@@ -581,6 +638,27 @@ core::Result<void> DeviceRegistryService::revokeDevice(const core::DeviceId& dev
 
     AuditService::instance().recordEvent(actorId.empty() ? "admin" : actorId, core::UserRole::Admin, "DEVICE_REVOKED", "SUCCESS", "Revoked credentials for device " + deviceId, deviceId);
     return core::Result<void>::ok();
+}
+
+core::Result<std::string> DeviceRegistryService::rotateDeviceCredentials(const core::DeviceId& deviceId, const std::string& actorId) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_devices.find(deviceId);
+    if (it == m_devices.end()) {
+        return core::Result<std::string>::err("Device not found: " + deviceId);
+    }
+    if (it->second.status == core::DeviceStatus::Disabled || it->second.status == core::DeviceStatus::Revoked) {
+        return core::Result<std::string>::err("Cannot rotate credentials for disabled or revoked device");
+    }
+    std::string newTok = core::security::CryptoUtils::generateSalt(32);
+    it->second.authToken = newTok;
+    it->second.revision++;
+    auto dbRes = db::DatabaseManager::instance().saveDevice(it->second);
+    if (!dbRes.isOk()) {
+        return core::Result<std::string>::err("Failed to persist rotated credentials: " + dbRes.error());
+    }
+    AuditService::instance().recordEvent(actorId.empty() ? "system" : actorId, core::UserRole::Admin, "DEVICE_CREDENTIALS_ROTATED", "SUCCESS", "Rotated credentials for device " + deviceId, deviceId);
+    KMS_LOG_INFO("Rotated credentials for device " + it->second.hostname + " (" + deviceId + ")");
+    return core::Result<std::string>::ok(newTok);
 }
 
 std::optional<core::DeviceInfo> DeviceRegistryService::getUserDevice(const core::UserId& userId) const {

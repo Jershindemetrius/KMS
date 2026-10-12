@@ -10,6 +10,9 @@
 #include <vector>
 #include <optional>
 #include <chrono>
+#include <thread>
+#include <atomic>
+#include <condition_variable>
 
 namespace kms::server::services {
 
@@ -33,6 +36,7 @@ public:
     [[nodiscard]] core::Result<void> disableDevice(const core::DeviceId& deviceId, const std::string& actorId = "");
     [[nodiscard]] core::Result<void> enableDevice(const core::DeviceId& deviceId, const std::string& actorId = "");
     [[nodiscard]] core::Result<void> revokeDevice(const core::DeviceId& deviceId, const std::string& actorId = "");
+    [[nodiscard]] core::Result<std::string> rotateDeviceCredentials(const core::DeviceId& deviceId, const std::string& actorId = "");
 
     [[nodiscard]] std::optional<core::DeviceInfo> getDevice(const core::DeviceId& deviceId) const;
     [[nodiscard]] std::optional<core::DeviceInfo> getByMac(const std::string& mac) const;
@@ -45,6 +49,8 @@ public:
     [[nodiscard]] std::vector<core::DeviceInfo> getAssignedDevices() const;
     [[nodiscard]] size_t getOnlineDeviceCount() const;
     [[nodiscard]] size_t sweepOfflineDevices(std::chrono::seconds timeout = std::chrono::seconds(core::constants::HEARTBEAT_TIMEOUT_SECONDS));
+    void startPeriodicSweep(std::chrono::seconds interval = std::chrono::seconds(10));
+    void stopPeriodicSweep();
 
 struct ScreenFrameBuffer {
     std::vector<uint8_t> data;
@@ -94,6 +100,7 @@ struct DeviceCommand {
     };
 
     DeviceRegistryService();
+    ~DeviceRegistryService();
     mutable std::mutex m_mutex;
     std::map<core::DeviceId, core::DeviceInfo> m_devices;
     std::map<std::string, core::DeviceId> m_macIndex;          // Normalized MAC -> Canonical deviceId
@@ -105,6 +112,11 @@ struct DeviceCommand {
     uint64_t m_nextBroadcastSeq{1};
     std::map<core::DeviceId, uint64_t> m_deviceLastBroadcastSeq;
     std::map<core::DeviceId, int64_t> m_lastHeartbeatPersistedMs;
+
+    std::thread m_sweepThread;
+    std::atomic<bool> m_sweepRunning{false};
+    std::condition_variable m_sweepCv;
+    std::mutex m_sweepCvMutex;
 };
 
 } // namespace kms::server::services

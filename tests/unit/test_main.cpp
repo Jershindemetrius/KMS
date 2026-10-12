@@ -45,6 +45,7 @@ namespace kms::tests {
     void runWindowsRemoteInputClipboardTests();
     void runWindowsProcessRestrictionSessionUiTests();
     void runNetworkMultiDeviceReliabilityTests();
+    void runWindowsSecurityLanVerificationTests();
 #endif
 }
 
@@ -75,7 +76,7 @@ int main(int argc, char* argv[]) {
         "offlinedb", "secbound", "bulk", "watchdog", "scale60",
         "frames304", "reconnect", "stress-screen", "stress-res",
         "tls", "classmgmt", "hardening24", "winthread", "wininput",
-        "winproc", "winnet"
+        "winproc", "winnet", "winsec"
     };
     if (listOnly) {
         for (const char* n : kSuiteNames) std::cout << n << "\n";
@@ -175,6 +176,9 @@ int main(int argc, char* argv[]) {
 
     // 16. Windows Network & Multi-Device Reliability Suite (PHASE 5)
     if (want("winnet")) kms::tests::runNetworkMultiDeviceReliabilityTests();
+
+    // 17. Windows Security, Enrollment Hardening & Physical LAN Verification Suite (PHASE 5.1)
+    if (want("winsec")) kms::tests::runWindowsSecurityLanVerificationTests();
 #endif
 
     // Clean up test database file

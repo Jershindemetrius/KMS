@@ -2251,6 +2251,33 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
+    // 16a-2. Device Management: Rotate Device Credentials
+    router.post("/api/v1/devices/:id/rotate-credentials", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess) {
+            return HttpResponse::error(401, "Authentication token required");
+        }
+        if (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Administrator or Faculty role required");
+        }
+
+        std::string deviceId = req.getPathParam("id");
+        auto rotateRes = services::DeviceRegistryService::instance().rotateDeviceCredentials(deviceId, sess->userId);
+        if (!rotateRes.isOk()) {
+            if (rotateRes.error().find("not found") != std::string::npos || rotateRes.error().find("Device not found") != std::string::npos) {
+                return HttpResponse::error(404, rotateRes.error());
+            }
+            return HttpResponse::error(400, rotateRes.error());
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["deviceId"] = deviceId;
+        resp["authToken"] = rotateRes.value();
+        return HttpResponse::ok(resp);
+    });
+
     // 16b. Device Management: Update Device (Full update)
     router.put("/api/v1/devices/:id", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
@@ -2529,6 +2556,16 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (body["platform"].isString()) dev.platform = body["platform"].asString();
         else if (body["os"].isString()) dev.platform = body["os"].asString();
 
+        std::string provSecret = req.getHeader("x-enrollment-secret");
+        if (provSecret.empty()) provSecret = req.getHeader("x-provisioning-secret");
+        if (provSecret.empty() && body.hasKey("provisioningSecret") && body["provisioningSecret"].isString()) {
+            provSecret = body["provisioningSecret"].asString();
+        }
+        if (provSecret.empty() && body.hasKey("enrollmentSecret") && body["enrollmentSecret"].isString()) {
+            provSecret = body["enrollmentSecret"].asString();
+        }
+        dev.provisioningSecret = provSecret;
+
         std::string campusToken = req.headers.count("x-campus-token") ? req.headers.at("x-campus-token") : req.getBearerToken();
         bool isAuthenticated = false;
         if (!campusToken.empty()) {
@@ -2562,16 +2599,32 @@ void ApiController::registerRoutes(HttpRouter& router) {
             bool isEnrolled = (existing->registeredAtMs > 0) ||
                               (existing->status == core::DeviceStatus::Online) ||
                               (existing->status == core::DeviceStatus::InSession);
-            if (isEnrolled && !existing->authToken.empty() && !isAuthenticated) {
-                if (devToken.empty() || !core::security::CryptoUtils::constantTimeCompare(devToken, existing->authToken)) {
-                    return HttpResponse::error(403, "Invalid device credentials: valid device token required to update enrolled device");
+            if (isEnrolled) {
+                // Replay protection: if client provides a provisioning secret for an already-enrolled device
+                if (!provSecret.empty() && existing->provisioningSecret.empty()) {
+                    return HttpResponse::error(403, "Provisioning secret already consumed for enrolled device");
+                }
+                if (!existing->authToken.empty() && !isAuthenticated) {
+                    if (devToken.empty() || !core::security::CryptoUtils::constantTimeCompare(devToken, existing->authToken)) {
+                        return HttpResponse::error(403, "Invalid device credentials: valid device token required to update enrolled device");
+                    }
+                }
+            } else {
+                // Pre-provisioned device initial claiming
+                if (!existing->provisioningSecret.empty()) {
+                    if (provSecret.empty() ||
+                        !core::security::CryptoUtils::constantTimeCompare(provSecret, existing->provisioningSecret)) {
+                        return HttpResponse::error(403, "Invalid or missing provisioning secret for pre-provisioned device");
+                    }
                 }
             }
 
-            dev.authToken = existing->authToken.empty() ? core::Uuid::generateV4() : existing->authToken;
-            dev.status = (existing->status == core::DeviceStatus::Approved || existing->status == core::DeviceStatus::Online)
+            dev.authToken = existing->authToken.empty() ? core::security::CryptoUtils::generateSalt(32) : existing->authToken;
+            dev.status = (existing->status == core::DeviceStatus::Approved || existing->status == core::DeviceStatus::Online ||
+                          (!existing->provisioningSecret.empty()))
                          ? core::DeviceStatus::Approved : existing->status;
             dev.deviceId = existing->deviceId;
+            dev.provisioningSecret = provSecret;
             dev.registeredAtMs = (existing->registeredAtMs > 0) ? existing->registeredAtMs :
                 std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         } else {
@@ -2580,7 +2633,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             if (allDevs.size() >= 500) {
                 return HttpResponse::error(429, "Device registry capacity reached. Administrator review required.");
             }
-            dev.authToken = core::Uuid::generateV4();
+            dev.authToken = core::security::CryptoUtils::generateSalt(32);
             dev.status = isAuthenticated ? core::DeviceStatus::Approved : core::DeviceStatus::PendingApproval;
             dev.registeredAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         }
@@ -2622,10 +2675,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (token.empty()) {
             token = req.getBearerToken();
         }
-        if (!devOpt->authToken.empty()) {
-            if (token.empty() || !core::security::CryptoUtils::constantTimeCompare(token, devOpt->authToken)) {
-                return HttpResponse::error(401, "Invalid or missing device authentication token");
-            }
+        if (token.empty() || devOpt->authToken.empty() || !core::security::CryptoUtils::constantTimeCompare(token, devOpt->authToken)) {
+            return HttpResponse::error(401, "Invalid or missing device authentication token");
         }
 
         std::string clientIp = body["currentIp"].isString() ? body["currentIp"].asString() : "";
@@ -2935,42 +2986,66 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.get("/devices/grid", devicesGridHandler);
 
     // 24. WebRTC Screen Streaming & Signaling Endpoints
-    // 24a. Post WebRTC Offer
-    router.post("/api/v1/streams/:deviceId/offer", [](const HttpRequest& req) {
-        std::string token = req.getHeader("x-device-token");
-        if (token.empty()) token = req.getBearerToken();
-        if (token.empty()) return HttpResponse::error(401, "Authentication token required");
+    struct StreamCallerAuth {
+        bool authenticated = false;
+        std::string callerId;
+        core::UserRole role = core::UserRole::Student;
+        bool isDevice = false;
+        std::string error;
+    };
 
-        std::string deviceId = req.getPathParam("deviceId");
+    auto authenticateStreamCaller = [](const HttpRequest& req, const std::string& targetDeviceId) -> StreamCallerAuth {
+        StreamCallerAuth res;
+        std::string bearer = req.getBearerToken();
+        std::string devToken = req.getHeader("x-device-token");
 
-        // Validate device token if provided via x-device-token header
-        bool deviceTokenValid = false;
-        if (!req.getHeader("x-device-token").empty()) {
-            auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
-            if (devOpt && !devOpt->authToken.empty() &&
-                core::security::CryptoUtils::constantTimeCompare(devOpt->authToken, req.getHeader("x-device-token"))) {
-                deviceTokenValid = true;
+        // 1. Bearer session token (Faculty or Admin)
+        if (!bearer.empty()) {
+            auto sess = AuthService::instance().validateToken(bearer);
+            if (sess) {
+                res.authenticated = true;
+                res.callerId = sess->userId;
+                res.role = sess->role;
+                res.isDevice = false;
+                return res;
             }
         }
 
-        std::string requestingUserId = deviceTokenValid ? deviceId : "agent";
-        core::UserRole requestingRole = core::UserRole::Student;
-        auto sess = AuthService::instance().validateToken(token);
-        if (sess) {
-            requestingUserId = sess->userId;
-            requestingRole = sess->role;
+        // 2. Device token (Agent)
+        std::string candidateToken = !devToken.empty() ? devToken : bearer;
+        if (!candidateToken.empty() && !targetDeviceId.empty()) {
+            auto devOpt = DeviceRegistryService::instance().getDevice(targetDeviceId);
+            if (devOpt && !devOpt->authToken.empty() &&
+                core::security::CryptoUtils::constantTimeCompare(devOpt->authToken, candidateToken)) {
+                res.authenticated = true;
+                res.callerId = targetDeviceId;
+                res.role = core::UserRole::Student;
+                res.isDevice = true;
+                return res;
+            }
         }
+
+        res.authenticated = false;
+        res.error = (bearer.empty() && devToken.empty()) ? "Authentication token required" : "Invalid or expired authentication credentials";
+        return res;
+    };
+
+    // 24a. Post WebRTC Offer
+    router.post("/api/v1/streams/:deviceId/offer", [authenticateStreamCaller](const HttpRequest& req) {
+        std::string deviceId = req.getPathParam("deviceId");
+        auto auth = authenticateStreamCaller(req, deviceId);
+        if (!auth.authenticated) return HttpResponse::error(401, auth.error);
 
         auto body = req.json();
         core::media::SdpSessionDescription offer;
         offer.type = body["type"].isString() ? body["type"].asString() : "offer";
         offer.sdp = body["sdp"].isString() ? body["sdp"].asString() : "";
-        offer.senderId = requestingUserId;
+        offer.senderId = auth.callerId;
         offer.targetDeviceId = deviceId;
 
         if (offer.sdp.empty()) return HttpResponse::error(400, "sdp is required");
 
-        auto res = StreamSignalingService::instance().postOffer(deviceId, offer, requestingUserId, requestingRole);
+        auto res = StreamSignalingService::instance().postOffer(deviceId, offer, auth.callerId, auth.role);
         if (!res.isOk()) return HttpResponse::error(403, res.error());
 
         core::json::Value resp(core::json::Object{});
@@ -2980,36 +3055,17 @@ void ApiController::registerRoutes(HttpRouter& router) {
     });
 
     // 24b. Get WebRTC Offer
-    router.get("/api/v1/streams/:deviceId/offer", [](const HttpRequest& req) {
-        std::string token = req.getBearerToken();
-        if (token.empty()) token = req.getHeader("x-device-token");
-        if (token.empty()) return HttpResponse::error(401, "Authentication token required");
-
+    router.get("/api/v1/streams/:deviceId/offer", [authenticateStreamCaller](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("deviceId");
+        auto auth = authenticateStreamCaller(req, deviceId);
+        if (!auth.authenticated) return HttpResponse::error(401, auth.error);
 
-        bool deviceTokenValid = false;
-        if (!req.getHeader("x-device-token").empty()) {
-            auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
-            if (devOpt && !devOpt->authToken.empty() &&
-                core::security::CryptoUtils::constantTimeCompare(devOpt->authToken, req.getHeader("x-device-token"))) {
-                deviceTokenValid = true;
-            }
+        auto authAccess = StreamSignalingService::instance().authorizeStreamAccess(deviceId, auth.callerId, auth.role);
+        if (!authAccess.isOk()) {
+            return HttpResponse::error(403, authAccess.error());
         }
 
-        std::string requestingUserId = deviceTokenValid ? deviceId : "agent";
-        core::UserRole requestingRole = core::UserRole::Student;
-        auto sess = AuthService::instance().validateToken(token);
-        if (sess) {
-            requestingUserId = sess->userId;
-            requestingRole = sess->role;
-        }
-
-        auto auth = StreamSignalingService::instance().authorizeStreamAccess(deviceId, requestingUserId, requestingRole);
-        if (!auth.isOk()) {
-            return HttpResponse::error(403, auth.error());
-        }
-
-        auto offerOpt = StreamSignalingService::instance().getOffer(deviceId, requestingUserId, requestingRole);
+        auto offerOpt = StreamSignalingService::instance().getOffer(deviceId, auth.callerId, auth.role);
         if (!offerOpt.has_value()) {
             return HttpResponse::error(404, "No pending offer for device: " + deviceId);
         }
@@ -3023,40 +3079,21 @@ void ApiController::registerRoutes(HttpRouter& router) {
     });
 
     // 24c. Post WebRTC Answer
-    router.post("/api/v1/streams/:deviceId/answer", [](const HttpRequest& req) {
-        std::string token = req.getBearerToken();
-        if (token.empty()) token = req.getHeader("x-device-token");
-        if (token.empty()) return HttpResponse::error(401, "Authentication token required");
-
+    router.post("/api/v1/streams/:deviceId/answer", [authenticateStreamCaller](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("deviceId");
-
-        bool deviceTokenValid = false;
-        if (!req.getHeader("x-device-token").empty()) {
-            auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
-            if (devOpt && !devOpt->authToken.empty() &&
-                core::security::CryptoUtils::constantTimeCompare(devOpt->authToken, req.getHeader("x-device-token"))) {
-                deviceTokenValid = true;
-            }
-        }
-
-        std::string requestingUserId = deviceTokenValid ? deviceId : "agent";
-        core::UserRole requestingRole = core::UserRole::Student;
-        auto sess = AuthService::instance().validateToken(token);
-        if (sess) {
-            requestingUserId = sess->userId;
-            requestingRole = sess->role;
-        }
+        auto auth = authenticateStreamCaller(req, deviceId);
+        if (!auth.authenticated) return HttpResponse::error(401, auth.error);
 
         auto body = req.json();
         core::media::SdpSessionDescription answer;
         answer.type = body["type"].isString() ? body["type"].asString() : "answer";
         answer.sdp = body["sdp"].isString() ? body["sdp"].asString() : "";
-        answer.senderId = requestingUserId;
+        answer.senderId = auth.callerId;
         answer.targetDeviceId = deviceId;
 
         if (answer.sdp.empty()) return HttpResponse::error(400, "sdp is required");
 
-        auto res = StreamSignalingService::instance().postAnswer(deviceId, answer, requestingUserId, requestingRole);
+        auto res = StreamSignalingService::instance().postAnswer(deviceId, answer, auth.callerId, auth.role);
         if (!res.isOk()) return HttpResponse::error(403, res.error());
 
         core::json::Value resp(core::json::Object{});
@@ -3066,36 +3103,17 @@ void ApiController::registerRoutes(HttpRouter& router) {
     });
 
     // 24d. Get WebRTC Answer
-    router.get("/api/v1/streams/:deviceId/answer", [](const HttpRequest& req) {
-        std::string token = req.getHeader("x-device-token");
-        if (token.empty()) token = req.getBearerToken();
-        if (token.empty()) return HttpResponse::error(401, "Authentication token required");
-
+    router.get("/api/v1/streams/:deviceId/answer", [authenticateStreamCaller](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("deviceId");
+        auto auth = authenticateStreamCaller(req, deviceId);
+        if (!auth.authenticated) return HttpResponse::error(401, auth.error);
 
-        bool deviceTokenValid = false;
-        if (!req.getHeader("x-device-token").empty()) {
-            auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
-            if (devOpt && !devOpt->authToken.empty() &&
-                core::security::CryptoUtils::constantTimeCompare(devOpt->authToken, req.getHeader("x-device-token"))) {
-                deviceTokenValid = true;
-            }
+        auto authAccess = StreamSignalingService::instance().authorizeStreamAccess(deviceId, auth.callerId, auth.role);
+        if (!authAccess.isOk()) {
+            return HttpResponse::error(403, authAccess.error());
         }
 
-        std::string requestingUserId = deviceTokenValid ? deviceId : "agent";
-        core::UserRole requestingRole = core::UserRole::Student;
-        auto sess = AuthService::instance().validateToken(token);
-        if (sess) {
-            requestingUserId = sess->userId;
-            requestingRole = sess->role;
-        }
-
-        auto auth = StreamSignalingService::instance().authorizeStreamAccess(deviceId, requestingUserId, requestingRole);
-        if (!auth.isOk()) {
-            return HttpResponse::error(403, auth.error());
-        }
-
-        auto ansOpt = StreamSignalingService::instance().getAnswer(deviceId, requestingUserId, requestingRole);
+        auto ansOpt = StreamSignalingService::instance().getAnswer(deviceId, auth.callerId, auth.role);
         if (!ansOpt.has_value()) {
             return HttpResponse::error(404, "No answer available for device: " + deviceId);
         }
@@ -3109,29 +3127,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     });
 
     // 24e. Exchange ICE Candidate
-    router.post("/api/v1/streams/:deviceId/ice-candidate", [](const HttpRequest& req) {
-        std::string token = req.getHeader("x-device-token");
-        if (token.empty()) token = req.getBearerToken();
-        if (token.empty()) return HttpResponse::error(401, "Authentication token required");
-
+    router.post("/api/v1/streams/:deviceId/ice-candidate", [authenticateStreamCaller](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("deviceId");
-
-        bool deviceTokenValid = false;
-        if (!req.getHeader("x-device-token").empty()) {
-            auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
-            if (devOpt && !devOpt->authToken.empty() &&
-                core::security::CryptoUtils::constantTimeCompare(devOpt->authToken, req.getHeader("x-device-token"))) {
-                deviceTokenValid = true;
-            }
-        }
-
-        std::string requestingUserId = deviceTokenValid ? deviceId : "agent";
-        core::UserRole requestingRole = core::UserRole::Student;
-        auto sess = AuthService::instance().validateToken(token);
-        if (sess) {
-            requestingUserId = sess->userId;
-            requestingRole = sess->role;
-        }
+        auto auth = authenticateStreamCaller(req, deviceId);
+        if (!auth.authenticated) return HttpResponse::error(401, auth.error);
 
         auto body = req.json();
         core::media::IceCandidate cand;
@@ -3139,10 +3138,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
         cand.sdpMid = body["sdpMid"].isString() ? body["sdpMid"].asString() : "";
         cand.sdpMLineIndex = body["sdpMLineIndex"].isNumber() ? body["sdpMLineIndex"].asInt() : 0;
         cand.usernameFragment = body["usernameFragment"].isString() ? body["usernameFragment"].asString() : "";
-        cand.senderId = requestingUserId;
+        cand.senderId = auth.callerId;
         cand.targetDeviceId = deviceId;
 
-        auto res = StreamSignalingService::instance().addIceCandidate(deviceId, cand, requestingUserId, requestingRole);
+        auto res = StreamSignalingService::instance().addIceCandidate(deviceId, cand, auth.callerId, auth.role);
         if (!res.isOk()) return HttpResponse::error(403, res.error());
 
         core::json::Value resp(core::json::Object{});
@@ -3151,36 +3150,17 @@ void ApiController::registerRoutes(HttpRouter& router) {
     });
 
     // 24f. Get Queued ICE Candidates
-    router.get("/api/v1/streams/:deviceId/ice-candidates", [](const HttpRequest& req) {
-        std::string token = req.getBearerToken();
-        if (token.empty()) token = req.getHeader("x-device-token");
-        if (token.empty()) return HttpResponse::error(401, "Authentication token required");
-
+    router.get("/api/v1/streams/:deviceId/ice-candidates", [authenticateStreamCaller](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("deviceId");
+        auto auth = authenticateStreamCaller(req, deviceId);
+        if (!auth.authenticated) return HttpResponse::error(401, auth.error);
 
-        bool deviceTokenValid = false;
-        if (!req.getHeader("x-device-token").empty()) {
-            auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
-            if (devOpt && !devOpt->authToken.empty() &&
-                core::security::CryptoUtils::constantTimeCompare(devOpt->authToken, req.getHeader("x-device-token"))) {
-                deviceTokenValid = true;
-            }
+        auto authAccess = StreamSignalingService::instance().authorizeStreamAccess(deviceId, auth.callerId, auth.role);
+        if (!authAccess.isOk()) {
+            return HttpResponse::error(403, authAccess.error());
         }
 
-        std::string requestingUserId = deviceTokenValid ? deviceId : "agent";
-        core::UserRole requestingRole = core::UserRole::Student;
-        auto sess = AuthService::instance().validateToken(token);
-        if (sess) {
-            requestingUserId = sess->userId;
-            requestingRole = sess->role;
-        }
-
-        auto auth = StreamSignalingService::instance().authorizeStreamAccess(deviceId, requestingUserId, requestingRole);
-        if (!auth.isOk()) {
-            return HttpResponse::error(403, auth.error());
-        }
-
-        auto cands = StreamSignalingService::instance().getAndClearIceCandidates(deviceId, requestingUserId, requestingRole);
+        auto cands = StreamSignalingService::instance().getAndClearIceCandidates(deviceId, auth.callerId, auth.role);
 
         core::json::Value arr(core::json::Array{});
         for (const auto& c : cands) {
@@ -3199,27 +3179,18 @@ void ApiController::registerRoutes(HttpRouter& router) {
     });
 
     // 24g. Start Real-Time Stream Session
-    router.post("/api/v1/streams/:deviceId/start", [](const HttpRequest& req) {
-        std::string token = req.getBearerToken();
-        if (token.empty()) token = req.getHeader("x-device-token");
-        if (token.empty()) return HttpResponse::error(401, "Authentication token required");
-
-        std::string requestingUserId = "agent";
-        core::UserRole requestingRole = core::UserRole::Student;
-        auto sess = AuthService::instance().validateToken(token);
-        if (sess) {
-            requestingUserId = sess->userId;
-            requestingRole = sess->role;
-        }
-
+    router.post("/api/v1/streams/:deviceId/start", [authenticateStreamCaller](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("deviceId");
+        auto auth = authenticateStreamCaller(req, deviceId);
+        if (!auth.authenticated) return HttpResponse::error(401, auth.error);
+
         auto body = req.json();
         std::string transportStr = body["transport"].isString() ? body["transport"].asString() : "WEBRTC_H264";
         core::media::StreamTransportType transport = core::media::StreamTransportType::WebRtc_H264;
         if (transportStr == "WEBRTC_VP8") transport = core::media::StreamTransportType::WebRtc_VP8;
         else if (transportStr == "QOI_FALLBACK") transport = core::media::StreamTransportType::Qoi_Fallback;
 
-        auto res = StreamSignalingService::instance().startStream(deviceId, transport, requestingUserId, requestingRole);
+        auto res = StreamSignalingService::instance().startStream(deviceId, transport, auth.callerId, auth.role);
         if (!res.isOk()) return HttpResponse::error(403, res.error());
 
         core::json::Value resp(core::json::Object{});
@@ -3231,21 +3202,12 @@ void ApiController::registerRoutes(HttpRouter& router) {
     });
 
     // 24h. Stop Real-Time Stream Session
-    router.post("/api/v1/streams/:deviceId/stop", [](const HttpRequest& req) {
-        std::string token = req.getBearerToken();
-        if (token.empty()) token = req.getHeader("x-device-token");
-        if (token.empty()) return HttpResponse::error(401, "Authentication token required");
-
-        std::string requestingUserId = "agent";
-        core::UserRole requestingRole = core::UserRole::Student;
-        auto sess = AuthService::instance().validateToken(token);
-        if (sess) {
-            requestingUserId = sess->userId;
-            requestingRole = sess->role;
-        }
-
+    router.post("/api/v1/streams/:deviceId/stop", [authenticateStreamCaller](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("deviceId");
-        auto res = StreamSignalingService::instance().stopStream(deviceId, requestingUserId, requestingRole);
+        auto auth = authenticateStreamCaller(req, deviceId);
+        if (!auth.authenticated) return HttpResponse::error(401, auth.error);
+
+        auto res = StreamSignalingService::instance().stopStream(deviceId, auth.callerId, auth.role);
         if (!res.isOk()) return HttpResponse::error(403, res.error());
 
         core::json::Value resp(core::json::Object{});
@@ -3256,21 +3218,12 @@ void ApiController::registerRoutes(HttpRouter& router) {
     });
 
     // 24i. Get Stream Session Metrics & Status
-    router.get("/api/v1/streams/:deviceId/status", [](const HttpRequest& req) {
-        std::string token = req.getBearerToken();
-        if (token.empty()) token = req.getHeader("x-device-token");
-        if (token.empty()) return HttpResponse::error(401, "Authentication token required");
-
-        std::string requestingUserId = "agent";
-        core::UserRole requestingRole = core::UserRole::Student;
-        auto sess = AuthService::instance().validateToken(token);
-        if (sess) {
-            requestingUserId = sess->userId;
-            requestingRole = sess->role;
-        }
-
+    router.get("/api/v1/streams/:deviceId/status", [authenticateStreamCaller](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("deviceId");
-        auto metricsOpt = StreamSignalingService::instance().getStreamMetrics(deviceId, requestingUserId, requestingRole);
+        auto auth = authenticateStreamCaller(req, deviceId);
+        if (!auth.authenticated) return HttpResponse::error(401, auth.error);
+
+        auto metricsOpt = StreamSignalingService::instance().getStreamMetrics(deviceId, auth.callerId, auth.role);
         if (!metricsOpt.has_value()) {
             return HttpResponse::error(403, "Forbidden: Unauthorized access to stream metrics for device " + deviceId);
         }

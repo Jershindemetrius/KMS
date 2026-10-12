@@ -1,6 +1,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include "ServerApplication.hpp"
 #include "apps/kms-server/api/ApiController.hpp"
+#include "apps/kms-server/services/DeviceRegistryService.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "core/common/PathManager.hpp"
 #include "core/logging/Logger.hpp"
@@ -401,6 +402,9 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
 #endif
     }
 
+    // 7. Start periodic background offline sweep
+    services::DeviceRegistryService::instance().startPeriodicSweep(std::chrono::seconds(10));
+
     m_running = true;
 
     KMS_LOG_INFO("KMS Server is now running in headless mode. Use kms-console to connect.");
@@ -504,6 +508,7 @@ int ServerApplication::run(int argc, char* argv[]) {
 
 void ServerApplication::shutdown() {
     stopBeacon();
+    services::DeviceRegistryService::instance().stopPeriodicSweep();
     if (!m_running && !m_authorityLockHeld) return;
 
     m_running = false;

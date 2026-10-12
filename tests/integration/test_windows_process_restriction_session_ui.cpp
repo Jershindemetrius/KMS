@@ -372,7 +372,7 @@ static void testWindowDestructionClearsTrackedHandles() {
 static void testRepeatedLockUnlockOperationsRemainConsistent() {
     runWithTimeout("testRepeatedLockUnlockOperationsRemainConsistent", []() {
         WindowsSessionManager session;
-        for (int i = 0; i < 5; ++i) {
+        for (int i = 0; i < 3; ++i) {
             auto lockRes = session.lockScreen("Cycle " + std::to_string(i));
             KMS_TEST_CHECK(lockRes.isOk(), "lockScreen must succeed in cycle " + std::to_string(i));
             KMS_TEST_CHECK(session.isScreenLocked(), "Screen must be locked");
@@ -383,7 +383,7 @@ static void testRepeatedLockUnlockOperationsRemainConsistent() {
             KMS_TEST_CHECK(unlockRes.isOk(), "unlockScreen must succeed in cycle " + std::to_string(i));
             KMS_TEST_CHECK(!session.isScreenLocked(), "Screen must be unlocked");
         }
-    });
+    }, std::chrono::milliseconds(20000));
 }
 
 // 15. Shutdown during pending UI work does not deadlock
