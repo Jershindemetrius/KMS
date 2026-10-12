@@ -2064,19 +2064,23 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/devices/:id/input", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
+        std::string deviceId = req.getPathParam("id");
+        if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
+
         if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+            AuditService::instance().recordEvent(sess ? sess->userId : "anonymous", sess ? sess->role : core::UserRole::Unknown, "REMOTE_INPUT_DENIED", "FAILURE", "Forbidden: unauthorized role", deviceId, req.clientIp);
             return HttpResponse::error(403, "Forbidden");
         }
 
-        std::string deviceId = req.getPathParam("id");
-        if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
         auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
         if (!devOpt) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "REMOTE_INPUT_DENIED", "FAILURE", "Device not registered", deviceId, req.clientIp);
             return HttpResponse::error(404, "Device not registered");
         }
 
         auto authRes = StreamSignalingService::instance().authorizeStreamAccess(devOpt->deviceId, sess->userId, sess->role);
         if (!authRes.isOk()) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "REMOTE_INPUT_DENIED", "FAILURE", authRes.error(), devOpt->deviceId, req.clientIp);
             return HttpResponse::error(403, "Forbidden: " + authRes.error());
         }
 
@@ -2085,6 +2089,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (!devOpt->currentUserId.empty()) {
             auto activeSess = SessionCoordinatorService::instance().getActiveSessionForStudent(devOpt->currentUserId);
             if (activeSess && activeSess->policy.remoteControl != core::PolicyPermission::Allow) {
+                AuditService::instance().recordEvent(sess->userId, sess->role, "REMOTE_INPUT_DENIED", "FAILURE", "Remote control disabled by session policy", devOpt->deviceId, req.clientIp);
                 return HttpResponse::error(403, "Forbidden: remote control is disabled by the active session policy");
             }
         }
@@ -2151,6 +2156,54 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         DeviceRegistryService::instance().queueCommand(devOpt->deviceId, "input", payload.serialize());
         AuditService::instance().recordEvent(sess->userId, sess->role, "REMOTE_INPUT", "QUEUED", kind, devOpt->deviceId, req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["queued"] = true;
+        return HttpResponse::ok(resp);
+    });
+
+    router.post("/api/v1/devices/:id/clipboard", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        std::string deviceId = req.getPathParam("id");
+        if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
+
+        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+            AuditService::instance().recordEvent(sess ? sess->userId : "anonymous", sess ? sess->role : core::UserRole::Unknown, "CLIPBOARD_SET_DENIED", "FAILURE", "Forbidden: unauthorized role", deviceId, req.clientIp);
+            return HttpResponse::error(403, "Forbidden");
+        }
+
+        auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
+        if (!devOpt) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "CLIPBOARD_SET_DENIED", "FAILURE", "Device not registered", deviceId, req.clientIp);
+            return HttpResponse::error(404, "Device not registered");
+        }
+
+        auto authRes = StreamSignalingService::instance().authorizeStreamAccess(devOpt->deviceId, sess->userId, sess->role);
+        if (!authRes.isOk()) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "CLIPBOARD_SET_DENIED", "FAILURE", authRes.error(), devOpt->deviceId, req.clientIp);
+            return HttpResponse::error(403, "Forbidden: " + authRes.error());
+        }
+
+        if (!devOpt->currentUserId.empty()) {
+            auto activeSess = SessionCoordinatorService::instance().getActiveSessionForStudent(devOpt->currentUserId);
+            if (activeSess && activeSess->policy.clipboardAccess == core::PolicyPermission::Deny) {
+                AuditService::instance().recordEvent(sess->userId, sess->role, "CLIPBOARD_SET_DENIED", "FAILURE", "Clipboard access disabled by session policy", devOpt->deviceId, req.clientIp);
+                return HttpResponse::error(403, "Forbidden: clipboard access is disabled by the active session policy");
+            }
+        }
+
+        auto body = req.json();
+        std::string text = body["text"].isString() ? body["text"].asString() : "";
+        if (text.size() > 65536) {
+            return HttpResponse::error(400, "text must be at most 65536 bytes");
+        }
+
+        core::json::Value payload(core::json::Object{});
+        payload["text"] = text;
+        DeviceRegistryService::instance().queueCommand(devOpt->deviceId, "set_clipboard", payload.serialize());
+        AuditService::instance().recordEvent(sess->userId, sess->role, "CLIPBOARD_SET_QUEUED", "QUEUED", "size: " + std::to_string(text.size()), devOpt->deviceId, req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;

@@ -42,6 +42,7 @@ namespace kms::tests {
     void testCompleteHardeningIntegration24Scenarios();
 #ifdef _WIN32
     void runWindowsThreadingLifecycleTests();
+    void runWindowsRemoteInputClipboardTests();
 #endif
 }
 
@@ -71,7 +72,7 @@ int main(int argc, char* argv[]) {
         "binding", "agent", "secneg", "crossplatform", "apipaths",
         "offlinedb", "secbound", "bulk", "watchdog", "scale60",
         "frames304", "reconnect", "stress-screen", "stress-res",
-        "tls", "classmgmt", "hardening24", "winthread"
+        "tls", "classmgmt", "hardening24", "winthread", "wininput"
     };
     if (listOnly) {
         for (const char* n : kSuiteNames) std::cout << n << "\n";
@@ -160,8 +161,11 @@ int main(int argc, char* argv[]) {
     if (want("hardening24")) kms::tests::testCompleteHardeningIntegration24Scenarios();
 
 #ifdef _WIN32
-    // 13. Windows Threading, Deadlock & Lifecycle Regression Suite (PHASE 1)
+    // 13. Windows Threading, Deadlock & Lifecycle Regression Suite (PHASE 1 & 2)
     if (want("winthread")) kms::tests::runWindowsThreadingLifecycleTests();
+
+    // 14. Windows Remote Input & Clipboard Reliability Suite (PHASE 3)
+    if (want("wininput")) kms::tests::runWindowsRemoteInputClipboardTests();
 #endif
 
     // Clean up test database file

@@ -453,6 +453,15 @@ AgentConnectionManager::AgentConnectionManager() {
                             } else {
                                 KMS_LOG_WARN("Unknown remote input kind ignored");
                             }
+                        } else if (action == "set_clipboard" || action == "clipboard") {
+                            auto p = core::json::Value::parse(payload);
+                            std::string text = p.hasKey("text") ? p["text"].asString() : payload;
+                            if (text.size() <= 65536) {
+                                auto cb = platform::PlatformFactory::createClipboardControl();
+                                if (cb && !cb->isClipboardLocked()) {
+                                    (void)cb->setText(text);
+                                }
+                            }
                         } else if (action == "message" || action == "broadcast") {
                             auto p = core::json::Value::parse(payload);
                             std::string title = p.hasKey("title") ? p["title"].asString() : "Laboratory Announcement";

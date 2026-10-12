@@ -26,6 +26,8 @@ public:
     [[nodiscard]] virtual core::Result<void> injectKey(uint32_t virtualKey, KeyState state) = 0;
     [[nodiscard]] virtual core::Result<void> injectText(std::string_view text) = 0;
     [[nodiscard]] virtual core::Result<void> injectScroll(int deltaX, int deltaY, int x, int y) = 0;
+    [[nodiscard]] virtual core::Result<void> resetInputState() { return core::Result<void>::ok(); }
+    virtual void cancel() {}
 };
 
 } // namespace kms::platform
