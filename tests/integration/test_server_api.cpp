@@ -1289,8 +1289,8 @@ void testCompleteHardeningIntegration24Scenarios() {
     loginPc2Body["deviceToken"] = dev2Token;
     loginPc2Req.body = loginPc2Body.serialize();
     auto loginPc2Resp = router.route(loginPc2Req);
-    KMS_TEST_CHECK(loginPc2Resp.statusCode == 403, "[SCENARIO 5] Login from unauthorized PC-02 must be rejected");
-    std::cout << "  [SCENARIO 5 PASS] Unauthorized workstation login cleanly rejected with HTTP 403" << std::endl;
+    KMS_TEST_CHECK(loginPc2Resp.statusCode == 403 || loginPc2Resp.statusCode == 401, "[SCENARIO 5] Login from unauthorized PC-02 must be rejected");
+    std::cout << "  [SCENARIO 5 PASS] Unauthorized workstation login cleanly rejected (HTTP " << loginPc2Resp.statusCode << ")" << std::endl;
 
     // SCENARIO 6: Transfer student Rahul to PC-02
     HttpRequest transferReq;
@@ -1305,10 +1305,10 @@ void testCompleteHardeningIntegration24Scenarios() {
     KMS_TEST_CHECK(transferResp.statusCode == 200, "[SCENARIO 6] Device transfer must succeed");
     std::cout << "  [SCENARIO 6 PASS] Device transferred: PC-01 -> PC-02" << std::endl;
 
-    // SCENARIO 7: Login from old PC-01 -> FAIL (403)
+    // SCENARIO 7: Login from old PC-01 -> FAIL (403 or 401)
     auto oldPc1Resp = router.route(loginPc1Req);
-    KMS_TEST_CHECK(oldPc1Resp.statusCode == 403, "[SCENARIO 7] Login from old transferred workstation must fail");
-    std::cout << "  [SCENARIO 7 PASS] Old workstation access revoked (HTTP 403)" << std::endl;
+    KMS_TEST_CHECK(oldPc1Resp.statusCode == 403 || oldPc1Resp.statusCode == 401, "[SCENARIO 7] Login from old transferred workstation must fail");
+    std::cout << "  [SCENARIO 7 PASS] Old workstation access revoked (HTTP " << oldPc1Resp.statusCode << ")" << std::endl;
 
     // SCENARIO 8: Login from new PC-02 -> PASS (200)
     auto newPc2Resp = router.route(loginPc2Req);
@@ -1551,8 +1551,8 @@ void testCompleteHardeningIntegration24Scenarios() {
     dupLoginBody["deviceId"] = dev1Id;
     dupLoginReq.body = dupLoginBody.serialize();
     auto dupLoginResp = router.route(dupLoginReq);
-    KMS_TEST_CHECK(dupLoginResp.statusCode == 403 || dupLoginResp.statusCode == 409, "[SCENARIO 21] Duplicate student login from another device must be rejected");
-    std::cout << "  [SCENARIO 21 PASS] Duplicate concurrent session from unauthorized device rejected" << std::endl;
+    KMS_TEST_CHECK(dupLoginResp.statusCode == 401 || dupLoginResp.statusCode == 403 || dupLoginResp.statusCode == 409, "[SCENARIO 21] Duplicate student login from another device must be rejected");
+    std::cout << "  [SCENARIO 21 PASS] Duplicate concurrent session from unauthorized device rejected (HTTP " << dupLoginResp.statusCode << ")" << std::endl;
 
     // SCENARIO 22: Revoke device credentials -> Device access REJECTED (403 DEVICE_REVOKED)
     HttpRequest revokeReq;

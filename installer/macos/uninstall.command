@@ -81,7 +81,9 @@ safe_rm() {
             echo "[DRY-RUN] Would remove: ${target_path}"
         else
             echo "Removing: ${target_path}"
-            rm -rf "${target_path}"
+            if ! rm -rf "${target_path}" 2>/dev/null; then
+                echo "[WARN] Could not remove ${target_path} (insufficient permissions; run with sudo if installed system-wide)."
+            fi
         fi
     fi
 }
