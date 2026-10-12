@@ -80,7 +80,7 @@ def main():
 
         # Step 2: Configure and launch isolated server
         log("Step 2: Starting packaged kms-server in isolated test environment...")
-        server_port = 19780
+        server_port = 19785
         pref_dir = os.path.join(test_dir, "Library/Preferences/KMS")
         os.makedirs(pref_dir, exist_ok=True)
         cfg_path = os.path.join(pref_dir, "server_config.json")
@@ -134,7 +134,8 @@ def main():
             env=server_env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True
+            text=True,
+            timeout=5
         )
         if second_server.returncode == 0:
             raise RuntimeError("Duplicate kms-server was permitted to start! Authority lock failed.")
@@ -161,7 +162,8 @@ def main():
             env=tls_env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            text=True
+            text=True,
+            timeout=5
         )
         if tls_test_proc.returncode == 0:
             raise RuntimeError("kms-server started despite missing TLS certificate file!")
