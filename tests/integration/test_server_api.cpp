@@ -11,6 +11,7 @@
 #include "core/common/Uuid.hpp"
 #include "core/common/PathManager.hpp"
 #include "core/security/CryptoUtils.hpp"
+#include "core/media/QoiCodec.hpp"
 #include <iostream>
 #include <cstdlib>
 #include <filesystem>
@@ -599,6 +600,10 @@ void testWebRtcSignalingAndStreamAuthorization() {
     server::api::ApiController::registerRoutes(router);
 
     // 1. Setup Admin, Faculty 1, Faculty 2, Class 1, and Student 1
+    if (!AuthService::instance().hasAnyAdmin()) {
+        (void)AuthService::instance().setupInitialAdmin("admin@karunya.edu", "admin", "CampusAuthority#2026!", "Administrator");
+    }
+
     HttpRequest adminLoginReq;
     adminLoginReq.method = HttpMethod::Post;
     adminLoginReq.path = "/api/v1/auth/login";
@@ -827,7 +832,228 @@ void testWebRtcSignalingAndStreamAuthorization() {
     auto stopStreamResp = router.route(stopStreamReq);
     KMS_TEST_CHECK(stopStreamResp.statusCode == 200, "Faculty 1 stop stream status 200");
 
-    std::cout << "[PASS] testWebRtcSignalingAndStreamAuthorization (WebRTC SDP/ICE exchange & class-isolated authorization)" << std::endl;
+    // 10. Login Student 1
+    HttpRequest stud1LoginReq;
+    stud1LoginReq.method = HttpMethod::Post;
+    stud1LoginReq.path = "/api/v1/auth/login";
+    core::json::Value stud1LoginBody(core::json::Object{});
+    stud1LoginBody["email"] = "student.webrtc@karunya.edu";
+    stud1LoginBody["password"] = "StudentPass#2026!";
+    stud1LoginReq.body = stud1LoginBody.serialize();
+    auto stud1LoginResp = router.route(stud1LoginReq);
+    KMS_TEST_CHECK(stud1LoginResp.statusCode == 200, "Student 1 login status 200");
+    std::string stud1Token = core::json::Value::parse(stud1LoginResp.body)["token"].asString();
+
+    // 11. Negative Security: Device A token attempting to publish Device B's stream
+    std::string dev2Id = "device-webrtc-test-02";
+    core::DeviceInfo dev2;
+    dev2.deviceId = dev2Id;
+    dev2.hostname = "LAB-PC-WEBRTC-02";
+    dev2.currentIpAddress = "192.168.10.151";
+    dev2.macAddresses = {"AA:BB:CC:DD:EE:02"};
+    dev2.osType = core::OperatingSystemType::Windows;
+    dev2.status = core::DeviceStatus::Approved;
+    auto dev2RegRes = DeviceRegistryService::instance().registerOrUpdateDevice(dev2);
+    KMS_TEST_CHECK(dev2RegRes.isOk(), "Register second WebRTC device");
+
+    HttpRequest dev2RegReq;
+    dev2RegReq.method = HttpMethod::Post;
+    dev2RegReq.path = "/api/v1/devices/register";
+    core::json::Value dev2RegBody(core::json::Object{});
+    dev2RegBody["deviceId"] = dev2Id;
+    dev2RegBody["hostname"] = "LAB-PC-WEBRTC-02";
+    dev2RegReq.body = dev2RegBody.serialize();
+    auto dev2RegResp = router.route(dev2RegReq);
+    KMS_TEST_CHECK(dev2RegResp.statusCode == 200, "Device 2 register token status 200");
+    std::string dev2AuthToken = core::json::Value::parse(dev2RegResp.body)["authToken"].asString();
+
+    // Device 1 attempts to publish offer on Device 2's endpoint using dev1's token
+    HttpRequest dev1OnDev2OfferReq;
+    dev1OnDev2OfferReq.method = HttpMethod::Post;
+    dev1OnDev2OfferReq.path = "/api/v1/streams/" + dev2Id + "/offer";
+    dev1OnDev2OfferReq.headers["X-Device-Token"] = deviceAuthToken; // dev1 token on dev2 stream
+    dev1OnDev2OfferReq.body = offerBody.serialize();
+    auto dev1OnDev2OfferResp = router.route(dev1OnDev2OfferReq);
+    KMS_TEST_CHECK(dev1OnDev2OfferResp.statusCode == 401, "Device 1 token posting offer for Device 2 MUST return HTTP 401");
+
+    // Device 1 attempts to post ICE candidate on Device 2's endpoint
+    HttpRequest dev1OnDev2IceReq;
+    dev1OnDev2IceReq.method = HttpMethod::Post;
+    dev1OnDev2IceReq.path = "/api/v1/streams/" + dev2Id + "/ice-candidate";
+    dev1OnDev2IceReq.headers["X-Device-Token"] = deviceAuthToken;
+    dev1OnDev2IceReq.body = iceBody.serialize();
+    auto dev1OnDev2IceResp = router.route(dev1OnDev2IceReq);
+    KMS_TEST_CHECK(dev1OnDev2IceResp.statusCode == 401, "Device 1 token posting ICE candidate for Device 2 MUST return HTTP 401");
+
+    // 12. Negative Security: Missing device token
+    HttpRequest missingTokenReq;
+    missingTokenReq.method = HttpMethod::Post;
+    missingTokenReq.path = "/api/v1/streams/" + dev1Id + "/offer";
+    missingTokenReq.body = offerBody.serialize();
+    auto missingTokenResp = router.route(missingTokenReq);
+    KMS_TEST_CHECK(missingTokenResp.statusCode == 401, "Missing device authentication token MUST return HTTP 401");
+
+    // 13. Negative Security: Invalid / forged token
+    HttpRequest invalidTokenReq;
+    invalidTokenReq.method = HttpMethod::Post;
+    invalidTokenReq.path = "/api/v1/streams/" + dev1Id + "/offer";
+    invalidTokenReq.headers["X-Device-Token"] = "invalid_spoofed_random_token_999";
+    invalidTokenReq.body = offerBody.serialize();
+    auto invalidTokenResp = router.route(invalidTokenReq);
+    KMS_TEST_CHECK(invalidTokenResp.statusCode == 401, "Invalid device token MUST return HTTP 401");
+
+    // 14. Negative Security: Expired or revoked / disabled device token
+    std::string devDisabledId = "device-webrtc-disabled-03";
+    core::DeviceInfo devDisabled;
+    devDisabled.deviceId = devDisabledId;
+    devDisabled.hostname = "LAB-PC-WEBRTC-DISABLED";
+    devDisabled.currentIpAddress = "192.168.10.152";
+    devDisabled.macAddresses = {"AA:BB:CC:DD:EE:03"};
+    devDisabled.osType = core::OperatingSystemType::Windows;
+    devDisabled.status = core::DeviceStatus::Disabled;
+    devDisabled.authToken = "disabled-device-valid-secret-token";
+    auto devDisRegRes = DeviceRegistryService::instance().registerOrUpdateDevice(devDisabled);
+    KMS_TEST_CHECK(devDisRegRes.isOk(), "Register disabled device");
+
+    HttpRequest disabledDevOfferReq;
+    disabledDevOfferReq.method = HttpMethod::Post;
+    disabledDevOfferReq.path = "/api/v1/streams/" + devDisabledId + "/offer";
+    disabledDevOfferReq.headers["X-Device-Token"] = "disabled-device-valid-secret-token";
+    disabledDevOfferReq.body = offerBody.serialize();
+    auto disabledDevOfferResp = router.route(disabledDevOfferReq);
+    KMS_TEST_CHECK(disabledDevOfferResp.statusCode == 403, "Disabled or revoked device token MUST return HTTP 403");
+
+    // 15. Negative Security: Forged non-existent deviceId
+    HttpRequest forgedDevReq;
+    forgedDevReq.method = HttpMethod::Post;
+    forgedDevReq.path = "/api/v1/streams/forged-nonexistent-device-id/offer";
+    forgedDevReq.headers["X-Device-Token"] = deviceAuthToken;
+    forgedDevReq.body = offerBody.serialize();
+    auto forgedDevResp = router.route(forgedDevReq);
+    KMS_TEST_CHECK(forgedDevResp.statusCode == 401, "Forged non-existent deviceId MUST return HTTP 401");
+
+    // 16. Negative Security: Unauthorized student retrieving stream offer or starting stream
+    HttpRequest studentGetOfferReq;
+    studentGetOfferReq.method = HttpMethod::Get;
+    studentGetOfferReq.path = "/api/v1/streams/" + dev1Id + "/offer";
+    studentGetOfferReq.headers["Authorization"] = "Bearer " + stud1Token;
+    auto studentGetOfferResp = router.route(studentGetOfferReq);
+    KMS_TEST_CHECK(studentGetOfferResp.statusCode == 403, "Student retrieving stream offer MUST return HTTP 403");
+
+    HttpRequest studentStartReq;
+    studentStartReq.method = HttpMethod::Post;
+    studentStartReq.path = "/api/v1/streams/" + dev1Id + "/start";
+    studentStartReq.headers["Authorization"] = "Bearer " + stud1Token;
+    auto studentStartResp = router.route(studentStartReq);
+    KMS_TEST_CHECK(studentStartResp.statusCode == 403, "Student attempting to start stream MUST return HTTP 403");
+
+    // 17. Negative Security: Unauthenticated caller attempting self-stream bypass
+    HttpRequest unauthSelfReq;
+    unauthSelfReq.method = HttpMethod::Post;
+    unauthSelfReq.path = "/api/v1/streams/" + dev1Id + "/offer";
+    // No headers
+    unauthSelfReq.body = offerBody.serialize();
+    auto unauthSelfResp = router.route(unauthSelfReq);
+    KMS_TEST_CHECK(unauthSelfResp.statusCode == 401, "Unauthenticated caller attempting self-stream exception MUST return HTTP 401");
+
+    // 18. Stream state remains unaffected by unauthorized attempts
+    HttpRequest getMetricsReq;
+    getMetricsReq.method = HttpMethod::Get;
+    getMetricsReq.path = "/api/v1/streams/" + dev1Id + "/status";
+    getMetricsReq.headers["Authorization"] = "Bearer " + fac1Token;
+    auto getMetricsResp = router.route(getMetricsReq);
+    KMS_TEST_CHECK(getMetricsResp.statusCode == 200, "Get stream metrics status 200");
+    auto metricsJson = core::json::Value::parse(getMetricsResp.body);
+    KMS_TEST_CHECK(metricsJson["status"].asString() == "INACTIVE", "Stream state remains INACTIVE after unauthorized attempts");
+
+    // 19. Phase C: Cross-Device Stream and Screen Frame Isolation Test
+    // Create two simulated devices with distinct UUIDs and distinct screen frame content
+    std::string isoDev1Id = "iso-device-uuid-001";
+    std::string isoDev2Id = "iso-device-uuid-002";
+    core::DeviceInfo isoDev1;
+    isoDev1.deviceId = isoDev1Id;
+    isoDev1.hostname = "ISO-HOST-01";
+    isoDev1.status = core::DeviceStatus::Approved;
+    isoDev1.authToken = "iso-token-dev-001-secret";
+    isoDev1.currentIpAddress = "192.168.1.101";
+    isoDev1.macAddresses = {"AA:00:11:22:33:44"};
+    (void)DeviceRegistryService::instance().registerOrUpdateDevice(isoDev1);
+
+    core::DeviceInfo isoDev2;
+    isoDev2.deviceId = isoDev2Id;
+    isoDev2.hostname = "ISO-HOST-02";
+    isoDev2.status = core::DeviceStatus::Approved;
+    isoDev2.authToken = "iso-token-dev-002-secret";
+    isoDev2.currentIpAddress = "192.168.1.102";
+    isoDev2.macAddresses = {"AA:00:11:22:33:55"};
+    (void)DeviceRegistryService::instance().registerOrUpdateDevice(isoDev2);
+
+    // Frame 1: 1280x720 red pattern
+    std::vector<uint8_t> frame1Pixels(1280 * 720 * 4, 0);
+    for (size_t i = 0; i < frame1Pixels.size(); i += 4) {
+        frame1Pixels[i + 2] = 0xAA; // Red signature
+    }
+    auto bmp1 = core::media::wrapBmp(frame1Pixels.data(), 1280, 720);
+
+    // Frame 2: 1280x720 blue pattern
+    std::vector<uint8_t> frame2Pixels(1280 * 720 * 4, 0);
+    for (size_t i = 0; i < frame2Pixels.size(); i += 4) {
+        frame2Pixels[i] = 0xBB; // Blue signature
+    }
+    auto bmp2 = core::media::wrapBmp(frame2Pixels.data(), 1280, 720);
+
+    // Ingest Frame 1 into isoDev1
+    HttpRequest ingestReq1;
+    ingestReq1.method = HttpMethod::Post;
+    ingestReq1.path = "/api/v1/devices/" + isoDev1Id + "/screen";
+    ingestReq1.headers["X-Device-Token"] = "iso-token-dev-001-secret";
+    ingestReq1.body = std::string(reinterpret_cast<const char*>(bmp1.data()), bmp1.size());
+    auto ingestResp1 = router.route(ingestReq1);
+    KMS_TEST_CHECK(ingestResp1.statusCode == 200, "Ingest screen frame 1 status 200");
+
+    // Ingest Frame 2 into isoDev2
+    HttpRequest ingestReq2;
+    ingestReq2.method = HttpMethod::Post;
+    ingestReq2.path = "/api/v1/devices/" + isoDev2Id + "/screen";
+    ingestReq2.headers["X-Device-Token"] = "iso-token-dev-002-secret";
+    ingestReq2.body = std::string(reinterpret_cast<const char*>(bmp2.data()), bmp2.size());
+    auto ingestResp2 = router.route(ingestReq2);
+    KMS_TEST_CHECK(ingestResp2.statusCode == 200, "Ingest screen frame 2 status 200");
+
+    // Fetch frame for isoDev1 using Admin token: MUST contain red signature (0xAA) and NOT blue signature
+    HttpRequest getFrame1Req;
+    getFrame1Req.method = HttpMethod::Get;
+    getFrame1Req.path = "/api/v1/devices/" + isoDev1Id + "/screen";
+    getFrame1Req.headers["Authorization"] = "Bearer " + adminToken;
+    auto getFrame1Resp = router.route(getFrame1Req);
+    KMS_TEST_CHECK(getFrame1Resp.statusCode == 200, "Fetch frame 1 status 200");
+    KMS_TEST_CHECK(getFrame1Resp.body.size() >= 54 + 4, "Frame 1 body contains valid BMP header");
+    KMS_TEST_CHECK(static_cast<uint8_t>(getFrame1Resp.body[54 + 2]) == 0xAA, "Frame 1 contains Dev1 red signature");
+
+    // Fetch frame for isoDev2 using Admin token: MUST contain blue signature (0xBB)
+    HttpRequest getFrame2Req;
+    getFrame2Req.method = HttpMethod::Get;
+    getFrame2Req.path = "/api/v1/devices/" + isoDev2Id + "/screen";
+    getFrame2Req.headers["Authorization"] = "Bearer " + adminToken;
+    auto getFrame2Resp = router.route(getFrame2Req);
+    KMS_TEST_CHECK(getFrame2Resp.statusCode == 200, "Fetch frame 2 status 200");
+    KMS_TEST_CHECK(static_cast<uint8_t>(getFrame2Resp.body[54]) == 0xBB, "Frame 2 contains Dev2 blue signature");
+
+    // Device token cross-fetch rejection: Dev1 token attempting to fetch Dev2 frame MUST return 401
+    HttpRequest crossTokenFetchReq;
+    crossTokenFetchReq.method = HttpMethod::Get;
+    crossTokenFetchReq.path = "/api/v1/devices/" + isoDev2Id + "/screen";
+    crossTokenFetchReq.headers["X-Device-Token"] = "iso-token-dev-001-secret";
+    auto crossTokenFetchResp = router.route(crossTokenFetchReq);
+    KMS_TEST_CHECK(crossTokenFetchResp.statusCode == 401, "Device 1 token fetching Device 2 screen frame MUST return 401");
+
+    // Cleanup isolation devices
+    (void)DeviceRegistryService::instance().deleteDevice(isoDev1Id);
+    (void)DeviceRegistryService::instance().deleteDevice(isoDev2Id);
+    (void)DeviceRegistryService::instance().deleteDevice(dev2Id);
+    (void)DeviceRegistryService::instance().deleteDevice(devDisabledId);
+
+    std::cout << "[PASS] testWebRtcSignalingAndStreamAuthorization (WebRTC SDP/ICE exchange, class-isolated authorization, negative security, and frame isolation)" << std::endl;
 }
 
 void testDeviceBindingAndAuthorization() {
