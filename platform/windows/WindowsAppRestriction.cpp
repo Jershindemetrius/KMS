@@ -23,17 +23,38 @@ namespace kms::platform::windows {
 WindowsAppRestriction::WindowsAppRestriction() = default;
 
 WindowsAppRestriction::~WindowsAppRestriction() {
+    std::unique_lock<std::mutex> lifeLock(m_lifecycleMutex);
+    stopWorkerInternal();
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_blockedApps.clear();
+    m_allowedApps.clear();
+    m_blockAppSwitching = false;
+}
+
+void WindowsAppRestriction::stopWorkerInternal() {
     std::thread threadToJoin;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        if (m_isActive) {
-            m_stopRequested = true;
-            m_isActive = false;
+        if (!m_isActive && !m_workerThread.joinable()) {
+            return;
+        }
+        m_stopRequested = true;
+        m_isActive = false;
+
+        {
+            std::lock_guard<std::mutex> sLock(m_sleepMutex);
+            m_sleepCv.notify_all();
+        }
+
+        if (m_workerThread.joinable()) {
             threadToJoin = std::move(m_workerThread);
         }
     }
+
     if (threadToJoin.joinable()) {
-        threadToJoin.join();
+        if (std::this_thread::get_id() != threadToJoin.get_id()) {
+            threadToJoin.join();
+        }
     }
 }
 
@@ -42,7 +63,9 @@ core::Result<void> WindowsAppRestriction::applyRestrictions(
     const std::vector<std::string>& allowedApps,
     bool blockAppSwitching
 ) {
-    (void)WindowsAppRestriction::clearRestrictions();
+    std::unique_lock<std::mutex> lifeLock(m_lifecycleMutex);
+
+    stopWorkerInternal();
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -51,12 +74,7 @@ core::Result<void> WindowsAppRestriction::applyRestrictions(
         m_blockAppSwitching = blockAppSwitching;
         m_stopRequested = false;
         m_isActive = true;
-    }
-
-    std::thread newThread = std::thread(&WindowsAppRestriction::monitorWorker, this);
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        m_workerThread = std::move(newThread);
+        m_workerThread = std::thread(&WindowsAppRestriction::monitorWorker, this);
     }
 
     core::Logger::instance().info("Application lockdown watchdog started (Blocked: " +
@@ -67,19 +85,9 @@ core::Result<void> WindowsAppRestriction::applyRestrictions(
 }
 
 core::Result<void> WindowsAppRestriction::clearRestrictions() {
-    std::thread threadToJoin;
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        if (!m_isActive) return core::Result<void>::ok();
+    std::unique_lock<std::mutex> lifeLock(m_lifecycleMutex);
 
-        m_stopRequested = true;
-        m_isActive = false;
-        threadToJoin = std::move(m_workerThread);
-    }
-
-    if (threadToJoin.joinable()) {
-        threadToJoin.join();
-    }
+    stopWorkerInternal();
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -93,11 +101,11 @@ core::Result<void> WindowsAppRestriction::clearRestrictions() {
 }
 
 bool WindowsAppRestriction::isRestrictionActive() const noexcept {
-    return m_isActive;
+    return m_isActive.load(std::memory_order_relaxed);
 }
 
 void WindowsAppRestriction::monitorWorker() {
-    while (!m_stopRequested) {
+    while (!m_stopRequested.load(std::memory_order_relaxed)) {
         HWND fgWnd = GetForegroundWindow();
         if (fgWnd && fgWnd != GetDesktopWindow() && fgWnd != GetShellWindow()) {
             DWORD pid = 0;
@@ -185,14 +193,21 @@ void WindowsAppRestriction::monitorWorker() {
 
                             // Terminate process to eliminate Alt-Tab bypass (protect critical system processes)
                             if (!isCriticalSystem) {
-                                // Give process grace period to close gracefully (500ms)
-                                std::this_thread::sleep_for(std::chrono::milliseconds(500));
-                                
-                                // Force terminate if still running
-                                HANDLE killHandle = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
-                                if (killHandle) {
-                                    TerminateProcess(killHandle, 1);
-                                    CloseHandle(killHandle);
+                                // Give process grace period to close gracefully (500ms) with interruptible sleep
+                                {
+                                    std::unique_lock<std::mutex> sLock(m_sleepMutex);
+                                    m_sleepCv.wait_for(sLock, std::chrono::milliseconds(500), [this] {
+                                        return m_stopRequested.load(std::memory_order_relaxed);
+                                    });
+                                }
+
+                                if (!m_stopRequested.load(std::memory_order_relaxed)) {
+                                    // Force terminate if still running
+                                    HANDLE killHandle = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
+                                    if (killHandle) {
+                                        TerminateProcess(killHandle, 1);
+                                        CloseHandle(killHandle);
+                                    }
                                 }
                             }
                         }
@@ -202,7 +217,16 @@ void WindowsAppRestriction::monitorWorker() {
             }
         }
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (m_stopRequested.load(std::memory_order_relaxed)) {
+            break;
+        }
+
+        {
+            std::unique_lock<std::mutex> sLock(m_sleepMutex);
+            m_sleepCv.wait_for(sLock, std::chrono::milliseconds(100), [this] {
+                return m_stopRequested.load(std::memory_order_relaxed);
+            });
+        }
     }
 }
 

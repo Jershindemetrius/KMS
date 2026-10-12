@@ -7,6 +7,7 @@
 #include <vector>
 #include <thread>
 #include <condition_variable>
+#include <memory>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -16,6 +17,22 @@
 #endif
 
 namespace kms::platform::windows {
+
+/**
+ * Session management lifecycle states:
+ * - Unlocked: Workstation is in normal active state; curtain window not active.
+ * - Locking: Lock transition in progress (creating overlay window or engaging OS lock).
+ * - LockedCurtain: Workstation covered by topmost overlay window.
+ * - LockedOs: Fallback state: Windows LockWorkStation() engaged (cannot be undone programmatically).
+ * - Unlocking: Dismissing overlay window and joining curtain thread.
+ */
+enum class SessionLockState {
+    Unlocked,
+    Locking,
+    LockedCurtain,
+    LockedOs,
+    Unlocking
+};
 
 class WindowsSessionManager : public ISessionManager {
 public:
@@ -34,25 +51,34 @@ public:
 private:
 #ifdef _WIN32
     void curtainWindowThread(std::string message);
+    void stopCurtainInternal();
 
     HWND m_curtainHwnd{nullptr};
     std::thread m_curtainThread;
     std::mutex m_curtainMutex;
     std::condition_variable m_curtainCv;
+    std::atomic<bool> m_curtainStopRequested{false};
     bool m_curtainReady{false};
 
     struct DialogTask {
         std::thread thread;
-        HWND hwnd{nullptr};
+        std::shared_ptr<std::atomic<HWND>> hwnd;
         std::shared_ptr<std::atomic<bool>> done;
     };
+    std::mutex m_dialogMutex;
     std::vector<DialogTask> m_dialogTasks;
 #endif
 
+    // Lifecycle state management
+    mutable std::mutex m_lifecycleMutex;
+    SessionLockState m_sessionState{SessionLockState::Unlocked};
+
     std::atomic<bool> m_isLocked{false};
     std::atomic<bool> m_osLockEngaged{false};
+
+    // Separate message lock: NEVER held across thread joins
+    mutable std::mutex m_messageMutex;
     std::string m_lockMessage;
-    mutable std::mutex m_mutex;
 };
 
 } // namespace kms::platform::windows

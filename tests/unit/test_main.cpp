@@ -40,6 +40,9 @@ namespace kms::tests {
     void testConcurrentAssignConsistency();
     void runClassManagementAcceptanceTests();
     void testCompleteHardeningIntegration24Scenarios();
+#ifdef _WIN32
+    void runWindowsThreadingLifecycleTests();
+#endif
 }
 
 int main(int argc, char* argv[]) {
@@ -68,7 +71,7 @@ int main(int argc, char* argv[]) {
         "binding", "agent", "secneg", "crossplatform", "apipaths",
         "offlinedb", "secbound", "bulk", "watchdog", "scale60",
         "frames304", "reconnect", "stress-screen", "stress-res",
-        "tls", "classmgmt", "hardening24"
+        "tls", "classmgmt", "hardening24", "winthread"
     };
     if (listOnly) {
         for (const char* n : kSuiteNames) std::cout << n << "\n";
@@ -155,6 +158,11 @@ int main(int argc, char* argv[]) {
 
     // 12. Complete Logical, Security, and Device Hardening Suite (24 Integration Scenarios)
     if (want("hardening24")) kms::tests::testCompleteHardeningIntegration24Scenarios();
+
+#ifdef _WIN32
+    // 13. Windows Threading, Deadlock & Lifecycle Regression Suite (PHASE 1)
+    if (want("winthread")) kms::tests::runWindowsThreadingLifecycleTests();
+#endif
 
     // Clean up test database file
     kms::db::DatabaseManager::instance().disconnect();

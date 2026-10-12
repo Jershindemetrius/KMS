@@ -29,10 +29,33 @@ static bool openClipboardWithRetry(HWND hWnd, int retries = 10, int delayMs = 5)
     return false;
 }
 
+WindowsClipboardControl::WindowsClipboardControl() = default;
+
+WindowsClipboardControl::~WindowsClipboardControl() {
+    m_isLocked = false;
+    stopWatchdogInternal();
+}
+
+void WindowsClipboardControl::stopWatchdogInternal() {
+    std::thread threadToJoin;
+    {
+        std::lock_guard<std::mutex> lock(m_watchdogMutex);
+        if (!m_watchdogThread.joinable()) {
+            return;
+        }
+        m_watchdogStop = true;
+        m_watchdogCv.notify_all();
+        threadToJoin = std::move(m_watchdogThread);
+    }
+
+    if (threadToJoin.joinable()) {
+        if (std::this_thread::get_id() != threadToJoin.get_id()) {
+            threadToJoin.join();
+        }
+    }
+}
+
 core::Result<void> WindowsClipboardControl::lockClipboard() {
-    // NOTE: Win32 has no mandatory clipboard lock; enforcement is
-    // best-effort (clear + periodic 1s re-clear watchdog while locked).
-    // A privileged local process can still write between clears.
     auto clearRes = clearClipboard();
     if (!clearRes.isOk()) {
         return clearRes;
@@ -49,34 +72,29 @@ core::Result<void> WindowsClipboardControl::lockClipboard() {
 }
 
 void WindowsClipboardControl::watchdogLoop() {
-    while (!m_watchdogStop) {
-        std::this_thread::sleep_for(std::chrono::seconds(1));
-        if (!m_isLocked || m_watchdogStop) break;
-        (void)clearClipboard();
-    }
-}
-
-WindowsClipboardControl::WindowsClipboardControl() = default;
-
-WindowsClipboardControl::~WindowsClipboardControl() {
-    m_watchdogStop = true;
-    m_isLocked = false;
-    if (m_watchdogThread.joinable()) {
-        m_watchdogThread.join();
+    while (!m_watchdogStop.load(std::memory_order_relaxed)) {
+        {
+            std::unique_lock<std::mutex> lock(m_watchdogMutex);
+            if (m_watchdogCv.wait_for(lock, std::chrono::seconds(1), [this] {
+                return m_watchdogStop.load(std::memory_order_relaxed) || !m_isLocked.load(std::memory_order_relaxed);
+            })) {
+                break;
+            }
+        }
+        if (m_isLocked.load(std::memory_order_relaxed) && !m_watchdogStop.load(std::memory_order_relaxed)) {
+            (void)clearClipboard();
+        }
     }
 }
 
 core::Result<void> WindowsClipboardControl::unlockClipboard() {
     m_isLocked = false;
-    m_watchdogStop = true;
-    if (m_watchdogThread.joinable()) {
-        m_watchdogThread.join();
-    }
+    stopWatchdogInternal();
     return core::Result<void>::ok();
 }
 
 bool WindowsClipboardControl::isClipboardLocked() const noexcept {
-    return m_isLocked;
+    return m_isLocked.load(std::memory_order_relaxed);
 }
 
 core::Result<void> WindowsClipboardControl::clearClipboard() {
@@ -94,7 +112,7 @@ core::Result<void> WindowsClipboardControl::clearClipboard() {
 }
 
 core::Result<std::string> WindowsClipboardControl::getText() {
-    if (m_isLocked) {
+    if (m_isLocked.load(std::memory_order_relaxed)) {
         return core::Result<std::string>::ok("");
     }
 
@@ -128,7 +146,7 @@ core::Result<std::string> WindowsClipboardControl::getText() {
 }
 
 core::Result<void> WindowsClipboardControl::setText(std::string_view text) {
-    if (m_isLocked) {
+    if (m_isLocked.load(std::memory_order_relaxed)) {
         return core::Result<void>::error("Clipboard is locked by active lab policy");
     }
 

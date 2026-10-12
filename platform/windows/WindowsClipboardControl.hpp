@@ -4,6 +4,7 @@
 #include <atomic>
 #include <thread>
 #include <mutex>
+#include <condition_variable>
 
 namespace kms::platform::windows {
 
@@ -21,9 +22,11 @@ public:
 
 private:
     void watchdogLoop();
+    void stopWatchdogInternal();
 
     std::atomic<bool> m_isLocked{false};
     std::mutex m_watchdogMutex;
+    std::condition_variable m_watchdogCv;
     std::thread m_watchdogThread;
     std::atomic<bool> m_watchdogStop{false};
 };
