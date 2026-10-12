@@ -7,6 +7,7 @@ add_executable(kms_unit_tests
     unit/test_macos_screen_capture.cpp
     unit/test_macos_phase2.cpp
     unit/test_macos_phase3.cpp
+    unit/test_macos_packaging.cpp
     unit/test_security_negative.cpp
     integration/test_load_60_pcs.cpp
     integration/test_tls_transport.cpp

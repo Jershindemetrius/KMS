@@ -1,148 +1,504 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# KMS macOS Disk Image (.dmg) & App Bundle Builder
-# Creates real macOS Application Bundle (KMS.app) and Apple Disk Image (.dmg)
+# Karunya Monitoring System (KMS) - Deterministic macOS DMG & Bundle Builder
+# Creates isolated, verified distribution with strict role separation:
+#   1. KMS Console.app (Native AppKit desktop GUI for faculty/admin)
+#   2. Student-Agent/ (Background daemon for student lab workstations)
+#   3. Server/ (Central headless server for lab server host)
 # ==============================================================================
-set -e
+set -euo pipefail
 
 VERSION="1.0.0"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-OUT_DIR="${ROOT_DIR}/out/installer"
-APP_BUNDLE="${OUT_DIR}/KMS.app"
-STAGING_DIR="${OUT_DIR}/dmg_staging"
 
-mkdir -p "${OUT_DIR}"
-echo "Building macOS Application Bundle: ${APP_BUNDLE}..."
+# Default settings
+BUILD_DIR=""
+OUTPUT_DIR="${ROOT_DIR}/out/installer"
+SIGN_IDENTITY="-"
+NOTARIZE=0
+VERBOSE=0
 
-rm -rf "${APP_BUNDLE}" "${STAGING_DIR}"
-mkdir -p "${APP_BUNDLE}/Contents/MacOS"
-mkdir -p "${APP_BUNDLE}/Contents/Resources"
+print_usage() {
+    cat << EOF
+Usage: $(basename "$0") [OPTIONS]
 
-# 1. Locate and copy binaries
-BIN_COPIED=0
-SEARCH_DIRS=(
-    "${ROOT_DIR}/build-macos-final"
-    "${ROOT_DIR}/out/build/macos-release"
-    "${ROOT_DIR}/build-release"
-    "${ROOT_DIR}/build-clean"
-    "${ROOT_DIR}/out/build/x64-debug"
-)
+Options:
+  --build-dir <dir>       Path to CMake build directory containing binaries
+                          (Default: \${ROOT_DIR}/build-macos-final)
+  --output-dir <dir>      Path to directory where .dmg will be written
+                          (Default: \${ROOT_DIR}/out/installer)
+  --sign-identity <id>    Apple Developer ID identity for codesign (Default: '-' for ad-hoc)
+  --verbose               Enable verbose logging
+  -h, --help              Show this help message
 
-for bdir in "${SEARCH_DIRS[@]}"; do
-    if [ -f "${bdir}/apps/kms-server/kms-server" ]; then
-        cp "${bdir}/apps/kms-server/kms-server" "${APP_BUNDLE}/Contents/MacOS/"
-        [ -f "${bdir}/apps/kms-console/kms-console" ] && cp "${bdir}/apps/kms-console/kms-console" "${APP_BUNDLE}/Contents/MacOS/"
-        [ -f "${bdir}/apps/kms-agent/kms-agent" ] && cp "${bdir}/apps/kms-agent/kms-agent" "${APP_BUNDLE}/Contents/MacOS/"
-        [ -f "${bdir}/apps/kms-tools/kms-certgen" ] && cp "${bdir}/apps/kms-tools/kms-certgen" "${APP_BUNDLE}/Contents/MacOS/"
-        BIN_COPIED=1
-        echo "Found binaries in: ${bdir}"
-        break
+Exit codes:
+  0: Success
+  1: Missing inputs / invalid configuration / packaging failure
+EOF
+}
+
+# Parse command line options
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --build-dir)
+            BUILD_DIR="$2"
+            shift 2
+            ;;
+        --output-dir)
+            OUTPUT_DIR="$2"
+            shift 2
+            ;;
+        --sign-identity)
+            SIGN_IDENTITY="$2"
+            shift 2
+            ;;
+        --verbose)
+            VERBOSE=1
+            shift
+            ;;
+        -h|--help)
+            print_usage
+            exit 0
+            ;;
+        *)
+            echo "ERROR: Unknown option '$1'"
+            print_usage
+            exit 1
+            ;;
+    esac
+done
+
+# If no build directory explicitly passed, use canonical build directory
+if [ -z "${BUILD_DIR}" ]; then
+    BUILD_DIR="${ROOT_DIR}/build-macos-final"
+fi
+
+# Convert to absolute path
+BUILD_DIR="$(cd "${BUILD_DIR}" 2>/dev/null && pwd || echo "${BUILD_DIR}")"
+
+echo "======================================================================"
+echo " Karunya Monitoring System (KMS) - macOS Distribution Builder v${VERSION}"
+echo "======================================================================"
+echo " Source Build Directory: ${BUILD_DIR}"
+echo " Output Directory:       ${OUTPUT_DIR}"
+echo " Codesign Identity:      ${SIGN_IDENTITY}"
+echo "======================================================================"
+
+# ------------------------------------------------------------------------------
+# STEP 1: VALIDATE BUILD DIRECTORY AND INPUT BINARIES
+# ------------------------------------------------------------------------------
+if [ ! -d "${BUILD_DIR}" ]; then
+    echo "ERROR: Build directory does not exist: ${BUILD_DIR}"
+    echo "  Please compile the project first:"
+    echo "  cmake -B ${BUILD_DIR} -DCMAKE_BUILD_TYPE=Release"
+    echo "  cmake --build ${BUILD_DIR} --target kms-console kms-server kms-agent"
+    exit 1
+fi
+
+# Console binary can be in app bundle or direct binary
+CONSOLE_BIN=""
+if [ -f "${BUILD_DIR}/apps/kms-console/kms-console.app/Contents/MacOS/kms-console" ]; then
+    CONSOLE_BIN="${BUILD_DIR}/apps/kms-console/kms-console.app/Contents/MacOS/kms-console"
+elif [ -f "${BUILD_DIR}/apps/kms-console/kms-console" ]; then
+    CONSOLE_BIN="${BUILD_DIR}/apps/kms-console/kms-console"
+fi
+
+SERVER_BIN=""
+if [ -f "${BUILD_DIR}/apps/kms-server/kms-server" ]; then
+    SERVER_BIN="${BUILD_DIR}/apps/kms-server/kms-server"
+fi
+
+AGENT_BIN=""
+if [ -f "${BUILD_DIR}/apps/kms-agent/kms-agent" ]; then
+    AGENT_BIN="${BUILD_DIR}/apps/kms-agent/kms-agent"
+fi
+
+MISSING_BINS=0
+if [ -z "${CONSOLE_BIN}" ] || [ ! -x "${CONSOLE_BIN}" ]; then
+    echo "ERROR: Missing executable kms-console in ${BUILD_DIR}"
+    MISSING_BINS=1
+fi
+if [ -z "${SERVER_BIN}" ] || [ ! -x "${SERVER_BIN}" ]; then
+    echo "ERROR: Missing executable kms-server in ${BUILD_DIR}"
+    MISSING_BINS=1
+fi
+if [ -z "${AGENT_BIN}" ] || [ ! -x "${AGENT_BIN}" ]; then
+    echo "ERROR: Missing executable kms-agent in ${BUILD_DIR}"
+    MISSING_BINS=1
+fi
+
+if [ "${MISSING_BINS}" -ne 0 ]; then
+    echo "Packaging aborted: All 3 role binaries (console, server, agent) must be built from the same build directory."
+    exit 1
+fi
+
+# Verify executable types (not shell scripts)
+for b in "${CONSOLE_BIN}" "${SERVER_BIN}" "${AGENT_BIN}"; do
+    if head -n 1 "$b" | grep -q "^#\!"; then
+        echo "ERROR: Binary '$b' is a shell script, not a native Mach-O executable!"
+        exit 1
     fi
 done
 
-if [ "$BIN_COPIED" -eq 0 ]; then
-    echo "ERROR: kms-server binary not found in build directories."
+# ------------------------------------------------------------------------------
+# STEP 2: ARCHITECTURE INSPECTION & VALIDATION
+# ------------------------------------------------------------------------------
+echo "[*] Validating binary architectures..."
+TARGET_ARCH=""
+for b in "${CONSOLE_BIN}" "${SERVER_BIN}" "${AGENT_BIN}"; do
+    ARCH_INFO="$(lipo -info "$b" 2>/dev/null || file "$b")"
+    echo "  - $(basename "$b"): ${ARCH_INFO}"
+    if echo "${ARCH_INFO}" | grep -q "arm64" && echo "${ARCH_INFO}" | grep -q "x86_64"; then
+        BIN_ARCH="Universal"
+    elif echo "${ARCH_INFO}" | grep -q "arm64"; then
+        BIN_ARCH="AppleSilicon"
+    elif echo "${ARCH_INFO}" | grep -q "x86_64"; then
+        BIN_ARCH="Intel"
+    else
+        echo "ERROR: Unknown or unsupported architecture for $b: ${ARCH_INFO}"
+        exit 1
+    fi
+
+    if [ -z "${TARGET_ARCH}" ]; then
+        TARGET_ARCH="${BIN_ARCH}"
+    elif [ "${TARGET_ARCH}" != "${BIN_ARCH}" ]; then
+        echo "ERROR: Architecture mismatch between binaries! Expected ${TARGET_ARCH}, found ${BIN_ARCH} in $b"
+        exit 1
+    fi
+done
+echo "[+] All role binaries verified consistent architecture: ${TARGET_ARCH}"
+
+# ------------------------------------------------------------------------------
+# STEP 3: PREPARE ISOLATED STAGING DIRECTORY
+# ------------------------------------------------------------------------------
+mkdir -p "${OUTPUT_DIR}"
+DMG_PATH="${OUTPUT_DIR}/KMS-Setup-${VERSION}-macOS-${TARGET_ARCH}.dmg"
+rm -f "${DMG_PATH}"
+
+# Staging is placed in a local temporary directory outside iCloud Drive sync
+STAGING_DIR="$(mktemp -d /tmp/kms_dmg_staging.XXXXXX)"
+trap 'rm -rf "${STAGING_DIR}"' EXIT
+
+APP_BUNDLE="${STAGING_DIR}/KMS Console.app"
+
+# ------------------------------------------------------------------------------
+# STEP 4: ASSEMBLE NATIVE "KMS Console.app" BUNDLE
+# ------------------------------------------------------------------------------
+echo "[*] Assembling native KMS Console.app..."
+mkdir -p "${APP_BUNDLE}/Contents/MacOS"
+mkdir -p "${APP_BUNDLE}/Contents/Resources"
+mkdir -p "${APP_BUNDLE}/Contents/Frameworks"
+
+# Copy native console binary
+cp "${CONSOLE_BIN}" "${APP_BUNDLE}/Contents/MacOS/kms-console"
+chmod +x "${APP_BUNDLE}/Contents/MacOS/kms-console"
+
+# Write Info.plist
+cp "${SCRIPT_DIR}/Info.plist" "${APP_BUNDLE}/Contents/Info.plist"
+
+# Verify Info.plist CFBundleExecutable points to native binary
+PLIST_EXEC="$(plutil -extract CFBundleExecutable raw "${APP_BUNDLE}/Contents/Info.plist" 2>/dev/null || true)"
+if [ "${PLIST_EXEC}" != "kms-console" ]; then
+    echo "ERROR: Info.plist CFBundleExecutable ('${PLIST_EXEC}') does not match actual binary 'kms-console'!"
     exit 1
 fi
 
-# 2. CFBundleExecutable launcher: create Contents/MacOS/KMS
-# Console first (full UI; it talks to the local server below), then server.
-cat << 'EOF' > "${APP_BUNDLE}/Contents/MacOS/KMS"
-#!/bin/bash
-# Karunya Monitoring System (KMS) - Apple macOS Native Launcher
-CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [ -f "$CURRENT_DIR/kms-console" ]; then
-    if [ -f "$CURRENT_DIR/kms-server" ]; then
-        "$CURRENT_DIR/kms-server" --headless >/dev/null 2>&1 &
-    fi
-    if [ -f "$CURRENT_DIR/kms-agent" ]; then
-        "$CURRENT_DIR/kms-agent" >/dev/null 2>&1 &
-    fi
-    exec "$CURRENT_DIR/kms-console" "$@"
-elif [ -f "$CURRENT_DIR/kms-server" ]; then
-    if [ -f "$CURRENT_DIR/kms-agent" ]; then
-        "$CURRENT_DIR/kms-agent" >/dev/null 2>&1 &
-    fi
-    exec "$CURRENT_DIR/kms-server" "$@"
-elif [ -f "$CURRENT_DIR/kms-agent" ]; then
-    exec "$CURRENT_DIR/kms-agent" "$@"
-else
-    echo "ERROR: KMS binary not found in application bundle."
-    exit 1
-fi
-EOF
-chmod +x "${APP_BUNDLE}/Contents/MacOS/KMS"
-chmod +x "${APP_BUNDLE}/Contents/MacOS/"* 2>/dev/null || true
+# Write PkgInfo
+printf "APPLKMSC" > "${APP_BUNDLE}/Contents/PkgInfo"
 
-# 3. Write PkgInfo & Info.plist
-printf "APPLKMS1" > "${APP_BUNDLE}/Contents/PkgInfo"
-cp "${SCRIPT_DIR}/Info.plist" "${APP_BUNDLE}/Contents/"
-[ -f "${ROOT_DIR}/README.md" ] && cp "${ROOT_DIR}/README.md" "${APP_BUNDLE}/Contents/Resources/"
+# Copy resources
 if [ -d "${ROOT_DIR}/assets" ]; then
-    cp -R "${ROOT_DIR}/assets" "${APP_BUNDLE}/Contents/Resources/"
-    cp "${ROOT_DIR}/assets/kms_logo.png" "${APP_BUNDLE}/Contents/Resources/" 2>/dev/null || true
-fi
-
-# NOTE: Live mutable runtime database is NOT installed inside the app bundle.
-# PathManager defaults to ~/Library/Application Support/KMS/data/kms_database.json
-
-# 4. Architecture Verification
-SERVER_BIN="${APP_BUNDLE}/Contents/MacOS/kms-server"
-ARCH_TAG="macOS"
-if command -v lipo >/dev/null 2>&1 && [ -f "$SERVER_BIN" ]; then
-    LIPO_OUT="$(lipo -info "$SERVER_BIN" 2>&1 || true)"
-    if echo "$LIPO_OUT" | grep -q "x86_64" && echo "$LIPO_OUT" | grep -q "arm64"; then
-        ARCH_TAG="macOS-Universal"
-    elif echo "$LIPO_OUT" | grep -q "arm64"; then
-        ARCH_TAG="macOS-AppleSilicon"
-    elif echo "$LIPO_OUT" | grep -q "x86_64"; then
-        ARCH_TAG="macOS-Intel"
+    cp -R "${ROOT_DIR}/assets" "${APP_BUNDLE}/Contents/Resources/" 2>/dev/null || true
+    if [ -f "${ROOT_DIR}/assets/kms_logo.png" ]; then
+        cp "${ROOT_DIR}/assets/kms_logo.png" "${APP_BUNDLE}/Contents/Resources/"
     fi
-    echo "Detected binary architecture: ${ARCH_TAG}"
 fi
 
-DMG_NAME="${OUT_DIR}/KMS-Setup-${VERSION}-${ARCH_TAG}.dmg"
-rm -f "${DMG_NAME}"
+# ------------------------------------------------------------------------------
+# STEP 5: BUNDLE NON-SYSTEM DEPENDENCIES (OpenSSL / Homebrew libraries)
+# ------------------------------------------------------------------------------
+echo "[*] Inspecting and bundling runtime dynamic libraries..."
 
-# 5. Build DMG or ZIP package
-mkdir -p "${STAGING_DIR}"
-cp -R "${APP_BUNDLE}" "${STAGING_DIR}/"
+bundle_dylibs_for_binary() {
+    local target_bin="$1"
+    local frameworks_dir="$2"
+    local rpath_ref="$3"
 
-cat << 'EOF' > "${STAGING_DIR}/Install_Instructions.txt"
+    mkdir -p "${frameworks_dir}"
+    local otool_output
+    otool_output="$(otool -L "${target_bin}")"
+
+    # Search for Homebrew or non-system OpenSSL dylibs
+    while IFS= read -r line; do
+        local lib_path
+        lib_path="$(echo "${line}" | awk '{print $1}')"
+        if echo "${lib_path}" | grep -q "/opt/homebrew/" || echo "${lib_path}" | grep -q "/usr/local/opt/"; then
+            local lib_name
+            lib_name="$(basename "${lib_path}")"
+            if [ -f "${lib_path}" ]; then
+                cp -f "${lib_path}" "${frameworks_dir}/${lib_name}"
+                chmod +w "${frameworks_dir}/${lib_name}"
+                
+                # Also bundle dependent crypto if libssl
+                if otool -L "${lib_path}" | grep -q "libcrypto"; then
+                    local crypto_path
+                    crypto_path="$(otool -L "${lib_path}" | grep "libcrypto" | awk '{print $1}')"
+                    if [ -f "${crypto_path}" ]; then
+                        local crypto_name
+                        crypto_name="$(basename "${crypto_path}")"
+                        cp -f "${crypto_path}" "${frameworks_dir}/${crypto_name}"
+                        chmod +w "${frameworks_dir}/${crypto_name}"
+                        install_name_tool -id "@rpath/${crypto_name}" "${frameworks_dir}/${crypto_name}" 2>/dev/null || true
+                        install_name_tool -change "${crypto_path}" "@rpath/${crypto_name}" "${frameworks_dir}/${lib_name}" 2>/dev/null || true
+                    fi
+                fi
+
+                install_name_tool -id "@rpath/${lib_name}" "${frameworks_dir}/${lib_name}" 2>/dev/null || true
+                install_name_tool -change "${lib_path}" "@rpath/${lib_name}" "${target_bin}" 2>/dev/null || true
+            fi
+        fi
+    done <<< "${otool_output}"
+
+    # Ensure binary has the rpath set
+    install_name_tool -add_rpath "${rpath_ref}" "${target_bin}" 2>/dev/null || true
+}
+
+# Bundle for Console
+bundle_dylibs_for_binary "${APP_BUNDLE}/Contents/MacOS/kms-console" "${APP_BUNDLE}/Contents/Frameworks" "@executable_path/../Frameworks"
+
+# Verify Console has zero unbundled Homebrew references
+UNBUNDLED_REFS="$(otool -L "${APP_BUNDLE}/Contents/MacOS/kms-console" | grep -E "(/opt/homebrew|/usr/local/opt)" || true)"
+if [ -n "${UNBUNDLED_REFS}" ]; then
+    echo "ERROR: Unbundled Homebrew dependencies remain in kms-console:"
+    echo "${UNBUNDLED_REFS}"
+    exit 1
+fi
+echo "[+] KMS Console dynamic dependencies bundled cleanly."
+
+# ------------------------------------------------------------------------------
+# STEP 6: STAGE STUDENT AGENT ROLE
+# ------------------------------------------------------------------------------
+echo "[*] Staging Student Agent role..."
+AGENT_DIR="${STAGING_DIR}/Student-Agent"
+mkdir -p "${AGENT_DIR}/lib"
+cp "${AGENT_BIN}" "${AGENT_DIR}/kms-agent"
+chmod +x "${AGENT_DIR}/kms-agent"
+bundle_dylibs_for_binary "${AGENT_DIR}/kms-agent" "${AGENT_DIR}/lib" "@executable_path/lib"
+
+cat << 'EOF' > "${AGENT_DIR}/run_agent.command"
+#!/usr/bin/env bash
+# ==============================================================================
+# KMS Student Agent Launcher
+# Run this script on student lab workstations to connect to the central server.
+# ==============================================================================
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+if [ -z "${KMS_SERVER_HOST:-}" ]; then
+    echo "=================================================================="
+    echo " KMS Student Agent - Server Configuration Required"
+    echo "=================================================================="
+    read -r -p "Enter Central KMS Server Host / IP: " SERVER_IP
+    read -r -p "Enter Central KMS Server Port [default 8080]: " SERVER_PORT
+    SERVER_PORT="${SERVER_PORT:-8080}"
+    export KMS_SERVER_HOST="${SERVER_IP}"
+    export KMS_SERVER_PORT="${SERVER_PORT}"
+fi
+
+echo "Starting KMS Student Agent pointing to ${KMS_SERVER_HOST}:${KMS_SERVER_PORT}..."
+echo "Note: Screen Recording and Accessibility permissions must be granted."
+exec "${DIR}/kms-agent" "$@"
+EOF
+chmod +x "${AGENT_DIR}/run_agent.command"
+
+cat << 'EOF' > "${AGENT_DIR}/README-Agent.txt"
 ==============================================================================
-Karunya Monitoring System (KMS) - macOS Setup
+KMS STUDENT AGENT ROLE
 ==============================================================================
+Target Machine: Student Lab Workstations ONLY.
+Do NOT run this agent on the central server machine or faculty machines.
 
-To install KMS on your Mac:
-1. Drag 'KMS.app' into your 'Applications' folder.
-2. Launch 'Karunya Monitoring System' from Applications.
-3. Sign in with your Karunya University credentials.
+Role Responsibilities:
+- Runs in the background as a monitored workstation agent.
+- Captures screen frames (via ScreenCaptureKit) for authorized faculty live view.
+- Enforces academic policies (locked screens, allowlists).
 
-Runtime data directory:
-~/Library/Application Support/KMS/
-
-System Requirements:
-- macOS 11.0 (Big Sur) or newer
-- Apple Silicon (arm64) or Intel (x86_64)
+Prerequisites:
+1. macOS 13.0 (Ventura) or newer.
+2. Privacy Permissions:
+   - System Settings > Privacy & Security > Screen Recording: Enable for kms-agent.
+   - System Settings > Privacy & Security > Accessibility: Enable for kms-agent (if remote input takeover is needed).
+3. Central Server endpoint:
+   - Set via environment variables:
+     export KMS_SERVER_HOST="192.168.1.100"
+     export KMS_SERVER_PORT="8080"
+   - Or run ./run_agent.command to configure interactively.
 ==============================================================================
 EOF
 
-if ln -s /Applications "${STAGING_DIR}/Applications" 2>/dev/null; then
-    :
+# ------------------------------------------------------------------------------
+# STEP 7: STAGE KMS SERVER ROLE
+# ------------------------------------------------------------------------------
+echo "[*] Staging KMS Server role..."
+SERVER_DIR="${STAGING_DIR}/Server"
+mkdir -p "${SERVER_DIR}/lib"
+cp "${SERVER_BIN}" "${SERVER_DIR}/kms-server"
+chmod +x "${SERVER_DIR}/kms-server"
+bundle_dylibs_for_binary "${SERVER_DIR}/kms-server" "${SERVER_DIR}/lib" "@executable_path/lib"
+
+cat << 'EOF' > "${SERVER_DIR}/run_server.command"
+#!/usr/bin/env bash
+# ==============================================================================
+# KMS Central Server Launcher (Headless)
+# Run this on the dedicated central server machine only.
+# ==============================================================================
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+echo "Starting KMS Central Server..."
+exec "${DIR}/kms-server" "$@"
+EOF
+chmod +x "${SERVER_DIR}/run_server.command"
+
+cat << 'EOF' > "${SERVER_DIR}/README-Server.txt"
+==============================================================================
+KMS CENTRAL SERVER ROLE
+==============================================================================
+Target Machine: Central Lab Server Host ONLY.
+Do NOT run on individual student workstations or faculty client machines.
+
+Role Responsibilities:
+- Authoritative database and user authentication.
+- Central device registry and monitoring session coordinator.
+- REST API server and WebRTC stream signaling.
+
+Configuration:
+- Server configuration file:
+  ~/Library/Preferences/KMS/server_config.json
+- Database file location:
+  ~/Library/Application Support/KMS/data/kms_database.json
+
+Security Notes:
+- To enable TLS encryption, place your certificate and private key in configs/
+  and configure "enableTls": true with valid "tlsCertificatePath" and
+  "tlsPrivateKeyPath".
+- Passwords and tokens traverse encrypted when TLS is enabled.
+==============================================================================
+EOF
+
+# ------------------------------------------------------------------------------
+# STEP 8: STAGE DOCUMENTATION & UNINSTALL SCRIPT
+# ------------------------------------------------------------------------------
+DOCS_DIR="${STAGING_DIR}/Documentation"
+mkdir -p "${DOCS_DIR}"
+
+cat << 'EOF' > "${DOCS_DIR}/README-Architecture.txt"
+==============================================================================
+KARUNYA MONITORING SYSTEM (KMS) - STRICT THREE-ROLE ARCHITECTURE
+==============================================================================
+
+KMS operates as three independent, decoupled roles:
+
+[1] KMS Central Server (Server/)
+    - Location: Dedicated server host in the laboratory.
+    - Runs headless: provides authoritative REST API, database, and auth.
+    - Never launches GUI or student agent.
+
+[2] Faculty / Administrator Console (KMS Console.app)
+    - Location: Faculty Mac laptops / workstation desktops.
+    - Native macOS AppKit desktop GUI.
+    - Connects across the network to the central server endpoint.
+    - Never spawns local server or student agent.
+    - Does NOT require screen recording or accessibility permissions.
+
+[3] Student Workstation Agent (Student-Agent/)
+    - Location: Student lab workstations.
+    - Background daemon reporting heartbeat, telemetry, and screen capture.
+    - Connects across the network to the central server endpoint.
+    - Requires Screen Recording permission for ScreenCaptureKit.
+==============================================================================
+EOF
+
+cat << 'EOF' > "${STAGING_DIR}/uninstall.command"
+#!/usr/bin/env bash
+# ==============================================================================
+# KMS Safe Uninstaller
+# ==============================================================================
+set -e
+echo "=================================================================="
+echo " Karunya Monitoring System - Safe Uninstaller"
+echo "=================================================================="
+
+# 1. Terminate running KMS processes owned by this user
+pkill -x kms-console 2>/dev/null || true
+pkill -x kms-agent 2>/dev/null || true
+pkill -x kms-server 2>/dev/null || true
+
+# 2. Remove application bundle from /Applications
+if [ -d "/Applications/KMS Console.app" ]; then
+    echo "Removing /Applications/KMS Console.app..."
+    rm -rf "/Applications/KMS Console.app"
+fi
+if [ -d "/Applications/KMS.app" ]; then
+    rm -rf "/Applications/KMS.app"
 fi
 
-if command -v hdiutil >/dev/null 2>&1; then
-    echo "Creating native Apple UDZO disk image: ${DMG_NAME}..."
-    hdiutil create -volname "Karunya Monitoring System" -srcfolder "${STAGING_DIR}" -ov -format UDZO "${DMG_NAME}"
-    echo "[SUCCESS] Native macOS DMG Created: ${DMG_NAME}"
-else
-    # On non-macOS platforms, produce a .zip archive (never rename .tar.gz to .dmg)
-    ZIP_NAME="${OUT_DIR}/KMS-Setup-${VERSION}-${ARCH_TAG}.zip"
-    echo "hdiutil not available. Creating standard ZIP archive: ${ZIP_NAME}..."
-    (cd "${STAGING_DIR}" && zip -r "${ZIP_NAME}" "KMS.app" "Install_Instructions.txt")
-    echo "[SUCCESS] ZIP archive created: ${ZIP_NAME}"
+# 3. Prompt for user data removal
+read -r -p "Do you also wish to remove KMS configuration and database files? (y/N): " REMOVE_DATA
+if [[ "${REMOVE_DATA}" =~ ^[Yy]$ ]]; then
+    echo "Removing user configuration and logs..."
+    rm -rf "${HOME}/Library/Preferences/KMS"
+    rm -rf "${HOME}/Library/Logs/KMS"
+    rm -rf "${HOME}/Library/Application Support/KMS"
 fi
 
+echo "[SUCCESS] KMS uninstalled cleanly."
+EOF
+chmod +x "${STAGING_DIR}/uninstall.command"
+
+# Applications symlink for drag and drop
+ln -sf /Applications "${STAGING_DIR}/Applications"
+
+# ------------------------------------------------------------------------------
+# STEP 9: CODE SIGNING & VERIFICATION
+# ------------------------------------------------------------------------------
+echo "[*] Stripping extended attributes to ensure clean code signature..."
+xattr -cr "${STAGING_DIR}" 2>/dev/null || true
+
+echo "[*] Applying code signature (Identity: ${SIGN_IDENTITY})..."
+find "${STAGING_DIR}" -name "*.dylib" -exec codesign --force --sign "${SIGN_IDENTITY}" {} +
+codesign --force --sign "${SIGN_IDENTITY}" "${SERVER_DIR}/kms-server"
+codesign --force --sign "${SIGN_IDENTITY}" "${AGENT_DIR}/kms-agent"
+codesign --force --sign "${SIGN_IDENTITY}" "${APP_BUNDLE}/Contents/MacOS/kms-console"
+codesign --force --deep --sign "${SIGN_IDENTITY}" "${APP_BUNDLE}"
+
+echo "[*] Verifying bundle code signature..."
+codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
+echo "[+] Code signature verified clean."
+
+# ------------------------------------------------------------------------------
+# STEP 10: CREATE APPLE DISK IMAGE (.DMG)
+# ------------------------------------------------------------------------------
+echo "[*] Building Apple UDZO disk image: ${DMG_PATH}..."
+hdiutil create \
+    -volname "Karunya Monitoring System" \
+    -srcfolder "${STAGING_DIR}" \
+    -ov \
+    -format UDZO \
+    "${DMG_PATH}"
+
+if [ ! -f "${DMG_PATH}" ]; then
+    echo "ERROR: DMG creation failed; output file does not exist!"
+    rm -rf "${STAGING_DIR}"
+    exit 1
+fi
+
+DMG_SIZE="$(du -h "${DMG_PATH}" | awk '{print $1}')"
+echo "======================================================================"
+echo "[SUCCESS] KMS macOS DMG Created Successfully!"
+echo "  Artifact:     ${DMG_PATH}"
+echo "  Size:         ${DMG_SIZE}"
+echo "  Architecture: ${TARGET_ARCH}"
+echo "======================================================================"
+
+# Clean staging directory upon success
 rm -rf "${STAGING_DIR}"
-echo "macOS packaging completed successfully."
+exit 0

@@ -1021,6 +1021,30 @@ unit/test_core_types.cpp.s:
 	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_core_types.cpp.s
 .PHONY : unit/test_core_types.cpp.s
 
+unit/test_macos_packaging.o: unit/test_macos_packaging.cpp.o
+.PHONY : unit/test_macos_packaging.o
+
+# target to build an object file
+unit/test_macos_packaging.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_macos_packaging.cpp.o
+.PHONY : unit/test_macos_packaging.cpp.o
+
+unit/test_macos_packaging.i: unit/test_macos_packaging.cpp.i
+.PHONY : unit/test_macos_packaging.i
+
+# target to preprocess a source file
+unit/test_macos_packaging.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_macos_packaging.cpp.i
+.PHONY : unit/test_macos_packaging.cpp.i
+
+unit/test_macos_packaging.s: unit/test_macos_packaging.cpp.s
+.PHONY : unit/test_macos_packaging.s
+
+# target to generate assembly for a file
+unit/test_macos_packaging.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_macos_packaging.cpp.s
+.PHONY : unit/test_macos_packaging.cpp.s
+
 unit/test_macos_phase2.o: unit/test_macos_phase2.cpp.o
 .PHONY : unit/test_macos_phase2.o
 
@@ -1259,6 +1283,9 @@ help:
 	@echo "... unit/test_core_types.o"
 	@echo "... unit/test_core_types.i"
 	@echo "... unit/test_core_types.s"
+	@echo "... unit/test_macos_packaging.o"
+	@echo "... unit/test_macos_packaging.i"
+	@echo "... unit/test_macos_packaging.s"
 	@echo "... unit/test_macos_phase2.o"
 	@echo "... unit/test_macos_phase2.i"
 	@echo "... unit/test_macos_phase2.s"
