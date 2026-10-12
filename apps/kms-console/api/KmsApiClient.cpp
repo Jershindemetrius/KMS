@@ -671,6 +671,16 @@ core::Result<HealthModel> KmsApiClient::checkHealth() {
 }
 
 bool KmsApiClient::isServerOnline() const {
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_serverOnline) {
+            return true;
+        }
+        if (!m_lastConnectionError.empty()) {
+            return false;
+        }
+    }
+    (void)(const_cast<KmsApiClient*>(this))->checkHealth();
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_serverOnline;
 }

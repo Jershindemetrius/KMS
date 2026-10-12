@@ -104,28 +104,32 @@ def main():
         # Launch server process
         server_env = {
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
-            "HOME": test_dir
+            "HOME": test_dir,
+            "KMS_SERVER_PORT": str(server_port),
+            "KMS_SERVER_HOST": "127.0.0.1"
         }
+        server_log_path = os.path.join(test_dir, "server_stdout.log")
+        server_log_file = open(server_log_path, "w+")
         server_proc = subprocess.Popen(
-            [server_bin],
+            [server_bin, "--port", str(server_port)],
             cwd=server_dir,
             env=server_env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stdout=server_log_file,
+            stderr=subprocess.STDOUT,
             text=True
         )
         
         # Wait for server to bind
         time.sleep(1.5)
         if server_proc.poll() is not None:
-            out, err = server_proc.communicate()
-            raise RuntimeError(f"kms-server terminated prematurely:\nStdout: {out}\nStderr: {err}")
+            server_log_file.seek(0)
+            raise RuntimeError(f"kms-server terminated prematurely:\n{server_log_file.read()}")
         log(f"  -> kms-server active on PID {server_proc.pid}, listening on port {server_port}.")
 
         # Step 3: Test single-instance authority lock
         log("Step 3: Testing single-instance server authority lock...")
         second_server = subprocess.run(
-            [server_bin],
+            [server_bin, "--port", str(server_port)],
             cwd=server_dir,
             env=server_env,
             stdout=subprocess.PIPE,
@@ -135,6 +139,11 @@ def main():
         if second_server.returncode == 0:
             raise RuntimeError("Duplicate kms-server was permitted to start! Authority lock failed.")
         log("  -> Duplicate kms-server instance correctly refused startup.")
+
+        # Check if primary server is still running
+        if server_proc.poll() is not None:
+            server_log_file.seek(0)
+            raise RuntimeError(f"kms-server exited during authority test:\n{server_log_file.read()}")
 
         # Step 4: Administrator setup and authentication
         log("Step 4: Executing first-run admin setup and authentication...")
@@ -311,18 +320,19 @@ def main():
         log("  -> Server shut down cleanly.")
 
         # Restart server
+        server_log_file = open(server_log_path, "a+")
         server_proc = subprocess.Popen(
-            [server_bin],
+            [server_bin, "--port", str(server_port)],
             cwd=server_dir,
             env=server_env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stdout=server_log_file,
+            stderr=subprocess.STDOUT,
             text=True
         )
         time.sleep(1.5)
         if server_proc.poll() is not None:
-            out, err = server_proc.communicate()
-            raise RuntimeError(f"Server restart failed:\nStdout: {out}\nStderr: {err}")
+            server_log_file.seek(0)
+            raise RuntimeError(f"Server restart failed:\n{server_log_file.read()}")
         log(f"  -> Server restarted successfully on PID {server_proc.pid}.")
 
         # Re-login as admin after server restart
