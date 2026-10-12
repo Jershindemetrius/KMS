@@ -468,8 +468,25 @@ LRESULT NativeDesktopApp::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
     case WM_LBUTTONDOWN:
         onLButtonDown(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
         return 0;
+    case WM_LBUTTONUP:
+        onLButtonUp(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+        return 0;
+    case WM_RBUTTONDOWN:
+        onRButtonDown(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+        return 0;
+    case WM_RBUTTONUP:
+        onRButtonUp(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+        return 0;
     case WM_LBUTTONDBLCLK:
         onLButtonDown(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+        return 0;
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
+        onKeyEvent(static_cast<uint32_t>(wParam), true);
+        return 0;
+    case WM_KEYUP:
+    case WM_SYSKEYUP:
+        onKeyEvent(static_cast<uint32_t>(wParam), false);
         return 0;
     case WM_MOUSEMOVE:
         onMouseMove(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
@@ -707,7 +724,109 @@ void NativeDesktopApp::refreshDataFromServices() {
     }
 }
 
-void NativeDesktopApp::onMouseMove(int /*x*/, int /*y*/) {}
+bool NativeDesktopApp::focusStreamRect(int& sx, int& sy, int& sw, int& sh) const {
+    int modalW = (m_windowWidth - 60 < 1160) ? (m_windowWidth - 60) : 1160;
+    int modalH = (m_windowHeight - 60 < 780) ? (m_windowHeight - 60) : 780;
+    int modalX = (m_windowWidth - modalW) / 2;
+    int modalY = (m_windowHeight - modalH) / 2;
+    int availW = modalW - 40;
+    int availH = modalH - 130;
+    sw = availW;
+    sh = availW * 9 / 16;
+    if (sh > availH) {
+        sh = availH;
+        sw = availH * 16 / 9;
+    }
+    sx = modalX + 20 + (availW - sw) / 2;
+    sy = modalY + 62 + (availH - sh) / 2;
+    return sw > 0 && sh > 0;
+}
+
+bool NativeDesktopApp::normalizeToRemote(int x, int y, int& nx, int& ny) const {
+    int sx = 0, sy = 0, sw = 0, sh = 0;
+    if (!focusStreamRect(sx, sy, sw, sh)) return false;
+    if (x < sx || x > sx + sw || y < sy || y > sy + sh) return false;
+    nx = (x - sx) * 10000 / sw;
+    ny = (y - sy) * 10000 / sh;
+    if (nx < 0) nx = 0;
+    if (nx > 10000) nx = 10000;
+    if (ny < 0) ny = 0;
+    if (ny > 10000) ny = 10000;
+    return true;
+}
+
+void NativeDesktopApp::forwardTakeoverClick(int x, int y, const char* button) {
+    if (!m_isRemoteControlActive || !m_focusModalActive) return;
+    if (m_focusStationIndex < 0 || m_focusStationIndex >= static_cast<int>(m_stations.size())) return;
+    const auto& st = m_stations[m_focusStationIndex];
+    if (st.isLocked || st.deviceId.empty()) return;
+    int nx = 0, ny = 0;
+    if (!normalizeToRemote(x, y, nx, ny)) return;
+    // Emulate a full click: move + down + up. Agent's injectMouseButton also
+    // repositions, but the explicit move keeps hover state consistent.
+    auto& client = KmsApiClient::instance();
+    (void)client.sendRemoteMouseMove(st.deviceId, nx, ny);
+    if (client.sendRemoteMouseButton(st.deviceId, button, "down", nx, ny).isOk()) {
+        (void)client.sendRemoteMouseButton(st.deviceId, button, "up", nx, ny);
+    } else {
+        std::wstring wErr(L"Remote input was rejected by the server (policy or permissions).");
+        MessageBoxW(m_hwnd, wErr.c_str(), L"KMS Interactive Takeover", MB_OK | MB_ICONWARNING);
+        m_isRemoteControlActive = false;
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
+}
+
+void NativeDesktopApp::onKeyEvent(uint32_t vk, bool down) {
+    if (!m_isRemoteControlActive || !m_focusModalActive) return;
+    if (m_focusStationIndex < 0 || m_focusStationIndex >= static_cast<int>(m_stations.size())) return;
+    const auto& st = m_stations[m_focusStationIndex];
+    if (st.isLocked || st.deviceId.empty()) return;
+    if (vk == 0 || vk > 255) return;
+    // Avoid injecting our own Alt+F4 / OS shortcuts back to the remote host.
+    if (vk == VK_F4 && (GetAsyncKeyState(VK_MENU) & 0x8000)) return;
+    auto res = KmsApiClient::instance().sendRemoteKey(st.deviceId, static_cast<int>(vk), down ? "down" : "up");
+    if (!res.isOk() && down) {
+        std::wstring wErr(res.error().begin(), res.error().end());
+        MessageBoxW(m_hwnd, (L"Remote keyboard input failed:\n\n" + wErr).c_str(),
+                    L"KMS Interactive Takeover", MB_OK | MB_ICONWARNING);
+    }
+}
+
+void NativeDesktopApp::onMouseMove(int x, int y) {
+    if (!m_isRemoteControlActive || !m_focusModalActive) return;
+    if (m_focusStationIndex < 0 || m_focusStationIndex >= static_cast<int>(m_stations.size())) return;
+    const auto& st = m_stations[m_focusStationIndex];
+    if (st.isLocked || st.deviceId.empty()) return;
+    // Throttle hover moves to ~15Hz to avoid flooding the command queue.
+    static DWORD s_lastMoveMs = 0;
+    DWORD now = GetTickCount();
+    if (now - s_lastMoveMs < 66) return;
+    int nx = 0, ny = 0;
+    if (!normalizeToRemote(x, y, nx, ny)) return;
+    s_lastMoveMs = now;
+    (void)KmsApiClient::instance().sendRemoteMouseMove(st.deviceId, nx, ny);
+}
+
+void NativeDesktopApp::onLButtonUp(int x, int y) {
+    // Button-up is already paired inside forwardTakeoverClick; absorb stream
+    // clicks here so DefWindowProc never sees them during takeover.
+    if (!m_isRemoteControlActive || !m_focusModalActive) return;
+    int nx = 0, ny = 0;
+    if (normalizeToRemote(x, y, nx, ny)) return;
+}
+
+void NativeDesktopApp::onRButtonDown(int x, int y) {
+    if (m_isRemoteControlActive && m_focusModalActive) {
+        int nx = 0, ny = 0;
+        if (normalizeToRemote(x, y, nx, ny)) {
+            forwardTakeoverClick(x, y, "right");
+            return;
+        }
+    }
+    onLButtonDown(x, y);
+}
+
+void NativeDesktopApp::onRButtonUp(int /*x*/, int /*y*/) {}
 
 void NativeDesktopApp::onLButtonDown(int x, int y) {
     if (!m_isAuthenticated) {
@@ -757,17 +876,11 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
         int streamX = modalX + 20 + (availW - streamW) / 2;
         int streamY = modalY + 62 + (availH - streamH) / 2;
 
-        // Interactive Takeover Click Injection
+        // Interactive Takeover: forward stream clicks to the remote agent via
+        // POST /api/v1/devices/:id/input (normalized 0..10000). Never touch
+        // the local cursor here — the agent injects via SendInput/XTest.
         if (m_isRemoteControlActive && x >= streamX && x <= streamX + streamW && y >= streamY && y <= streamY + streamH) {
-            int screenW = GetSystemMetrics(SM_CXSCREEN);
-            int screenH = GetSystemMetrics(SM_CYSCREEN);
-            int targetX = (x - streamX) * screenW / streamW;
-            int targetY = (y - streamY) * screenH / streamH;
-            if (targetX >= 0 && targetX < screenW && targetY >= 0 && targetY < screenH) {
-                SetCursorPos(targetX, targetY);
-                mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
-                mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
-            }
+            forwardTakeoverClick(x, y, "left");
             return;
         }
 
@@ -4869,7 +4982,7 @@ void NativeDesktopApp::promptVeyonLockAll() {
     for (auto& st : m_stations) {
         st.isLocked = true;
     }
-    int choice = MessageBoxW(m_hwnd, L"Lock command queued on server for all workstations.\nAgents apply it on next heartbeat.\n\nWould you also like to engage Windows OS Desktop Lock (LockWorkStation) on this PC now?", L"KMS Lab Security", MB_YESNO | MB_ICONQUESTION);
+    int choice = MessageBoxW(m_hwnd, L"Lock command queued on server for all workstations.\nAgents apply it on next heartbeat.\n\nAlso lock THIS console PC's own Windows desktop now? (Does not affect lab workstations.)", L"KMS Lab Security", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
     if (choice == IDYES) {
         ::LockWorkStation();
     }
@@ -4901,7 +5014,7 @@ void NativeDesktopApp::promptVeyonLockSingle(int stationIdx) {
     }
     st.isLocked = true;
     std::wstring wHost(st.hostname.begin(), st.hostname.end());
-    int choice = MessageBoxW(m_hwnd, (L"Lock command queued for workstation " + wHost + L".\nThe agent applies it on next heartbeat.\n\nWould you also like to engage Windows OS Desktop Lock (LockWorkStation) on this PC now?").c_str(), L"KMS Workstation Security", MB_YESNO | MB_ICONQUESTION);
+    int choice = MessageBoxW(m_hwnd, (L"Lock command queued for workstation " + wHost + L".\nThe agent applies it on next heartbeat.\n\nAlso lock THIS console PC's own Windows desktop now? (Does not affect the target workstation.)").c_str(), L"KMS Workstation Security", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
     if (choice == IDYES) {
         ::LockWorkStation();
     }
@@ -4929,7 +5042,34 @@ void NativeDesktopApp::promptVeyonRemoteControl(int stationIdx) {
     m_focusStationIndex = stationIdx;
     m_focusModalActive = true;
     api::FrameRefreshManager::instance().setFocusedDevice(st.deviceId);
-    m_isRemoteControlActive = !m_isRemoteControlActive;
+    bool enabling = !m_isRemoteControlActive;
+    if (enabling) {
+        if (st.deviceId.empty() || !st.isOnline) {
+            MessageBoxW(m_hwnd, L"Workstation is offline. Takeover requires an online agent.",
+                        L"KMS Interactive Takeover", MB_OK | MB_ICONWARNING);
+            return;
+        }
+        if (st.isLocked) {
+            MessageBoxW(m_hwnd, L"Workstation is locked. Unlock it before takeover.",
+                        L"KMS Interactive Takeover", MB_OK | MB_ICONWARNING);
+            return;
+        }
+        // Probe the input channel so policy/permission failures surface now
+        // instead of on the first click (server validates auth + policy).
+        int nx = 5000, ny = 5000;
+        auto probe = KmsApiClient::instance().sendRemoteMouseMove(st.deviceId, nx, ny);
+        if (!probe.isOk()) {
+            std::wstring wErr(probe.error().begin(), probe.error().end());
+            MessageBoxW(m_hwnd, (L"Takeover blocked by server:\n\n" + wErr +
+                                 L"\n\nRequires Faculty/Admin role and an exam policy with remote control Allowed.").c_str(),
+                        L"KMS Interactive Takeover", MB_OK | MB_ICONWARNING);
+            (void)KmsApiClient::instance().recordEvent(m_authEmail, m_userRole, "REMOTE_TAKEOVER_START", "FAILURE",
+                                                       "Takeover blocked for " + st.hostname + ": " + probe.error(),
+                                                       st.deviceId, "127.0.0.1");
+            return;
+        }
+    }
+    m_isRemoteControlActive = enabling;
 
     std::string action = m_isRemoteControlActive ? "REMOTE_TAKEOVER_START" : "REMOTE_TAKEOVER_END";
     std::string desc = m_isRemoteControlActive ? "Interactive takeover engaged for " + st.hostname : "Interactive takeover released for " + st.hostname;
@@ -4938,10 +5078,11 @@ void NativeDesktopApp::promptVeyonRemoteControl(int stationIdx) {
     std::wstring wHost(st.hostname.begin(), st.hostname.end());
     if (m_isRemoteControlActive) {
         MessageBoxW(m_hwnd,
-            (L"🎮 Native Interactive Takeover Active for " + wHost + L":\n\n"
-             L"• In-app remote desktop control is now engaged directly inside KMS.\n"
-             L"• Clicks inside the workstation screen stream are sent live to the target desktop.\n"
-             L"• Click '🛑 Release Takeover' or Close (✕) at any time to return to monitoring.").c_str(),
+            (L"Interactive Takeover Active for " + wHost + L":\n\n"
+             L"- Left/right clicks inside the stream are forwarded to the agent.\n"
+             L"- Keyboard input while this window is focused is forwarded.\n"
+             L"- Delivery is via server command queue (heartbeat latency applies).\n"
+             L"- Click 'Release Takeover' or Close (x) to return to monitoring.").c_str(),
             L"KMS Interactive Takeover", MB_OK | MB_ICONINFORMATION);
     } else {
         MessageBoxW(m_hwnd,

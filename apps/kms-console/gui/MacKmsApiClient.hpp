@@ -93,6 +93,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)remoteOpenUrl:(NSString *)url target:(NSString *)target completion:(void (^)(BOOL success, NSString * _Nullable errorMessage))completion;
 - (void)remotePowerAction:(NSString *)action target:(NSString *)target completion:(void (^)(BOOL success, NSString * _Nullable errorMessage))completion;
 - (void)remoteEnforceRules:(NSDictionary *)rules completion:(void (^)(BOOL success, NSString * _Nullable errorMessage))completion;
+// Remote Takeover: per-device input (POST /api/v1/devices/:id/input).
+- (void)sendRemoteInput:(NSString *)deviceId payload:(NSDictionary *)payload completion:(void (^)(BOOL success, NSString * _Nullable errorMessage))completion;
 
 @end
 

@@ -3,6 +3,7 @@
 
 # Force LF for cross-platform scripts and source files
 *.sh text eol=lf
+*.command text eol=lf
 *.py text eol=lf
 *.cmake text eol=lf
 CMakeLists.txt text eol=lf

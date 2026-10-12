@@ -664,7 +664,7 @@ core::Result<void> KmsApiClient::changePassword(const std::string& oldPass, cons
 core::Result<std::vector<DeviceModel>> KmsApiClient::fetchDevices() {
     auto r = request("GET", "/api/v1/devices");
     if (r.statusCode != 200) {
-        return core::Result<std::vector<DeviceModel>>::err("Failed to fetch devices: HTTP " + std::to_string(r.statusCode));
+        return core::Result<std::vector<DeviceModel>>::err("Failed to fetch devices: " + extractErrorMessage(r));
     }
     auto json = core::json::Value::parse(r.body);
     core::json::Array items;
@@ -1622,6 +1622,53 @@ core::Result<void> KmsApiClient::remoteEnforceRules(const PolicyModel& rules) {
     body["blockUsb"] = rules.blockUsb;
     body["restrictInternet"] = rules.restrictInternet;
     auto r = request("POST", "/api/v1/remote/enforce-rules", body.serialize());
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
+}
+
+static int clampNorm(int v) {
+    if (v < 0) return 0;
+    if (v > 10000) return 10000;
+    return v;
+}
+
+core::Result<void> KmsApiClient::sendRemoteMouseMove(const std::string& deviceId, int x, int y) {
+    if (deviceId.empty()) return core::Result<void>::err("No target device selected");
+    core::json::Value body(core::json::Object{});
+    body["kind"] = "mouse_move";
+    body["x"] = clampNorm(x);
+    body["y"] = clampNorm(y);
+    auto r = request("POST", "/api/v1/devices/" + deviceId + "/input", body.serialize());
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
+}
+
+core::Result<void> KmsApiClient::sendRemoteMouseButton(const std::string& deviceId, const std::string& button, const std::string& state, int x, int y) {
+    if (deviceId.empty()) return core::Result<void>::err("No target device selected");
+    if (button != "left" && button != "right" && button != "middle") {
+        return core::Result<void>::err("button must be left, right or middle");
+    }
+    if (state != "down" && state != "up") {
+        return core::Result<void>::err("state must be down or up");
+    }
+    core::json::Value body(core::json::Object{});
+    body["kind"] = "mouse_button";
+    body["button"] = button;
+    body["state"] = state;
+    body["x"] = clampNorm(x);
+    body["y"] = clampNorm(y);
+    auto r = request("POST", "/api/v1/devices/" + deviceId + "/input", body.serialize());
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
+}
+
+core::Result<void> KmsApiClient::sendRemoteKey(const std::string& deviceId, int vk, const std::string& state) {
+    if (deviceId.empty()) return core::Result<void>::err("No target device selected");
+    if (vk < 1 || vk > 255 || (state != "down" && state != "up")) {
+        return core::Result<void>::err("vk must be 1..255 and state down or up");
+    }
+    core::json::Value body(core::json::Object{});
+    body["kind"] = "key";
+    body["vk"] = vk;
+    body["state"] = state;
+    auto r = request("POST", "/api/v1/devices/" + deviceId + "/input", body.serialize());
     return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
 }
 

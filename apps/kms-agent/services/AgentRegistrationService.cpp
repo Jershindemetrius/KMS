@@ -46,15 +46,22 @@ core::DeviceId AgentRegistrationService::loadOrCreatePermanentDeviceId() {
 
     // Generate permanent cryptographic UUIDv4
     std::string newId = core::Uuid::generateV4();
+    persistDeviceId(m_identityFilePath, newId);
+
+    KMS_LOG_INFO("Generated and securely persisted permanent KMS Device ID: " + newId);
+    return newId;
+}
+
+void AgentRegistrationService::persistDeviceId(const std::string& identityFilePath, const std::string& deviceId) {
     core::json::Value val(core::json::Object{});
-    val["deviceId"] = newId;
+    val["deviceId"] = deviceId;
     val["created"] = true;
 
     try {
-        if (auto p = std::filesystem::path(m_identityFilePath).parent_path(); !p.empty()) {
+        if (auto p = std::filesystem::path(identityFilePath).parent_path(); !p.empty()) {
             std::filesystem::create_directories(p);
         }
-        std::string tmpPath = m_identityFilePath + ".tmp." + core::Uuid::generateV4();
+        std::string tmpPath = identityFilePath + ".tmp." + core::Uuid::generateV4();
         {
             std::ofstream outFile(tmpPath, std::ios::binary | std::ios::trunc);
             if (outFile.is_open()) {
@@ -68,19 +75,25 @@ core::DeviceId AgentRegistrationService::loadOrCreatePermanentDeviceId() {
 #endif
 #ifdef _WIN32
         std::wstring wTmp = std::filesystem::path(tmpPath).wstring();
-        std::wstring wDest = std::filesystem::path(m_identityFilePath).wstring();
+        std::wstring wDest = std::filesystem::path(identityFilePath).wstring();
         if (!MoveFileExW(wTmp.c_str(), wDest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-            std::filesystem::rename(tmpPath, m_identityFilePath);
+            std::filesystem::rename(tmpPath, identityFilePath);
         }
 #else
-        std::filesystem::rename(tmpPath, m_identityFilePath);
+        std::filesystem::rename(tmpPath, identityFilePath);
 #endif
     } catch (const std::exception& e) {
         KMS_LOG_WARN("Could not atomically write identity vault: " + std::string(e.what()));
     }
+}
 
-    KMS_LOG_INFO("Generated and securely persisted permanent KMS Device ID: " + newId);
-    return newId;
+void AgentRegistrationService::updateDeviceId(const core::DeviceId& deviceId) {
+    if (deviceId.empty() || deviceId == m_deviceInfo.deviceId) {
+        return;
+    }
+    m_deviceInfo.deviceId = deviceId;
+    persistDeviceId(m_identityFilePath, deviceId);
+    KMS_LOG_INFO("Adopted canonical KMS Device ID from server: " + deviceId);
 }
 
 core::DeviceInfo AgentRegistrationService::collectDeviceInfo() {

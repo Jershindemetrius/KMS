@@ -94,7 +94,15 @@ private:
 
     void onPaint(HWND hwnd);
     void onLButtonDown(int x, int y);
+    void onLButtonUp(int x, int y);
+    void onRButtonDown(int x, int y);
+    void onRButtonUp(int x, int y);
     void onMouseMove(int x, int y);
+    void onKeyEvent(uint32_t vk, bool down);
+    // Remote-takeover helpers: shared focus-stream geometry + normalized forwarding.
+    bool focusStreamRect(int& sx, int& sy, int& sw, int& sh) const;
+    bool normalizeToRemote(int x, int y, int& nx, int& ny) const;
+    void forwardTakeoverClick(int x, int y, const char* button);
     void onSize(int width, int height);
     void onTimer();
     void onCommand(WPARAM wParam, LPARAM lParam);

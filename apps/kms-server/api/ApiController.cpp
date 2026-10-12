@@ -1958,7 +1958,84 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 17b. Device Control: Set Device Status
+    // 17b. Device Control: Remote Input ( faculty-driven takeover )
+    // Contract: coordinates are normalized 0..10000 relative to the frame the
+    // console displayed (frameW/frameH echo that frame's size for sanity).
+    // The agent scales them onto its own virtual desktop. Keys are Win32 VK codes.
+    router.post("/api/v1/devices/:id/input", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+            return HttpResponse::error(403, "Forbidden");
+        }
+
+        std::string deviceId = req.getPathParam("id");
+        if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
+        auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
+        if (!devOpt) {
+            return HttpResponse::error(404, "Device not registered");
+        }
+
+        auto authRes = StreamSignalingService::instance().authorizeStreamAccess(devOpt->deviceId, sess->userId, sess->role);
+        if (!authRes.isOk()) {
+            return HttpResponse::error(403, "Forbidden: " + authRes.error());
+        }
+
+        // Honor the active session's remote-control policy: an exam session
+        // that denies remote control blocks takeover even for authorized staff.
+        if (!devOpt->currentUserId.empty()) {
+            auto activeSess = SessionCoordinatorService::instance().getActiveSessionForStudent(devOpt->currentUserId);
+            if (activeSess && activeSess->policy.remoteControl != core::PolicyPermission::Allow) {
+                return HttpResponse::error(403, "Forbidden: remote control is disabled by the active session policy");
+            }
+        }
+
+        auto body = req.json();
+        std::string kind = body["kind"].isString() ? body["kind"].asString() : "";
+        auto inRange = [](int64_t v, int64_t lo, int64_t hi) { return v >= lo && v <= hi; };
+        core::json::Value payload(core::json::Object{});
+        if (kind == "mouse_move" || kind == "mouse_button") {
+            int64_t x = body["x"].isNumber() ? body["x"].asInt64(0) : -1;
+            int64_t y = body["y"].isNumber() ? body["y"].asInt64(0) : -1;
+            if (!inRange(x, 0, 10000) || !inRange(y, 0, 10000)) {
+                return HttpResponse::error(400, "x/y must be integers in 0..10000");
+            }
+            payload["kind"] = kind;
+            payload["x"] = x;
+            payload["y"] = y;
+            if (kind == "mouse_button") {
+                std::string button = body["button"].isString() ? body["button"].asString() : "";
+                std::string state = body["state"].isString() ? body["state"].asString() : "";
+                if (button != "left" && button != "right" && button != "middle") {
+                    return HttpResponse::error(400, "button must be left, right or middle");
+                }
+                if (state != "down" && state != "up") {
+                    return HttpResponse::error(400, "state must be down or up");
+                }
+                payload["button"] = button;
+                payload["state"] = state;
+            }
+        } else if (kind == "key") {
+            int64_t vk = body["vk"].isNumber() ? body["vk"].asInt64(0) : -1;
+            std::string state = body["state"].isString() ? body["state"].asString() : "";
+            if (!inRange(vk, 1, 255) || (state != "down" && state != "up")) {
+                return HttpResponse::error(400, "vk must be 1..255 and state down or up");
+            }
+            payload["kind"] = kind;
+            payload["vk"] = vk;
+            payload["state"] = state;
+        } else {
+            return HttpResponse::error(400, "kind must be mouse_move, mouse_button or key");
+        }
+
+        DeviceRegistryService::instance().queueCommand(devOpt->deviceId, "input", payload.serialize());
+        AuditService::instance().recordEvent(sess->userId, sess->role, "REMOTE_INPUT", "QUEUED", kind, devOpt->deviceId, req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["queued"] = true;
+        return HttpResponse::ok(resp);
+    });
     router.put("/api/v1/devices/:id/status", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);

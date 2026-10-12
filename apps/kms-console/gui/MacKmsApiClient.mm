@@ -760,6 +760,23 @@
     }];
 }
 
+- (void)sendRemoteInput:(NSString *)deviceId payload:(NSDictionary *)payload completion:(void (^)(BOOL success, NSString * _Nullable errorMessage))completion {
+    if (!deviceId || deviceId.length == 0) {
+        if (completion) completion(NO, @"No target device selected");
+        return;
+    }
+    NSString *path = [NSString stringWithFormat:@"/api/v1/devices/%@/input", deviceId];
+    [self sendRequestToPath:path
+                     method:@"POST"
+                       body:payload ? payload : @{}
+                 customHost:nil
+                 customPort:0
+                 completion:^(BOOL success, id  _Nullable json, NSString * _Nullable errorMessage, NSInteger statusCode) {
+        (void)json; (void)statusCode;
+        if (completion) completion(success, errorMessage);
+    }];
+}
+
 @end
 
 #endif // __APPLE__

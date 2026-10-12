@@ -79,11 +79,17 @@ def build_macos_app_and_dmg(project_root: Path, output_dir: Path):
             f.write(info_plist_content)
 
     # 4. Create Native Launcher script in MacOS/
+    # Console first (full UI; it talks to the local server below), then server.
     launcher_script = """#!/bin/bash
 # Karunya Monitoring System (KMS) - Apple macOS Native Launcher
 CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-if [ -f "$CURRENT_DIR/kms-server" ]; then
+if [ -f "$CURRENT_DIR/kms-console" ]; then
+    if [ -f "$CURRENT_DIR/kms-server" ]; then
+        "$CURRENT_DIR/kms-server" --headless >/dev/null 2>&1 &
+    fi
+    exec "$CURRENT_DIR/kms-console" "$@"
+elif [ -f "$CURRENT_DIR/kms-server" ]; then
     exec "$CURRENT_DIR/kms-server" "$@"
 elif [ -f "$CURRENT_DIR/kms-agent" ]; then
     exec "$CURRENT_DIR/kms-agent" "$@"
@@ -109,10 +115,14 @@ fi
         project_root / "out" / "build" / "x64-debug"
     ]
     
-    binaries = ["kms-server", "kms-agent", "kms-certgen"]
+    binaries = ["kms-server", "kms-console", "kms-agent", "kms-certgen"]
     for b in binaries:
         for bd in build_dirs:
             src = bd / "apps" / "kms-server" / b
+            if src.exists():
+                shutil.copy2(src, macos_dir / b)
+                break
+            src = bd / "apps" / "kms-console" / b
             if src.exists():
                 shutil.copy2(src, macos_dir / b)
                 break
@@ -124,6 +134,8 @@ fi
             if src.exists():
                 shutil.copy2(src, macos_dir / b)
                 break
+    if not (macos_dir / "kms-console").exists():
+        print("[WARN] kms-console macOS binary not found in build dirs: bundle will have no GUI. Build it on a Mac first (see README-LAB-TEST-macOS.txt).")
 
     # NOTE: Live mutable runtime database is NOT installed inside the app bundle.
     # PathManager defaults to ~/Library/Application Support/KMS/data/kms_database.json
@@ -131,6 +143,67 @@ fi
     readme_source = project_root / "README.md"
     if readme_source.exists():
         shutil.copy2(readme_source, resources_dir / "README.md")
+
+    # Two-Mac lab test guide (mirrors the Windows README-LAB-TEST.txt).
+    labtest_path = resources_dir / "README-LAB-TEST-macOS.txt"
+    with open(labtest_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(
+            "KMS Two-Mac Lab Network Test (macOS)\n"
+            "====================================\n"
+            "One shared database lives on Mac1 (the primary server). Mac2 runs\n"
+            "only the agent (+ console pointed at Mac1). Never start a second\n"
+            "server on Mac2: two primaries never share data.\n"
+            "\n"
+            "Build first (on a Mac with Xcode):\n"
+            "  cmake -B out/build/macos-release -G Ninja -DCMAKE_BUILD_TYPE=Release\n"
+            "  cmake --build out/build/macos-release --target kms-server kms-console kms-agent\n"
+            "  python3 installer/macos/build_dmg.py\n"
+            "\n"
+            "Mac1 (primary):\n"
+            "  1. Install KMS.app, right-click > Open on first launch\n"
+            "     (unsigned builds trigger Gatekeeper).\n"
+            "  2. Grant Screen Recording permission when prompted:\n"
+            "     System Settings > Privacy & Security > Screen Recording.\n"
+            "     Without it, screen capture reports unavailable.\n"
+            "  3. Allow incoming connections if macOS firewall prompts.\n"
+            "  4. First-run admin setup in the console; note Mac1's LAN IP.\n"
+            "  5. Verify: curl http://<mac1-ip>:8080/api/v1/health\n"
+            "\n"
+            "Mac2 (workstation):\n"
+            "  1. Install KMS.app. Do NOT start a second server there.\n"
+            "  2. Run the agent pointed at Mac1:\n"
+            "       KMS_SERVER_HOST=<mac1-ip> KMS_SERVER_PORT=8080 \\\n"
+            "         /Applications/KMS.app/Contents/MacOS/kms-agent\n"
+            "     (Agents also auto-discover via UDP beacon on port 5353.)\n"
+            "  3. Open the console and set its server endpoint to Mac1.\n"
+            "\n"
+            "Verify sharing:\n"
+            "  - Approve Mac2's device on Mac1 (pending list).\n"
+            "  - Create a student on Mac1; it appears on Mac2's console too.\n"
+            "  - Heartbeats every ~5s keep Mac2 Online; screen frames reach\n"
+            "    the faculty Live Grid on either console.\n"
+            "\n"
+            "Network notes: same subnet required (wired LAN or hotspot;\n"
+            "campus Wi-Fi client isolation blocks Mac-to-Mac traffic).\n"
+            "Ports: TCP 8080/8443/8444, UDP 5353.\n"
+        )
+
+    # Ad-hoc code signature so macOS treats the bundle consistently
+    # (required for Screen Recording TCC prompts; NOT a Gatekeeper bypass —
+    # first launch still needs right-click > Open for unsigned builds).
+    codesign = shutil.which("codesign")
+    if codesign:
+        print("[*] Ad-hoc signing KMS.app bundle...")
+        res = subprocess.run(
+            [codesign, "--force", "--deep", "--sign", "-",
+             "--options", "runtime", str(app_dir)],
+            capture_output=True, text=True)
+        if res.returncode == 0:
+            print("[+] Ad-hoc signature applied.")
+        else:
+            print(f"[WARN] codesign failed: {res.stderr.strip()}")
+    else:
+        print("[WARN] codesign not found (not on macOS?): skipping bundle signature.")
 
     # Verify Binary Architecture
     server_bin = macos_dir / "kms-server"
@@ -168,8 +241,15 @@ Karunya Monitoring System (KMS) - macOS Setup
 
 To install KMS on your Mac:
 1. Drag 'KMS.app' into your 'Applications' folder.
-2. Launch 'Karunya Monitoring System' from Applications.
-3. Sign in with your Karunya University credentials.
+2. RIGHT-CLICK 'KMS.app' > Open on first launch (unsigned build Gatekeeper step).
+3. Grant Screen Recording permission when prompted:
+   System Settings > Privacy & Security > Screen Recording.
+4. Allow incoming network connections if the macOS firewall prompts
+   (required for agent heartbeats and screen sharing on the LAN).
+5. Sign in; on a fresh install complete the first-run admin setup.
+
+Full two-Mac network test: see
+KMS.app/Contents/Resources/README-LAB-TEST-macOS.txt
 
 Runtime Data Location:
 ~/Library/Application Support/KMS/

@@ -298,6 +298,11 @@ public:
     [[nodiscard]] core::Result<void> remoteOpenUrl(const std::string& url, const std::string& target = "");
     [[nodiscard]] core::Result<void> remotePowerAction(const std::string& action, const std::string& target = "");
     [[nodiscard]] core::Result<void> remoteEnforceRules(const PolicyModel& rules);
+    // Remote Takeover: per-device input injection (POST /api/v1/devices/:id/input).
+    // Coordinates are normalized 0..10000 relative to the displayed frame.
+    [[nodiscard]] core::Result<void> sendRemoteMouseMove(const std::string& deviceId, int x, int y);
+    [[nodiscard]] core::Result<void> sendRemoteMouseButton(const std::string& deviceId, const std::string& button, const std::string& state, int x, int y);
+    [[nodiscard]] core::Result<void> sendRemoteKey(const std::string& deviceId, int vk, const std::string& state);
     [[nodiscard]] core::Result<void> setStudentHandRaised(bool raised);
     [[nodiscard]] core::Result<std::vector<RaisedHandModel>> fetchRaisedHands();
     [[nodiscard]] core::Result<void> lowerHandRaise(const std::string& userId);

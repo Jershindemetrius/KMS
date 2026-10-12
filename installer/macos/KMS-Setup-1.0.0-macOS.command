@@ -43,12 +43,14 @@ SEARCH_DIRS=(
 for bdir in "${SEARCH_DIRS[@]}"; do
     if [ -f "${bdir}/apps/kms-server/kms-server" ]; then
         cp "${bdir}/apps/kms-server/kms-server" "${TARGET_APP}/Contents/MacOS/"
+        [ -f "${bdir}/apps/kms-console/kms-console" ] && cp "${bdir}/apps/kms-console/kms-console" "${TARGET_APP}/Contents/MacOS/"
         [ -f "${bdir}/apps/kms-agent/kms-agent" ] && cp "${bdir}/apps/kms-agent/kms-agent" "${TARGET_APP}/Contents/MacOS/"
         [ -f "${bdir}/apps/kms-tools/kms-certgen" ] && cp "${bdir}/apps/kms-tools/kms-certgen" "${TARGET_APP}/Contents/MacOS/"
         COPIED=1
         break
     elif [ -f "${bdir}/kms-server" ]; then
         cp "${bdir}/kms-server" "${TARGET_APP}/Contents/MacOS/"
+        [ -f "${bdir}/kms-console" ] && cp "${bdir}/kms-console" "${TARGET_APP}/Contents/MacOS/"
         [ -f "${bdir}/kms-agent" ] && cp "${bdir}/kms-agent" "${TARGET_APP}/Contents/MacOS/"
         [ -f "${bdir}/kms-certgen" ] && cp "${bdir}/kms-certgen" "${TARGET_APP}/Contents/MacOS/"
         COPIED=1
@@ -56,20 +58,31 @@ for bdir in "${SEARCH_DIRS[@]}"; do
     fi
 done
 
+if [ ! -f "${TARGET_APP}/Contents/MacOS/kms-console" ]; then
+    echo "WARNING: kms-console binary not found: bundle will have no GUI."
+    echo "Build it on this Mac first: cmake --build out/build/macos-release --target kms-console"
+fi
+
 if [ "$COPIED" -eq 0 ]; then
     echo "ERROR: kms-server binary could not be found to install."
     exit 1
 fi
 
 # 2. Create CFBundleExecutable Launcher: Contents/MacOS/KMS
+# Console first (full UI); starts its server in the background when needed.
 cat << 'EOF' > "${TARGET_APP}/Contents/MacOS/KMS"
 #!/bin/bash
 # Karunya Monitoring System (KMS) - Native Launcher
 CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [ -f "$CURRENT_DIR/kms-server" ]; then
+if [ -f "$CURRENT_DIR/kms-console" ]; then
+    if [ -f "$CURRENT_DIR/kms-server" ]; then
+        "$CURRENT_DIR/kms-server" --headless >/dev/null 2>&1 &
+    fi
+    exec "$CURRENT_DIR/kms-console" "$@"
+elif [ -f "$CURRENT_DIR/kms-server" ]; then
     exec "$CURRENT_DIR/kms-server" "$@"
 else
-    echo "ERROR: kms-server not found."
+    echo "ERROR: kms-console/kms-server not found."
     exit 1
 fi
 EOF

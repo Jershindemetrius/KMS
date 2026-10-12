@@ -202,9 +202,13 @@ public:
                         render();
                     }
                 } else if (event.type == ButtonPress) {
-                    handleMouseClick(event.xbutton.x, event.xbutton.y);
+                    handleMouseClick(event.xbutton.x, event.xbutton.y, event.xbutton.button);
                     render();
                 } else if (event.type == KeyPress) {
+                    if (handleTakeoverKey(event.xkey)) {
+                        render();
+                        continue;
+                    }
                     char buf[32];
                     KeySym key = 0;
                     int count = XLookupString(&event.xkey, buf, sizeof(buf) - 1, &key, nullptr);
@@ -299,6 +303,8 @@ private:
     std::vector<UiStationCard> m_stations;
     bool m_focusModalActive{false};
     int m_focusStationIndex{-1};
+    bool m_isRemoteControlActive{false};
+    std::chrono::steady_clock::time_point m_lastTakeoverMove{};
     bool m_studentHandRaised{false};
 
     int m_loginFocusField{1}; // 1 = email, 2 = password
@@ -536,6 +542,7 @@ private:
         m_authFullName.clear();
         m_stations.clear();
         m_focusModalActive = false;
+        m_isRemoteControlActive = false;
         kms::console::api::FrameRefreshManager::instance().clearFocusedDevice();
     }
 
@@ -1277,6 +1284,9 @@ private:
         drawRect(modalX + 204, btnY, 160, 38, getColor(37, 99, 235));
         drawString(modalX + 230, btnY + 24, "Remote Takeover", getColor(255, 255, 255));
 
+        drawRect(modalX + 204, btnY, 160, 38, m_isRemoteControlActive ? getColor(217, 119, 6) : getColor(37, 99, 235));
+        drawString(modalX + 230, btnY + 24, m_isRemoteControlActive ? "Release Takeover" : "Remote Takeover", getColor(255, 255, 255));
+
         drawRect(modalX + 374, btnY, 150, 38, getColor(13, 148, 136));
         drawString(modalX + 400, btnY + 24, "Send Message", getColor(255, 255, 255));
 
@@ -1287,7 +1297,129 @@ private:
         drawString(modalX + 720, btnY + 24, "Reboot Station", getColor(255, 255, 255));
     }
 
-    void handleMouseClick(int x, int y) {
+    static int keysymToVk(unsigned long ks) {
+        // Map X11 KeySym to Win32 VK (server contract is 1..255 Win32 codes).
+        if (ks >= XK_A && ks <= XK_Z) return 0x41 + static_cast<int>(ks - XK_A);
+        if (ks >= XK_a && ks <= XK_z) return 0x41 + static_cast<int>(ks - XK_a);
+        if (ks >= XK_0 && ks <= XK_9) return 0x30 + static_cast<int>(ks - XK_0);
+        switch (ks) {
+            case XK_Return: return 0x0D;
+            case XK_Escape: return 0x1B;
+            case XK_BackSpace: return 0x08;
+            case XK_Tab: return 0x09;
+            case XK_space: return 0x20;
+            case XK_Shift_L: case XK_Shift_R: return 0x10;
+            case XK_Control_L: case XK_Control_R: return 0x11;
+            case XK_Alt_L: case XK_Alt_R: return 0x12;
+            case XK_Caps_Lock: return 0x14;
+            case XK_Delete: return 0x2E;
+            case XK_Insert: return 0x2D;
+            case XK_Home: return 0x24;
+            case XK_End: return 0x23;
+            case XK_Page_Up: return 0x21;
+            case XK_Page_Down: return 0x22;
+            case XK_Left: return 0x25;
+            case XK_Up: return 0x26;
+            case XK_Right: return 0x27;
+            case XK_Down: return 0x28;
+            case XK_F1: return 0x70; case XK_F2: return 0x71;
+            case XK_F3: return 0x72; case XK_F4: return 0x73;
+            case XK_F5: return 0x74; case XK_F6: return 0x75;
+            case XK_F7: return 0x76; case XK_F8: return 0x77;
+            case XK_F9: return 0x78; case XK_F10: return 0x79;
+            case XK_F11: return 0x7A; case XK_F12: return 0x7B;
+            default: break;
+        }
+        if (ks >= 32 && ks <= 126) {
+            // Punctuation: upper-case to VK best effort.
+            unsigned long up = ks;
+            if (up >= 'a' && up <= 'z') up -= 32;
+            return static_cast<int>(up);
+        }
+        return 0;
+    }
+
+    bool focusStreamRect(int& sx, int& sy, int& sw, int& sh) const {
+        int modalW = 900;
+        int modalH = 620;
+        int modalX = (m_width - modalW) / 2;
+        int modalY = (m_height - modalH) / 2;
+        (void)modalX; (void)modalY;
+        sx = modalX + 24;
+        sy = modalY + 55;
+        sw = modalW - 48;
+        sh = modalH - 130;
+        return sw > 0 && sh > 0;
+    }
+
+    bool normalizeToRemote(int x, int y, int& nx, int& ny) const {
+        int sx = 0, sy = 0, sw = 0, sh = 0;
+        if (!focusStreamRect(sx, sy, sw, sh)) return false;
+        if (x < sx || x > sx + sw || y < sy || y > sy + sh) return false;
+        nx = (x - sx) * 10000 / sw;
+        ny = (y - sy) * 10000 / sh;
+        nx = std::clamp(nx, 0, 10000);
+        ny = std::clamp(ny, 0, 10000);
+        return true;
+    }
+
+    void forwardTakeoverClick(int x, int y, const char* button) {
+        if (!m_isRemoteControlActive || !m_focusModalActive) return;
+        if (m_focusStationIndex < 0 || m_focusStationIndex >= static_cast<int>(m_stations.size())) return;
+        auto& st = m_stations[m_focusStationIndex];
+        if (st.isLocked || st.deviceId.empty() || !st.isOnline) return;
+        int nx = 0, ny = 0;
+        if (!normalizeToRemote(x, y, nx, ny)) return;
+        auto& client = KmsApiClient::instance();
+        (void)client.sendRemoteMouseMove(st.deviceId, nx, ny);
+        if (client.sendRemoteMouseButton(st.deviceId, button, "down", nx, ny).isOk()) {
+            (void)client.sendRemoteMouseButton(st.deviceId, button, "up", nx, ny);
+        } else {
+            m_isRemoteControlActive = false;
+        }
+    }
+
+    void toggleTakeover() {
+        if (m_focusStationIndex < 0 || m_focusStationIndex >= static_cast<int>(m_stations.size())) return;
+        auto& st = m_stations[m_focusStationIndex];
+        bool enabling = !m_isRemoteControlActive;
+        if (enabling) {
+            if (st.deviceId.empty() || !st.isOnline) return;
+            if (st.isLocked) return;
+            auto probe = KmsApiClient::instance().sendRemoteMouseMove(st.deviceId, 5000, 5000);
+            if (!probe.isOk()) {
+                KmsApiClient::instance().recordEvent(
+                    m_authEmail, m_userRole, "REMOTE_TAKEOVER_START", "FAILURE",
+                    "Takeover blocked for " + st.hostname + ": " + probe.error(),
+                    st.deviceId, st.ipAddress);
+                return;
+            }
+        }
+        m_isRemoteControlActive = enabling;
+        KmsApiClient::instance().recordEvent(
+            m_authEmail, m_userRole,
+            m_isRemoteControlActive ? "REMOTE_TAKEOVER_START" : "REMOTE_TAKEOVER_END", "SUCCESS",
+            (m_isRemoteControlActive ? "Remote control session initiated for " : "Remote control released for ") + st.hostname,
+            st.deviceId, st.ipAddress);
+    }
+
+    // Returns true when the key was consumed by takeover forwarding.
+    bool handleTakeoverKey(XKeyEvent& xkey) {
+        if (!m_isAuthenticated || !m_isRemoteControlActive || !m_focusModalActive) return false;
+        if (m_focusStationIndex < 0 || m_focusStationIndex >= static_cast<int>(m_stations.size())) return false;
+        auto& st = m_stations[m_focusStationIndex];
+        if (st.isLocked || st.deviceId.empty()) return false;
+        KeySym ks = 0;
+        char buf[8] = {};
+        XLookupString(&xkey, buf, sizeof(buf) - 1, &ks, nullptr);
+        int vk = keysymToVk(static_cast<unsigned long>(ks));
+        if (vk <= 0 || vk > 255) return true; // Swallow unmapped keys during takeover.
+        (void)KmsApiClient::instance().sendRemoteKey(st.deviceId, vk, "down");
+        (void)KmsApiClient::instance().sendRemoteKey(st.deviceId, vk, "up");
+        return true;
+    }
+
+    void handleMouseClick(int x, int y, unsigned int button = 1) {
         if (!m_isAuthenticated) {
             int cardW = 460;
             int cardH = 340;
@@ -1331,12 +1463,24 @@ private:
 
             if (x >= modalX + modalW - 40 && x <= modalX + modalW - 12 && y >= modalY + 14 && y <= modalY + 42) {
                 m_focusModalActive = false;
+                m_isRemoteControlActive = false;
                 kms::console::api::FrameRefreshManager::instance().clearFocusedDevice();
                 render();
                 return;
             }
 
             int btnY = modalY + modalH - 58;
+            // Interactive Takeover: clicks inside the screen stream are forwarded
+            // to the agent (normalized 0..10000), never applied locally.
+            if (m_isRemoteControlActive) {
+                int nsx = modalX + 24, nsy = modalY + 55, nsw = modalW - 48, nsh = modalH - 130;
+                if (x >= nsx && x <= nsx + nsw && y >= nsy && y <= nsy + nsh) {
+                    const char* btn = (button == 3) ? "right" : (button == 2 ? "middle" : "left");
+                    forwardTakeoverClick(x, y, btn);
+                    render();
+                    return;
+                }
+            }
             if (m_focusStationIndex >= 0 && m_focusStationIndex < static_cast<int>(m_stations.size())) {
                 auto& st = m_stations[m_focusStationIndex];
 
@@ -1356,10 +1500,7 @@ private:
                 }
                 // Remote Takeover button
                 if (x >= modalX + 204 && x <= modalX + 364 && y >= btnY && y <= btnY + 38) {
-                    KmsApiClient::instance().recordEvent(
-                        m_authEmail, m_userRole, "REMOTE_TAKEOVER", "SUCCESS",
-                        "Remote control session initiated for " + st.hostname, st.deviceId, st.ipAddress
-                    );
+                    toggleTakeover();
                     render();
                     return;
                 }

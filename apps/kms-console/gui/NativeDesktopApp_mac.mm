@@ -9,6 +9,7 @@
 #include <vector>
 #include <memory>
 #include <chrono>
+#include <algorithm>
 
 using namespace kms::console::gui;
 using kms::console::api::KmsApiClient;
@@ -174,6 +175,7 @@ enum class ServerState {
 
     BOOL m_focusModalActive;
     int m_focusStationIndex;
+    BOOL m_isRemoteControlActive;
     BOOL m_studentHandRaised;
     BOOL m_studentHasActiveSession;
 
@@ -264,6 +266,7 @@ enum class ServerState {
         m_activeStudentTab = StudentTab::ActiveSession;
         m_focusModalActive = NO;
         m_focusStationIndex = -1;
+        m_isRemoteControlActive = NO;
         m_studentHandRaised = NO;
         m_studentHasActiveSession = NO;
 
@@ -655,6 +658,7 @@ enum class ServerState {
     m_authRoleString.clear();
     m_loginErrorMessage = "Session expired. Please sign in again.";
     m_focusModalActive = NO;
+    m_isRemoteControlActive = NO;
     [self.passwordField setStringValue:@""];
     [self updateControlsVisibility];
     [self setNeedsDisplay:YES];
@@ -903,6 +907,7 @@ enum class ServerState {
     m_authRoleString.clear();
     m_loginErrorMessage.clear();
     m_focusModalActive = NO;
+    m_isRemoteControlActive = NO;
 
     [self.passwordField setStringValue:@""];
     [self updateControlsVisibility];
@@ -1901,7 +1906,7 @@ enum class ServerState {
     NSColor *lockBg = st.isLocked ? NSColorFromRGB(16, 185, 129) : NSColorFromRGB(239, 68, 68);
 
     drawButton(NSMakeRect(modalX + 24, btnY, 170, 38), lockTitle, lockBg, [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
-    drawButton(NSMakeRect(modalX + 204, btnY, 160, 38), @"🎮 Remote Control", NSColorFromRGB(59, 130, 246), [NSColor whiteColor], [NSFont boldSystemFontOfSize:12], 8);
+    drawButton(NSMakeRect(modalX + 204, btnY, 160, 38), m_isRemoteControlActive ? @"🛑 Release Takeover" : @"🎮 Remote Control", m_isRemoteControlActive ? NSColorFromRGB(217, 119, 6) : NSColorFromRGB(59, 130, 246), [NSColor whiteColor], [NSFont boldSystemFontOfSize:12], 8);
     drawButton(NSMakeRect(modalX + 374, btnY, 150, 38), @"💬 Send Message", NSColorFromRGB(13, 148, 136), [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
     drawButton(NSMakeRect(modalX + 534, btnY, 150, 38), @"🌐 Launch URL", NSColorFromRGB(79, 70, 229), [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
     drawButton(NSMakeRect(modalX + 694, btnY, 150, 38), @"⚡ Reboot Station", NSColorFromRGB(217, 119, 6), [NSColor whiteColor], [NSFont boldSystemFontOfSize:13], 8);
@@ -1935,12 +1940,52 @@ enum class ServerState {
         // Close Button
         if (x >= modalX + modalW - 40 && x <= modalX + modalW - 12 && y >= modalY + 14 && y <= modalY + 42) {
             m_focusModalActive = NO;
+            m_isRemoteControlActive = NO;
             kms::console::api::FrameRefreshManager::instance().clearFocusedDevice();
             [self setNeedsDisplay:YES];
             return;
         }
 
         CGFloat btnY = modalY + modalH - 58;
+        // Interactive Takeover: forward stream clicks to the agent via
+        // POST /api/v1/devices/:id/input (normalized 0..10000).
+        if (m_isRemoteControlActive) {
+            CGFloat nsx = modalX + 24, nsy = modalY + 54, nsw = modalW - 48, nsh = modalH - 130;
+            if (x >= nsx && x <= nsx + nsw && y >= nsy && y <= nsy + nsh && nsw > 0 && nsh > 0) {
+                if (m_focusStationIndex >= 0 && m_focusStationIndex < static_cast<int>(m_stations.size())) {
+                    auto& st = m_stations[m_focusStationIndex];
+                    if (!st.isLocked && !st.deviceId.empty()) {
+                        int nx = (int)((x - nsx) * 10000.0 / nsw);
+                        int ny = (int)((y - nsy) * 10000.0 / nsh);
+                        nx = std::max(0, std::min(10000, nx));
+                        ny = std::max(0, std::min(10000, ny));
+                        NSString *devId = [NSString stringWithUTF8String:st.deviceId.c_str()];
+                        MacKmsApiClient *client = [MacKmsApiClient sharedClient];
+                        NSDictionary *move = @{@"kind": @"mouse_move", @"x": @(nx), @"y": @(ny)};
+                        [client sendRemoteInput:devId payload:move completion:^(BOOL success, NSString * _Nullable errorMessage) {
+                            (void)success; (void)errorMessage;
+                        }];
+                        NSDictionary *down = @{@"kind": @"mouse_button", @"button": @"left", @"state": @"down", @"x": @(nx), @"y": @(ny)};
+                        [client sendRemoteInput:devId payload:down completion:^(BOOL success, NSString * _Nullable errorMessage) {
+                            if (success) {
+                                NSDictionary *up = @{@"kind": @"mouse_button", @"button": @"left", @"state": @"up", @"x": @(nx), @"y": @(ny)};
+                                [[MacKmsApiClient sharedClient] sendRemoteInput:devId payload:up completion:^(BOOL s2, NSString * _Nullable e2) {
+                                    (void)s2; (void)e2;
+                                }];
+                            } else {
+                                self->m_isRemoteControlActive = NO;
+                                NSAlert *al = [[NSAlert alloc] init];
+                                [al setMessageText:@"Takeover Blocked"];
+                                [al setInformativeText:errorMessage ? errorMessage : @"Server rejected remote input (policy or permissions)."];
+                                [al runModal];
+                                [self setNeedsDisplay:YES];
+                            }
+                        }];
+                    }
+                }
+                return;
+            }
+        }
         // Lock / Unlock
         if (x >= modalX + 24 && x <= modalX + 194 && y >= btnY && y <= btnY + 38) {
             if (m_focusStationIndex >= 0 && m_focusStationIndex < static_cast<int>(m_stations.size())) {
@@ -1961,12 +2006,44 @@ enum class ServerState {
             return;
         }
 
-        // Remote Takeover / Interactive Control
+        // Remote Takeover / Interactive Control (toggle with server probe)
         if (x >= modalX + 204 && x <= modalX + 364 && y >= btnY && y <= btnY + 38) {
-            NSAlert *al = [[NSAlert alloc] init];
-            [al setMessageText:@"Remote Control"];
-            [al setInformativeText:@"Remote input and interactive control session initiated."];
-            [al runModal];
+            if (m_focusStationIndex >= 0 && m_focusStationIndex < static_cast<int>(m_stations.size())) {
+                auto& st = m_stations[m_focusStationIndex];
+                if (!m_isRemoteControlActive) {
+                    if (st.deviceId.empty() || st.isLocked) {
+                        NSAlert *al = [[NSAlert alloc] init];
+                        [al setMessageText:@"Takeover Unavailable"];
+                        [al setInformativeText:@"Workstation must be online and unlocked for takeover."];
+                        [al runModal];
+                        return;
+                    }
+                    NSString *devId = [NSString stringWithUTF8String:st.deviceId.c_str()];
+                    NSDictionary *probe = @{@"kind": @"mouse_move", @"x": @(5000), @"y": @(5000)};
+                    [[MacKmsApiClient sharedClient] sendRemoteInput:devId payload:probe completion:^(BOOL success, NSString * _Nullable errorMessage) {
+                        if (success) {
+                            self->m_isRemoteControlActive = YES;
+                            NSAlert *al = [[NSAlert alloc] init];
+                            [al setMessageText:@"Interactive Takeover Active"];
+                            [al setInformativeText:@"Clicks inside the stream are forwarded to the agent. Click the button again to release."];
+                            [al runModal];
+                        } else {
+                            NSAlert *al = [[NSAlert alloc] init];
+                            [al setMessageText:@"Takeover Blocked"];
+                            [al setInformativeText:errorMessage ? errorMessage : @"Server rejected remote input."];
+                            [al runModal];
+                        }
+                        [self setNeedsDisplay:YES];
+                    }];
+                } else {
+                    m_isRemoteControlActive = NO;
+                    NSAlert *al = [[NSAlert alloc] init];
+                    [al setMessageText:@"Takeover Released"];
+                    [al setInformativeText:@"Workstation returned to standard monitoring mode."];
+                    [al runModal];
+                    [self setNeedsDisplay:YES];
+                }
+            }
             return;
         }
 

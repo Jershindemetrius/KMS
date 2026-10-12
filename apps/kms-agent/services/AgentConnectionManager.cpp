@@ -348,10 +348,54 @@ AgentConnectionManager::AgentConnectionManager() {
                         KMS_LOG_INFO("Agent executing command from master: " + action);
 
                         auto mgr = platform::PlatformFactory::createSessionManager();
+                        auto input = platform::PlatformFactory::createRemoteInput();
                         if (action == "lock") {
                             if (mgr) { (void)mgr->lockScreen("Workstation locked by faculty"); }
                         } else if (action == "unlock") {
                             if (mgr) { (void)mgr->unlockScreen(); }
+                        } else if (action == "input") {
+                            // Faculty takeover input: coordinates arrive normalized
+                            // 0..10000 relative to the displayed frame.
+                            auto p = core::json::Value::parse(payload);
+                            std::string kind = p.hasKey("kind") ? p["kind"].asString() : "";
+                            int x = p.hasKey("x") ? p["x"].asInt(0) : 0;
+                            int y = p.hasKey("y") ? p["y"].asInt(0) : 0;
+                            if (x < 0) x = 0;
+                            if (x > 10000) x = 10000;
+                            if (y < 0) y = 0;
+                            if (y > 10000) y = 10000;
+                            // Map onto this workstation's virtual desktop.
+                            int px = x, py = y;
+#ifdef _WIN32
+                            {
+                                int vLeft = GetSystemMetrics(SM_XVIRTUALSCREEN);
+                                int vTop = GetSystemMetrics(SM_YVIRTUALSCREEN);
+                                int vWidth = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+                                int vHeight = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+                                if (vWidth > 0 && vHeight > 0) {
+                                    px = vLeft + (x * vWidth) / 10000;
+                                    py = vTop + (y * vHeight) / 10000;
+                                }
+                            }
+#endif
+                            std::string state = p.hasKey("state") ? p["state"].asString() : "";
+                            platform::KeyState ks = (state == "up") ? platform::KeyState::Up : platform::KeyState::Down;
+                            if (kind == "mouse_move") {
+                                if (input) { (void)input->injectMouseMove(px, py); }
+                            } else if (kind == "mouse_button") {
+                                std::string button = p.hasKey("button") ? p["button"].asString() : "left";
+                                platform::MouseButton btn = platform::MouseButton::Left;
+                                if (button == "right") btn = platform::MouseButton::Right;
+                                else if (button == "middle") btn = platform::MouseButton::Middle;
+                                if (input) { (void)input->injectMouseButton(btn, ks, px, py); }
+                            } else if (kind == "key") {
+                                int vk = p.hasKey("vk") ? p["vk"].asInt(0) : 0;
+                                if (vk > 0 && vk <= 255) {
+                                    if (input) { (void)input->injectKey(static_cast<uint32_t>(vk), ks); }
+                                }
+                            } else {
+                                KMS_LOG_WARN("Unknown remote input kind ignored");
+                            }
                         } else if (action == "message" || action == "broadcast") {
                             auto p = core::json::Value::parse(payload);
                             std::string title = p.hasKey("title") ? p["title"].asString() : "Laboratory Announcement";
@@ -615,6 +659,13 @@ void AgentConnectionManager::stateMachineLoop() {
                         if (respVal.hasKey("authToken") && respVal["authToken"].isString()) {
                             std::lock_guard<std::mutex> lock(m_authMutex);
                             m_deviceAuthToken = respVal["authToken"].asString();
+                        }
+                        // Adopt the server's canonical device ID when the record
+                        // was merged (pre-provisioned/MAC-matched with another UUID).
+                        // Safe without a lock: heartbeats are stopped while
+                        // reconnecting, so no reader is active at this point.
+                        if (respVal.hasKey("deviceId") && respVal["deviceId"].isString()) {
+                            m_registrationService.updateDeviceId(respVal["deviceId"].asString());
                         }
                     } catch (...) {}
 
