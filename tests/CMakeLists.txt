@@ -18,6 +18,7 @@ add_executable(kms_unit_tests
     integration/test_windows_threading_lifecycle.cpp
     integration/test_windows_remote_input_clipboard.cpp
     integration/test_windows_process_restriction_session_ui.cpp
+    integration/test_network_multidevice_reliability.cpp
     ../apps/kms-server/http/HttpRequest.hpp
     ../apps/kms-server/http/HttpResponse.hpp
     ../apps/kms-server/http/HttpRouter.hpp
@@ -42,6 +43,8 @@ add_executable(kms_unit_tests
     ../apps/kms-console/api/KmsApiClient.cpp
     ../apps/kms-console/api/FrameRefreshManager.hpp
     ../apps/kms-console/api/FrameRefreshManager.cpp
+    ../apps/kms-console/config/ConsoleConfig.hpp
+    ../apps/kms-console/config/ConsoleConfig.cpp
     ../apps/kms-server/api/ApiController.hpp
     ../apps/kms-server/api/ApiController.cpp
     ../apps/kms-agent/services/AgentDiscoveryService.hpp

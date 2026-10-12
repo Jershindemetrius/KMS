@@ -2538,33 +2538,42 @@ void ApiController::registerRoutes(HttpRouter& router) {
             }
         }
 
-        // Check if device already exists by MAC first, then UUID
-        std::optional<core::DeviceInfo> existing;
-        for (const auto& mac : dev.macAddresses) {
-            existing = DeviceRegistryService::instance().getByMac(mac);
-            if (existing) break;
-        }
+        // Check if device already exists by UUID first (primary stable identity), then fallback to MAC
+        std::optional<core::DeviceInfo> existing = DeviceRegistryService::instance().getDevice(dev.deviceId);
         if (!existing) {
-            existing = DeviceRegistryService::instance().getDevice(dev.deviceId);
+            for (const auto& mac : dev.macAddresses) {
+                existing = DeviceRegistryService::instance().getByMac(mac);
+                if (existing) break;
+            }
         }
 
         if (existing) {
+            if (existing->status == core::DeviceStatus::Disabled) {
+                return HttpResponse::error(403, "Device disabled by administrator");
+            }
+            if (existing->status == core::DeviceStatus::Revoked) {
+                return HttpResponse::error(403, "Device identity has been revoked");
+            }
+
             std::string devToken = req.getHeader("x-device-token");
             if (devToken.empty()) devToken = req.getBearerToken();
-            if ((existing->status == core::DeviceStatus::Online || existing->status == core::DeviceStatus::InSession) &&
-                !existing->authToken.empty() && !isAuthenticated && (devToken.empty() || !core::security::CryptoUtils::constantTimeCompare(devToken, existing->authToken))) {
-                return HttpResponse::error(403, "Device currently active/online. Valid device token or campus administrator token required to re-register or update device.");
-            } else if (!existing->authToken.empty() && !devToken.empty() && core::security::CryptoUtils::constantTimeCompare(devToken, existing->authToken)) {
-                dev.authToken = existing->authToken;
-                dev.status = (existing->status == core::DeviceStatus::Approved || existing->status == core::DeviceStatus::Online)
-                             ? core::DeviceStatus::Approved : existing->status;
-            } else {
-                dev.authToken = existing->authToken.empty() ? core::Uuid::generateV4() : existing->authToken;
-                dev.status = (existing->status == core::DeviceStatus::Approved || existing->status == core::DeviceStatus::Online)
-                             ? core::DeviceStatus::Approved
-                             : (isAuthenticated ? core::DeviceStatus::Approved : core::DeviceStatus::PendingApproval);
+
+            // Impersonation check: client-supplied UUID cannot hijack an enrolled device without credentials
+            bool isEnrolled = (existing->registeredAtMs > 0) ||
+                              (existing->status == core::DeviceStatus::Online) ||
+                              (existing->status == core::DeviceStatus::InSession);
+            if (isEnrolled && !existing->authToken.empty() && !isAuthenticated) {
+                if (devToken.empty() || !core::security::CryptoUtils::constantTimeCompare(devToken, existing->authToken)) {
+                    return HttpResponse::error(403, "Invalid device credentials: valid device token required to update enrolled device");
+                }
             }
+
+            dev.authToken = existing->authToken.empty() ? core::Uuid::generateV4() : existing->authToken;
+            dev.status = (existing->status == core::DeviceStatus::Approved || existing->status == core::DeviceStatus::Online)
+                         ? core::DeviceStatus::Approved : existing->status;
             dev.deviceId = existing->deviceId;
+            dev.registeredAtMs = (existing->registeredAtMs > 0) ? existing->registeredAtMs :
+                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         } else {
             // Check capacity limit to prevent DoS registration of fake fleets
             auto allDevs = DeviceRegistryService::instance().getAllDevices();
@@ -2573,6 +2582,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             }
             dev.authToken = core::Uuid::generateV4();
             dev.status = isAuthenticated ? core::DeviceStatus::Approved : core::DeviceStatus::PendingApproval;
+            dev.registeredAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         }
 
         auto res = DeviceRegistryService::instance().registerOrUpdateDevice(dev);
@@ -2602,6 +2612,9 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
         if (devOpt->status == core::DeviceStatus::Disabled) {
             return HttpResponse::error(403, "Device disabled by administrator");
+        }
+        if (devOpt->status == core::DeviceStatus::Revoked) {
+            return HttpResponse::error(403, "Device identity has been revoked");
         }
 
         // Validate agent authentication token
@@ -2758,7 +2771,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         auto frame = DeviceRegistryService::instance().getLatestScreenFrame(devOpt->deviceId);
-        if (frame.data.empty()) {
+        if (frame.data.empty() || devOpt->status == core::DeviceStatus::Offline) {
             return HttpResponse::error(404, "No screen frame available for device: " + targetId);
         }
 

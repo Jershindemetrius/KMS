@@ -57,7 +57,8 @@ core::Result<void> StreamSignalingService::authorizeStreamAccess(
             if (studentOpt.has_value() && !studentOpt->assignedClassId.empty()) {
                 auto clOpt = db::DatabaseManager::instance().getClassById(studentOpt->assignedClassId);
                 if (clOpt.has_value()) {
-                    if (clOpt->assignedFacultyId == requestingUserId || core::iequals(clOpt->assignedFacultyEmail, facEmail)) {
+                    if ((!requestingUserId.empty() && clOpt->assignedFacultyId == requestingUserId) ||
+                        (!facEmail.empty() && !clOpt->assignedFacultyEmail.empty() && core::iequals(clOpt->assignedFacultyEmail, facEmail))) {
                         return core::Result<void>::ok();
                     }
                 }

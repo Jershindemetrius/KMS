@@ -4,6 +4,7 @@
 #include "core/authentication/UserRecord.hpp"
 #include "core/common/Result.hpp"
 #include "core/common/Uuid.hpp"
+#include "core/common/Constants.hpp"
 #include <map>
 #include <mutex>
 #include <vector>
@@ -43,6 +44,7 @@ public:
     [[nodiscard]] std::vector<core::DeviceInfo> getAvailableDevices() const;
     [[nodiscard]] std::vector<core::DeviceInfo> getAssignedDevices() const;
     [[nodiscard]] size_t getOnlineDeviceCount() const;
+    [[nodiscard]] size_t sweepOfflineDevices(std::chrono::seconds timeout = std::chrono::seconds(core::constants::HEARTBEAT_TIMEOUT_SECONDS));
 
 struct ScreenFrameBuffer {
     std::vector<uint8_t> data;

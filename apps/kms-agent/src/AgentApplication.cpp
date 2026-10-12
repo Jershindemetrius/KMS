@@ -10,7 +10,10 @@
 #include <string_view>
 
 
-
+#include "core/serialization/JsonSerializer.hpp"
+#include <fstream>
+#include <sstream>
+#include <filesystem>
 #include "core/networking/WinsockGuard.hpp"
 #ifdef OPENSSL_FOUND
 #include <openssl/ssl.h>
@@ -74,20 +77,52 @@ int AgentApplication::run(int argc, char* argv[]) {
     KMS_LOG_INFO("Operating Mode: Offline-First IP Transport (Ethernet / Wi-Fi)");
     KMS_LOG_INFO("=================================================");
 
-    // Server endpoint: CLI overrides env (mirror ConsoleApplication::parseArguments minimal).
+    // Server endpoint: CLI overrides env; env overrides config file (configs/agent_config.json)
     const char* envHost = std::getenv("KMS_SERVER_HOST");
     const char* envPort = std::getenv("KMS_SERVER_PORT");
 
     std::string serverHost = !cliHost.empty() ? cliHost : (envHost ? std::string(envHost) : "");
     std::string portStr = (cliPort > 0) ? std::to_string(cliPort) : (envPort ? std::string(envPort) : "");
+
+    // Fallback: check config file if host or port missing
     if (serverHost.empty() || portStr.empty()) {
-        KMS_LOG_ERROR("FATAL: Agent requires explicit server configuration. Expected KMS_SERVER_HOST and KMS_SERVER_PORT (or --server/--host/--port).");
+        const std::string cfgPath = "configs/agent_config.json";
+        if (std::filesystem::exists(cfgPath)) {
+            try {
+                std::ifstream f(cfgPath);
+                if (f.is_open()) {
+                    std::stringstream buf;
+                    buf << f.rdbuf();
+                    auto root = core::json::Value::parse(buf.str());
+                    if (root.isObject()) {
+                        if (serverHost.empty()) {
+                            if (root.hasKey("network") && root["network"].isObject() && root["network"].hasKey("serverHost")) {
+                                serverHost = root["network"]["serverHost"].asString();
+                            } else if (root.hasKey("serverHost")) {
+                                serverHost = root["serverHost"].asString();
+                            }
+                        }
+                        if (portStr.empty()) {
+                            if (root.hasKey("network") && root["network"].isObject() && root["network"].hasKey("serverPort")) {
+                                portStr = std::to_string(root["network"]["serverPort"].asInt());
+                            } else if (root.hasKey("serverPort")) {
+                                portStr = std::to_string(root["serverPort"].asInt());
+                            }
+                        }
+                    }
+                }
+            } catch (...) {}
+        }
+    }
+
+    if (serverHost.empty() || portStr.empty()) {
+        KMS_LOG_ERROR("FATAL: Agent requires explicit server configuration. Expected KMS_SERVER_HOST and KMS_SERVER_PORT (or --server/--host/--port, or configs/agent_config.json).");
         KMS_LOG_ERROR("Set environment variables: KMS_SERVER_HOST=<server_ip> KMS_SERVER_PORT=<port>");
         KMS_LOG_ERROR("Example: KMS_SERVER_HOST=192.168.1.100 KMS_SERVER_PORT=8080");
         std::cerr << "\n";
         std::cerr << "ERROR: KMS Agent requires explicit server endpoint configuration.\n";
         std::cerr << "  Automatic discovery (UDP 8081) is DISABLED in production.\n";
-        std::cerr << "  Set environment variables:\n";
+        std::cerr << "  Set environment variables or config file:\n";
         std::cerr << "    KMS_SERVER_HOST=<server_ip_or_hostname>\n";
         std::cerr << "    KMS_SERVER_PORT=<port_number>\n";
         std::cerr << "  Example: KMS_SERVER_HOST=kms-lab.example.com KMS_SERVER_PORT=8080\n";

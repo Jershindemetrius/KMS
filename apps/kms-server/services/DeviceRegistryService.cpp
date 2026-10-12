@@ -5,6 +5,7 @@
 #include "database/src/DatabaseManager.hpp"
 #include "core/logging/Logger.hpp"
 #include "core/common/Uuid.hpp"
+#include "core/security/CryptoUtils.hpp"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -131,25 +132,23 @@ core::Result<void> DeviceRegistryService::deleteDevice(const core::DeviceId& dev
 
 core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::DeviceInfo& device) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    auto it = m_devices.end();
+    // 1. Match primary identity: stable Device UUID first
+    auto it = m_devices.find(device.deviceId);
 
-    // 1. Deduplicate by MAC address first
-    for (const auto& mac : device.macAddresses) {
-        std::string norm = core::normalizeMac(mac);
-        if (!norm.empty()) {
-            auto macIt = m_macIndex.find(norm);
-            if (macIt != m_macIndex.end()) {
-                it = m_devices.find(macIt->second);
-                if (it != m_devices.end()) {
-                    break;
+    // 2. Fall back to MAC address if not found by UUID (pre-enrolled hardware)
+    if (it == m_devices.end()) {
+        for (const auto& mac : device.macAddresses) {
+            std::string norm = core::normalizeMac(mac);
+            if (!norm.empty()) {
+                auto macIt = m_macIndex.find(norm);
+                if (macIt != m_macIndex.end()) {
+                    it = m_devices.find(macIt->second);
+                    if (it != m_devices.end()) {
+                        break;
+                    }
                 }
             }
         }
-    }
-
-    // 2. Fall back to UUID
-    if (it == m_devices.end()) {
-        it = m_devices.find(device.deviceId);
     }
 
     // 3. Fall back to Hostname
@@ -163,13 +162,21 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
     }
 
     if (it != m_devices.end()) {
-        // Security check: verify device token if existing device is active
-        if (!it->second.authToken.empty()) {
-            if (!device.authToken.empty() && device.authToken != it->second.authToken) {
+        // Enforce administrative lifecycle status constraints
+        if (it->second.status == core::DeviceStatus::Disabled) {
+            return core::Result<void>::err("Device disabled by administrator");
+        }
+        if (it->second.status == core::DeviceStatus::Revoked) {
+            return core::Result<void>::err("Device identity has been revoked");
+        }
+
+        // Security check: verify device token if existing device has credentials and is already enrolled
+        bool isEnrolled = (it->second.registeredAtMs > 0) ||
+                          (it->second.status == core::DeviceStatus::Online) ||
+                          (it->second.status == core::DeviceStatus::InSession);
+        if (isEnrolled && !it->second.authToken.empty()) {
+            if (device.authToken.empty() || !core::security::CryptoUtils::constantTimeCompare(device.authToken, it->second.authToken)) {
                 return core::Result<void>::err("Device token mismatch: unauthorized device update attempt");
-            }
-            if (device.authToken.empty() && (it->second.status == core::DeviceStatus::Online || it->second.status == core::DeviceStatus::InSession)) {
-                return core::Result<void>::err("Forbidden: Valid device token required to update active online device");
             }
         }
 
@@ -188,6 +195,9 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
         }
         if (!device.authToken.empty()) {
             updatedDev.authToken = device.authToken;
+        }
+        if (device.registeredAtMs > 0) {
+            updatedDev.registeredAtMs = device.registeredAtMs;
         }
 
         if (updatedDev.status == core::DeviceStatus::Approved || updatedDev.status == core::DeviceStatus::Offline) {
@@ -284,6 +294,12 @@ core::Result<void> DeviceRegistryService::updateHeartbeat(const core::DeviceId& 
     auto it = m_devices.find(deviceId);
     if (it == m_devices.end()) {
         return core::Result<void>::err("Unregistered device sending heartbeat: " + deviceId);
+    }
+    if (it->second.status == core::DeviceStatus::Disabled) {
+        return core::Result<void>::err("Device disabled by administrator");
+    }
+    if (it->second.status == core::DeviceStatus::Revoked) {
+        return core::Result<void>::err("Device identity has been revoked");
     }
     it->second.lastSeen = std::chrono::system_clock::now();
     if (!currentIp.empty()) {
@@ -691,11 +707,15 @@ std::vector<core::DeviceInfo> DeviceRegistryService::getPendingDevices() const {
 
 std::vector<core::DeviceInfo> DeviceRegistryService::getOnlineDevices() const {
     std::lock_guard<std::mutex> lock(m_mutex);
+    auto now = std::chrono::system_clock::now();
     std::vector<core::DeviceInfo> list;
     list.reserve(m_devices.size());
     for (const auto& [_, dev] : m_devices) {
         if (dev.status == core::DeviceStatus::Online || dev.status == core::DeviceStatus::InSession) {
-            list.push_back(dev);
+            auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - dev.lastSeen);
+            if (elapsed <= std::chrono::seconds(core::constants::HEARTBEAT_TIMEOUT_SECONDS)) {
+                list.push_back(dev);
+            }
         }
     }
     return list;
@@ -703,10 +723,33 @@ std::vector<core::DeviceInfo> DeviceRegistryService::getOnlineDevices() const {
 
 size_t DeviceRegistryService::getOnlineDeviceCount() const {
     std::lock_guard<std::mutex> lock(m_mutex);
+    auto now = std::chrono::system_clock::now();
     size_t count = 0;
     for (const auto& [_, dev] : m_devices) {
         if (dev.status == core::DeviceStatus::Online || dev.status == core::DeviceStatus::InSession) {
-            ++count;
+            auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - dev.lastSeen);
+            if (elapsed <= std::chrono::seconds(core::constants::HEARTBEAT_TIMEOUT_SECONDS)) {
+                ++count;
+            }
+        }
+    }
+    return count;
+}
+
+size_t DeviceRegistryService::sweepOfflineDevices(std::chrono::seconds timeout) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto now = std::chrono::system_clock::now();
+    size_t count = 0;
+    for (auto& [id, dev] : m_devices) {
+        if (dev.status == core::DeviceStatus::Online || dev.status == core::DeviceStatus::InSession) {
+            auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - dev.lastSeen);
+            if (elapsed > timeout) {
+                dev.status = core::DeviceStatus::Offline;
+                (void)db::DatabaseManager::instance().saveDevice(dev);
+                m_screenFrames.erase(dev.deviceId);
+                ++count;
+                KMS_LOG_INFO("Device timed out and marked offline: " + dev.hostname + " (" + dev.deviceId + ")");
+            }
         }
     }
     return count;

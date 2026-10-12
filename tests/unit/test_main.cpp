@@ -44,6 +44,7 @@ namespace kms::tests {
     void runWindowsThreadingLifecycleTests();
     void runWindowsRemoteInputClipboardTests();
     void runWindowsProcessRestrictionSessionUiTests();
+    void runNetworkMultiDeviceReliabilityTests();
 #endif
 }
 
@@ -74,7 +75,7 @@ int main(int argc, char* argv[]) {
         "offlinedb", "secbound", "bulk", "watchdog", "scale60",
         "frames304", "reconnect", "stress-screen", "stress-res",
         "tls", "classmgmt", "hardening24", "winthread", "wininput",
-        "winproc"
+        "winproc", "winnet"
     };
     if (listOnly) {
         for (const char* n : kSuiteNames) std::cout << n << "\n";
@@ -171,6 +172,9 @@ int main(int argc, char* argv[]) {
 
     // 15. Windows Process Restrictions & Session UI Reliability Suite (PHASE 4)
     if (want("winproc")) kms::tests::runWindowsProcessRestrictionSessionUiTests();
+
+    // 16. Windows Network & Multi-Device Reliability Suite (PHASE 5)
+    if (want("winnet")) kms::tests::runNetworkMultiDeviceReliabilityTests();
 #endif
 
     // Clean up test database file
