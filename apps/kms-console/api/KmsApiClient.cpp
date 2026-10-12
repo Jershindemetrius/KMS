@@ -14,6 +14,8 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <fcntl.h>
+#include <cerrno>
 #ifdef OPENSSL_FOUND
 #include <openssl/ssl.h>
 #include <openssl/err.h>
@@ -301,19 +303,70 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
         sock = socket(ptr->ai_family, ptr->ai_socktype, ptr->ai_protocol);
         if (sock == INVALID_SOCK) continue;
 
+        // Enforce bounded connect timeout using non-blocking connect
 #ifdef _WIN32
-        DWORD timeout = 4000;
-        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+        u_long nonblock = 1;
+        ioctlsocket(sock, FIONBIO, &nonblock);
 #else
-        struct timeval tv;
-        tv.tv_sec = 4;
-        tv.tv_usec = 0;
-        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        int origFlags = fcntl(sock, F_GETFL, 0);
+        if (origFlags >= 0) {
+            fcntl(sock, F_SETFL, origFlags | O_NONBLOCK);
+        }
 #endif
 
-        if (connect(sock, ptr->ai_addr, static_cast<int>(ptr->ai_addrlen)) != SOCK_ERR) {
+        int connRes = connect(sock, ptr->ai_addr, static_cast<int>(ptr->ai_addrlen));
+        bool connected = false;
+        if (connRes == 0) {
+            connected = true;
+        } else {
+#ifdef _WIN32
+            int err = WSAGetLastError();
+            if (err == WSAEWOULDBLOCK || err == WSAEINPROGRESS)
+#else
+            int err = errno;
+            if (err == EINPROGRESS)
+#endif
+            {
+                fd_set wfds, efds;
+                FD_ZERO(&wfds);
+                FD_ZERO(&efds);
+                FD_SET(sock, &wfds);
+                FD_SET(sock, &efds);
+                struct timeval tvConn;
+                tvConn.tv_sec = 2; // 2.0s bounded connect timeout
+                tvConn.tv_usec = 0;
+                int sel = select(static_cast<int>(sock + 1), nullptr, &wfds, &efds, &tvConn);
+                if (sel > 0 && FD_ISSET(sock, &wfds) && !FD_ISSET(sock, &efds)) {
+                    int sockErr = 0;
+                    socklen_t len = sizeof(sockErr);
+                    if (getsockopt(sock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&sockErr), &len) == 0 && sockErr == 0) {
+                        connected = true;
+                    }
+                }
+            }
+        }
+
+#ifdef _WIN32
+        nonblock = 0;
+        ioctlsocket(sock, FIONBIO, &nonblock);
+#else
+        if (origFlags >= 0) {
+            fcntl(sock, F_SETFL, origFlags);
+        }
+#endif
+
+        if (connected) {
+#ifdef _WIN32
+            DWORD timeout = 4000;
+            setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+            setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+#else
+            struct timeval tv;
+            tv.tv_sec = 4;
+            tv.tv_usec = 0;
+            setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#endif
             break;
         }
 

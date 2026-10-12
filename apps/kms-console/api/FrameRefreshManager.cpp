@@ -71,6 +71,8 @@ void FrameRefreshManager::stop() {
         std::queue<FrameRequest> emptyQueue;
         std::swap(m_requestQueue, emptyQueue);
         m_pendingKeys.clear();
+        m_gridDevices.clear();
+        m_focusedDevice.clear();
     }
 
     KMS_LOG_INFO("FrameRefreshManager stopped safely; all worker threads joined.");
@@ -127,13 +129,24 @@ std::optional<CachedFrame> FrameRefreshManager::getCachedFrame(const std::string
     if (it != m_cache.end()) {
         CachedFrame frame = it->second;
         int64_t now = getCurrentTimeMs();
-        frame.ageMs = (frame.timestampMs > 0) ? (now - frame.timestampMs) : 999999;
+        int64_t refTime = (frame.timestampMs > 0) ? frame.timestampMs : frame.lastFetchedMs;
+        frame.ageMs = (refTime > 0) ? std::max<int64_t>(0, now - refTime) : 999999;
+
+        if (frame.state == FrameState::Error || frame.state == FrameState::PermissionRequired) {
+            // Preserve explicit error / permission-required state without silencing it
+            return frame;
+        }
 
         if (frame.data.empty()) {
             frame.state = FrameState::Offline;
-            if (frame.statusText.empty()) {
+            if (frame.statusText.empty() || frame.statusText == "LIVE") {
                 frame.statusText = "NO FRAME YET";
             }
+        } else if (frame.state == FrameState::Offline) {
+            double ageSec = static_cast<double>(frame.ageMs) / 1000.0;
+            char buf[64];
+            snprintf(buf, sizeof(buf), "OFFLINE — last frame %.1fs ago", ageSec);
+            frame.statusText = buf;
         } else if (frame.ageMs > 3000) {
             frame.state = FrameState::Stale;
             double ageSec = static_cast<double>(frame.ageMs) / 1000.0;
@@ -156,13 +169,23 @@ std::vector<CachedFrame> FrameRefreshManager::getAllCachedFrames() const {
     for (const auto& kv : m_cache) {
         CachedFrame frame = kv.second;
         int64_t refTime = (frame.timestampMs > 0) ? frame.timestampMs : frame.lastFetchedMs;
-        frame.ageMs = (refTime > 0) ? (now - refTime) : 999999;
+        frame.ageMs = (refTime > 0) ? std::max<int64_t>(0, now - refTime) : 999999;
+
+        if (frame.state == FrameState::Error || frame.state == FrameState::PermissionRequired) {
+            result.push_back(frame);
+            continue;
+        }
 
         if (frame.data.empty()) {
             frame.state = FrameState::Offline;
-            if (frame.statusText.empty()) {
+            if (frame.statusText.empty() || frame.statusText == "LIVE") {
                 frame.statusText = "NO FRAME YET";
             }
+        } else if (frame.state == FrameState::Offline) {
+            double ageSec = static_cast<double>(frame.ageMs) / 1000.0;
+            char buf[64];
+            snprintf(buf, sizeof(buf), "OFFLINE — last frame %.1fs ago", ageSec);
+            frame.statusText = buf;
         } else if (frame.ageMs > 3000) {
             frame.state = FrameState::Stale;
             double ageSec = static_cast<double>(frame.ageMs) / 1000.0;
@@ -324,9 +347,11 @@ void FrameRefreshManager::processRequest(const FrameRequest& req) {
                 it->second.statusText = "LIVE";
             }
         } else if (res.statusCode == 401) {
+            it->second.data.clear();
             it->second.state = FrameState::Error;
             it->second.statusText = "UNAUTHORIZED (401)";
         } else if (res.statusCode == 403) {
+            it->second.data.clear();
             it->second.state = FrameState::Error;
             it->second.statusText = "FORBIDDEN (403)";
         } else if (res.statusCode == 404) {

@@ -31,8 +31,12 @@ void DeviceRegistryService::reloadFromDatabase() {
     auto devices = db::DatabaseManager::instance().getAllDevices();
     m_devices.clear();
     m_macIndex.clear();
+    m_adminDisabledDevices.clear();
     for (const auto& d : devices) {
         m_devices[d.deviceId] = d;
+        if (d.status == core::DeviceStatus::Disabled) {
+            m_adminDisabledDevices.insert(d.deviceId);
+        }
         for (const auto& mac : d.macAddresses) {
             std::string norm = core::normalizeMac(mac);
             if (!norm.empty()) {
@@ -150,16 +154,6 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
     // 2. Fall back to UUID
     if (it == m_devices.end()) {
         it = m_devices.find(device.deviceId);
-    }
-
-    // 3. Fall back to Hostname
-    if (it == m_devices.end() && !device.hostname.empty()) {
-        for (auto devIt = m_devices.begin(); devIt != m_devices.end(); ++devIt) {
-            if (!devIt->second.hostname.empty() && devIt->second.hostname == device.hostname) {
-                it = devIt;
-                break;
-            }
-        }
     }
 
     if (it != m_devices.end()) {
@@ -536,6 +530,7 @@ core::Result<void> DeviceRegistryService::disableDevice(const core::DeviceId& de
     auto dbRes = db::DatabaseManager::instance().saveDevice(updatedDev);
     if (!dbRes.isOk()) return dbRes;
     it->second = updatedDev;
+    m_adminDisabledDevices.insert(deviceId);
     if (!updatedDev.currentUserId.empty()) {
         AuthService::instance().invalidateUserSessions(updatedDev.currentUserId);
     }
@@ -561,6 +556,7 @@ core::Result<void> DeviceRegistryService::enableDevice(const core::DeviceId& dev
     auto dbRes = db::DatabaseManager::instance().saveDevice(updatedDev);
     if (!dbRes.isOk()) return dbRes;
     it->second = updatedDev;
+    m_adminDisabledDevices.erase(deviceId);
     AuditService::instance().recordEvent(actorId.empty() ? "admin" : actorId, core::UserRole::Admin, "DEVICE_ENABLED", "SUCCESS", "Enabled device " + deviceId, deviceId);
     return core::Result<void>::ok();
 }
@@ -1055,6 +1051,21 @@ std::vector<DeviceRegistryService::DeviceCommand> DeviceRegistryService::popPend
     }
 
     return cmds;
+}
+
+bool DeviceRegistryService::isAdministrativelyDisabled(const core::DeviceId& deviceId) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_adminDisabledDevices.find(deviceId) != m_adminDisabledDevices.end();
+}
+
+void DeviceRegistryService::markAdministrativelyDisabled(const core::DeviceId& deviceId) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_adminDisabledDevices.insert(deviceId);
+}
+
+void DeviceRegistryService::unmarkAdministrativelyDisabled(const core::DeviceId& deviceId) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_adminDisabledDevices.erase(deviceId);
 }
 
 } // namespace kms::server::services

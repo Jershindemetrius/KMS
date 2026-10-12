@@ -430,6 +430,8 @@ void testScreenFrameHeaderContractAnd304() {
     // 3. Test FrameRefreshManager state handling
     auto& frm = console::api::FrameRefreshManager::instance();
     frm.setGridDevices({devId});
+    frm.stop();
+    frm.setGridDevices({});
 
     if (testServer) {
         testServer->stop();

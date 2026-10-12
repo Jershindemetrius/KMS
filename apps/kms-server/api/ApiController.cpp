@@ -2066,6 +2066,9 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (devOpt->status == core::DeviceStatus::Revoked || devOpt->status == core::DeviceStatus::PendingApproval) {
             return HttpResponse::error(403, "Forbidden: Cannot unlock a revoked or unapproved device");
         }
+        if (services::DeviceRegistryService::instance().isAdministrativelyDisabled(deviceId)) {
+            return HttpResponse::error(403, "Forbidden: Cannot unlock an administratively disabled device; administrator reactivation required");
+        }
 
         AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UNLOCKED", "SUCCESS", "{}", deviceId, req.clientIp);
         if (devOpt->status == core::DeviceStatus::Disabled) {
@@ -2227,6 +2230,12 @@ void ApiController::registerRoutes(HttpRouter& router) {
                 return HttpResponse::error(404, setRes.error());
             }
             return HttpResponse::error(500, "Failed to set device status: " + setRes.error());
+        }
+
+        if (status == core::DeviceStatus::Disabled) {
+            services::DeviceRegistryService::instance().markAdministrativelyDisabled(deviceId);
+        } else {
+            services::DeviceRegistryService::instance().unmarkAdministrativelyDisabled(deviceId);
         }
 
         AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_STATUS_CHANGED", "SUCCESS", statusStr, deviceId, req.clientIp);
@@ -2587,8 +2596,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (!devOpt) {
             return HttpResponse::error(404, "Device not registered");
         }
-        if (devOpt->status == core::DeviceStatus::Disabled ||
-            devOpt->status == core::DeviceStatus::Revoked ||
+        if (devOpt->status == core::DeviceStatus::Revoked ||
             devOpt->status == core::DeviceStatus::PendingApproval) {
             return HttpResponse::error(403, "Device is disabled, revoked, or pending approval");
         }
@@ -2602,6 +2610,12 @@ void ApiController::registerRoutes(HttpRouter& router) {
             if (token.empty() || !core::security::CryptoUtils::constantTimeCompare(token, devOpt->authToken)) {
                 return HttpResponse::error(401, "Invalid or missing device authentication token");
             }
+        }
+
+        if (devOpt->status == core::DeviceStatus::Disabled ||
+            devOpt->status == core::DeviceStatus::Revoked ||
+            devOpt->status == core::DeviceStatus::PendingApproval) {
+            return HttpResponse::error(403, "Device is disabled, revoked, or pending approval");
         }
 
         std::string clientIp = body["currentIp"].isString() ? body["currentIp"].asString() : "";
@@ -2906,8 +2920,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
             item["status"] = deriveDisplayStatus(dev.status, dev.lastSeen);
 
-            std::string macOrId = !normMac.empty() ? normMac : dev.deviceId;
-            item["thumbUrl"] = "/api/v1/devices/by-mac/" + macOrId + "/screen?thumb=320x180";
+            if (!dev.deviceId.empty()) {
+                item["thumbUrl"] = "/api/v1/devices/" + dev.deviceId + "/screen?thumb=320x180";
+            } else if (!normMac.empty()) {
+                item["thumbUrl"] = "/api/v1/devices/by-mac/" + normMac + "/screen?thumb=320x180";
+            }
 
             arr.push_back(std::move(item));
         }
@@ -3844,7 +3861,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         auto devices = DeviceRegistryService::instance().getAllDevices();
         for (const auto& d : devices) {
-            if (d.status == core::DeviceStatus::Disabled) {
+            if (d.status == core::DeviceStatus::Disabled && !DeviceRegistryService::instance().isAdministrativelyDisabled(d.deviceId)) {
                 (void)DeviceRegistryService::instance().setDeviceStatus(d.deviceId, core::DeviceStatus::Online);
                 DeviceRegistryService::instance().queueCommand(d.deviceId, "unlock", "{}");
             }

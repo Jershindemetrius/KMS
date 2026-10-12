@@ -119,8 +119,13 @@ def main():
             text=True
         )
         
-        # Wait for server to bind
-        time.sleep(1.5)
+        # Wait for server to bind and acquire authority lock
+        lock_pid_path = os.path.join(test_dir, "Library/Application Support/KMS/data/kms-server.authority.lock/owner.pid")
+        for _ in range(50):
+            if os.path.exists(lock_pid_path) and os.path.getsize(lock_pid_path) > 0:
+                break
+            time.sleep(0.1)
+        time.sleep(0.5)
         if server_proc.poll() is not None:
             server_log_file.seek(0)
             raise RuntimeError(f"kms-server terminated prematurely:\n{server_log_file.read()}")

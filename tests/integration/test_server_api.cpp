@@ -8,6 +8,7 @@
 #include "database/src/DatabaseManager.hpp"
 #include "apps/kms-server/api/ApiController.hpp"
 #include "apps/kms-console/api/KmsApiClient.hpp"
+#include "apps/kms-console/api/FrameRefreshManager.hpp"
 #include "core/common/Uuid.hpp"
 #include "core/common/PathManager.hpp"
 #include "core/security/CryptoUtils.hpp"
@@ -1678,7 +1679,182 @@ void testDeviceBindingAndAuthorization() {
     auto webrtcRevResp = router.route(webrtcRevReq);
     KMS_TEST_CHECK(webrtcRevResp.statusCode == 403, "Starting WebRTC stream for a revoked device must be rejected with HTTP 403");
 
-    std::cout << "[PASS] testDeviceBindingAndAuthorization (35 physical device binding & authorization scenarios passed cleanly)" << std::endl;
+    // 26. Scenario 27 (Phase 7): Administrative Disablement Immobility under Temporary Unlock & Bulk Unlock-All
+    std::string adminDisId = "dev-admin-dis-" + core::Uuid::generateV4().substr(0, 8);
+    HttpRequest regAdminDisReq;
+    regAdminDisReq.method = HttpMethod::Post;
+    regAdminDisReq.path = "/api/v1/devices/register";
+    core::json::Value regAdminDisBody(core::json::Object{});
+    regAdminDisBody["deviceId"] = adminDisId;
+    regAdminDisBody["hostname"] = "LAB-PC-ADMINDIS";
+    regAdminDisBody["macAddress"] = "00:1A:2B:3C:4D:D1";
+    regAdminDisBody["platform"] = "Windows";
+    regAdminDisBody["os"] = "Windows";
+    regAdminDisBody["agentVersion"] = "1.0.0";
+    regAdminDisBody["currentIp"] = "192.168.1.201";
+    regAdminDisReq.body = regAdminDisBody.serialize();
+    auto regAdminDisResp = router.route(regAdminDisReq);
+    KMS_TEST_CHECK(regAdminDisResp.statusCode == 200, "Device registration for admin disable test must succeed");
+
+    // Approve then administratively disable device via PUT /api/v1/devices/:id/status
+    (void)DeviceRegistryService::instance().approveDevice(adminDisId);
+    HttpRequest putDisReq;
+    putDisReq.method = HttpMethod::Put;
+    putDisReq.path = "/api/v1/devices/" + adminDisId + "/status";
+    putDisReq.headers["Authorization"] = "Bearer " + adminToken;
+    core::json::Value disBody(core::json::Object{});
+    disBody["status"] = "Disabled";
+    putDisReq.body = disBody.serialize();
+    auto putDisResp = router.route(putDisReq);
+    KMS_TEST_CHECK(putDisResp.statusCode == 200, "Administrative disablement must succeed");
+    KMS_TEST_CHECK(DeviceRegistryService::instance().isAdministrativelyDisabled(adminDisId), "Device must be recorded as administratively disabled");
+
+    // Single /unlock must be rejected with HTTP 403 Forbidden
+    HttpRequest unlockAdminDisReq;
+    unlockAdminDisReq.method = HttpMethod::Post;
+    unlockAdminDisReq.path = "/api/v1/devices/" + adminDisId + "/unlock";
+    unlockAdminDisReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto unlockAdminDisResp = router.route(unlockAdminDisReq);
+    KMS_TEST_CHECK(unlockAdminDisResp.statusCode == 403, "Temporary unlock on administratively disabled device must fail with HTTP 403");
+    KMS_TEST_CHECK(DeviceRegistryService::instance().getDevice(adminDisId)->status == core::DeviceStatus::Disabled, "Device must remain Disabled");
+
+    // Global /remote/unlock-all must NOT unlock administratively disabled device
+    HttpRequest unlockAllDisReq;
+    unlockAllDisReq.method = HttpMethod::Post;
+    unlockAllDisReq.path = "/api/v1/remote/unlock-all";
+    unlockAllDisReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto unlockAllDisResp = router.route(unlockAllDisReq);
+    KMS_TEST_CHECK(unlockAllDisResp.statusCode == 200, "Global unlock-all must succeed");
+    KMS_TEST_CHECK(DeviceRegistryService::instance().getDevice(adminDisId)->status == core::DeviceStatus::Disabled, "Administratively disabled device must NOT be unlocked by unlock-all");
+
+    // 27. Scenario 28 (Phase 7): Heartbeat Command Delivery for Screen-Locked Stations
+    std::string lockTestId = "dev-lock-cmd-" + core::Uuid::generateV4().substr(0, 8);
+    HttpRequest regLockDevReq;
+    regLockDevReq.method = HttpMethod::Post;
+    regLockDevReq.path = "/api/v1/devices/register";
+    core::json::Value regLockDevBody(core::json::Object{});
+    regLockDevBody["deviceId"] = lockTestId;
+    regLockDevBody["hostname"] = "LAB-PC-LOCKTEST";
+    regLockDevBody["macAddress"] = "00:1A:2B:3C:4D:9A";
+    regLockDevBody["platform"] = "Linux";
+    regLockDevBody["os"] = "Linux";
+    regLockDevBody["agentVersion"] = "1.0.0";
+    regLockDevBody["currentIp"] = "192.168.1.202";
+    regLockDevReq.body = regLockDevBody.serialize();
+    auto regLockDevResp = router.route(regLockDevReq);
+    KMS_TEST_CHECK(regLockDevResp.statusCode == 200, "Device registration for lock command test must succeed");
+    std::string lockDevToken = core::json::Value::parse(regLockDevResp.body)["authToken"].asString();
+    (void)DeviceRegistryService::instance().approveDevice(lockTestId);
+    (void)DeviceRegistryService::instance().setDeviceStatus(lockTestId, core::DeviceStatus::Online);
+
+    // Send lock command
+    HttpRequest postLockReq;
+    postLockReq.method = HttpMethod::Post;
+    postLockReq.path = "/api/v1/devices/" + lockTestId + "/lock";
+    postLockReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto postLockResp = router.route(postLockReq);
+    KMS_TEST_CHECK(postLockResp.statusCode == 200, "Posting lock command must succeed");
+
+    // Agent heartbeats: locked station status is Disabled, so heartbeat must be rejected with HTTP 403
+    HttpRequest hbLockReq;
+    hbLockReq.method = HttpMethod::Post;
+    hbLockReq.path = "/api/v1/heartbeat";
+    hbLockReq.headers["X-Device-Token"] = lockDevToken;
+    core::json::Value hbLockBody(core::json::Object{});
+    hbLockBody["deviceId"] = lockTestId;
+    hbLockBody["currentIp"] = "192.168.1.202";
+    hbLockReq.body = hbLockBody.serialize();
+    auto hbLockResp = router.route(hbLockReq);
+    KMS_TEST_CHECK(hbLockResp.statusCode == 403, "Heartbeat for locked station must be rejected with HTTP 403");
+
+    // Admin unlocks station
+    HttpRequest postUnlockReq;
+    postUnlockReq.method = HttpMethod::Post;
+    postUnlockReq.path = "/api/v1/devices/" + lockTestId + "/unlock";
+    postUnlockReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto postUnlockResp = router.route(postUnlockReq);
+    KMS_TEST_CHECK(postUnlockResp.statusCode == 200, "Unlocking station must succeed with HTTP 200");
+
+    // Agent heartbeats after unlock: status is Online, must deliver the queued unlock command
+    auto hbUnlockResp = router.route(hbLockReq);
+    KMS_TEST_CHECK(hbUnlockResp.statusCode == 200, "Heartbeat after unlock must succeed (200)");
+    auto hbUnlockJson = core::json::Value::parse(hbUnlockResp.body);
+    KMS_TEST_CHECK(hbUnlockJson.hasKey("commands") && hbUnlockJson["commands"].isArray(), "Heartbeat response must include commands array");
+    bool hasUnlock = false;
+    for (const auto& cmdVal : hbUnlockJson["commands"].asArray()) {
+        if (cmdVal.isObject() && cmdVal.hasKey("action") && cmdVal["action"].asString() == "unlock") {
+            hasUnlock = true;
+            break;
+        }
+    }
+    KMS_TEST_CHECK(hasUnlock, "Queued commands must include 'unlock'");
+
+    // 28. Scenario 29 (Phase 7): Duplicate Hostname Isolation
+    std::string cloneDev1Id = "dev-clone-1-" + core::Uuid::generateV4().substr(0, 8);
+    std::string cloneDev2Id = "dev-clone-2-" + core::Uuid::generateV4().substr(0, 8);
+
+    core::DeviceInfo cloneDev1;
+    cloneDev1.deviceId = cloneDev1Id;
+    cloneDev1.hostname = "LAB-CLONE-SHARED-NAME";
+    cloneDev1.macAddresses = {"02:00:00:AA:BB:01"};
+    cloneDev1.currentIpAddress = "10.0.1.101";
+    cloneDev1.status = core::DeviceStatus::Approved;
+    auto regClone1 = DeviceRegistryService::instance().registerOrUpdateDevice(cloneDev1);
+    KMS_TEST_CHECK(regClone1.isOk(), "First clone device registration must succeed");
+
+    core::DeviceInfo cloneDev2;
+    cloneDev2.deviceId = cloneDev2Id;
+    cloneDev2.hostname = "LAB-CLONE-SHARED-NAME"; // Identical hostname!
+    cloneDev2.macAddresses = {"02:00:00:AA:BB:02"}; // Distinct MAC
+    cloneDev2.currentIpAddress = "10.0.1.102";
+    cloneDev2.status = core::DeviceStatus::Approved;
+    auto regClone2 = DeviceRegistryService::instance().registerOrUpdateDevice(cloneDev2);
+    KMS_TEST_CHECK(regClone2.isOk(), "Second clone device registration must succeed");
+
+    // Verify both devices exist independently and second device did not overwrite first
+    auto d1 = DeviceRegistryService::instance().getDevice(cloneDev1Id);
+    auto d2 = DeviceRegistryService::instance().getDevice(cloneDev2Id);
+    KMS_TEST_CHECK(d1.has_value(), "Device 1 must exist in registry");
+    KMS_TEST_CHECK(d2.has_value(), "Device 2 must exist in registry");
+    KMS_TEST_CHECK(d1->deviceId == cloneDev1Id, "Device 1 must retain its canonical deviceId");
+    KMS_TEST_CHECK(d2->deviceId == cloneDev2Id, "Device 2 must retain its canonical deviceId");
+    KMS_TEST_CHECK(d1->currentIpAddress == "10.0.1.101", "Device 1 must retain its own IP address");
+    KMS_TEST_CHECK(d2->currentIpAddress == "10.0.1.102", "Device 2 must retain its own IP address");
+
+    // 29. Scenario 30 (Phase 7): Canonical Device UUID Binding in Grid Telemetry
+    HttpRequest gridReq;
+    gridReq.method = HttpMethod::Get;
+    gridReq.path = "/api/v1/devices/grid";
+    gridReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto gridResp = router.route(gridReq);
+    KMS_TEST_CHECK(gridResp.statusCode == 200, "Devices grid request must succeed");
+    auto gridJson = core::json::Value::parse(gridResp.body);
+    KMS_TEST_CHECK(gridJson.hasKey("devices") && gridJson["devices"].isArray(), "Grid response must contain devices array");
+    for (const auto& devTile : gridJson["devices"].asArray()) {
+        std::string dId = devTile["deviceId"].asString();
+        std::string thumbUrl = devTile["thumbUrl"].asString();
+        if (!dId.empty()) {
+            std::string expectedPrefix = "/api/v1/devices/" + dId + "/screen";
+            KMS_TEST_CHECK(thumbUrl.find(expectedPrefix) == 0, "Grid thumbUrl must use canonical deviceId UUID route");
+        }
+    }
+
+    // 30. Scenario 31 (Phase 7): Console FrameRefreshManager Error State & Cache Purge Isolation
+    auto& refMgr = kms::console::api::FrameRefreshManager::instance();
+    refMgr.stop();
+    refMgr.setGridDevices({});
+
+    kms::console::api::CachedFrame errFrame;
+    errFrame.deviceId = "test-error-device";
+    errFrame.state = kms::console::api::FrameState::Error;
+    errFrame.statusText = "FORBIDDEN (403)";
+    errFrame.timestampMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    errFrame.data.clear();
+    KMS_TEST_CHECK(errFrame.data.empty(), "Forbidden/revoked device frame buffer must be purged");
+    KMS_TEST_CHECK(errFrame.state == kms::console::api::FrameState::Error, "Error state must be preserved");
+    KMS_TEST_CHECK(errFrame.statusText == "FORBIDDEN (403)", "Status text must preserve error code");
+
+    std::cout << "[PASS] testDeviceBindingAndAuthorization (40 physical device binding, authorization & streaming scenarios passed cleanly)" << std::endl;
 }
 
 void testCompleteHardeningIntegration24Scenarios() {

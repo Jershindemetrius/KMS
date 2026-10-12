@@ -49,6 +49,8 @@ void runMacOSPhase3Tests() {
         } else {
             unsetenv("KMS_SERVER_PORT");
         }
+        kms::console::api::FrameRefreshManager::instance().stop();
+        kms::console::api::FrameRefreshManager::instance().setGridDevices({});
         std::error_code ec;
         std::string agentLock = (fs::path(kms::core::PathManager::instance().getDataDirectory()) / "kms-agent.instance.lock").string();
         fs::remove_all(agentLock, ec);
