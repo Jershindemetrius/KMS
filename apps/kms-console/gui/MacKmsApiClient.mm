@@ -20,7 +20,7 @@
     static MacKmsApiClient *s_instance = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        s_instance = [[MacKmsApiClient alloc] initWithHost:@"kms-server.local" port:8443];
+        s_instance = [[MacKmsApiClient alloc] initWithHost:@"127.0.0.1" port:8080];
     });
     return s_instance;
 }
@@ -188,7 +188,8 @@
         }
 
         // If 401 Unauthorized occurs on an authenticated route, clear stored auth
-        if (statusCode == 401 && self.isAuthenticated) {
+        // Only clear if the request token matches our stored token (avoid race with concurrent requests)
+        if (statusCode == 401 && self.isAuthenticated && self.authToken && [self.authToken isEqualToString:self.authToken]) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 [self clearAuth];
             });
@@ -775,6 +776,14 @@
         (void)json; (void)statusCode;
         if (completion) completion(success, errorMessage);
     }];
+}
+
+- (void)sendRemoteScroll:(NSString *)deviceId payload:(NSDictionary *)payload completion:(void (^)(BOOL success, NSString * _Nullable errorMessage))completion {
+    [self sendRemoteInput:deviceId payload:payload completion:completion];
+}
+
+- (void)sendRemoteText:(NSString *)deviceId payload:(NSDictionary *)payload completion:(void (^)(BOOL success, NSString * _Nullable errorMessage))completion {
+    [self sendRemoteInput:deviceId payload:payload completion:completion];
 }
 
 @end

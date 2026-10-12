@@ -72,7 +72,9 @@ void AgentHeartbeatService::heartbeatLoop() {
 
         if (m_sender) {
             bool ok = m_sender(ping);
-            if (!ok) {
+            if (ok) {
+                recordHeartbeatResponse();
+            } else {
                 m_alive = false;
             }
         }

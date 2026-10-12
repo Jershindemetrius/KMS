@@ -65,6 +65,8 @@ struct UiStationCard {
     bool isOnline{false};
     bool isLocked{false};
     bool handRaised{false};
+    bool canInjectMouse{false};
+    bool canInjectKeyboard{false};
 #ifdef _WIN32
     RECT cardRect{};
     RECT btnFocusRect{};
@@ -97,12 +99,21 @@ private:
     void onLButtonUp(int x, int y);
     void onRButtonDown(int x, int y);
     void onRButtonUp(int x, int y);
+    void onMButtonDown(int x, int y);
+    void onMButtonUp(int x, int y);
     void onMouseMove(int x, int y);
+    void onMouseWheel(int delta, int x, int y);
     void onKeyEvent(uint32_t vk, bool down);
+    void onCharInput(const std::wstring& text);
     // Remote-takeover helpers: shared focus-stream geometry + normalized forwarding.
     bool focusStreamRect(int& sx, int& sy, int& sw, int& sh) const;
     bool normalizeToRemote(int x, int y, int& nx, int& ny) const;
     void forwardTakeoverClick(int x, int y, const char* button);
+    void forwardTakeoverDown(int x, int y, const char* button);
+    void forwardTakeoverUp(int x, int y, const char* button);
+    static void sendInputAsync(std::string deviceId, std::string kind,
+                               int x, int y, std::string button, std::string state,
+                               int vk, int dx, int dy, std::string text);
     void onSize(int width, int height);
     void onTimer();
     void onCommand(WPARAM wParam, LPARAM lParam);
@@ -236,6 +247,9 @@ private:
     bool m_focusModalActive{false};
     int m_focusStationIndex{-1};
     bool m_isRemoteControlActive{false};
+    bool m_takeoverLeftDown{false};
+    bool m_takeoverRightDown{false};
+    bool m_takeoverMiddleDown{false};
 
     std::vector<UiStationCard> m_stations;
     std::vector<UserModel> m_cachedUsers;
@@ -267,6 +281,7 @@ private:
 #elif defined(__APPLE__)
 private:
     static int runMacOS(uint16_t httpPort);
+    static int runMacOS(const std::string &host, uint16_t httpPort);
 #endif
 };
 

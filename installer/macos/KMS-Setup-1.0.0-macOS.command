@@ -78,9 +78,17 @@ if [ -f "$CURRENT_DIR/kms-console" ]; then
     if [ -f "$CURRENT_DIR/kms-server" ]; then
         "$CURRENT_DIR/kms-server" --headless >/dev/null 2>&1 &
     fi
+    if [ -f "$CURRENT_DIR/kms-agent" ]; then
+        "$CURRENT_DIR/kms-agent" >/dev/null 2>&1 &
+    fi
     exec "$CURRENT_DIR/kms-console" "$@"
 elif [ -f "$CURRENT_DIR/kms-server" ]; then
+    if [ -f "$CURRENT_DIR/kms-agent" ]; then
+        "$CURRENT_DIR/kms-agent" >/dev/null 2>&1 &
+    fi
     exec "$CURRENT_DIR/kms-server" "$@"
+elif [ -f "$CURRENT_DIR/kms-agent" ]; then
+    exec "$CURRENT_DIR/kms-agent" "$@"
 else
     echo "ERROR: kms-console/kms-server not found."
     exit 1

@@ -749,39 +749,16 @@ core::Result<void> DeviceRegistryService::updateScreenFrame(const core::DeviceId
     // Store single canonical frame buffer (moves memory, no duplication)
     m_screenFrames[canonicalId] = ScreenFrameBuffer{std::move(frameData), width, height, nowMs};
 
-    auto setAlias = [this, nowMs, &canonicalId](const std::string& key) {
-        if (!key.empty()) {
-            m_frameAliasMap[key] = canonicalId;
-            m_frameAliasTimestamp[key] = nowMs;
-        }
-    };
+    // Frame cache memory bounds: total bytes + count + TTL
+    constexpr size_t kMaxTotalFrameBytes = 256 * 1024 * 1024; // 256 MB
+    constexpr size_t kMaxFrameCount = 100;
+    constexpr int64_t kFrameTTLMs = 60000; // 60 seconds
 
-    // Update alias pointers with timestamp
-    setAlias(deviceId);
-    setAlias(cleanId);
-    setAlias(canonicalId);
-
-    if (matchedDev) {
-        if (!matchedDev->deviceId.empty()) setAlias(matchedDev->deviceId);
-        if (!matchedDev->hostname.empty()) setAlias(matchedDev->hostname);
-        if (!matchedDev->currentIpAddress.empty()) setAlias(matchedDev->currentIpAddress);
-        for (const auto& mac : matchedDev->macAddresses) {
-            std::string norm = core::normalizeMac(mac);
-            if (!norm.empty()) setAlias(norm);
-        }
-    }
-
-    // Frame buffer memory bounds: if >= 100 frames, evict oldest frame (LRU)
-    if (m_screenFrames.size() >= 100) {
-        auto oldestIt = m_screenFrames.begin();
-        for (auto it = m_screenFrames.begin(); it != m_screenFrames.end(); ++it) {
-            if (it->second.timestampMs < oldestIt->second.timestampMs) {
-                oldestIt = it;
-            }
-        }
-        if (oldestIt != m_screenFrames.end()) {
-            std::string evictedId = oldestIt->first;
-            m_screenFrames.erase(oldestIt);
+    // Evict stale frames (TTL)
+    for (auto it = m_screenFrames.begin(); it != m_screenFrames.end(); ) {
+        if (nowMs - it->second.timestampMs > kFrameTTLMs) {
+            std::string evictedId = it->first;
+            it = m_screenFrames.erase(it);
             // Prune dangling alias mappings pointing to evicted frame
             for (auto aliasIt = m_frameAliasMap.begin(); aliasIt != m_frameAliasMap.end(); ) {
                 if (aliasIt->second == evictedId) {
@@ -790,6 +767,53 @@ core::Result<void> DeviceRegistryService::updateScreenFrame(const core::DeviceId
                 } else {
                     ++aliasIt;
                 }
+            }
+        } else {
+            ++it;
+        }
+    }
+
+    // Cap total frame bytes (evict oldest first)
+    size_t totalBytes = 0;
+    for (const auto& kv : m_screenFrames) {
+        totalBytes += kv.second.data.size();
+    }
+    while (totalBytes > kMaxTotalFrameBytes && !m_screenFrames.empty()) {
+        auto oldestIt = m_screenFrames.begin();
+        for (auto it = m_screenFrames.begin(); it != m_screenFrames.end(); ++it) {
+            if (it->second.timestampMs < oldestIt->second.timestampMs) {
+                oldestIt = it;
+            }
+        }
+        totalBytes -= oldestIt->second.data.size();
+        std::string evictedId = oldestIt->first;
+        m_screenFrames.erase(oldestIt);
+        for (auto aliasIt = m_frameAliasMap.begin(); aliasIt != m_frameAliasMap.end(); ) {
+            if (aliasIt->second == evictedId) {
+                m_frameAliasTimestamp.erase(aliasIt->first);
+                aliasIt = m_frameAliasMap.erase(aliasIt);
+            } else {
+                ++aliasIt;
+            }
+        }
+    }
+
+    // Cap frame count (fallback)
+    while (m_screenFrames.size() >= kMaxFrameCount) {
+        auto oldestIt = m_screenFrames.begin();
+        for (auto it = m_screenFrames.begin(); it != m_screenFrames.end(); ++it) {
+            if (it->second.timestampMs < oldestIt->second.timestampMs) {
+                oldestIt = it;
+            }
+        }
+        std::string evictedId = oldestIt->first;
+        m_screenFrames.erase(oldestIt);
+        for (auto aliasIt = m_frameAliasMap.begin(); aliasIt != m_frameAliasMap.end(); ) {
+            if (aliasIt->second == evictedId) {
+                m_frameAliasTimestamp.erase(aliasIt->first);
+                aliasIt = m_frameAliasMap.erase(aliasIt);
+            } else {
+                ++aliasIt;
             }
         }
     }
@@ -890,7 +914,13 @@ DeviceRegistryService::ScreenFrameBuffer DeviceRegistryService::getLatestScreenF
 
 void DeviceRegistryService::queueCommand(const core::DeviceId& deviceId, const DeviceCommand& cmd) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_pendingCommands[deviceId].push_back(cmd);
+    auto& q = m_pendingCommands[deviceId];
+    q.push_back(cmd);
+    // Cap per-device pending queue to prevent memory exhaustion
+    constexpr size_t kMaxPendingPerDevice = 200;
+    if (q.size() > kMaxPendingPerDevice) {
+        q.erase(q.begin(), q.begin() + (q.size() - kMaxPendingPerDevice));
+    }
 }
 
 void DeviceRegistryService::queueBroadcastCommand(const DeviceCommand& cmd) {
@@ -931,7 +961,8 @@ std::vector<DeviceRegistryService::DeviceCommand> DeviceRegistryService::popPend
 
     // 2. Deliver un-consumed broadcast commands exactly once per device
     std::vector<DeviceCommand> cmds;
-    uint64_t lastSeq = m_deviceLastBroadcastSeq[deviceId];
+    auto itSeq = m_deviceLastBroadcastSeq.find(deviceId);
+    uint64_t lastSeq = (itSeq != m_deviceLastBroadcastSeq.end()) ? itSeq->second : 0;
     uint64_t maxSeq = lastSeq;
     for (const auto& item : m_broadcastHistory) {
         if (item.seq > lastSeq) {

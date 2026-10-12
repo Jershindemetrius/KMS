@@ -106,8 +106,7 @@ core::Result<void> WindowsRemoteInput::injectKey(uint32_t virtualKey, KeyState s
     return core::Result<void>::ok();
 }
 
-core::Result<void> WindowsRemoteInput::injectText(std::string_view text) {
-    if (text.empty()) {
+core::Result<void> WindowsRemoteInput::injectText(std::string_view text) {    if (text.empty()) {
         return core::Result<void>::ok();
     }
 
@@ -137,6 +136,36 @@ core::Result<void> WindowsRemoteInput::injectText(std::string_view text) {
         }
     }
 
+    return core::Result<void>::ok();
+}
+
+core::Result<void> WindowsRemoteInput::injectScroll(int deltaX, int deltaY, int x, int y) {
+    // Position first so the wheel event lands on the right window.
+    if (x >= 0 && y >= 0) {
+        (void)injectMouseMove(x, y);
+    }
+    if (deltaX == 0 && deltaY == 0) {
+        return core::Result<void>::ok();
+    }
+    // Windows wheel units: WHEEL_DELTA (120) per notch.
+    auto sendWheel = [](DWORD flags, LONG data) -> core::Result<void> {
+        INPUT input{};
+        input.type = INPUT_MOUSE;
+        input.mi.mouseData = static_cast<DWORD>(data);
+        input.mi.dwFlags = flags;
+        if (SendInput(1, &input, sizeof(INPUT)) == 0) {
+            return core::Result<void>::error("SendInput scroll failed");
+        }
+        return core::Result<void>::ok();
+    };
+    if (deltaY != 0) {
+        auto r = sendWheel(MOUSEEVENTF_WHEEL, static_cast<LONG>(deltaY));
+        if (!r.isOk()) return r;
+    }
+    if (deltaX != 0) {
+        auto r = sendWheel(MOUSEEVENTF_HWHEEL, static_cast<LONG>(deltaX));
+        if (!r.isOk()) return r;
+    }
     return core::Result<void>::ok();
 }
 

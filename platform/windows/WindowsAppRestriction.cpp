@@ -119,7 +119,10 @@ void WindowsAppRestriction::monitorWorker() {
                         {
                             std::lock_guard<std::mutex> lock(m_mutex);
 
-                            // 1. Blacklist check
+                            // 1. Blacklist check: exact exe-name match only
+                            // (plus "<name>.exe" / stem boundaries). Substring
+                            // find() is banned here: blocking "test" must not
+                            // match "contest.exe" or "latest.exe".
                             bool isExplicitlyBlocked = false;
                             for (const auto& blocked : m_blockedApps) {
                                 std::string bLower = blocked;
@@ -129,10 +132,10 @@ void WindowsAppRestriction::monitorWorker() {
                                 if (bLower.empty()) continue;
 
                                 std::string bStem = std::filesystem::path(bLower).stem().string();
+                                std::string bStemExe = bStem.empty() ? "" : (bStem + ".exe");
 
                                 if (exeName == bLower || exeName == (bLower + ".exe") ||
-                                    exeName.find(bLower) != std::string::npos ||
-                                    (!bStem.empty() && exeName.find(bStem) != std::string::npos)) {
+                                    (!bStem.empty() && (exeName == bStem || exeName == bStemExe))) {
                                     isExplicitlyBlocked = true;
                                     break;
                                 }
@@ -148,9 +151,10 @@ void WindowsAppRestriction::monitorWorker() {
                                         return static_cast<char>(std::tolower(c));
                                     });
                                     std::string aStem = std::filesystem::path(aLower).stem().string();
+                                    std::string aStemExe = aStem.empty() ? "" : (aStem + ".exe");
 
                                     if (exeName == aLower || exeName == (aLower + ".exe") ||
-                                        (!aStem.empty() && exeName.find(aStem) != std::string::npos)) {
+                                        (!aStem.empty() && (exeName == aStem || exeName == aStemExe))) {
                                         isAllowed = true;
                                         break;
                                     }

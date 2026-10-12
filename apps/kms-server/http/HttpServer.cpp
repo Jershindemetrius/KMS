@@ -29,7 +29,7 @@ HttpServer::~HttpServer() {
 
 core::Result<void> HttpServer::start() {
     if (m_running) {
-        return core::Result<void>::ok();
+        return core::Result<void>::err("HttpServer already running");
     }
 
 #ifndef _WIN32
@@ -141,6 +141,14 @@ void HttpServer::stop() {
     if (!m_running) return;
 
     m_running = false;
+
+    // Close/shutdown listen socket BEFORE joining loop to unblock select/accept.
+    if (m_listenSocket != 0) {
+        socket_t listenSock = static_cast<socket_t>(m_listenSocket);
+        shutdown(listenSock, SHUTDOWN_BOTH);
+        CLOSE_SOCK(listenSock);
+        m_listenSocket = 0;
+    }
 
     // Shut down and close all active client sockets so pending recv/send aborts immediately
     {

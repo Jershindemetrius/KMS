@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <sstream>
 #include <random>
+#include <cstdlib>
 
 #include "core/networking/WinsockGuard.hpp"
 #include "core/networking/SocketCompat.hpp"
@@ -26,6 +27,10 @@
 #include <unistd.h>
 #include <sys/wait.h>
 #include <fcntl.h>
+#endif
+#if defined(__linux__) && !defined(__APPLE__) && __has_include(<X11/Xlib.h>)
+#include <X11/Xlib.h>
+#define KMS_AGENT_HAVE_X11 1
 #endif
 
 #ifdef OPENSSL_FOUND
@@ -312,18 +317,38 @@ AgentConnectionManager::AgentConnectionManager() {
         auto resp = sendHttpRequest(activeServer.ipAddress, activeServer.port, "/api/v1/devices/heartbeat", jsonStr.data(), jsonStr.size(), "application/json", token);
         if (resp.statusCode == 401) {
             KMS_LOG_WARN("Server rejected heartbeat with 401 Unauthorized - renewing registration");
+            m_heartbeatFailures = 0;
             triggerReconnect();
             return false;
         }
         bool ok = (resp.statusCode >= 200 && resp.statusCode < 300);
-        if (ok) {
+        if (!ok) {
+            // Repeated transport/server failures (non-401) mean the session
+            // is dead even though the socket may still open; reconnect after
+            // a short streak instead of flapping on every single blip.
+            int fails = ++m_heartbeatFailures;
+            if (fails >= 3) {
+                KMS_LOG_WARN("Heartbeat failed " + std::to_string(fails) + " consecutive times - triggering reconnect");
+                m_heartbeatFailures = 0;
+                triggerReconnect();
+            }
+            return false;
+        }
+        m_heartbeatFailures = 0;
+        {
             AgentPolicyWatchdog::instance().recordServerHeartbeat();
             try {
                 auto respVal = core::json::Value::parse(resp.body);
                 if (respVal.hasKey("policy") && respVal["policy"].isObject()) {
-                    core::LabSessionPolicy policy;
+                    // Start from the currently active policy so fields the
+                    // server omits (fps/dimensions/screenLock) are preserved
+                    // instead of being reset to defaults on every heartbeat.
+                    core::LabSessionPolicy policy = AgentPolicyWatchdog::instance().getCurrentPolicy();
                     const auto& pObj = respVal["policy"];
-                    if (pObj.hasKey("screenMonitoringEnabled")) policy.screenMonitoringEnabled = pObj["screenMonitoringEnabled"].asBool(true);
+                    if (pObj.hasKey("screenMonitoringEnabled")) policy.screenMonitoringEnabled = pObj["screenMonitoringEnabled"].asBool(policy.screenMonitoringEnabled);
+                    if (pObj.hasKey("screenMonitoringFps")) policy.screenMonitoringFps = pObj["screenMonitoringFps"].asInt(policy.screenMonitoringFps);
+                    if (pObj.hasKey("screenMonitoringWidth")) policy.screenMonitoringWidth = pObj["screenMonitoringWidth"].asInt(policy.screenMonitoringWidth);
+                    if (pObj.hasKey("screenMonitoringHeight")) policy.screenMonitoringHeight = pObj["screenMonitoringHeight"].asInt(policy.screenMonitoringHeight);
                     if (pObj.hasKey("clipboardAccess")) policy.clipboardAccess = (pObj["clipboardAccess"].asString() == "Deny") ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
                     if (pObj.hasKey("screenLock")) policy.screenLock = (pObj["screenLock"].asString() == "Deny") ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
                     if (pObj.hasKey("appSwitching")) policy.appSwitching = (pObj["appSwitching"].asString() == "Deny") ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
@@ -377,6 +402,27 @@ AgentConnectionManager::AgentConnectionManager() {
                                     py = vTop + (y * vHeight) / 10000;
                                 }
                             }
+#elif defined(__linux__) && !defined(__APPLE__)
+                            {
+                                // X11 fallback: scale normalized coords onto the
+                                // root screen. Wayland sessions cannot inject.
+#ifdef KMS_AGENT_HAVE_X11
+                                const char* disp = std::getenv("DISPLAY");
+                                if (disp && disp[0]) {
+                                    Display* dpy = XOpenDisplay(nullptr);
+                                    if (dpy) {
+                                        int scr = DefaultScreen(dpy);
+                                        int w = DisplayWidth(dpy, scr);
+                                        int h = DisplayHeight(dpy, scr);
+                                        if (w > 0 && h > 0) {
+                                            px = (x * w) / 10000;
+                                            py = (y * h) / 10000;
+                                        }
+                                        XCloseDisplay(dpy);
+                                    }
+                                }
+#endif
+                            }
 #endif
                             std::string state = p.hasKey("state") ? p["state"].asString() : "";
                             platform::KeyState ks = (state == "up") ? platform::KeyState::Up : platform::KeyState::Down;
@@ -392,6 +438,17 @@ AgentConnectionManager::AgentConnectionManager() {
                                 int vk = p.hasKey("vk") ? p["vk"].asInt(0) : 0;
                                 if (vk > 0 && vk <= 255) {
                                     if (input) { (void)input->injectKey(static_cast<uint32_t>(vk), ks); }
+                                }
+                            } else if (kind == "scroll") {
+                                int dx = p.hasKey("dx") ? p["dx"].asInt(0) : 0;
+                                int dy = p.hasKey("dy") ? p["dy"].asInt(0) : 0;
+                                if ((dx != 0 || dy != 0) && input) {
+                                    (void)input->injectScroll(dx, dy, px, py);
+                                }
+                            } else if (kind == "text") {
+                                std::string text = p.hasKey("text") ? p["text"].asString() : "";
+                                if (!text.empty() && text.size() <= 256 && input) {
+                                    (void)input->injectText(text);
                                 }
                             } else {
                                 KMS_LOG_WARN("Unknown remote input kind ignored");
@@ -487,16 +544,48 @@ AgentConnectionManager::AgentConnectionManager() {
             } catch (...) {}
             KMS_LOG_DEBUG("Heartbeat ping sent over HTTP to KMS Master at " + activeServer.ipAddress + ":" + std::to_string(activeServer.port));
         }
-        return ok;
+        return true;
     });
 
-    // Wire frame transmission from watchdog capture pipeline to KMS Server
+    // Capture callback must never block: only enqueue (drop-oldest when >2
+    // pending); the background upload thread performs the blocking POST.
+    m_uploadRunning = true;
+    m_uploadThread = std::thread(&AgentConnectionManager::frameUploadLoop, this);
     AgentPolicyWatchdog::instance().setFrameHandler([this](const platform::CapturedFrame& frame) {
-        if (m_state != AgentConnectionState::Online && m_state != AgentConnectionState::Registered) {
-            return;
+        enqueueFrameForUpload(frame);
+    });
+}
+
+void AgentConnectionManager::enqueueFrameForUpload(const platform::CapturedFrame& frame) {
+    if (m_state != AgentConnectionState::Online && m_state != AgentConnectionState::Registered) {
+        return;
+    }
+    if (frame.buffer.empty() || frame.width <= 0 || frame.height <= 0) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_frameQueueMutex);
+        while (m_frameQueue.size() >= 2) {
+            m_frameQueue.pop_front();  // drop oldest; keep latency bounded
         }
-        if (frame.buffer.empty() || frame.width <= 0 || frame.height <= 0) {
-            return;
+        m_frameQueue.push_back(frame);
+    }
+    m_frameQueueCv.notify_one();
+}
+
+void AgentConnectionManager::frameUploadLoop() {
+    while (m_uploadRunning) {
+        platform::CapturedFrame frame;
+        {
+            std::unique_lock<std::mutex> lock(m_frameQueueMutex);
+            m_frameQueueCv.wait(lock, [this] { return !m_uploadRunning || !m_frameQueue.empty(); });
+            if (!m_uploadRunning) break;
+            if (m_frameQueue.empty()) continue;
+            frame = std::move(m_frameQueue.front());
+            m_frameQueue.pop_front();
+        }
+        if (m_state != AgentConnectionState::Online && m_state != AgentConnectionState::Registered) {
+            continue;
         }
         core::DiscoveredServer activeServer;
         {
@@ -504,14 +593,18 @@ AgentConnectionManager::AgentConnectionManager() {
             activeServer = m_activeServer;
         }
         if (activeServer.ipAddress.empty()) {
-            return;
+            continue;
         }
         std::string token;
         {
             std::lock_guard<std::mutex> lock(m_authMutex);
             token = m_deviceAuthToken;
         }
-        std::string devId = m_registrationService.getDeviceInfo().deviceId;
+        std::string devId;
+        {
+            std::lock_guard<std::mutex> lock(m_deviceIdMutex);
+            devId = m_registrationService.getDeviceInfo().deviceId;
+        }
         size_t pctPos = devId.find('%');
         if (pctPos != std::string::npos) devId = devId.substr(0, pctPos);
 
@@ -525,12 +618,17 @@ AgentConnectionManager::AgentConnectionManager() {
         } else {
             sendHttpRequest(activeServer.ipAddress, activeServer.port, path, frame.buffer.data(), frame.buffer.size(), "application/octet-stream", token);
         }
-    });
+    }
 }
 
 AgentConnectionManager::~AgentConnectionManager() {
-    stop();
     AgentPolicyWatchdog::instance().setFrameHandler(nullptr);
+    m_uploadRunning = false;
+    m_frameQueueCv.notify_all();
+    if (m_uploadThread.joinable()) {
+        m_uploadThread.join();
+    }
+    stop();
 }
 
 void AgentConnectionManager::setServerEndpoint(const std::string& host, uint16_t port) {
@@ -539,6 +637,10 @@ void AgentConnectionManager::setServerEndpoint(const std::string& host, uint16_t
     m_activeServer.hostname = host;
     m_activeServer.port = port;
     m_activeServer.isSecure = false;  // HTTP by default (TLS support is future work)
+    // TODO: default to TLS / fail-closed when the server advertises HTTPS so
+    // device tokens and screen frames are not sent in cleartext. Kept as
+    // plaintext HTTP for now to avoid breaking existing lab deployments.
+    KMS_LOG_WARN("Agent transport is plaintext HTTP (isSecure=false); credentials and screen frames are not encrypted");
     KMS_LOG_INFO("Agent server endpoint configured: " + host + ":" + std::to_string(port));
 }
 
@@ -559,6 +661,19 @@ void AgentConnectionManager::start() {
     
     // Start with Connecting (NOT Discovering - discovery is DISABLED in production)
     setState(AgentConnectionState::Connecting);
+    // One-time platform permission probe; enforcement objects are created
+    // lazily by the watchdog, but surface misconfiguration early here.
+    {
+        auto perms = platform::PlatformFactory::createPermissions();
+        if (!perms) {
+            KMS_LOG_WARN("PlatformFactory::createPermissions() returned null - policy enforcement may be unavailable on this host");
+        } else {
+            auto permRes = perms->requestPermissions();
+            if (!permRes.isOk()) {
+                KMS_LOG_WARN("Platform permission probe: " + permRes.error());
+            }
+        }
+    }
     m_loopThread = std::make_unique<std::thread>(&AgentConnectionManager::stateMachineLoop, this);
     KMS_LOG_INFO("Agent Connection Lifecycle Manager started.");
 }
@@ -569,6 +684,15 @@ void AgentConnectionManager::stop() {
     m_running = false;
     if (m_heartbeatService) {
         m_heartbeatService->stop();
+    }
+    m_uploadRunning = false;
+    m_frameQueueCv.notify_all();
+    if (m_uploadThread.joinable()) {
+        m_uploadThread.join();
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_frameQueueMutex);
+        m_frameQueue.clear();
     }
     if (m_loopThread && m_loopThread->joinable()) {
         m_loopThread->join();
@@ -642,6 +766,16 @@ void AgentConnectionManager::stateMachineLoop() {
                     std::lock_guard<std::mutex> lock(m_serverMutex);
                     activeServer = m_activeServer;
                 }
+                // Fail registration early when no system-info backend exists
+                // instead of registering an empty/anonymous identity.
+                {
+                    auto sysProbe = platform::PlatformFactory::createSystemInfo();
+                    if (!sysProbe) {
+                        KMS_LOG_ERROR("Registration aborted: PlatformFactory::createSystemInfo() returned null - cannot build device identity");
+                        setState(AgentConnectionState::Reconnecting);
+                        break;
+                    }
+                }
                 auto regPayload = m_registrationService.createRegistrationPayload();
                 std::string body = regPayload.serialize();
                 std::string existingToken;
@@ -662,9 +796,10 @@ void AgentConnectionManager::stateMachineLoop() {
                         }
                         // Adopt the server's canonical device ID when the record
                         // was merged (pre-provisioned/MAC-matched with another UUID).
-                        // Safe without a lock: heartbeats are stopped while
-                        // reconnecting, so no reader is active at this point.
+                        // Guarded by m_deviceIdMutex: the frame-upload thread
+                        // copies the ID under the same lock.
                         if (respVal.hasKey("deviceId") && respVal["deviceId"].isString()) {
+                            std::lock_guard<std::mutex> lock(m_deviceIdMutex);
                             m_registrationService.updateDeviceId(respVal["deviceId"].asString());
                         }
                     } catch (...) {}

@@ -14,6 +14,7 @@
 #endif
 
 #include "WindowsProcessManager.hpp"
+#include "core/common/Types.hpp"
 #include <algorithm>
 #include <vector>
 
@@ -129,7 +130,8 @@ core::Result<void> WindowsProcessManager::terminateProcess(uint32_t pid) {
 bool WindowsProcessManager::isProcessRunning(std::string_view processName) {
     auto procs = getRunningProcesses();
     for (const auto& p : procs) {
-        if (p.processName == processName) return true;
+        // Case-insensitive: "Chrome.exe" must match policy entry "chrome.exe".
+        if (core::iequals(p.processName, processName)) return true;
     }
     return false;
 }

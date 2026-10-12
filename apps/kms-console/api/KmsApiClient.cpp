@@ -70,6 +70,14 @@ KmsApiClient::KmsApiClient(const std::string& baseUrl) {
 
 void KmsApiClient::setServerEndpoint(std::string host, uint16_t port) {
     std::lock_guard<std::mutex> lock(m_mutex);
+    // Trim whitespace.
+    auto trim = [](std::string s) {
+        size_t b = s.find_first_not_of(" \t\r\n");
+        size_t e = s.find_last_not_of(" \t\r\n");
+        if (b == std::string::npos) return std::string{};
+        return s.substr(b, e - b + 1);
+    };
+    host = trim(host);
     if (host.rfind("https://", 0) == 0) {
         m_useTls = true;
         host = host.substr(8);
@@ -77,12 +85,34 @@ void KmsApiClient::setServerEndpoint(std::string host, uint16_t port) {
         m_useTls = false;
         host = host.substr(7);
     }
-    size_t colon = host.find(':');
-    if (colon != std::string::npos) {
-        try {
-            port = static_cast<uint16_t>(std::stoi(host.substr(colon + 1)));
-        } catch (...) {}
-        host = host.substr(0, colon);
+    // Strip any path/query suffix (e.g. "host:8080/api/v1" -> "host:8080").
+    size_t slash = host.find_first_of("/?#");
+    if (slash != std::string::npos) host = host.substr(0, slash);
+    host = trim(host);
+    // IPv6 bracket form: [::1] or [::1]:8080.
+    if (!host.empty() && host.front() == '[') {
+        size_t close = host.find(']');
+        if (close != std::string::npos) {
+            std::string inner = host.substr(1, close - 1);
+            std::string rest = host.substr(close + 1);
+            if (!rest.empty() && rest.front() == ':') {
+                try { port = static_cast<uint16_t>(std::stoi(rest.substr(1))); } catch (...) {}
+            }
+            host = inner;
+        }
+    } else {
+        // Only split host:port on a single colon (avoid bare IPv6 without brackets).
+        size_t firstColon = host.find(':');
+        if (firstColon != std::string::npos && host.find(':', firstColon + 1) == std::string::npos) {
+            try {
+                port = static_cast<uint16_t>(std::stoi(host.substr(firstColon + 1)));
+            } catch (...) {}
+            host = trim(host.substr(0, firstColon));
+        }
+    }
+    // Strip stray brackets if any remain.
+    if (!host.empty() && host.front() == '[' && host.back() == ']') {
+        host = host.substr(1, host.size() - 2);
     }
     m_serverHost = host.empty() ? "127.0.0.1" : host;
     m_serverPort = (port == 0) ? core::constants::DEFAULT_HTTP_PORT : port;
@@ -108,7 +138,7 @@ void KmsApiClient::setAllowSelfSigned(bool allow) {
     m_allowSelfSigned = allow;
 }
 
-const std::string& KmsApiClient::getServerHost() const {
+std::string KmsApiClient::getServerHost() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_serverHost;
 }
@@ -123,7 +153,7 @@ std::string KmsApiClient::getBaseUrl() const {
     return (m_useTls ? "https://" : "http://") + m_serverHost + ":" + std::to_string(m_serverPort);
 }
 
-const std::string& KmsApiClient::getAuthToken() const {
+std::string KmsApiClient::getAuthToken() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_authToken;
 }
@@ -133,7 +163,7 @@ bool KmsApiClient::isAuthenticated() const {
     return !m_authToken.empty();
 }
 
-const AuthModel& KmsApiClient::getCurrentUser() const {
+AuthModel KmsApiClient::getCurrentUser() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_currentUser;
 }
@@ -158,6 +188,60 @@ static std::string extractErrorMessage(const KmsApiClient::HttpResponseRaw& r) {
         return r.body;
     }
     return "HTTP " + std::to_string(r.statusCode);
+}
+
+static std::string urlEncodePathSegment(const std::string& s) {
+    static const char* kHex = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s) {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
+            out.push_back(static_cast<char>(c));
+        } else {
+            out.push_back('%');
+            out.push_back(kHex[(c >> 4) & 0xF]);
+            out.push_back(kHex[c & 0xF]);
+        }
+    }
+    return out;
+}
+
+static std::string dechunkBody(const std::string& raw) {
+    std::string out;
+    size_t pos = 0;
+    while (pos < raw.size()) {
+        size_t eol = raw.find("\r\n", pos);
+        size_t eolLen = 2;
+        if (eol == std::string::npos) {
+            eol = raw.find('\n', pos);
+            eolLen = 1;
+        }
+        if (eol == std::string::npos) break;
+        std::string sizeLine = raw.substr(pos, eol - pos);
+        size_t semi = sizeLine.find(';');
+        if (semi != std::string::npos) sizeLine = sizeLine.substr(0, semi);
+        // Trim whitespace.
+        size_t b = sizeLine.find_first_not_of(" \t");
+        size_t e = sizeLine.find_last_not_of(" \t");
+        if (b == std::string::npos) break;
+        sizeLine = sizeLine.substr(b, e - b + 1);
+        unsigned long chunkSize = 0;
+        try { chunkSize = std::stoul(sizeLine, nullptr, 16); } catch (...) { break; }
+        pos = eol + eolLen;
+        if (chunkSize == 0) break;
+        if (pos + chunkSize > raw.size()) {
+            // Truncated final chunk: take what's available.
+            out.append(raw.substr(pos));
+            break;
+        }
+        out.append(raw.substr(pos, chunkSize));
+        pos += chunkSize;
+        // Skip trailing CRLF after chunk data.
+        if (raw.compare(pos, 2, "\r\n") == 0) pos += 2;
+        else if (pos < raw.size() && raw[pos] == '\n') pos += 1;
+    }
+    return out;
 }
 
 KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, const std::string& path, const std::string& jsonBody) const {
@@ -513,6 +597,26 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
         }
     }
 
+    // Honor Content-Length and chunked Transfer-Encoding (de-chunk).
+    {
+        auto teIt = res.headers.find("transfer-encoding");
+        bool isChunked = (teIt != res.headers.end()) &&
+            (teIt->second.find("chunked") != std::string::npos ||
+             teIt->second.find("Chunked") != std::string::npos ||
+             teIt->second.find("CHUNKED") != std::string::npos);
+        if (isChunked) {
+            res.body = dechunkBody(res.body);
+        } else {
+            auto clIt = res.headers.find("content-length");
+            if (clIt != res.headers.end()) {
+                try {
+                    size_t want = static_cast<size_t>(std::stoul(clIt->second));
+                    if (res.body.size() > want) res.body.resize(want);
+                } catch (...) {}
+            }
+        }
+    }
+
     // Mark server as online on successful response
     if (res.statusCode > 0) {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -556,9 +660,8 @@ core::Result<HealthModel> KmsApiClient::checkHealth() {
 }
 
 bool KmsApiClient::isServerOnline() const {
-    auto self = const_cast<KmsApiClient*>(this);
-    auto res = self->checkHealth();
-    return res.isOk();
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_serverOnline;
 }
 
 std::string KmsApiClient::getLastConnectionError() const {
@@ -597,6 +700,9 @@ core::Result<AuthModel> KmsApiClient::login(const std::string& emailOrUser, cons
 
     AuthModel auth;
     auth.token = json["token"].asStringOr("");
+    if (auth.token.empty()) {
+        return core::Result<AuthModel>::err("Authentication response missing access token.");
+    }
     auth.userId = json["userId"].asStringOr("");
     auth.username = json["username"].asStringOr("");
     auth.fullName = json["fullName"].asStringOr("");
@@ -712,7 +818,8 @@ core::Result<std::vector<DeviceModel>> KmsApiClient::getAllDevices() {
 }
 
 core::Result<DeviceModel> KmsApiClient::getDevice(const std::string& deviceId) {
-    auto r = request("GET", "/api/v1/devices/" + deviceId);
+    if (deviceId.empty()) return core::Result<DeviceModel>::err("No target device selected");
+    auto r = request("GET", "/api/v1/devices/" + urlEncodePathSegment(deviceId));
     if (r.statusCode != 200) {
         return core::Result<DeviceModel>::err("Failed to fetch device: HTTP " + std::to_string(r.statusCode));
     }
@@ -748,17 +855,20 @@ core::Result<DeviceModel> KmsApiClient::getDevice(const std::string& deviceId) {
 }
 
 core::Result<void> KmsApiClient::lockDevice(const std::string& deviceId) {
-    auto r = request("POST", "/api/v1/devices/" + deviceId + "/lock");
+    if (deviceId.empty()) return core::Result<void>::err("No target device selected");
+    auto r = request("POST", "/api/v1/devices/" + urlEncodePathSegment(deviceId) + "/lock");
     return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
 }
 
 core::Result<void> KmsApiClient::unlockDevice(const std::string& deviceId) {
-    auto r = request("POST", "/api/v1/devices/" + deviceId + "/unlock");
+    if (deviceId.empty()) return core::Result<void>::err("No target device selected");
+    auto r = request("POST", "/api/v1/devices/" + urlEncodePathSegment(deviceId) + "/unlock");
     return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
 }
 
 core::Result<void> KmsApiClient::deleteDevice(const std::string& deviceId) {
-    auto r = request("DELETE", "/api/v1/devices/" + deviceId);
+    if (deviceId.empty()) return core::Result<void>::err("No target device selected");
+    auto r = request("DELETE", "/api/v1/devices/" + urlEncodePathSegment(deviceId));
     return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to delete device");
 }
 
@@ -776,6 +886,7 @@ core::Result<void> KmsApiClient::registerOrUpdateDevice(const DeviceModel& devic
 }
 
 core::Result<void> KmsApiClient::updateDevice(const std::string& deviceId, const DeviceModel& device) {
+    if (deviceId.empty()) return core::Result<void>::err("No target device selected");
     core::json::Value body(core::json::Object{});
     body["hostname"] = device.hostname;
     body["assignedSeat"] = device.assignedSeat;
@@ -784,11 +895,12 @@ core::Result<void> KmsApiClient::updateDevice(const std::string& deviceId, const
     body["os"] = device.os;
     body["osVersion"] = device.osVersion;
     body["cpuArch"] = device.cpuArch;
-    auto r = request("PUT", "/api/v1/devices/" + deviceId, body.serialize());
+    auto r = request("PUT", "/api/v1/devices/" + urlEncodePathSegment(deviceId), body.serialize());
     return (r.statusCode == 200 || r.statusCode == 204) ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
 }
 
 core::Result<void> KmsApiClient::setDeviceStatus(const std::string& deviceId, core::DeviceStatus status) {
+    if (deviceId.empty()) return core::Result<void>::err("No target device selected");
     core::json::Value body(core::json::Object{});
     // Convert status enum to string representation
     std::string statusStr;
@@ -802,14 +914,15 @@ core::Result<void> KmsApiClient::setDeviceStatus(const std::string& deviceId, co
         default: statusStr = "Unknown"; break;
     }
     body["status"] = statusStr;
-    auto r = request("PUT", "/api/v1/devices/" + deviceId + "/status", body.serialize());
+    auto r = request("PUT", "/api/v1/devices/" + urlEncodePathSegment(deviceId) + "/status", body.serialize());
     return (r.statusCode == 200 || r.statusCode == 204) ? core::Result<void>::ok() : core::Result<void>::err("Failed to update device status");
 }
 
 core::Result<void> KmsApiClient::assignDevice(const std::string& deviceId, const std::string& userId) {
+    if (deviceId.empty()) return core::Result<void>::err("No target device selected");
     core::json::Value body(core::json::Object{});
     body["userId"] = userId;
-    auto r = request("POST", "/api/v1/devices/" + deviceId + "/assign", body.serialize());
+    auto r = request("POST", "/api/v1/devices/" + urlEncodePathSegment(deviceId) + "/assign", body.serialize());
     if (r.statusCode == 200 || r.statusCode == 204) {
         return core::Result<void>::ok();
     }
@@ -817,7 +930,8 @@ core::Result<void> KmsApiClient::assignDevice(const std::string& deviceId, const
 }
 
 core::Result<void> KmsApiClient::unassignDevice(const std::string& deviceId) {
-    auto r = request("POST", "/api/v1/devices/" + deviceId + "/unassign");
+    if (deviceId.empty()) return core::Result<void>::err("No target device selected");
+    auto r = request("POST", "/api/v1/devices/" + urlEncodePathSegment(deviceId) + "/unassign");
     if (r.statusCode == 200 || r.statusCode == 204) {
         return core::Result<void>::ok();
     }
@@ -836,7 +950,7 @@ core::Result<void> KmsApiClient::transferDevice(const std::string& userId, const
     core::json::Value body(core::json::Object{});
     body["userId"] = userId;
     body["toDeviceId"] = toDeviceId;
-    auto r = request("POST", "/api/v1/devices/" + fromDeviceId + "/transfer", body.serialize());
+    auto r = request("POST", "/api/v1/devices/" + urlEncodePathSegment(fromDeviceId) + "/transfer", body.serialize());
     if (r.statusCode == 200 || r.statusCode == 204) {
         return core::Result<void>::ok();
     }
@@ -844,7 +958,8 @@ core::Result<void> KmsApiClient::transferDevice(const std::string& userId, const
 }
 
 core::Result<void> KmsApiClient::approveDevice(const std::string& deviceId) {
-    auto r = request("POST", "/api/v1/devices/" + deviceId + "/approve");
+    if (deviceId.empty()) return core::Result<void>::err("No target device selected");
+    auto r = request("POST", "/api/v1/devices/" + urlEncodePathSegment(deviceId) + "/approve");
     if (r.statusCode == 200 || r.statusCode == 204) {
         return core::Result<void>::ok();
     }
@@ -852,7 +967,7 @@ core::Result<void> KmsApiClient::approveDevice(const std::string& deviceId) {
 }
 
 core::Result<void> KmsApiClient::rejectDevice(const std::string& deviceId) {
-    auto r = request("POST", "/api/v1/devices/" + deviceId + "/reject");
+    auto r = request("POST", "/api/v1/devices/" + urlEncodePathSegment(deviceId) + "/reject");
     if (r.statusCode == 200 || r.statusCode == 204) {
         return core::Result<void>::ok();
     }
@@ -860,7 +975,7 @@ core::Result<void> KmsApiClient::rejectDevice(const std::string& deviceId) {
 }
 
 core::Result<void> KmsApiClient::disableDevice(const std::string& deviceId) {
-    auto r = request("POST", "/api/v1/devices/" + deviceId + "/disable");
+    auto r = request("POST", "/api/v1/devices/" + urlEncodePathSegment(deviceId) + "/disable");
     if (r.statusCode == 200 || r.statusCode == 204) {
         return core::Result<void>::ok();
     }
@@ -868,7 +983,7 @@ core::Result<void> KmsApiClient::disableDevice(const std::string& deviceId) {
 }
 
 core::Result<void> KmsApiClient::enableDevice(const std::string& deviceId) {
-    auto r = request("POST", "/api/v1/devices/" + deviceId + "/enable");
+    auto r = request("POST", "/api/v1/devices/" + urlEncodePathSegment(deviceId) + "/enable");
     if (r.statusCode == 200 || r.statusCode == 204) {
         return core::Result<void>::ok();
     }
@@ -876,7 +991,7 @@ core::Result<void> KmsApiClient::enableDevice(const std::string& deviceId) {
 }
 
 core::Result<void> KmsApiClient::revokeDevice(const std::string& deviceId) {
-    auto r = request("POST", "/api/v1/devices/" + deviceId + "/revoke");
+    auto r = request("POST", "/api/v1/devices/" + urlEncodePathSegment(deviceId) + "/revoke");
     if (r.statusCode == 200 || r.statusCode == 204) {
         return core::Result<void>::ok();
     }
@@ -1621,6 +1736,12 @@ core::Result<void> KmsApiClient::remoteEnforceRules(const PolicyModel& rules) {
     body["lockScreens"] = rules.lockScreens;
     body["blockUsb"] = rules.blockUsb;
     body["restrictInternet"] = rules.restrictInternet;
+    core::json::Value allowArr(core::json::Array{});
+    for (const auto& d : rules.allowedDomains) allowArr.push_back(core::json::Value(d));
+    core::json::Value blockArr(core::json::Array{});
+    for (const auto& a : rules.blockedApps) blockArr.push_back(core::json::Value(a));
+    body["allowedDomains"] = allowArr;
+    body["blockedApps"] = blockArr;
     auto r = request("POST", "/api/v1/remote/enforce-rules", body.serialize());
     return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
 }
@@ -1637,7 +1758,7 @@ core::Result<void> KmsApiClient::sendRemoteMouseMove(const std::string& deviceId
     body["kind"] = "mouse_move";
     body["x"] = clampNorm(x);
     body["y"] = clampNorm(y);
-    auto r = request("POST", "/api/v1/devices/" + deviceId + "/input", body.serialize());
+    auto r = request("POST", "/api/v1/devices/" + urlEncodePathSegment(deviceId) + "/input", body.serialize());
     return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
 }
 
@@ -1655,7 +1776,7 @@ core::Result<void> KmsApiClient::sendRemoteMouseButton(const std::string& device
     body["state"] = state;
     body["x"] = clampNorm(x);
     body["y"] = clampNorm(y);
-    auto r = request("POST", "/api/v1/devices/" + deviceId + "/input", body.serialize());
+    auto r = request("POST", "/api/v1/devices/" + urlEncodePathSegment(deviceId) + "/input", body.serialize());
     return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
 }
 
@@ -1668,7 +1789,34 @@ core::Result<void> KmsApiClient::sendRemoteKey(const std::string& deviceId, int 
     body["kind"] = "key";
     body["vk"] = vk;
     body["state"] = state;
-    auto r = request("POST", "/api/v1/devices/" + deviceId + "/input", body.serialize());
+    auto r = request("POST", "/api/v1/devices/" + urlEncodePathSegment(deviceId) + "/input", body.serialize());
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
+}
+
+core::Result<void> KmsApiClient::sendRemoteScroll(const std::string& deviceId, int dx, int dy, int x, int y) {
+    if (deviceId.empty()) return core::Result<void>::err("No target device selected");
+    if ((dx == 0 && dy == 0) || dx < -1200 || dx > 1200 || dy < -1200 || dy > 1200) {
+        return core::Result<void>::err("scroll delta must be non-zero WHEEL_DELTA units");
+    }
+    core::json::Value body(core::json::Object{});
+    body["kind"] = "scroll";
+    body["dx"] = dx;
+    body["dy"] = dy;
+    body["x"] = clampNorm(x);
+    body["y"] = clampNorm(y);
+    auto r = request("POST", "/api/v1/devices/" + urlEncodePathSegment(deviceId) + "/input", body.serialize());
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
+}
+
+core::Result<void> KmsApiClient::sendRemoteText(const std::string& deviceId, const std::string& text) {
+    if (deviceId.empty()) return core::Result<void>::err("No target device selected");
+    if (text.empty() || text.size() > 256) {
+        return core::Result<void>::err("text must be 1..256 chars");
+    }
+    core::json::Value body(core::json::Object{});
+    body["kind"] = "text";
+    body["text"] = text;
+    auto r = request("POST", "/api/v1/devices/" + urlEncodePathSegment(deviceId) + "/input", body.serialize());
     return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
 }
 
@@ -1765,12 +1913,12 @@ core::Result<void> KmsApiClient::postWebRtcOffer(const std::string& deviceId, co
     core::json::Value body(core::json::Object{});
     body["type"] = type;
     body["sdp"] = sdp;
-    auto r = request("POST", "/api/v1/streams/" + deviceId + "/offer", body.serialize());
+    auto r = request("POST", "/api/v1/streams/" + urlEncodePathSegment(deviceId) + "/offer", body.serialize());
     return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to post WebRTC offer: " + r.body);
 }
 
 core::Result<core::media::SdpSessionDescription> KmsApiClient::getWebRtcOffer(const std::string& deviceId) {
-    auto r = request("GET", "/api/v1/streams/" + deviceId + "/offer");
+    auto r = request("GET", "/api/v1/streams/" + urlEncodePathSegment(deviceId) + "/offer");
     if (r.statusCode != 200) return core::Result<core::media::SdpSessionDescription>::err("Failed to get WebRTC offer: " + r.body);
     auto json = core::json::Value::parse(r.body);
     if (!json.isObject()) return core::Result<core::media::SdpSessionDescription>::err("Invalid offer JSON");
@@ -1786,12 +1934,12 @@ core::Result<void> KmsApiClient::postWebRtcAnswer(const std::string& deviceId, c
     core::json::Value body(core::json::Object{});
     body["type"] = type;
     body["sdp"] = sdp;
-    auto r = request("POST", "/api/v1/streams/" + deviceId + "/answer", body.serialize());
+    auto r = request("POST", "/api/v1/streams/" + urlEncodePathSegment(deviceId) + "/answer", body.serialize());
     return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to post WebRTC answer: " + r.body);
 }
 
 core::Result<core::media::SdpSessionDescription> KmsApiClient::getWebRtcAnswer(const std::string& deviceId) {
-    auto r = request("GET", "/api/v1/streams/" + deviceId + "/answer");
+    auto r = request("GET", "/api/v1/streams/" + urlEncodePathSegment(deviceId) + "/answer");
     if (r.statusCode != 200) return core::Result<core::media::SdpSessionDescription>::err("Failed to get WebRTC answer: " + r.body);
     auto json = core::json::Value::parse(r.body);
     if (!json.isObject()) return core::Result<core::media::SdpSessionDescription>::err("Invalid answer JSON");
@@ -1808,12 +1956,12 @@ core::Result<void> KmsApiClient::sendIceCandidate(const std::string& deviceId, c
     body["candidate"] = candidate;
     body["sdpMid"] = sdpMid;
     body["sdpMLineIndex"] = sdpMLineIndex;
-    auto r = request("POST", "/api/v1/streams/" + deviceId + "/ice-candidate", body.serialize());
+    auto r = request("POST", "/api/v1/streams/" + urlEncodePathSegment(deviceId) + "/ice-candidate", body.serialize());
     return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to send ICE candidate: " + r.body);
 }
 
 core::Result<std::vector<core::media::IceCandidate>> KmsApiClient::fetchIceCandidates(const std::string& deviceId) {
-    auto r = request("GET", "/api/v1/streams/" + deviceId + "/ice-candidates");
+    auto r = request("GET", "/api/v1/streams/" + urlEncodePathSegment(deviceId) + "/ice-candidates");
     if (r.statusCode != 200) return core::Result<std::vector<core::media::IceCandidate>>::err("Failed to fetch ICE candidates: " + r.body);
     auto json = core::json::Value::parse(r.body);
     std::vector<core::media::IceCandidate> list;
@@ -1835,17 +1983,17 @@ core::Result<std::vector<core::media::IceCandidate>> KmsApiClient::fetchIceCandi
 core::Result<void> KmsApiClient::startRealtimeStream(const std::string& deviceId, const std::string& transport) {
     core::json::Value body(core::json::Object{});
     body["transport"] = transport;
-    auto r = request("POST", "/api/v1/streams/" + deviceId + "/start", body.serialize());
+    auto r = request("POST", "/api/v1/streams/" + urlEncodePathSegment(deviceId) + "/start", body.serialize());
     return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to start stream: " + r.body);
 }
 
 core::Result<void> KmsApiClient::stopRealtimeStream(const std::string& deviceId) {
-    auto r = request("POST", "/api/v1/streams/" + deviceId + "/stop");
+    auto r = request("POST", "/api/v1/streams/" + urlEncodePathSegment(deviceId) + "/stop");
     return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to stop stream: " + r.body);
 }
 
 core::Result<core::media::StreamSessionMetrics> KmsApiClient::fetchStreamStatus(const std::string& deviceId) {
-    auto r = request("GET", "/api/v1/streams/" + deviceId + "/status");
+    auto r = request("GET", "/api/v1/streams/" + urlEncodePathSegment(deviceId) + "/status");
     if (r.statusCode != 200) return core::Result<core::media::StreamSessionMetrics>::err("Failed to fetch stream status: " + r.body);
     auto json = core::json::Value::parse(r.body);
     if (!json.isObject()) return core::Result<core::media::StreamSessionMetrics>::err("Invalid stream status JSON");

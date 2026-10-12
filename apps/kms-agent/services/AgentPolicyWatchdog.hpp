@@ -28,12 +28,16 @@ public:
     void setFrameHandler(FrameHandler handler);
 
     [[nodiscard]] bool isPolicyActive() const noexcept;
+    [[nodiscard]] const core::LabSessionPolicy& getCurrentPolicy() const noexcept;
 
 private:
     AgentPolicyWatchdog();
     ~AgentPolicyWatchdog();
 
     void watchdogLoop();
+
+    // Snapshot of the last applied policy (for field-preserving merges).
+    [[nodiscard]] core::LabSessionPolicy currentPolicy() const;
 
     std::atomic<bool> m_running{false};
     std::atomic<bool> m_policyActive{false};
@@ -49,6 +53,7 @@ private:
     std::unique_ptr<platform::IClipboardControl> m_clipboardControl;
     std::unique_ptr<platform::IAppRestriction> m_appRestriction;
     std::unique_ptr<platform::ISessionManager> m_sessionManager;
+    std::unique_ptr<platform::IProcessManager> m_processManager;
     mutable std::mutex m_frameMutex;
     FrameHandler m_frameHandler;
 };

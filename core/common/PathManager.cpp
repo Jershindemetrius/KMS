@@ -111,6 +111,18 @@ void PathManager::discoverPlatformPaths() {
     std::string baseConfig = (xdgConfig && strlen(xdgConfig) > 0) ? xdgConfig : (homeDir + "/.config");
 
     m_binDir = baseData + "/kms/bin";
+    // Prefer exe-relative bin dir via /proc/self/exe; fall back to XDG default above.
+    {
+        char exeBuf[PATH_MAX] = {0};
+        ssize_t exeLen = readlink("/proc/self/exe", exeBuf, sizeof(exeBuf) - 1);
+        if (exeLen > 0) {
+            exeBuf[exeLen] = '\0';
+            fs::path exePath(exeBuf);
+            if (!exePath.parent_path().empty()) {
+                m_binDir = exePath.parent_path().string();
+            }
+        }
+    }
     m_dataDir = baseData + "/kms/data";
     m_configDir = baseConfig + "/kms";
     m_logsDir = baseData + "/kms/logs";

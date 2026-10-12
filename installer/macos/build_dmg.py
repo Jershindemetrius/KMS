@@ -55,7 +55,7 @@ def build_macos_app_and_dmg(project_root: Path, output_dir: Path):
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
-    <string>com.karunya.kms</string>
+    <string>edu.karunya.kms.console</string>
     <key>CFBundleName</key>
     <string>Karunya Monitoring System</string>
     <key>CFBundleDisplayName</key>
@@ -72,6 +72,19 @@ def build_macos_app_and_dmg(project_root: Path, output_dir: Path):
     <true/>
     <key>NSHumanReadableCopyright</key>
     <string>Copyright © 2026 Karunya Institute of Technology and Sciences. All rights reserved.</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsArbitraryLoads</key>
+        <true/>
+    </dict>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_kms._tcp</string>
+    </array>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>KMS needs Screen Recording permission to display live lab workstation screens in the faculty Live Grid.</string>
+    <key>NSAccessibilityUsageDescription</key>
+    <string>KMS needs Accessibility permission to forward keyboard and mouse input to lab workstations during remote takeover.</string>
 </dict>
 </plist>
 """
@@ -88,8 +101,14 @@ if [ -f "$CURRENT_DIR/kms-console" ]; then
     if [ -f "$CURRENT_DIR/kms-server" ]; then
         "$CURRENT_DIR/kms-server" --headless >/dev/null 2>&1 &
     fi
+    if [ -f "$CURRENT_DIR/kms-agent" ]; then
+        "$CURRENT_DIR/kms-agent" >/dev/null 2>&1 &
+    fi
     exec "$CURRENT_DIR/kms-console" "$@"
 elif [ -f "$CURRENT_DIR/kms-server" ]; then
+    if [ -f "$CURRENT_DIR/kms-agent" ]; then
+        "$CURRENT_DIR/kms-agent" >/dev/null 2>&1 &
+    fi
     exec "$CURRENT_DIR/kms-server" "$@"
 elif [ -f "$CURRENT_DIR/kms-agent" ]; then
     exec "$CURRENT_DIR/kms-agent" "$@"

@@ -1,6 +1,7 @@
 #ifdef __APPLE__
 #import <Cocoa/Cocoa.h>
 #import "MacKmsApiClient.hpp"
+#import <ApplicationServices/ApplicationServices.h>
 #include "NativeDesktopApp.hpp"
 #include "core/common/Types.hpp"
 #include "core/common/PathManager.hpp"
@@ -213,6 +214,16 @@ enum class ServerState {
 - (void)promptDeleteClassModal:(const UiClassRecord &)c;
 - (void)promptEditDeviceModal:(const UiStationCard &)st;
 - (void)promptDeleteDeviceModal:(const UiStationCard &)st;
+- (instancetype)initWithFrame:(NSRect)frameRect host:(NSString *)host port:(uint16_t)port;
+- (instancetype)initWithFrame:(NSRect)frameRect port:(uint16_t)port;
+- (BOOL)acceptsFirstResponder;
+- (BOOL)becomeFirstResponder;
+- (void)keyDown:(NSEvent *)event;
+- (void)keyUp:(NSEvent *)event;
+- (void)flagsChanged:(NSEvent *)event;
+- (void)rightMouseDown:(NSEvent *)event;
+- (void)scrollWheel:(NSEvent *)event;
+- (NSString *)takeoverDeviceIdIfActive;
 @end
 
 @implementation KMSDesktopView
@@ -251,11 +262,30 @@ enum class ServerState {
     }
 }
 
-- (instancetype)initWithFrame:(NSRect)frameRect port:(uint16_t)port {
+- (instancetype)initWithFrame:(NSRect)frameRect host:(NSString *)host port:(uint16_t)port {
     self = [super initWithFrame:frameRect];
     if (self) {
-        m_configuredHost = @"kms-server.local";
-        m_configuredPort = port > 0 ? port : 8443;
+        NSString *seedHost = host;
+        uint16_t seedPort = port;
+        @try {
+            std::string cfgHost = kms::console::api::KmsApiClient::instance().getServerHost();
+            uint16_t cfgPort = kms::console::api::KmsApiClient::instance().getServerPort();
+            if (!cfgHost.empty()) {
+                seedHost = [NSString stringWithUTF8String:cfgHost.c_str()];
+            }
+            if (cfgPort > 0) {
+                seedPort = cfgPort;
+            }
+        } @catch (...) {
+        }
+        if (!seedHost || seedHost.length == 0) {
+            seedHost = @"127.0.0.1";
+        }
+        if (seedPort == 0) {
+            seedPort = 8080;
+        }
+        m_configuredHost = [seedHost copy];
+        m_configuredPort = seedPort;
         [[MacKmsApiClient sharedClient] updateServerHost:m_configuredHost port:m_configuredPort];
 
         m_serverState = ServerState::Starting;
@@ -279,6 +309,24 @@ enum class ServerState {
         m_activeFacultyEmail.clear();
 
         [self loadLogoImage];
+#ifdef __APPLE__
+        // TCC prompts: Screen Recording (capture status) + Accessibility
+        // (needed for CGEventPost injection on the agent side / takeover UX).
+        // Guarded for older SDKs / OS versions.
+        if (@available(macOS 10.15, *)) {
+            @try {
+                if (!CGPreflightScreenCaptureAccess()) {
+                    CGRequestScreenCaptureAccess();
+                }
+            } @catch (...) {
+            }
+        }
+        @try {
+            NSDictionary *axOpts = @{(id)kAXTrustedCheckOptionPrompt: @YES};
+            AXIsProcessTrustedWithOptions((CFDictionaryRef)axOpts);
+        } @catch (...) {
+        }
+#endif
         [self initLoginControls];
         [self checkServerReadiness];
 
@@ -290,6 +338,125 @@ enum class ServerState {
                                                          repeats:YES];
     }
     return self;
+}
+
+// Back-compat wrapper: defaults to 127.0.0.1:8080 and KmsApiClient seed.
+- (instancetype)initWithFrame:(NSRect)frameRect port:(uint16_t)port {
+    uint16_t p = port > 0 ? port : 8080;
+    return [self initWithFrame:frameRect host:@"127.0.0.1" port:p];
+}
+
+// Takeover helper: nil unless remote-control stream is active on a valid unlocked station.
+- (NSString *)takeoverDeviceIdIfActive {
+    if (!(m_isRemoteControlActive && m_focusModalActive)) return nil;
+    if (m_focusStationIndex < 0 || m_focusStationIndex >= static_cast<int>(m_stations.size())) return nil;
+    const auto &st = m_stations[m_focusStationIndex];
+    if (st.isLocked || st.deviceId.empty()) return nil;
+    return [NSString stringWithUTF8String:st.deviceId.c_str()];
+}
+
+- (BOOL)acceptsFirstResponder {
+    return YES;
+}
+
+- (BOOL)becomeFirstResponder {
+    return YES;
+}
+
+- (void)keyDown:(NSEvent *)event {
+    NSString *devId = [self takeoverDeviceIdIfActive];
+    if (devId) {
+        unsigned short code = [event keyCode];
+        if (code >= 1 && code <= 255) {
+            MacKmsApiClient *client = [MacKmsApiClient sharedClient];
+            NSDictionary *keyDown = @{@"kind": @"key", @"vk": @(code), @"state": @"down"};
+            [client sendRemoteInput:devId payload:keyDown completion:^(BOOL success, NSString * _Nullable errorMessage) {
+                (void)success; (void)errorMessage;
+            }];
+            NSString *chars = [event characters];
+            if (chars && chars.length > 0) {
+                NSString *capped = chars.length > 256 ? [chars substringToIndex:256] : chars;
+                NSDictionary *textPayload = @{@"kind": @"text", @"text": capped};
+                [client sendRemoteInput:devId payload:textPayload completion:^(BOOL success, NSString * _Nullable errorMessage) {
+                    (void)success; (void)errorMessage;
+                }];
+            }
+        }
+        return; // Swallow during takeover.
+    }
+    [super keyDown:event];
+}
+
+- (void)keyUp:(NSEvent *)event {
+    NSString *devId = [self takeoverDeviceIdIfActive];
+    if (devId) {
+        unsigned short code = [event keyCode];
+        if (code >= 1 && code <= 255) {
+            NSDictionary *keyUp = @{@"kind": @"key", @"vk": @(code), @"state": @"up"};
+            [[MacKmsApiClient sharedClient] sendRemoteInput:devId payload:keyUp completion:^(BOOL success, NSString * _Nullable errorMessage) {
+                (void)success; (void)errorMessage;
+            }];
+        }
+        return; // Swallow during takeover.
+    }
+    [super keyUp:event];
+}
+
+- (void)flagsChanged:(NSEvent *)event {
+    NSString *devId = [self takeoverDeviceIdIfActive];
+    if (devId) {
+        unsigned short code = [event keyCode];
+        if (code >= 1 && code <= 255) {
+            // Infer down/up for modifier keys from current modifier flags.
+            NSEventModifierFlags flags = [event modifierFlags];
+            NSString *state = @"down";
+            switch (code) {
+                case 54: case 55: // Command
+                    state = (flags & NSEventModifierFlagCommand) ? @"down" : @"up";
+                    break;
+                case 58: case 61: // Option / Alt
+                    state = (flags & NSEventModifierFlagOption) ? @"down" : @"up";
+                    break;
+                case 59: case 62: // Control
+                    state = (flags & NSEventModifierFlagControl) ? @"down" : @"up";
+                    break;
+                case 56: case 60: // Shift
+                    state = (flags & NSEventModifierFlagShift) ? @"down" : @"up";
+                    break;
+                case 57: // Caps Lock toggles
+                    state = (flags & NSEventModifierFlagCapsLock) ? @"down" : @"up";
+                    break;
+                case 63: // Fn
+                    state = (flags & NSEventModifierFlagFunction) ? @"down" : @"up";
+                    break;
+                default:
+                    state = @"down";
+                    break;
+            }
+            NSDictionary *modPayload = @{@"kind": @"key", @"vk": @(code), @"state": state};
+            [[MacKmsApiClient sharedClient] sendRemoteInput:devId payload:modPayload completion:^(BOOL success, NSString * _Nullable errorMessage) {
+                (void)success; (void)errorMessage;
+            }];
+        }
+        return; // Swallow during takeover.
+    }
+    [super flagsChanged:event];
+}
+
+- (void)scrollWheel:(NSEvent *)event {
+    NSString *devId = [self takeoverDeviceIdIfActive];
+    if (devId) {
+        CGFloat dx = [event scrollingDeltaX];
+        CGFloat dy = [event scrollingDeltaY];
+        if (dx != 0 || dy != 0) {
+            NSDictionary *scroll = @{@"kind": @"scroll", @"dx": @((int)dx), @"dy": @((int)dy)};
+            [[MacKmsApiClient sharedClient] sendRemoteInput:devId payload:scroll completion:^(BOOL success, NSString * _Nullable errorMessage) {
+                (void)success; (void)errorMessage;
+            }];
+            return; // Swallow during takeover.
+        }
+    }
+    [super scrollWheel:event];
 }
 
 - (void)dealloc {
@@ -740,7 +907,7 @@ enum class ServerState {
     [acc addSubview:lblHost];
 
     NSTextField *hostField = [[NSTextField alloc] initWithFrame:NSMakeRect(105, 108, 255, 24)];
-    [hostField setStringValue:m_configuredHost ? m_configuredHost : @"kms-server.local"];
+    [hostField setStringValue:m_configuredHost ? m_configuredHost : @"127.0.0.1"];
     [acc addSubview:hostField];
 
     NSTextField *lblPort = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 75, 100, 20)];
@@ -808,7 +975,7 @@ enum class ServerState {
     [statusLabel setStringValue:@"Testing health connection..."];
     [statusLabel setTextColor:NSColorFromRGB(37, 99, 235)];
 
-    [[MacKmsApiClient sharedClient] checkHealthWithHost:host port:(port > 0 ? port : 8443) completion:^(BOOL online, NSDictionary * _Nullable healthData, NSString *statusString) {
+    [[MacKmsApiClient sharedClient] checkHealthWithHost:host port:(port > 0 ? port : 8080) completion:^(BOOL online, NSDictionary * _Nullable healthData, NSString *statusString) {
         (void)healthData;
         if (online && [statusString isEqualToString:@"CONNECTED"]) {
             [statusLabel setStringValue:@"● CONNECTED (KMS Health Endpoint Active)"];
@@ -1913,8 +2080,45 @@ enum class ServerState {
 }
 
 // -------------------------------------------------------------------------------------------------
-// Mouse Event Handling
+// Mouse Event Handling (left + right takeover forwarding)
 // -------------------------------------------------------------------------------------------------
+- (void)rightMouseDown:(NSEvent *)event {
+    NSString *devId = [self takeoverDeviceIdIfActive];
+    if (devId) {
+        NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+        CGFloat x = pt.x;
+        CGFloat y = pt.y;
+        CGFloat width = self.bounds.size.width;
+        CGFloat height = self.bounds.size.height;
+        CGFloat modalW = (width - 80 < 900) ? (width - 80) : 900;
+        CGFloat modalH = (height - 80 < 620) ? (height - 80) : 620;
+        CGFloat modalX = (width - modalW) / 2.0;
+        CGFloat modalY = (height - modalH) / 2.0;
+        CGFloat nsx = modalX + 24, nsy = modalY + 54, nsw = modalW - 48, nsh = modalH - 130;
+        if (x >= nsx && x <= nsx + nsw && y >= nsy && y <= nsy + nsh && nsw > 0 && nsh > 0) {
+            int nx = (int)((x - nsx) * 10000.0 / nsw);
+            int ny = (int)((y - nsy) * 10000.0 / nsh);
+            nx = std::max(0, std::min(10000, nx));
+            ny = std::max(0, std::min(10000, ny));
+            MacKmsApiClient *client = [MacKmsApiClient sharedClient];
+            NSDictionary *move = @{@"kind": @"mouse_move", @"x": @(nx), @"y": @(ny)};
+            [client sendRemoteInput:devId payload:move completion:^(BOOL success, NSString * _Nullable errorMessage) {
+                (void)success; (void)errorMessage;
+            }];
+            NSDictionary *down = @{@"kind": @"mouse_button", @"button": @"right", @"state": @"down", @"x": @(nx), @"y": @(ny)};
+            [client sendRemoteInput:devId payload:down completion:^(BOOL success, NSString * _Nullable errorMessage) {
+                (void)success; (void)errorMessage;
+                NSDictionary *up = @{@"kind": @"mouse_button", @"button": @"right", @"state": @"up", @"x": @(nx), @"y": @(ny)};
+                [[MacKmsApiClient sharedClient] sendRemoteInput:devId payload:up completion:^(BOOL s2, NSString * _Nullable e2) {
+                    (void)s2; (void)e2;
+                }];
+            }];
+            return; // Swallow during takeover.
+        }
+    }
+    [super rightMouseDown:event];
+}
+
 - (void)mouseDown:(NSEvent *)event {
     NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
     CGFloat x = pt.x;
@@ -1977,7 +2181,12 @@ enum class ServerState {
                                 NSAlert *al = [[NSAlert alloc] init];
                                 [al setMessageText:@"Takeover Blocked"];
                                 [al setInformativeText:errorMessage ? errorMessage : @"Server rejected remote input (policy or permissions)."];
-                                [al runModal];
+                                [al addButtonWithTitle:@"OK"];
+                                if (self.window) {
+                                    [al beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse returnCode) {
+                                        (void)returnCode;
+                                    }];
+                                }
                                 [self setNeedsDisplay:YES];
                             }
                         }];
@@ -2015,7 +2224,12 @@ enum class ServerState {
                         NSAlert *al = [[NSAlert alloc] init];
                         [al setMessageText:@"Takeover Unavailable"];
                         [al setInformativeText:@"Workstation must be online and unlocked for takeover."];
-                        [al runModal];
+                        [al addButtonWithTitle:@"OK"];
+                        if (self.window) {
+                            [al beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse returnCode) {
+                                (void)returnCode;
+                            }];
+                        }
                         return;
                     }
                     NSString *devId = [NSString stringWithUTF8String:st.deviceId.c_str()];
@@ -2023,15 +2237,26 @@ enum class ServerState {
                     [[MacKmsApiClient sharedClient] sendRemoteInput:devId payload:probe completion:^(BOOL success, NSString * _Nullable errorMessage) {
                         if (success) {
                             self->m_isRemoteControlActive = YES;
+                            [self.window makeFirstResponder:self];
                             NSAlert *al = [[NSAlert alloc] init];
                             [al setMessageText:@"Interactive Takeover Active"];
                             [al setInformativeText:@"Clicks inside the stream are forwarded to the agent. Click the button again to release."];
-                            [al runModal];
+                            [al addButtonWithTitle:@"OK"];
+                            if (self.window) {
+                                [al beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse returnCode) {
+                                    (void)returnCode;
+                                }];
+                            }
                         } else {
                             NSAlert *al = [[NSAlert alloc] init];
                             [al setMessageText:@"Takeover Blocked"];
                             [al setInformativeText:errorMessage ? errorMessage : @"Server rejected remote input."];
-                            [al runModal];
+                            [al addButtonWithTitle:@"OK"];
+                            if (self.window) {
+                                [al beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse returnCode) {
+                                    (void)returnCode;
+                                }];
+                            }
                         }
                         [self setNeedsDisplay:YES];
                     }];
@@ -2040,7 +2265,12 @@ enum class ServerState {
                     NSAlert *al = [[NSAlert alloc] init];
                     [al setMessageText:@"Takeover Released"];
                     [al setInformativeText:@"Workstation returned to standard monitoring mode."];
-                    [al runModal];
+                    [al addButtonWithTitle:@"OK"];
+                    if (self.window) {
+                        [al beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse returnCode) {
+                            (void)returnCode;
+                        }];
+                    }
                     [self setNeedsDisplay:YES];
                 }
             }
@@ -3157,17 +3387,25 @@ enum class ServerState {
 @interface KMSAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property (strong) NSWindow *window;
 @property (strong) KMSDesktopView *desktopView;
+@property (copy) NSString *host;
 @property (assign) uint16_t port;
+- (instancetype)initWithHost:(NSString *)host port:(uint16_t)port;
+- (instancetype)initWithPort:(uint16_t)p;
 @end
 
 @implementation KMSAppDelegate
 
-- (instancetype)initWithPort:(uint16_t)p {
+- (instancetype)initWithHost:(NSString *)host port:(uint16_t)port {
     self = [super init];
     if (self) {
-        _port = p;
+        _host = (host && host.length > 0) ? [host copy] : @"127.0.0.1";
+        _port = port > 0 ? port : 8080;
     }
     return self;
+}
+
+- (instancetype)initWithPort:(uint16_t)p {
+    return [self initWithHost:@"127.0.0.1" port:(p > 0 ? p : 8080)];
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
@@ -3184,7 +3422,7 @@ enum class ServerState {
     [self.window center];
     [self.window setDelegate:self];
 
-    self.desktopView = [[KMSDesktopView alloc] initWithFrame:[[self.window contentView] bounds] port:self.port];
+    self.desktopView = [[KMSDesktopView alloc] initWithFrame:[[self.window contentView] bounds] host:self.host port:self.port];
     [self.desktopView setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
     [[self.window contentView] addSubview:self.desktopView];
 
@@ -3253,17 +3491,31 @@ static void setupApplicationMenu() {
 namespace kms::console::gui {
 
 int NativeDesktopApp::run(uint16_t httpPort) {
-    return runMacOS(httpPort);
+    std::string host = "127.0.0.1";
+    @try {
+        std::string cfg = kms::console::api::KmsApiClient::instance().getServerHost();
+        if (!cfg.empty()) host = cfg;
+    } @catch (...) {
+    }
+    return runMacOS(host, httpPort);
 }
 
-int NativeDesktopApp::runMacOS(uint16_t httpPort) {
+int NativeDesktopApp::runMacOS(const std::string &host, uint16_t httpPort) {
     @autoreleasepool {
         NSApplication *app = [NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];
 
         setupApplicationMenu();
 
-        KMSAppDelegate *delegate = [[KMSAppDelegate alloc] initWithPort:httpPort];
+        NSString *nsHost = host.empty() ? @"127.0.0.1"
+                                        : [NSString stringWithUTF8String:host.c_str()];
+        uint16_t port = httpPort > 0 ? httpPort : 8080;
+        @try {
+            uint16_t cfgPort = kms::console::api::KmsApiClient::instance().getServerPort();
+            if (httpPort == 0 && cfgPort > 0) port = cfgPort;
+        } @catch (...) {
+        }
+        KMSAppDelegate *delegate = [[KMSAppDelegate alloc] initWithHost:nsHost port:port];
         [app setDelegate:delegate];
         [app finishLaunching];
         if (!delegate.window) {
@@ -3273,6 +3525,17 @@ int NativeDesktopApp::runMacOS(uint16_t httpPort) {
         [app run];
     }
     return 0;
+}
+
+// Back-compat wrapper: seed host from KmsApiClient singleton.
+int NativeDesktopApp::runMacOS(uint16_t httpPort) {
+    std::string host = "127.0.0.1";
+    @try {
+        std::string cfg = kms::console::api::KmsApiClient::instance().getServerHost();
+        if (!cfg.empty()) host = cfg;
+    } @catch (...) {
+    }
+    return runMacOS(host, httpPort);
 }
 
 } // namespace kms::console::gui

@@ -319,6 +319,26 @@ core::Result<void> MacOSRemoteInput::injectText(std::string_view text) {
 #endif
 }
 
+core::Result<void> MacOSRemoteInput::injectScroll(int deltaX, int deltaY, int x, int y) {
+#ifdef __APPLE__
+    (void)x; (void)y;
+    // CG scroll units: positive = up/right. Console sends WHEEL_DELTA (120/notch).
+    int32_t v = static_cast<int32_t>(deltaY / 120);
+    int32_t h = static_cast<int32_t>(deltaX / 120);
+    if (v == 0 && h == 0) return core::Result<void>::ok();
+    CGEventRef ev = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitLine, 2, v, h);
+    if (ev) {
+        CGEventPost(kCGHIDEventTap, ev);
+        CFRelease(ev);
+        return core::Result<void>::ok();
+    }
+    return core::Result<void>::err("Failed to inject scroll event on macOS");
+#else
+    (void)deltaX; (void)deltaY; (void)x; (void)y;
+    return core::Result<void>::ok();
+#endif
+}
+
 // -------------------------------------------------------------------------------------------------
 // 3. Clipboard Control
 // -------------------------------------------------------------------------------------------------
@@ -739,7 +759,7 @@ core::Result<void> MacOSSessionManager::lockScreen(std::string_view lockMessage)
     });
 
     // 2. Invoke macOS display sleep (fork outside lock to prevent deadlock)
-#endif
+#ifdef __APPLE__
     pid_t pid = fork();
     if (pid == 0) {
         int devNull = open("/dev/null", O_RDWR);
@@ -754,6 +774,9 @@ core::Result<void> MacOSSessionManager::lockScreen(std::string_view lockMessage)
         waitpid(pid, nullptr, 0);
     }
     return core::Result<void>::ok();
+#else
+    return core::Result<void>::err("Unsupported on non-macOS");
+#endif
 }
 
 core::Result<void> MacOSSessionManager::unlockScreen() {

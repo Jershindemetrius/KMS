@@ -95,6 +95,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)remoteEnforceRules:(NSDictionary *)rules completion:(void (^)(BOOL success, NSString * _Nullable errorMessage))completion;
 // Remote Takeover: per-device input (POST /api/v1/devices/:id/input).
 - (void)sendRemoteInput:(NSString *)deviceId payload:(NSDictionary *)payload completion:(void (^)(BOOL success, NSString * _Nullable errorMessage))completion;
+// Convenience wrappers forwarding to sendRemoteInput:payload:.
+- (void)sendRemoteScroll:(NSString *)deviceId payload:(NSDictionary *)payload completion:(void (^)(BOOL success, NSString * _Nullable errorMessage))completion;
+- (void)sendRemoteText:(NSString *)deviceId payload:(NSDictionary *)payload completion:(void (^)(BOOL success, NSString * _Nullable errorMessage))completion;
 
 @end
 

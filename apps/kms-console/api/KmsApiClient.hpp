@@ -202,12 +202,12 @@ public:
     void setTlsCaPath(std::string caPath);
     void setAllowSelfSigned(bool allow);
 
-    [[nodiscard]] const std::string& getServerHost() const;
+    [[nodiscard]] std::string getServerHost() const;
     [[nodiscard]] uint16_t getServerPort() const;
     [[nodiscard]] std::string getBaseUrl() const;
-    [[nodiscard]] const std::string& getAuthToken() const;
+    [[nodiscard]] std::string getAuthToken() const;
     [[nodiscard]] bool isAuthenticated() const;
-    [[nodiscard]] const AuthModel& getCurrentUser() const;
+    [[nodiscard]] AuthModel getCurrentUser() const;
     void clearAuth();
 
     // Health
@@ -303,6 +303,8 @@ public:
     [[nodiscard]] core::Result<void> sendRemoteMouseMove(const std::string& deviceId, int x, int y);
     [[nodiscard]] core::Result<void> sendRemoteMouseButton(const std::string& deviceId, const std::string& button, const std::string& state, int x, int y);
     [[nodiscard]] core::Result<void> sendRemoteKey(const std::string& deviceId, int vk, const std::string& state);
+    [[nodiscard]] core::Result<void> sendRemoteScroll(const std::string& deviceId, int dx, int dy, int x, int y);
+    [[nodiscard]] core::Result<void> sendRemoteText(const std::string& deviceId, const std::string& text);
     [[nodiscard]] core::Result<void> setStudentHandRaised(bool raised);
     [[nodiscard]] core::Result<std::vector<RaisedHandModel>> fetchRaisedHands();
     [[nodiscard]] core::Result<void> lowerHandRaise(const std::string& userId);

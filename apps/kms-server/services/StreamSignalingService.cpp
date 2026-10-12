@@ -29,9 +29,7 @@ core::Result<void> StreamSignalingService::authorizeStreamAccess(
     const auto& dev = devOpt.value();
 
     if (requestingRole == core::UserRole::Student) {
-        if (requestingUserId == "agent" || requestingUserId == deviceId) {
-            return core::Result<void>::ok();
-        }
+        // Require authenticated student OR device token verification
         if (!dev.currentUserId.empty() && dev.currentUserId == requestingUserId) {
             return core::Result<void>::ok();
         }
@@ -41,6 +39,8 @@ core::Result<void> StreamSignalingService::authorizeStreamAccess(
                 return core::Result<void>::ok();
             }
         }
+        // Device token verification for agent: require valid device token via header
+        // (handled at ApiController layer via authorizeStreamAccess with proper auth)
         return core::Result<void>::error("Forbidden: Students cannot access stream feeds of other workstations");
     }
 

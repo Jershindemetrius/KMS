@@ -16,6 +16,8 @@
 #include <cstdlib>
 #include <cerrno>
 #include <cstring>
+#include <csignal>
+#include <atomic>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -35,6 +37,21 @@
 namespace kms::server {
 
 namespace fs = std::filesystem;
+
+namespace {
+std::atomic<bool> s_signalStop{false};
+void signalHandler(int) { s_signalStop.store(true); }
+#ifdef _WIN32
+BOOL WINAPI consoleCtrlHandler(DWORD ctrlType) {
+    if (ctrlType == CTRL_C_EVENT || ctrlType == CTRL_CLOSE_EVENT ||
+        ctrlType == CTRL_BREAK_EVENT || ctrlType == CTRL_SHUTDOWN_EVENT) {
+        s_signalStop.store(true);
+        return TRUE;
+    }
+    return FALSE;
+}
+#endif
+} // namespace
 
 ServerApplication::ServerApplication() = default;
 static std::atomic<int> s_activeServerInstances{0};
@@ -57,15 +74,34 @@ bool ServerApplication::acquireAuthorityLock() {
 
     if (fs::exists(pidPath)) {
         unsigned long long ownerPid = 0;
+        bool pidParseOk = false;
         {
             std::ifstream ownerFile(pidPath);
             if (ownerFile.is_open()) {
-                ownerFile >> ownerPid;
+                std::string pidText;
+                ownerFile >> pidText;
+                if (!pidText.empty()) {
+                    try {
+                        size_t pos = 0;
+                        unsigned long long parsed = std::stoull(pidText, &pos);
+                        if (pos == pidText.size()) {
+                            ownerPid = parsed;
+                            pidParseOk = (ownerPid != 0);
+                        }
+                    } catch (...) {
+                        pidParseOk = false;
+                    }
+                }
             }
         } // Ensure ownerFile is closed before any further operations
 
+        if (!pidParseOk) {
+            KMS_LOG_WARN("Authority lock owner.pid is missing or corrupt at " + pidPath.string() + "; treating as stale after best-effort check.");
+        }
+
         bool ownerAlive = false;
-        if (ownerPid != 0 && ownerPid != static_cast<unsigned long long>(core::getCurrentProcessId())) {
+        bool livenessIndeterminate = false;
+        if (pidParseOk && ownerPid != static_cast<unsigned long long>(core::getCurrentProcessId())) {
 #ifdef _WIN32
             HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(ownerPid));
             if (process) {
@@ -74,12 +110,26 @@ bool ServerApplication::acquireAuthorityLock() {
                     ownerAlive = true;
                 }
                 CloseHandle(process);
+            } else {
+                DWORD err = GetLastError();
+                if (err == ERROR_ACCESS_DENIED) {
+                    // Process exists but we cannot query it; do not reclaim.
+                    ownerAlive = true;
+                } else if (err != ERROR_INVALID_PARAMETER && err != ERROR_NOT_FOUND) {
+                    livenessIndeterminate = true;
+                }
             }
 #else
             if (kill(static_cast<pid_t>(ownerPid), 0) == 0 || errno == EPERM) {
                 ownerAlive = true;
+            } else if (errno != ESRCH) {
+                livenessIndeterminate = true;
             }
 #endif
+        }
+        if (livenessIndeterminate) {
+            KMS_LOG_WARN("Authority lock liveness indeterminate for PID " + std::to_string(ownerPid) + "; refusing to truncate/reclaim lock.");
+            return false;
         }
         if (ownerAlive) {
             KMS_LOG_ERROR("Another active KMS server authority is running at " + m_authorityLockPath + " (PID " + std::to_string(ownerPid) + ")");
@@ -250,6 +300,10 @@ void ServerApplication::stopBeacon() {
 bool ServerApplication::start(const config::ServerConfig* customConfig) {
     if (m_running) return true;
 
+    // 0. PathManager initialization BEFORE ServerConfig load (creates config dirs first)
+    core::PathManager::instance().initializeEnvironment();
+    core::Logger::instance().setLogFile(core::PathManager::instance().getServerLogFilePath());
+
     // 1. ServerConfig loading
     if (customConfig) {
         m_config = *customConfig;
@@ -257,11 +311,17 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
         m_config = config::ServerConfig::loadFromFileOrDefault(core::PathManager::instance().getServerConfigFilePath());
     }
 
-    core::PathManager::instance().setRole("primary", "");
-
-    // 0. PathManager initialization
-    core::PathManager::instance().initializeEnvironment();
-    core::Logger::instance().setLogFile(core::PathManager::instance().getServerLogFilePath());
+    // Only default role to "primary" when empty; preserve --viewer/--role/env.
+    if (m_config.role.empty()) {
+        m_config.role = "primary";
+    }
+    {
+        std::string primaryUrl;
+        if (m_config.isViewer()) {
+            primaryUrl = m_config.primaryHost + ":" + std::to_string(m_config.primaryPort);
+        }
+        core::PathManager::instance().setRole(m_config.role, primaryUrl);
+    }
 
     std::string dbPath = core::PathManager::instance().getDatabaseFilePath();
     std::string apiEndpoint = m_config.network.bindAddress + ":" + std::to_string(m_config.network.httpPort);
@@ -287,7 +347,12 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
     }
 
     // 3. DatabaseManager initialization (Single Authoritative Database)
-    (void)db::DatabaseManager::instance().initialize(dbPath);
+    if (!db::DatabaseManager::instance().initialize(dbPath)) {
+        m_lastError = "KMS Database initialization failed for " + dbPath + ". See server log for details.";
+        KMS_LOG_ERROR(m_lastError);
+        shutdown();
+        return false;
+    }
 
     // 4. Embedded Authoritative HTTP REST API Server
     uint16_t effectivePort = m_config.network.enableTls ? m_config.network.httpsPort : m_config.network.httpPort;
@@ -306,7 +371,10 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
         shutdown();
         return false;
     }
-    KMS_LOG_INFO("REST API Server successfully listening on configured port " + std::to_string(effectivePort) + (m_config.network.enableTls ? " (HTTPS/TLS)" : " (HTTP)"));
+    KMS_LOG_INFO("REST API Server successfully listening on " + m_config.network.bindAddress + ":" + std::to_string(effectivePort) + (m_config.network.enableTls ? " (HTTPS/TLS)" : " (HTTP)"));
+    if (m_config.network.enableTls) {
+        KMS_LOG_INFO("TLS active: HTTPS=" + std::to_string(m_config.network.httpsPort) + " HTTP=" + std::to_string(m_config.network.httpPort) + " WSS=" + std::to_string(m_config.network.wssPort) + " UDP-Beacon=" + std::to_string(core::constants::UDP_BEACON_PORT));
+    }
 
     // 5. Start UDP Beacon on port 5353 broadcasting server info and dbVersion
     startBeacon();
@@ -314,10 +382,21 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
     // 6. Auto-launch background workstation agent if present
     std::string agentExe = core::PathManager::instance().getAgentExecutablePath();
     if (fs::exists(agentExe)) {
+        std::string agentHost = m_config.network.bindAddress;
+        if (agentHost == "0.0.0.0" || agentHost.empty()) agentHost = "127.0.0.1";
+        std::string agentPort = std::to_string(effectivePort);
 #ifdef _WIN32
+        _putenv(("KMS_SERVER_HOST=" + agentHost).c_str());
+        _putenv(("KMS_SERVER_PORT=" + agentPort).c_str());
         std::string agentDir = fs::path(agentExe).parent_path().string();
         std::string quotedExe = "\"" + agentExe + "\"";
         ShellExecuteA(nullptr, "open", quotedExe.c_str(), "--background", agentDir.c_str(), SW_HIDE);
+        KMS_LOG_INFO("Auto-started background Workstation Agent: " + agentExe);
+#else
+        setenv("KMS_SERVER_HOST", agentHost.c_str(), 1);
+        setenv("KMS_SERVER_PORT", agentPort.c_str(), 1);
+        std::string agentCmd = "\"" + agentExe + "\" --background &";
+        (void)std::system(agentCmd.c_str());
         KMS_LOG_INFO("Auto-started background Workstation Agent: " + agentExe);
 #endif
     }
@@ -359,7 +438,17 @@ int ServerApplication::run(int argc, char* argv[]) {
                 cfg.primaryHost = p;
             }
         } else if (arg == "--port" && i + 1 < argc) {
-            try { cfg.network.httpPort = static_cast<uint16_t>(std::stoi(argv[++i])); } catch (...) {}
+            std::string portStr(argv[++i]);
+            try {
+                int rawPort = std::stoi(portStr);
+                if (rawPort < 1 || rawPort > 65535) {
+                    KMS_LOG_WARN("Invalid --port value '" + portStr + "'; keeping default " + std::to_string(cfg.network.httpPort));
+                } else {
+                    cfg.network.httpPort = static_cast<uint16_t>(rawPort);
+                }
+            } catch (...) {
+                KMS_LOG_WARN("Invalid --port value '" + portStr + "'; keeping default " + std::to_string(cfg.network.httpPort));
+            }
         } else if (arg == "--bind" && i + 1 < argc) {
             cfg.network.bindAddress = argv[++i];
         }
@@ -397,9 +486,18 @@ int ServerApplication::run(int argc, char* argv[]) {
     }
 
     KMS_LOG_INFO("KMS Server running in background service mode.");
-    while (m_running) {
+    s_signalStop.store(false);
+    std::signal(SIGINT, signalHandler);
+    std::signal(SIGTERM, signalHandler);
+#ifdef _WIN32
+    SetConsoleCtrlHandler(consoleCtrlHandler, TRUE);
+#endif
+    while (m_running && !s_signalStop.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
+#ifdef _WIN32
+    SetConsoleCtrlHandler(consoleCtrlHandler, FALSE);
+#endif
     shutdown();
     return 0;
 }

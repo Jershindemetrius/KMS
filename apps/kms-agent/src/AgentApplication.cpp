@@ -4,6 +4,10 @@
 #include <iostream>
 #include <thread>
 #include <chrono>
+#include <csignal>
+#include <cstdlib>
+#include <atomic>
+#include <string_view>
 
 
 
@@ -16,6 +20,11 @@
 
 namespace kms::agent {
 
+namespace {
+std::atomic<bool> s_agentSignalStop{false};
+void agentSignalHandler(int) { s_agentSignalStop.store(true); }
+} // namespace
+
 AgentApplication::AgentApplication() = default;
 
 AgentApplication::~AgentApplication() {
@@ -23,8 +32,32 @@ AgentApplication::~AgentApplication() {
 }
 
 int AgentApplication::run(int argc, char* argv[]) {
-    (void)argc;
-    (void)argv;
+    std::string cliHost;
+    int cliPort = -1;
+    for (int i = 1; i < argc; ++i) {
+        std::string_view arg(argv[i]);
+        if ((arg == "--server" || arg == "--host") && i + 1 < argc) {
+            std::string val(argv[++i]);
+            size_t colon = val.find(':');
+            if (arg == "--server" && colon != std::string::npos) {
+                cliHost = val.substr(0, colon);
+                try { cliPort = std::stoi(val.substr(colon + 1)); } catch (...) {}
+            } else {
+                cliHost = val;
+            }
+        } else if (arg == "--port" && i + 1 < argc) {
+            try { cliPort = std::stoi(argv[++i]); } catch (...) {}
+        } else if (arg.rfind("--server=", 0) == 0) {
+            std::string val(arg.substr(9));
+            size_t colon = val.find(':');
+            if (colon != std::string::npos) {
+                cliHost = val.substr(0, colon);
+                try { cliPort = std::stoi(val.substr(colon + 1)); } catch (...) {}
+            } else {
+                cliHost = val;
+            }
+        }
+    }
 
     core::networking::WinsockGuard::ensureInitialized();
 #ifdef OPENSSL_FOUND
@@ -41,12 +74,14 @@ int AgentApplication::run(int argc, char* argv[]) {
     KMS_LOG_INFO("Operating Mode: Offline-First IP Transport (Ethernet / Wi-Fi)");
     KMS_LOG_INFO("=================================================");
 
-    // PHASE 5 FIX: Require explicit server configuration (no automatic discovery in production)
+    // Server endpoint: CLI overrides env (mirror ConsoleApplication::parseArguments minimal).
     const char* envHost = std::getenv("KMS_SERVER_HOST");
     const char* envPort = std::getenv("KMS_SERVER_PORT");
-    
-    if (!envHost || !envPort) {
-        KMS_LOG_ERROR("FATAL: Agent requires explicit server configuration.");
+
+    std::string serverHost = !cliHost.empty() ? cliHost : (envHost ? std::string(envHost) : "");
+    std::string portStr = (cliPort > 0) ? std::to_string(cliPort) : (envPort ? std::string(envPort) : "");
+    if (serverHost.empty() || portStr.empty()) {
+        KMS_LOG_ERROR("FATAL: Agent requires explicit server configuration. Expected KMS_SERVER_HOST and KMS_SERVER_PORT (or --server/--host/--port).");
         KMS_LOG_ERROR("Set environment variables: KMS_SERVER_HOST=<server_ip> KMS_SERVER_PORT=<port>");
         KMS_LOG_ERROR("Example: KMS_SERVER_HOST=192.168.1.100 KMS_SERVER_PORT=8080");
         std::cerr << "\n";
@@ -59,20 +94,18 @@ int AgentApplication::run(int argc, char* argv[]) {
         std::cerr << "\n";
         return 1;
     }
-
-    std::string serverHost = envHost;
     uint16_t serverPort = 0;
     try {
-        int rawPort = std::stoi(envPort);
+        int rawPort = std::stoi(portStr);
         if (rawPort < 1 || rawPort > 65535) {
             KMS_LOG_ERROR("FATAL: KMS_SERVER_PORT must be between 1 and 65535");
-            std::cerr << "\nERROR: Invalid KMS_SERVER_PORT value: " << envPort << "\n";
+            std::cerr << "\nERROR: Invalid KMS_SERVER_PORT value: " << portStr << "\n";
             return 1;
         }
         serverPort = static_cast<uint16_t>(rawPort);
     } catch (...) {
         KMS_LOG_ERROR("FATAL: KMS_SERVER_PORT must be a valid port number (1-65535)");
-        std::cerr << "\nERROR: Invalid KMS_SERVER_PORT value: " << envPort << "\n";
+        std::cerr << "\nERROR: Invalid KMS_SERVER_PORT value: " << portStr << "\n";
         return 1;
     }
 
@@ -89,17 +122,20 @@ int AgentApplication::run(int argc, char* argv[]) {
     std::cout << "  Connecting to KMS Lab Server at " << serverHost << ":" << serverPort << "\n";
     std::cout << "=======================================================\n\n";
 
-    // Keep agent running
-    while (m_running) {
+    // Keep agent running (SIGINT/SIGTERM set stop flag so heartbeat/registration/watchdog clean up)
+    s_agentSignalStop.store(false);
+    std::signal(SIGINT, agentSignalHandler);
+    std::signal(SIGTERM, agentSignalHandler);
+    while (m_running && !s_agentSignalStop.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
+    shutdown();
 
     return 0;
 }
 
 void AgentApplication::shutdown() {
-    if (!m_running) return;
-
+    // Stop heartbeat/registration/watchdog via connection manager even if run-loop never started.
     m_running = false;
     if (m_connManager) {
         m_connManager->stop();

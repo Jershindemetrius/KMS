@@ -41,7 +41,14 @@ void Logger::setLogFile(const std::string& logFilePath) {
             fs::create_directories(p.parent_path());
         }
         m_logFileStream.open(m_logFilePath, std::ios::app | std::ios::out);
-    } catch (...) {}
+        if (!m_logFileStream.is_open()) {
+            std::cerr << "[Logger] Failed to open log file: " << m_logFilePath << std::endl;
+        }
+    } catch (const std::exception& e) {
+        std::cerr << "[Logger] Failed to set log file '" << m_logFilePath << "': " << e.what() << std::endl;
+    } catch (...) {
+        std::cerr << "[Logger] Failed to set log file '" << m_logFilePath << "' (unknown error)" << std::endl;
+    }
 }
 
 void Logger::log(LogLevel level, std::string_view message, std::string_view file, int line) {

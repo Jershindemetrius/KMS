@@ -56,6 +56,7 @@ if(APPLE)
         MACOSX_BUNDLE_BUNDLE_NAME "Karunya Monitoring System Console"
         MACOSX_BUNDLE_BUNDLE_VERSION "1.0.0"
         MACOSX_BUNDLE_SHORT_VERSION_STRING "1.0.0"
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/installer/macos/Info.plist"
     )
 endif()
 
@@ -92,6 +93,11 @@ if(WIN32)
 elseif(APPLE)
     target_link_libraries(kms-console PRIVATE
         "-framework Cocoa"
+        "-framework ScreenCaptureKit"
+        "-framework CoreGraphics"
+        "-framework ApplicationServices"
+        "-framework CoreMedia"
+        "-framework CoreVideo"
     )
 elseif(UNIX AND NOT APPLE)
     find_package(X11)

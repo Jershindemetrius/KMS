@@ -26,12 +26,14 @@
 #include <iostream>
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <unordered_map>
 #include <atomic>
 #include <csignal>
 
 #include "KmsApiClient.hpp"
 #include "FrameRefreshManager.hpp"
+#include "core/media/QoiCodec.hpp"
 #include "core/security/CryptoUtils.hpp"
 #include "core/common/Uuid.hpp"
 #include "core/common/DateTime.hpp"
@@ -103,6 +105,10 @@ public:
 
         const char* dispName = std::getenv("DISPLAY");
         if (!dispName) {
+            const char* wayland = std::getenv("WAYLAND_DISPLAY");
+            if (wayland) {
+                KMS_LOG_INFO("Wayland detected: XWayland required (XTEST/X11 only).");
+            }
             KMS_LOG_INFO("No X11 DISPLAY found; running KMS Server in headless Linux daemon mode.");
             while (!s_appStopRequested.load()) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(200));
@@ -134,7 +140,7 @@ public:
 
         XStoreName(m_display, m_window, "Karunya Monitoring System (KMS) - Enterprise Native Platform");
 
-        XSelectInput(m_display, m_window, ExposureMask | KeyPressMask | ButtonPressMask | StructureNotifyMask);
+        XSelectInput(m_display, m_window, ExposureMask | KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask | StructureNotifyMask);
 
         m_gc = XCreateGC(m_display, m_window, 0, nullptr);
 
@@ -203,6 +209,12 @@ public:
                     }
                 } else if (event.type == ButtonPress) {
                     handleMouseClick(event.xbutton.x, event.xbutton.y, event.xbutton.button);
+                    render();
+                } else if (event.type == ButtonRelease) {
+                    handleMouseRelease(event.xbutton.x, event.xbutton.y, event.xbutton.button);
+                    render();
+                } else if (event.type == MotionNotify) {
+                    handleMouseMove(event.xmotion.x, event.xmotion.y);
                     render();
                 } else if (event.type == KeyPress) {
                     if (handleTakeoverKey(event.xkey)) {
@@ -304,6 +316,9 @@ private:
     bool m_focusModalActive{false};
     int m_focusStationIndex{-1};
     bool m_isRemoteControlActive{false};
+    bool m_leftDown{false};
+    bool m_rightDown{false};
+    bool m_middleDown{false};
     std::chrono::steady_clock::time_point m_lastTakeoverMove{};
     bool m_studentHandRaised{false};
 
@@ -406,11 +421,23 @@ private:
 
         const uint8_t* pPixels = nullptr;
         bool isBmp = false;
+        std::vector<uint8_t> decodedQoi;
         if (frameBuf.data.size() >= 14 && frameBuf.data[0] == 'B' && frameBuf.data[1] == 'M') {
-            uint32_t offset = *reinterpret_cast<const uint32_t*>(frameBuf.data.data() + 10);
+            uint32_t offset = 0;
+            std::memcpy(&offset, frameBuf.data.data() + 10, 4);
             if (offset < frameBuf.data.size()) {
                 pPixels = frameBuf.data.data() + offset;
                 isBmp = true;
+            }
+        } else if (frameBuf.data.size() >= 4 && frameBuf.data[0] == 'q' && frameBuf.data[1] == 'o' &&
+                   frameBuf.data[2] == 'i' && frameBuf.data[3] == 'f') {
+            // Agent uploads image/qoi: decode to BGRA before scaling.
+            int dw = 0, dh = 0;
+            decodedQoi = kms::core::media::decodeQoi(frameBuf.data.data(), frameBuf.data.size(), dw, dh, true);
+            if (!decodedQoi.empty() && dw > 0 && dh > 0) {
+                frameBuf.width = dw;
+                frameBuf.height = dh;
+                pPixels = decodedQoi.data();
             }
         } else if (frameBuf.data.size() >= static_cast<size_t>(frameBuf.width * frameBuf.height * 4)) {
             pPixels = frameBuf.data.data();
@@ -543,6 +570,7 @@ private:
         m_stations.clear();
         m_focusModalActive = false;
         m_isRemoteControlActive = false;
+        m_leftDown = false; m_rightDown = false; m_middleDown = false;
         kms::console::api::FrameRefreshManager::instance().clearFocusedDevice();
     }
 
@@ -1363,7 +1391,7 @@ private:
         return true;
     }
 
-    void forwardTakeoverClick(int x, int y, const char* button) {
+    void forwardTakeoverDown(int x, int y, const char* button) {
         if (!m_isRemoteControlActive || !m_focusModalActive) return;
         if (m_focusStationIndex < 0 || m_focusStationIndex >= static_cast<int>(m_stations.size())) return;
         auto& st = m_stations[m_focusStationIndex];
@@ -1373,9 +1401,75 @@ private:
         auto& client = KmsApiClient::instance();
         (void)client.sendRemoteMouseMove(st.deviceId, nx, ny);
         if (client.sendRemoteMouseButton(st.deviceId, button, "down", nx, ny).isOk()) {
-            (void)client.sendRemoteMouseButton(st.deviceId, button, "up", nx, ny);
+            std::string b(button ? button : "");
+            if (b == "left") m_leftDown = true;
+            else if (b == "right") m_rightDown = true;
+            else if (b == "middle") m_middleDown = true;
         } else {
             m_isRemoteControlActive = false;
+        }
+    }
+
+    void forwardTakeoverUp(int x, int y, const char* button) {
+        if (!m_focusModalActive) return;
+        if (m_focusStationIndex < 0 || m_focusStationIndex >= static_cast<int>(m_stations.size())) return;
+        auto& st = m_stations[m_focusStationIndex];
+        if (st.isLocked || st.deviceId.empty() || !st.isOnline) return;
+        int nx = 0, ny = 0;
+        if (!normalizeToRemote(x, y, nx, ny)) return;
+        auto& client = KmsApiClient::instance();
+        (void)client.sendRemoteMouseMove(st.deviceId, nx, ny);
+        (void)client.sendRemoteMouseButton(st.deviceId, button, "up", nx, ny);
+        std::string b(button ? button : "");
+        if (b == "left") m_leftDown = false;
+        else if (b == "right") m_rightDown = false;
+        else if (b == "middle") m_middleDown = false;
+    }
+
+    void forwardTakeoverClick(int x, int y, const char* button) {
+        forwardTakeoverDown(x, y, button);
+        forwardTakeoverUp(x, y, button);
+    }
+
+    static const char* xButtonToName(unsigned int button) {
+        if (button == 3) return "right";
+        if (button == 2) return "middle";
+        return "left";
+    }
+
+    void forwardTakeoverScroll(int x, int y, unsigned int button) {
+        if (!m_isRemoteControlActive || !m_focusModalActive) return;
+        if (m_focusStationIndex < 0 || m_focusStationIndex >= static_cast<int>(m_stations.size())) return;
+        auto& st = m_stations[m_focusStationIndex];
+        if (st.isLocked || st.deviceId.empty() || !st.isOnline) return;
+        int nx = 0, ny = 0;
+        if (!normalizeToRemote(x, y, nx, ny)) return;
+        int dy = (button == 4) ? -120 : 120;
+        if (button != 4 && button != 5) return;
+        (void)KmsApiClient::instance().sendRemoteScroll(st.deviceId, 0, dy, nx, ny);
+    }
+
+    void handleMouseMove(int x, int y) {
+        if (!m_isRemoteControlActive || !m_focusModalActive) return;
+        if (m_focusStationIndex < 0 || m_focusStationIndex >= static_cast<int>(m_stations.size())) return;
+        auto& st = m_stations[m_focusStationIndex];
+        if (st.isLocked || st.deviceId.empty() || !st.isOnline) return;
+        int nx = 0, ny = 0;
+        if (!normalizeToRemote(x, y, nx, ny)) return;
+        (void)KmsApiClient::instance().sendRemoteMouseMove(st.deviceId, nx, ny);
+    }
+
+    void handleMouseRelease(int x, int y, unsigned int button) {
+        if (!m_isAuthenticated) return;
+        if (m_focusModalActive && m_isRemoteControlActive) {
+            int sx = 0, sy = 0, sw = 0, sh = 0;
+            if (focusStreamRect(sx, sy, sw, sh)) {
+                if (x >= sx && x <= sx + sw && y >= sy && y <= sy + sh) {
+                    if (button == 4 || button == 5) return;
+                    forwardTakeoverUp(x, y, xButtonToName(button));
+                    return;
+                }
+            }
         }
     }
 
@@ -1396,6 +1490,7 @@ private:
             }
         }
         m_isRemoteControlActive = enabling;
+        if (!enabling) { m_leftDown = false; m_rightDown = false; m_middleDown = false; }
         KmsApiClient::instance().recordEvent(
             m_authEmail, m_userRole,
             m_isRemoteControlActive ? "REMOTE_TAKEOVER_START" : "REMOTE_TAKEOVER_END", "SUCCESS",
@@ -1464,6 +1559,7 @@ private:
             if (x >= modalX + modalW - 40 && x <= modalX + modalW - 12 && y >= modalY + 14 && y <= modalY + 42) {
                 m_focusModalActive = false;
                 m_isRemoteControlActive = false;
+                m_leftDown = false; m_rightDown = false; m_middleDown = false;
                 kms::console::api::FrameRefreshManager::instance().clearFocusedDevice();
                 render();
                 return;
@@ -1475,8 +1571,20 @@ private:
             if (m_isRemoteControlActive) {
                 int nsx = modalX + 24, nsy = modalY + 55, nsw = modalW - 48, nsh = modalH - 130;
                 if (x >= nsx && x <= nsx + nsw && y >= nsy && y <= nsy + nsh) {
-                    const char* btn = (button == 3) ? "right" : (button == 2 ? "middle" : "left");
-                    forwardTakeoverClick(x, y, btn);
+                    if (button == 4 || button == 5) {
+                        int nx = 0, ny = 0;
+                        if (normalizeToRemote(x, y, nx, ny) &&
+                            m_focusStationIndex >= 0 && m_focusStationIndex < static_cast<int>(m_stations.size())) {
+                            auto& fwd = m_stations[m_focusStationIndex];
+                            if (!fwd.isLocked && !fwd.deviceId.empty() && fwd.isOnline) {
+                                int dy = (button == 4) ? -120 : 120;
+                                (void)KmsApiClient::instance().sendRemoteScroll(fwd.deviceId, 0, dy, nx, ny);
+                            }
+                        }
+                        render();
+                        return;
+                    }
+                    forwardTakeoverDown(x, y, xButtonToName(button));
                     render();
                     return;
                 }
@@ -1506,18 +1614,24 @@ private:
                 }
                 // Send Message button
                 if (x >= modalX + 374 && x <= modalX + 524 && y >= btnY && y <= btnY + 38) {
+                    auto res = KmsApiClient::instance().remoteSendMessage("Classroom announcement", st.deviceId);
+                    std::string statusStr = res.isOk() ? "SUCCESS" : "FAILURE";
                     KmsApiClient::instance().recordEvent(
-                        m_authEmail, m_userRole, "MESSAGE_SENT", "SUCCESS",
-                        "Direct message sent to workstation " + st.hostname, st.deviceId, st.ipAddress
+                        m_authEmail, m_userRole, "MESSAGE_SENT", statusStr,
+                        res.isOk() ? ("Direct message sent to workstation " + st.hostname) : ("Message send failed: " + res.error()),
+                        st.deviceId, st.ipAddress
                     );
                     render();
                     return;
                 }
                 // Launch URL button
                 if (x >= modalX + 534 && x <= modalX + 684 && y >= btnY && y <= btnY + 38) {
+                    auto res = KmsApiClient::instance().remoteOpenUrl("https://kms.edu", st.deviceId);
+                    std::string statusStr = res.isOk() ? "SUCCESS" : "FAILURE";
                     KmsApiClient::instance().recordEvent(
-                        m_authEmail, m_userRole, "URL_PUSHED", "SUCCESS",
-                        "URL pushed to workstation " + st.hostname, st.deviceId, st.ipAddress
+                        m_authEmail, m_userRole, "URL_PUSHED", statusStr,
+                        res.isOk() ? ("URL pushed to workstation " + st.hostname) : ("URL push failed: " + res.error()),
+                        st.deviceId, st.ipAddress
                     );
                     render();
                     return;
@@ -1596,8 +1710,11 @@ private:
                 }
                 // Broadcast
                 if (x >= 300 && x <= 430 && y >= 112 && y <= 146) {
+                    auto res = KmsApiClient::instance().remoteSendMessage("Classroom announcement broadcasted", "all");
+                    std::string statusStr = res.isOk() ? "SUCCESS" : "FAILURE";
                     (void)KmsApiClient::instance().recordEvent(
-                        m_authEmail, m_userRole, "BROADCAST_START", "SUCCESS", "Instructor screen broadcast initiated", "", ""
+                        m_authEmail, m_userRole, "BROADCAST_START", statusStr,
+                        res.isOk() ? "Instructor screen broadcast initiated" : ("Broadcast failed: " + res.error()), "", ""
                     );
                     render();
                     return;

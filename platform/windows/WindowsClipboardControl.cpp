@@ -30,16 +30,48 @@ static bool openClipboardWithRetry(HWND hWnd, int retries = 10, int delayMs = 5)
 }
 
 core::Result<void> WindowsClipboardControl::lockClipboard() {
+    // NOTE: Win32 has no mandatory clipboard lock; enforcement is
+    // best-effort (clear + periodic 1s re-clear watchdog while locked).
+    // A privileged local process can still write between clears.
     auto clearRes = clearClipboard();
     if (!clearRes.isOk()) {
         return clearRes;
     }
     m_isLocked = true;
+    {
+        std::lock_guard<std::mutex> lock(m_watchdogMutex);
+        if (!m_watchdogThread.joinable()) {
+            m_watchdogStop = false;
+            m_watchdogThread = std::thread(&WindowsClipboardControl::watchdogLoop, this);
+        }
+    }
     return core::Result<void>::ok();
+}
+
+void WindowsClipboardControl::watchdogLoop() {
+    while (!m_watchdogStop) {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        if (!m_isLocked || m_watchdogStop) break;
+        (void)clearClipboard();
+    }
+}
+
+WindowsClipboardControl::WindowsClipboardControl() = default;
+
+WindowsClipboardControl::~WindowsClipboardControl() {
+    m_watchdogStop = true;
+    m_isLocked = false;
+    if (m_watchdogThread.joinable()) {
+        m_watchdogThread.join();
+    }
 }
 
 core::Result<void> WindowsClipboardControl::unlockClipboard() {
     m_isLocked = false;
+    m_watchdogStop = true;
+    if (m_watchdogThread.joinable()) {
+        m_watchdogThread.join();
+    }
     return core::Result<void>::ok();
 }
 

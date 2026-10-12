@@ -14,6 +14,8 @@
 #include "core/logging/Logger.hpp"
 #include "apps/kms-server/http/WebSocketServer.hpp"
 #include "apps/kms-server/services/StreamSignalingService.hpp"
+#include <optional>
+#include <utility>
 
 namespace kms::server::api {
 
@@ -66,6 +68,38 @@ static core::OperatingSystemType parseOsType(const core::json::Value& body) {
         lowered.find("debian") != std::string::npos || lowered.find("fedora") != std::string::npos)
         return core::OperatingSystemType::Linux;
     return core::OperatingSystemType::Unknown;
+}
+
+// Resolve stream-signaling identity: prefer an authenticated user session
+// (bearer or x-device-token carrying a session token); otherwise accept a
+// device token that is cryptographically valid for that exact deviceId, in
+// which case the caller acts as the device itself. Returns nullopt when
+// neither holds — callers must answer 401. There is no unauthenticated
+// "agent" fallback: a bare string grants nothing.
+static std::optional<std::pair<std::string, core::UserRole>> resolveStreamIdentity(
+    const HttpRequest& req, const std::string& deviceId) {
+    std::string bearerToken = req.getBearerToken();
+    std::string deviceToken = req.getHeader("x-device-token");
+    if (auto sess = AuthService::instance().validateToken(bearerToken)) {
+        return std::make_pair(sess->userId, sess->role);
+    }
+    if (auto sess = AuthService::instance().validateToken(deviceToken)) {
+        return std::make_pair(sess->userId, sess->role);
+    }
+    if (!deviceId.empty()) {
+        auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
+        if (devOpt && !devOpt->authToken.empty()) {
+            if (!deviceToken.empty() &&
+                core::security::CryptoUtils::constantTimeCompare(deviceToken, devOpt->authToken)) {
+                return std::make_pair(devOpt->deviceId, core::UserRole::Student);
+            }
+            if (!bearerToken.empty() &&
+                core::security::CryptoUtils::constantTimeCompare(bearerToken, devOpt->authToken)) {
+                return std::make_pair(devOpt->deviceId, core::UserRole::Student);
+            }
+        }
+    }
+    return std::nullopt;
 }
 
 // Auto-provision a workstation device from user-form network details (MAC,
@@ -237,15 +271,15 @@ void ApiController::registerRoutes(HttpRouter& router) {
             }
 
             // 2. Student Role Enforcements: One student bound to specific physical workstation
+            // Fail closed with a generic error: never echo the bound workstation id
+            // (login-oracle / account-enumeration hardening).
             if (targetUser && targetUser->role == core::UserRole::Student) {
                 if (!targetUser->assignedDeviceId.empty() && reqDeviceId != targetUser->assignedDeviceId) {
                     AuditService::instance().recordEvent(targetUser->userId, targetUser->role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Student " + targetUser->email + " attempted login from unauthorized device " + reqDeviceId + " (bound to " + targetUser->assignedDeviceId + ")", reqDeviceId, req.clientIp);
                     core::json::Value errObj(core::json::Object{});
-                    errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
-                    errObj["message"] = "This student account is bound to workstation " + targetUser->assignedDeviceId + " and is not authorized to log in from this machine.";
-                    errObj["assignedDeviceId"] = targetUser->assignedDeviceId;
-                    errObj["attemptedDeviceId"] = reqDeviceId;
-                    return HttpResponse::json(403, errObj);
+                    errObj["error"] = "INVALID_CREDENTIALS";
+                    errObj["message"] = "Invalid email or password";
+                    return HttpResponse::json(401, errObj);
                 }
                 // Check if this physical workstation is assigned to ANOTHER active student
                 if (!devOpt->currentUserId.empty() && devOpt->currentUserId != targetUser->userId) {
@@ -253,21 +287,21 @@ void ApiController::registerRoutes(HttpRouter& router) {
                     if (otherUser && otherUser->isActive && !otherUser->deleted && otherUser->role == core::UserRole::Student) {
                         AuditService::instance().recordEvent(targetUser->userId, targetUser->role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Workstation " + reqDeviceId + " is assigned to student " + otherUser->email, reqDeviceId, req.clientIp);
                         core::json::Value errObj(core::json::Object{});
-                        errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
-                        errObj["message"] = "This workstation is assigned to another student (" + otherUser->registrationNumber + ").";
-                        return HttpResponse::json(403, errObj);
+                        errObj["error"] = "INVALID_CREDENTIALS";
+                        errObj["message"] = "Invalid email or password";
+                        return HttpResponse::json(401, errObj);
                     }
                 }
             }
 
-            // 3. Faculty Role Enforcements
+            // 3. Faculty Role Enforcements (generic error: do not disclose binding)
             if (targetUser && targetUser->role == core::UserRole::Faculty) {
                 if (!targetUser->assignedDeviceId.empty() && reqDeviceId != targetUser->assignedDeviceId) {
                     AuditService::instance().recordEvent(targetUser->userId, targetUser->role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Faculty " + targetUser->email + " attempted login from unauthorized device " + reqDeviceId, reqDeviceId, req.clientIp);
                     core::json::Value errObj(core::json::Object{});
-                    errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
-                    errObj["message"] = "This faculty account is restricted to an authorized workstation.";
-                    return HttpResponse::json(403, errObj);
+                    errObj["error"] = "INVALID_CREDENTIALS";
+                    errObj["message"] = "Invalid email or password";
+                    return HttpResponse::json(401, errObj);
                 }
             }
 
@@ -294,15 +328,27 @@ void ApiController::registerRoutes(HttpRouter& router) {
                 return HttpResponse::json(403, errObj);
             }
 
-            // 5. Cryptographic Device Token Verification
-            if (!devOpt->authToken.empty() && !reqDeviceToken.empty()) {
-                if (!core::security::CryptoUtils::constantTimeCompare(devOpt->authToken, reqDeviceToken)) {
+            // 5. Cryptographic Device Token Verification (fail closed: a device
+            // with a token set rejects missing as well as mismatched tokens)
+            if (!devOpt->authToken.empty()) {
+                if (reqDeviceToken.empty() ||
+                    !core::security::CryptoUtils::constantTimeCompare(devOpt->authToken, reqDeviceToken)) {
                     AuditService::instance().recordEvent(username, targetUser ? targetUser->role : core::UserRole::Unknown, "INVALID_DEVICE_CREDENTIAL", "FAILURE", "Device token mismatch: " + reqDeviceId, reqDeviceId, req.clientIp);
                     core::json::Value errObj(core::json::Object{});
                     errObj["error"] = "INVALID_DEVICE_CREDENTIAL";
                     errObj["message"] = "Unauthorized: Invalid device authentication token";
                     return HttpResponse::json(401, errObj);
                 }
+            }
+        } else {
+            // No device presented but the account is bound to a workstation:
+            // treat empty as mismatch (fail closed, generic error).
+            if (targetUser && !targetUser->assignedDeviceId.empty()) {
+                AuditService::instance().recordEvent(targetUser->userId, targetUser->role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Bound account " + targetUser->email + " attempted login without device context", "", req.clientIp);
+                core::json::Value errObj(core::json::Object{});
+                errObj["error"] = "DEVICE_NOT_ASSIGNED";
+                errObj["message"] = "Invalid email or password";
+                return HttpResponse::json(401, errObj);
             }
         }
 
@@ -314,6 +360,14 @@ void ApiController::registerRoutes(HttpRouter& router) {
                 errObj["error"] = "ACTIVE_SESSION_EXISTS";
                 errObj["message"] = res.error();
                 return HttpResponse::json(409, errObj);
+            }
+            // Device-binding failures stay generic: never echo which
+            // workstation an account is bound to (oracle hardening).
+            if (res.error().find("DEVICE_NOT_ASSIGNED") != std::string::npos) {
+                core::json::Value errObj(core::json::Object{});
+                errObj["error"] = "INVALID_CREDENTIALS";
+                errObj["message"] = "Invalid email or password";
+                return HttpResponse::json(401, errObj);
             }
             if (res.error().find("ACCOUNT_DISABLED") != std::string::npos) {
                 core::json::Value errObj(core::json::Object{});
@@ -512,7 +566,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/devices/:id/approve", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+        if (sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
@@ -533,7 +590,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/devices/:id/reject", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+        if (sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
@@ -554,7 +614,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/devices/:id/assign", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+        if (sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
@@ -584,7 +647,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/devices/:id/unassign", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+        if (sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
@@ -606,7 +672,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/devices/:id/transfer", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+        if (sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
@@ -648,7 +717,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     auto disableDeviceHandler = [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+        if (sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
@@ -675,7 +747,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/devices/:id/enable", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+        if (sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
@@ -698,7 +773,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/devices/:id/revoke", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+        if (sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
@@ -993,7 +1071,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/classes/:id/faculty", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+        if (sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
@@ -1024,7 +1105,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.del("/api/v1/classes/:id/faculty", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+        if (sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
@@ -1422,7 +1506,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.get("/api/v1/audit", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+        if (sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
@@ -1450,7 +1537,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/audit/events", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+        if (sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
@@ -1484,7 +1574,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.get("/api/v1/users", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+        if (sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
@@ -1533,7 +1626,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.get("/api/v1/users/:id", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+        if (sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
@@ -1606,7 +1702,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/users", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+        if (sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
@@ -2024,8 +2123,30 @@ void ApiController::registerRoutes(HttpRouter& router) {
             payload["kind"] = kind;
             payload["vk"] = vk;
             payload["state"] = state;
+        } else if (kind == "scroll") {
+            int64_t dx = body["dx"].isNumber() ? body["dx"].asInt64(0) : 0;
+            int64_t dy = body["dy"].isNumber() ? body["dy"].asInt64(0) : 0;
+            int64_t x = body["x"].isNumber() ? body["x"].asInt64(0) : -1;
+            int64_t y = body["y"].isNumber() ? body["y"].asInt64(0) : -1;
+            if (!inRange(x, 0, 10000) || !inRange(y, 0, 10000) ||
+                !inRange(dx, -1200, 1200) || !inRange(dy, -1200, 1200) ||
+                (dx == 0 && dy == 0)) {
+                return HttpResponse::error(400, "scroll needs x/y 0..10000 and non-zero dx/dy in WHEEL_DELTA units");
+            }
+            payload["kind"] = kind;
+            payload["dx"] = dx;
+            payload["dy"] = dy;
+            payload["x"] = x;
+            payload["y"] = y;
+        } else if (kind == "text") {
+            std::string text = body["text"].isString() ? body["text"].asString() : "";
+            if (text.empty() || text.size() > 256) {
+                return HttpResponse::error(400, "text must be 1..256 chars");
+            }
+            payload["kind"] = kind;
+            payload["text"] = text;
         } else {
-            return HttpResponse::error(400, "kind must be mouse_move, mouse_button or key");
+            return HttpResponse::error(400, "kind must be mouse_move, mouse_button, key, scroll or text");
         }
 
         DeviceRegistryService::instance().queueCommand(devOpt->deviceId, "input", payload.serialize());
@@ -2062,6 +2183,9 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         auto setRes = services::DeviceRegistryService::instance().setDeviceStatus(deviceId, status);
         if (!setRes.isOk()) {
+            if (setRes.error().find("not found") != std::string::npos) {
+                return HttpResponse::error(404, setRes.error());
+            }
             return HttpResponse::error(500, "Failed to set device status: " + setRes.error());
         }
 
@@ -2116,6 +2240,9 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         auto upRes = services::DeviceRegistryService::instance().updateDevice(dev);
         if (!upRes.isOk()) {
+            if (upRes.error().find("not found") != std::string::npos) {
+                return HttpResponse::error(404, upRes.error());
+            }
             return HttpResponse::error(500, "Failed to update device: " + upRes.error());
         }
 
@@ -2132,7 +2259,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/users/import", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+        if (sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
@@ -2169,7 +2299,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/import/faculty-csv", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+        if (sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
@@ -2199,7 +2332,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/import/students-csv", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+        if (sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
@@ -2739,7 +2875,19 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (token.empty()) token = req.getBearerToken();
         if (token.empty()) return HttpResponse::error(401, "Authentication token required");
 
-        std::string requestingUserId = "agent";
+        std::string deviceId = req.getPathParam("deviceId");
+
+        // Validate device token if provided via x-device-token header
+        bool deviceTokenValid = false;
+        if (!req.getHeader("x-device-token").empty()) {
+            auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
+            if (devOpt && !devOpt->authToken.empty() &&
+                core::security::CryptoUtils::constantTimeCompare(devOpt->authToken, req.getHeader("x-device-token"))) {
+                deviceTokenValid = true;
+            }
+        }
+
+        std::string requestingUserId = deviceTokenValid ? deviceId : "agent";
         core::UserRole requestingRole = core::UserRole::Student;
         auto sess = AuthService::instance().validateToken(token);
         if (sess) {
@@ -2747,7 +2895,6 @@ void ApiController::registerRoutes(HttpRouter& router) {
             requestingRole = sess->role;
         }
 
-        std::string deviceId = req.getPathParam("deviceId");
         auto body = req.json();
         core::media::SdpSessionDescription offer;
         offer.type = body["type"].isString() ? body["type"].asString() : "offer";
@@ -2772,7 +2919,18 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (token.empty()) token = req.getHeader("x-device-token");
         if (token.empty()) return HttpResponse::error(401, "Authentication token required");
 
-        std::string requestingUserId = "agent";
+        std::string deviceId = req.getPathParam("deviceId");
+
+        bool deviceTokenValid = false;
+        if (!req.getHeader("x-device-token").empty()) {
+            auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
+            if (devOpt && !devOpt->authToken.empty() &&
+                core::security::CryptoUtils::constantTimeCompare(devOpt->authToken, req.getHeader("x-device-token"))) {
+                deviceTokenValid = true;
+            }
+        }
+
+        std::string requestingUserId = deviceTokenValid ? deviceId : "agent";
         core::UserRole requestingRole = core::UserRole::Student;
         auto sess = AuthService::instance().validateToken(token);
         if (sess) {
@@ -2780,7 +2938,6 @@ void ApiController::registerRoutes(HttpRouter& router) {
             requestingRole = sess->role;
         }
 
-        std::string deviceId = req.getPathParam("deviceId");
         auto auth = StreamSignalingService::instance().authorizeStreamAccess(deviceId, requestingUserId, requestingRole);
         if (!auth.isOk()) {
             return HttpResponse::error(403, auth.error());
@@ -2805,7 +2962,18 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (token.empty()) token = req.getHeader("x-device-token");
         if (token.empty()) return HttpResponse::error(401, "Authentication token required");
 
-        std::string requestingUserId = "agent";
+        std::string deviceId = req.getPathParam("deviceId");
+
+        bool deviceTokenValid = false;
+        if (!req.getHeader("x-device-token").empty()) {
+            auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
+            if (devOpt && !devOpt->authToken.empty() &&
+                core::security::CryptoUtils::constantTimeCompare(devOpt->authToken, req.getHeader("x-device-token"))) {
+                deviceTokenValid = true;
+            }
+        }
+
+        std::string requestingUserId = deviceTokenValid ? deviceId : "agent";
         core::UserRole requestingRole = core::UserRole::Student;
         auto sess = AuthService::instance().validateToken(token);
         if (sess) {
@@ -2813,7 +2981,6 @@ void ApiController::registerRoutes(HttpRouter& router) {
             requestingRole = sess->role;
         }
 
-        std::string deviceId = req.getPathParam("deviceId");
         auto body = req.json();
         core::media::SdpSessionDescription answer;
         answer.type = body["type"].isString() ? body["type"].asString() : "answer";
@@ -2838,7 +3005,18 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (token.empty()) token = req.getBearerToken();
         if (token.empty()) return HttpResponse::error(401, "Authentication token required");
 
-        std::string requestingUserId = "agent";
+        std::string deviceId = req.getPathParam("deviceId");
+
+        bool deviceTokenValid = false;
+        if (!req.getHeader("x-device-token").empty()) {
+            auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
+            if (devOpt && !devOpt->authToken.empty() &&
+                core::security::CryptoUtils::constantTimeCompare(devOpt->authToken, req.getHeader("x-device-token"))) {
+                deviceTokenValid = true;
+            }
+        }
+
+        std::string requestingUserId = deviceTokenValid ? deviceId : "agent";
         core::UserRole requestingRole = core::UserRole::Student;
         auto sess = AuthService::instance().validateToken(token);
         if (sess) {
@@ -2846,7 +3024,6 @@ void ApiController::registerRoutes(HttpRouter& router) {
             requestingRole = sess->role;
         }
 
-        std::string deviceId = req.getPathParam("deviceId");
         auto auth = StreamSignalingService::instance().authorizeStreamAccess(deviceId, requestingUserId, requestingRole);
         if (!auth.isOk()) {
             return HttpResponse::error(403, auth.error());
@@ -2871,7 +3048,18 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (token.empty()) token = req.getBearerToken();
         if (token.empty()) return HttpResponse::error(401, "Authentication token required");
 
-        std::string requestingUserId = "agent";
+        std::string deviceId = req.getPathParam("deviceId");
+
+        bool deviceTokenValid = false;
+        if (!req.getHeader("x-device-token").empty()) {
+            auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
+            if (devOpt && !devOpt->authToken.empty() &&
+                core::security::CryptoUtils::constantTimeCompare(devOpt->authToken, req.getHeader("x-device-token"))) {
+                deviceTokenValid = true;
+            }
+        }
+
+        std::string requestingUserId = deviceTokenValid ? deviceId : "agent";
         core::UserRole requestingRole = core::UserRole::Student;
         auto sess = AuthService::instance().validateToken(token);
         if (sess) {
@@ -2879,7 +3067,6 @@ void ApiController::registerRoutes(HttpRouter& router) {
             requestingRole = sess->role;
         }
 
-        std::string deviceId = req.getPathParam("deviceId");
         auto body = req.json();
         core::media::IceCandidate cand;
         cand.candidate = body["candidate"].isString() ? body["candidate"].asString() : "";
@@ -2903,7 +3090,18 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (token.empty()) token = req.getHeader("x-device-token");
         if (token.empty()) return HttpResponse::error(401, "Authentication token required");
 
-        std::string requestingUserId = "agent";
+        std::string deviceId = req.getPathParam("deviceId");
+
+        bool deviceTokenValid = false;
+        if (!req.getHeader("x-device-token").empty()) {
+            auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
+            if (devOpt && !devOpt->authToken.empty() &&
+                core::security::CryptoUtils::constantTimeCompare(devOpt->authToken, req.getHeader("x-device-token"))) {
+                deviceTokenValid = true;
+            }
+        }
+
+        std::string requestingUserId = deviceTokenValid ? deviceId : "agent";
         core::UserRole requestingRole = core::UserRole::Student;
         auto sess = AuthService::instance().validateToken(token);
         if (sess) {
@@ -2911,7 +3109,6 @@ void ApiController::registerRoutes(HttpRouter& router) {
             requestingRole = sess->role;
         }
 
-        std::string deviceId = req.getPathParam("deviceId");
         auto auth = StreamSignalingService::instance().authorizeStreamAccess(deviceId, requestingUserId, requestingRole);
         if (!auth.isOk()) {
             return HttpResponse::error(403, auth.error());
@@ -3363,7 +3560,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.put("/api/v1/users/:id", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+        if (sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
@@ -3473,7 +3673,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.del("/api/v1/users/:id", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+        if (sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
@@ -3494,7 +3697,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/users/change-password-by-email", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+        if (sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
@@ -3569,7 +3775,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.del("/api/v1/classes/:id", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+        if (sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
@@ -3591,7 +3800,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.del("/api/v1/devices/:id", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+        if (sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
@@ -3872,7 +4084,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.get("/api/v1/system/integrity", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized");
+        }
+        if (sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 

@@ -261,6 +261,11 @@ core::Result<void> WindowsSessionManager::lockScreen(std::string_view lockMessag
     }
 
     // Launch fullscreen topmost Lock Curtain window
+    // NOTE: this curtain is an app-level topmost overlay, NOT an OS-level
+    // secure lock. Power users can bypass it via Task Manager / Alt+F4 /
+    // Win+L races, so it is a deterrent curtain only. When curtain creation
+    // fails we fall back to LockWorkStation(), which IS secure but requires
+    // an interactive credential unlock (cannot be undone programmatically).
     // NOTE: Join outside lock to avoid deadlock
     {
         std::thread old_curtain_thread;
@@ -307,8 +312,10 @@ core::Result<void> WindowsSessionManager::unlockScreen() {
     }
 
     if (m_osLockEngaged.load()) {
-        m_osLockEngaged = false;
-        m_isLocked = false;
+        // OS-level LockWorkStation() cannot be undone programmatically: the
+        // workstation stays locked until the local user re-authenticates.
+        // Keep m_isLocked=true so status queries stay truthful; report the
+        // limitation instead of silently clearing the locked flag.
         core::Logger::instance().warn("WindowsSessionManager: Station was locked via LockWorkStation(); OS credential unlock required by local user.");
         return core::Result<void>::err("Workstation was locked at OS level via LockWorkStation(); user credential unlock required at Windows logon screen");
     }
@@ -365,6 +372,7 @@ core::Result<void> WindowsSessionManager::displayBroadcastMessage(std::string_vi
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_dialogTasks.size() >= 5) {
+            KMS_LOG_WARN("Broadcast queue overflow: dropping message \"" + sTitle + "\" (" + std::to_string(m_dialogTasks.size()) + " dialogs already active)");
             return core::Result<void>::err("Too many active alert dialogs displayed");
         }
 

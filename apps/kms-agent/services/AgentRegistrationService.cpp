@@ -5,6 +5,7 @@
 #include "core/logging/Logger.hpp"
 #include <fstream>
 #include <sstream>
+#include <cstdio>
 #include <filesystem>
 
 #ifndef _WIN32
@@ -98,7 +99,11 @@ void AgentRegistrationService::updateDeviceId(const core::DeviceId& deviceId) {
 
 core::DeviceInfo AgentRegistrationService::collectDeviceInfo() {
     auto sysInfo = platform::PlatformFactory::createSystemInfo();
-    if (sysInfo) {
+    if (!sysInfo) {
+        KMS_LOG_ERROR("Registration identity incomplete: PlatformFactory::createSystemInfo() returned null - refusing to proceed with empty identity");
+        return m_deviceInfo;
+    }
+    {
         m_deviceInfo.hostname = sysInfo->getHostname();
         m_deviceInfo.macAddresses.clear();
         for (const auto& rawMac : sysInfo->getMacAddresses()) {
@@ -141,7 +146,20 @@ core::json::Value AgentRegistrationService::createRegistrationPayload() {
         }
     }
     if (macs.asArray().empty()) {
-        std::string fallbackMac = core::normalizeMac("02:00:00:00:00:01");
+        // Never register a hardcoded placeholder MAC (it collides across all
+        // NIC-less hosts and breaks server-side MAC matching). Derive a
+        // locally-administered temporary identifier from a fresh UUID so the
+        // record stays unique until a real NIC appears.
+        std::string uuid = core::Uuid::generateV4();
+        unsigned h[6] = {0};
+        for (size_t i = 0; i < 6 && i < uuid.size(); ++i) {
+            h[i] = static_cast<unsigned>(uuid[i * 2] % 256);
+        }
+        char tmp[32];
+        std::snprintf(tmp, sizeof(tmp), "02:%02x:%02x:%02x:%02x:%02x",
+                      h[1] & 0xff, h[2] & 0xff, h[3] & 0xff, h[4] & 0xff, h[5] & 0xff);
+        std::string fallbackMac = core::normalizeMac(tmp);
+        KMS_LOG_WARN("No physical MAC found - using temporary UUID-derived identifier " + fallbackMac + " for this registration only");
         macs.push_back(fallbackMac);
         obj["macAddress"] = fallbackMac;
     } else {

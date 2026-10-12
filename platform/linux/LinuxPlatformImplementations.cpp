@@ -25,6 +25,7 @@
 #ifdef HAVE_X11
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
+#include <X11/keysym.h>
 #ifdef HAVE_X11_XTEST
 #include <X11/extensions/XTest.h>
 #endif
@@ -218,7 +219,52 @@ core::Result<void> LinuxRemoteInput::injectKey(uint32_t virtualKey, KeyState sta
 #if defined(__linux__) && defined(HAVE_X11) && defined(HAVE_X11_XTEST)
     Display* dpy = XOpenDisplay(nullptr);
     if (!dpy) return core::Result<void>::err("Failed to open X display");
-    XTestFakeKeyEvent(dpy, static_cast<KeyCode>(virtualKey), state == KeyState::Down, CurrentTime);
+    // Win32 VK (server contract) -> X11 KeySym -> KeyCode. Direct cast is
+    // wrong: VK 0x41 ('A') is not X keycode 0x41.
+    KeySym sym = NoSymbol;
+    uint32_t vk = virtualKey;
+    if (vk >= 0x41 && vk <= 0x5A) sym = static_cast<KeySym>(vk);            // A-Z
+    else if (vk >= 0x30 && vk <= 0x39) sym = static_cast<KeySym>(vk);       // 0-9
+    else if (vk >= 0x70 && vk <= 0x7B) sym = static_cast<KeySym>(XK_F1 + (vk - 0x70));
+    else {
+        switch (vk) {
+            case 0x0D: sym = XK_Return; break;
+            case 0x1B: sym = XK_Escape; break;
+            case 0x08: sym = XK_BackSpace; break;
+            case 0x09: sym = XK_Tab; break;
+            case 0x20: sym = XK_space; break;
+            case 0x10: sym = XK_Shift_L; break;
+            case 0x11: sym = XK_Control_L; break;
+            case 0x12: sym = XK_Alt_L; break;
+            case 0x14: sym = XK_Caps_Lock; break;
+            case 0x2E: sym = XK_Delete; break;
+            case 0x2D: sym = XK_Insert; break;
+            case 0x24: sym = XK_Home; break;
+            case 0x23: sym = XK_End; break;
+            case 0x21: sym = XK_Page_Up; break;
+            case 0x22: sym = XK_Page_Down; break;
+            case 0x25: sym = XK_Left; break;
+            case 0x26: sym = XK_Up; break;
+            case 0x27: sym = XK_Right; break;
+            case 0x28: sym = XK_Down; break;
+            case 0xBA: sym = XK_semicolon; break;
+            case 0xBB: sym = XK_equal; break;
+            case 0xBC: sym = XK_comma; break;
+            case 0xBD: sym = XK_minus; break;
+            case 0xBE: sym = XK_period; break;
+            case 0xBF: sym = XK_slash; break;
+            case 0xC0: sym = XK_grave; break;
+            case 0xDB: sym = XK_bracketleft; break;
+            case 0xDC: sym = XK_backslash; break;
+            case 0xDD: sym = XK_bracketright; break;
+            case 0xDE: sym = XK_apostrophe; break;
+            default: break;
+        }
+    }
+    if (sym == NoSymbol) { XCloseDisplay(dpy); return core::Result<void>::err("Unmapped virtual key"); }
+    KeyCode code = XKeysymToKeycode(dpy, sym);
+    if (code == 0) { XCloseDisplay(dpy); return core::Result<void>::err("No keycode for keysym"); }
+    XTestFakeKeyEvent(dpy, code, state == KeyState::Down, CurrentTime);
     XFlush(dpy);
     XCloseDisplay(dpy);
     return core::Result<void>::ok();
@@ -232,12 +278,27 @@ core::Result<void> LinuxRemoteInput::injectText(std::string_view text) {
 #if defined(__linux__) && defined(HAVE_X11) && defined(HAVE_X11_XTEST)
     Display* dpy = XOpenDisplay(nullptr);
     if (!dpy) return core::Result<void>::err("Failed to open X display");
-    for (char c : text) {
-        KeySym sym = static_cast<KeySym>(c);
+    for (unsigned char c : text) {
+        // Map through keysym name so Shift-modified glyphs resolve; press
+        // Shift explicitly when the keysym needs it.
+        char ch = static_cast<char>(c);
+        char name[2] = {ch, '\0'};
+        KeySym sym = XStringToKeysym(name);
+        if (sym == NoSymbol) sym = static_cast<KeySym>(c);
         KeyCode code = XKeysymToKeycode(dpy, sym);
+        if (code == 0) {
+            // Try upper/lower variant before giving up.
+            if (c >= 'a' && c <= 'z') code = XKeysymToKeycode(dpy, static_cast<KeySym>(c - 32));
+            else if (c >= 'A' && c <= 'Z') code = XKeysymToKeycode(dpy, static_cast<KeySym>(c + 32));
+        }
         if (code != 0) {
+            // Uppercase ASCII letters need Shift held on most layouts.
+            bool needShift = (c >= 'A' && c <= 'Z');
+            KeyCode shiftCode = needShift ? XKeysymToKeycode(dpy, XK_Shift_L) : 0;
+            if (needShift && shiftCode != 0) XTestFakeKeyEvent(dpy, shiftCode, True, CurrentTime);
             XTestFakeKeyEvent(dpy, code, True, CurrentTime);
             XTestFakeKeyEvent(dpy, code, False, CurrentTime);
+            if (needShift && shiftCode != 0) XTestFakeKeyEvent(dpy, shiftCode, False, CurrentTime);
         }
     }
     XFlush(dpy);
@@ -245,6 +306,33 @@ core::Result<void> LinuxRemoteInput::injectText(std::string_view text) {
     return core::Result<void>::ok();
 #else
     (void)text;
+    return core::Result<void>::err("Remote input injection not supported: X11/XTest unavailable");
+#endif
+}
+
+core::Result<void> LinuxRemoteInput::injectScroll(int deltaX, int deltaY, int x, int y) {
+#if defined(__linux__) && defined(HAVE_X11) && defined(HAVE_X11_XTEST)
+    Display* dpy = XOpenDisplay(nullptr);
+    if (!dpy) return core::Result<void>::err("Failed to open X display");
+    if (x >= 0 && y >= 0) XTestFakeMotionEvent(dpy, -1, x, y, CurrentTime);
+    auto clickBtn = [dpy](unsigned int btn, int steps) {
+        steps = std::abs(steps);
+        if (steps > 10) steps = 10;
+        for (int i = 0; i < steps; ++i) {
+            XTestFakeButtonEvent(dpy, btn, True, CurrentTime);
+            XTestFakeButtonEvent(dpy, btn, False, CurrentTime);
+        }
+    };
+    // X11 convention: button 4 = up, 5 = down, 6 = left, 7 = right.
+    if (deltaY > 0) clickBtn(4, (deltaY + 59) / 120);
+    else if (deltaY < 0) clickBtn(5, (-deltaY + 59) / 120);
+    if (deltaX > 0) clickBtn(7, (deltaX + 59) / 120);
+    else if (deltaX < 0) clickBtn(6, (-deltaX + 59) / 120);
+    XFlush(dpy);
+    XCloseDisplay(dpy);
+    return core::Result<void>::ok();
+#else
+    (void)deltaX; (void)deltaY; (void)x; (void)y;
     return core::Result<void>::err("Remote input injection not supported: X11/XTest unavailable");
 #endif
 }
@@ -787,8 +875,20 @@ core::Result<void> LinuxSessionManager::lockScreen(std::string_view lockMessage)
         execlp("loginctl", "loginctl", "lock-session", (char*)nullptr);
         _exit(1);
     } else if (pid > 0) {
+        int status = 0;
         // CRITICAL: Join OUTSIDE the lock to prevent deadlock
-        waitpid(pid, nullptr, 0);
+        waitpid(pid, &status, 0);
+        if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_isLocked = false;
+            core::Logger::instance().warn("loginctl lock-session failed with exit code " + std::to_string(WEXITSTATUS(status)));
+            return core::Result<void>::err("Failed to lock session via loginctl (exit code " + std::to_string(WEXITSTATUS(status)) + ")");
+        }
+    } else if (pid < 0) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_isLocked = false;
+        core::Logger::instance().warn("fork() failed for lock-session");
+        return core::Result<void>::err("fork() failed for lock-session");
     }
 #endif
     core::Logger::instance().info("Linux Session locked: " + sMessage);
@@ -813,10 +913,21 @@ core::Result<void> LinuxSessionManager::unlockScreen() {
         execlp("loginctl", "loginctl", "unlock-session", (char*)nullptr);
         _exit(1);
     } else if (pid > 0) {
+        int status = 0;
         // CRITICAL: Join OUTSIDE the lock to prevent deadlock
-        waitpid(pid, nullptr, 0);
+        waitpid(pid, &status, 0);
+        if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
+            core::Logger::instance().warn("loginctl unlock-session failed with exit code " + std::to_string(WEXITSTATUS(status)));
+            // Don't revert m_isLocked - local state may differ from reality
+        }
+    } else if (pid < 0) {
+        core::Logger::instance().warn("fork() failed for unlock-session");
+        return core::Result<void>::err("fork() failed for unlock-session");
     }
 #endif
+    core::Logger::instance().info("Linux Session unlocked");
+    return core::Result<void>::ok();
+}
     core::Logger::instance().info("Linux Session unlocked.");
     return core::Result<void>::ok();
 }

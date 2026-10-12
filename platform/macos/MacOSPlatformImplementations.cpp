@@ -19,6 +19,7 @@ core::Result<void> MacOSRemoteInput::injectMouseMove(int, int) { return core::Re
 core::Result<void> MacOSRemoteInput::injectMouseButton(MouseButton, KeyState, int, int) { return core::Result<void>::err("Unsupported on non-macOS"); }
 core::Result<void> MacOSRemoteInput::injectKey(uint32_t, KeyState) { return core::Result<void>::err("Unsupported on non-macOS"); }
 core::Result<void> MacOSRemoteInput::injectText(std::string_view) { return core::Result<void>::err("Unsupported on non-macOS"); }
+core::Result<void> MacOSRemoteInput::injectScroll(int, int, int, int) { return core::Result<void>::err("Unsupported on non-macOS"); }
 
 core::Result<void> MacOSClipboardControl::lockClipboard() { m_isLocked = true; return core::Result<void>::ok(); }
 core::Result<void> MacOSClipboardControl::unlockClipboard() { m_isLocked = false; return core::Result<void>::ok(); }

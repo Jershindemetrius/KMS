@@ -45,6 +45,7 @@ public:
     [[nodiscard]] core::Result<void> injectMouseButton(MouseButton button, KeyState state, int x, int y) override;
     [[nodiscard]] core::Result<void> injectKey(uint32_t virtualKey, KeyState state) override;
     [[nodiscard]] core::Result<void> injectText(std::string_view text) override;
+    [[nodiscard]] core::Result<void> injectScroll(int deltaX, int deltaY, int x, int y) override;
 };
 
 class LinuxClipboardControl : public IClipboardControl {
@@ -60,6 +61,10 @@ private:
     std::atomic<bool> m_isLocked{false};
     mutable std::mutex m_mutex;
     std::string m_clipboardText;
+    // Best-effort re-clear watchdog while locked (1s interval).
+    std::thread m_watchdogThread;
+    std::atomic<bool> m_watchdogStop{false};
+    void watchdogLoop();
 };
 
 class LinuxAppRestriction : public IAppRestriction {

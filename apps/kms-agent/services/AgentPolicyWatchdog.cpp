@@ -17,6 +17,12 @@ AgentPolicyWatchdog::AgentPolicyWatchdog()
     m_clipboardControl = platform::PlatformFactory::createClipboardControl();
     m_appRestriction = platform::PlatformFactory::createAppRestriction();
     m_sessionManager = platform::PlatformFactory::createSessionManager();
+    m_processManager = platform::PlatformFactory::createProcessManager();
+    if (!m_processManager) {
+        // Process termination stays with the AppRestriction worker; the
+        // manager handle is kept only for future direct enforcement.
+        KMS_LOG_WARN("AgentPolicyWatchdog: PlatformFactory::createProcessManager() returned null - blocked-app termination relies on AppRestriction worker");
+    }
 
     if (m_screenCapture) {
         m_screenCapture->onFrameAvailable([this](const platform::CapturedFrame& frame) {
@@ -114,7 +120,30 @@ void AgentPolicyWatchdog::applyPolicy(const core::LabSessionPolicy& policy) {
         }
     }
 
+    // 4. Screen Lock Policy: enforce Deny immediately (not only on
+    // fail-secure timeout) so a lock command takes effect on this heartbeat.
+    if (m_sessionManager) {
+        if (policy.screenLock == core::PolicyPermission::Deny) {
+            auto lockRes = m_sessionManager->lockScreen("Workstation locked by active lab policy");
+            if (!lockRes.isOk()) {
+                KMS_LOG_WARN("Failed to enforce screenLock policy: " + lockRes.error());
+            }
+        } else {
+            (void)m_sessionManager->unlockScreen();
+        }
+    }
+
     core::Logger::instance().info("Applied active lab session policy to local workstation.");
+}
+
+core::LabSessionPolicy AgentPolicyWatchdog::currentPolicy() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_currentPolicy;
+}
+
+const core::LabSessionPolicy& AgentPolicyWatchdog::getCurrentPolicy() const noexcept {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_currentPolicy;
 }
 
 void AgentPolicyWatchdog::resetToDefaultState() {

@@ -32,6 +32,7 @@ SEARCH_DIRS=(
 for bdir in "${SEARCH_DIRS[@]}"; do
     if [ -f "${bdir}/apps/kms-server/kms-server" ]; then
         cp "${bdir}/apps/kms-server/kms-server" "${APP_BUNDLE}/Contents/MacOS/"
+        [ -f "${bdir}/apps/kms-console/kms-console" ] && cp "${bdir}/apps/kms-console/kms-console" "${APP_BUNDLE}/Contents/MacOS/"
         [ -f "${bdir}/apps/kms-agent/kms-agent" ] && cp "${bdir}/apps/kms-agent/kms-agent" "${APP_BUNDLE}/Contents/MacOS/"
         [ -f "${bdir}/apps/kms-tools/kms-certgen" ] && cp "${bdir}/apps/kms-tools/kms-certgen" "${APP_BUNDLE}/Contents/MacOS/"
         BIN_COPIED=1
@@ -46,14 +47,28 @@ if [ "$BIN_COPIED" -eq 0 ]; then
 fi
 
 # 2. CFBundleExecutable launcher: create Contents/MacOS/KMS
+# Console first (full UI; it talks to the local server below), then server.
 cat << 'EOF' > "${APP_BUNDLE}/Contents/MacOS/KMS"
 #!/bin/bash
-# Karunya Monitoring System (KMS) - Native Launcher
+# Karunya Monitoring System (KMS) - Apple macOS Native Launcher
 CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [ -f "$CURRENT_DIR/kms-server" ]; then
+if [ -f "$CURRENT_DIR/kms-console" ]; then
+    if [ -f "$CURRENT_DIR/kms-server" ]; then
+        "$CURRENT_DIR/kms-server" --headless >/dev/null 2>&1 &
+    fi
+    if [ -f "$CURRENT_DIR/kms-agent" ]; then
+        "$CURRENT_DIR/kms-agent" >/dev/null 2>&1 &
+    fi
+    exec "$CURRENT_DIR/kms-console" "$@"
+elif [ -f "$CURRENT_DIR/kms-server" ]; then
+    if [ -f "$CURRENT_DIR/kms-agent" ]; then
+        "$CURRENT_DIR/kms-agent" >/dev/null 2>&1 &
+    fi
     exec "$CURRENT_DIR/kms-server" "$@"
+elif [ -f "$CURRENT_DIR/kms-agent" ]; then
+    exec "$CURRENT_DIR/kms-agent" "$@"
 else
-    echo "ERROR: kms-server not found in bundle."
+    echo "ERROR: KMS binary not found in application bundle."
     exit 1
 fi
 EOF

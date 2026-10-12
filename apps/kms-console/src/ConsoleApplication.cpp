@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <thread>
 #include <chrono>
+#include <cstdlib>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -55,6 +56,7 @@ void ConsoleApplication::parseArguments(int argc, char* argv[]) {
                       << "Environment Variables:\n"
                       << "  KMS_SERVER_HOST         Override server host\n"
                       << "  KMS_SERVER_PORT         Override server port\n";
+            shutdown();
             exit(0);
 
         } else if (arg == "--server" && i + 1 < argc) {
@@ -63,9 +65,16 @@ void ConsoleApplication::parseArguments(int argc, char* argv[]) {
             if (colonPos != std::string::npos) {
                 m_config.network.serverHost = serverStr.substr(0, colonPos);
                 try {
-                    m_config.network.serverPort = static_cast<uint16_t>(std::stoi(serverStr.substr(colonPos + 1)));
+                    int rawPort = std::stoi(serverStr.substr(colonPos + 1));
+                    if (rawPort < 1 || rawPort > 65535) {
+                        KMS_LOG_WARN("Invalid port number: " + serverStr.substr(colonPos + 1) + "; resetting to default 8080");
+                        m_config.network.serverPort = 8080;
+                    } else {
+                        m_config.network.serverPort = static_cast<uint16_t>(rawPort);
+                    }
                 } catch (...) {
-                    KMS_LOG_WARN("Invalid port number: " + serverStr.substr(colonPos + 1));
+                    KMS_LOG_WARN("Invalid port number: " + serverStr.substr(colonPos + 1) + "; resetting to default 8080");
+                    m_config.network.serverPort = 8080;
                 }
             } else {
                 m_config.network.serverHost = serverStr;
@@ -75,10 +84,18 @@ void ConsoleApplication::parseArguments(int argc, char* argv[]) {
             m_config.network.serverHost = argv[++i];
 
         } else if (arg == "--port" && i + 1 < argc) {
+            std::string portStr(argv[++i]);
             try {
-                m_config.network.serverPort = static_cast<uint16_t>(std::stoi(argv[++i]));
+                int rawPort = std::stoi(portStr);
+                if (rawPort < 1 || rawPort > 65535) {
+                    KMS_LOG_WARN("Invalid port number '" + portStr + "'; resetting to default 8080");
+                    m_config.network.serverPort = 8080;
+                } else {
+                    m_config.network.serverPort = static_cast<uint16_t>(rawPort);
+                }
             } catch (...) {
-                KMS_LOG_WARN("Invalid port number");
+                KMS_LOG_WARN("Invalid port number '" + portStr + "'; resetting to default 8080");
+                m_config.network.serverPort = 8080;
             }
         }
     }
@@ -101,6 +118,17 @@ bool ConsoleApplication::initialize() {
                 std::string serverDir = std::filesystem::path(serverExe).parent_path().string();
                 std::string quotedExe = "\"" + serverExe + "\"";
                 ShellExecuteA(nullptr, "open", quotedExe.c_str(), "--headless", serverDir.c_str(), SW_HIDE);
+                KMS_LOG_INFO("Auto-launched local KMS Server daemon: " + serverExe);
+                for (int i = 0; i < 25; ++i) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    if (KmsApiClient::instance().checkHealth().isOk()) {
+                        KMS_LOG_INFO("Local KMS Server daemon is healthy and connected.");
+                        break;
+                    }
+                }
+#else
+                std::string daemonCmd = "\"" + serverExe + "\" --headless &";
+                (void)std::system(daemonCmd.c_str());
                 KMS_LOG_INFO("Auto-launched local KMS Server daemon: " + serverExe);
                 for (int i = 0; i < 25; ++i) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -135,6 +163,14 @@ void ConsoleApplication::shutdown() {
 }
 
 bool ConsoleApplication::launchGui() {
+    // Export endpoint via env so Mac/Linux GUI inits that read KmsApiClient/env pick up host+port.
+#ifdef _WIN32
+    _putenv(("KMS_SERVER_HOST=" + m_config.network.serverHost).c_str());
+    _putenv(("KMS_SERVER_PORT=" + std::to_string(m_config.network.serverPort)).c_str());
+#else
+    setenv("KMS_SERVER_HOST", m_config.network.serverHost.c_str(), 1);
+    setenv("KMS_SERVER_PORT", std::to_string(m_config.network.serverPort).c_str(), 1);
+#endif
 #ifndef KMS_TEST_NO_GUI
 #if defined(_WIN32) || defined(__APPLE__)
     int exitCode = NativeDesktopApp::run(m_config.network.serverPort);

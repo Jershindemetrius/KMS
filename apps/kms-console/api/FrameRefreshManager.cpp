@@ -92,6 +92,8 @@ void FrameRefreshManager::setGridDevices(const std::vector<std::string>& deviceI
 
     for (auto it = m_cache.begin(); it != m_cache.end();) {
         if (validKeys.find(it->first) == validKeys.end()) {
+            // Clear requestInFlight for evicted keys to prevent permanent fetch starvation
+            m_pendingKeys.erase(it->first);
             it = m_cache.erase(it);
         } else {
             ++it;
@@ -297,8 +299,9 @@ void FrameRefreshManager::processRequest(const FrameRequest& req) {
     if (it != m_cache.end()) {
         it->second.requestInFlight = false;
 
-        // If focus request, verify focus generation match to prevent stale overwrites
-        if (!req.isThumb && req.focusGeneration != m_focusGeneration) {
+        // If focus request, verify focus generation match to prevent stale overwrites.
+        // Also apply to grid thumbnails to prevent stale overwrites during rapid focus changes.
+        if (req.focusGeneration != m_focusGeneration) {
             return;
         }
 

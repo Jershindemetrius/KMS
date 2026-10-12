@@ -49,6 +49,7 @@ public:
     [[nodiscard]] core::Result<void> injectMouseButton(MouseButton button, KeyState state, int x, int y) override;
     [[nodiscard]] core::Result<void> injectKey(uint32_t virtualKey, KeyState state) override;
     [[nodiscard]] core::Result<void> injectText(std::string_view text) override;
+    [[nodiscard]] core::Result<void> injectScroll(int deltaX, int deltaY, int x, int y) override;
 };
 
 class MacOSClipboardControl : public IClipboardControl {
