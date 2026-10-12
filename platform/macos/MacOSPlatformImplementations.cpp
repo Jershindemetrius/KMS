@@ -4,16 +4,54 @@
 
 namespace kms::platform::macos {
 
-MacOSScreenCapture::MacOSScreenCapture() = default;
+const char* captureLifecycleStateToString(CaptureLifecycleState state) {
+    switch (state) {
+        case CaptureLifecycleState::Stopped: return "Stopped";
+        case CaptureLifecycleState::Starting: return "Starting";
+        case CaptureLifecycleState::ActiveWaitingFrame: return "ActiveWaitingFrame";
+        case CaptureLifecycleState::ActiveReceiving: return "ActiveReceiving";
+        case CaptureLifecycleState::FailedPermission: return "FailedPermission";
+        case CaptureLifecycleState::FailedSetup: return "FailedSetup";
+        case CaptureLifecycleState::FailedStart: return "FailedStart";
+        case CaptureLifecycleState::StoppedUnexpectedly: return "StoppedUnexpectedly";
+    }
+    return "Unknown";
+}
+
+void CaptureSession::notifyStartupResult(CaptureLifecycleState st, core::Result<void> res) {
+    std::lock_guard<std::mutex> lock(completionMutex);
+    failureState = st;
+    if (!res.isOk()) failureMessage = res.error();
+    startResult = std::move(res);
+    startCompleted.store(true);
+    completionCv.notify_all();
+}
+void CaptureSession::deliverFrame(const uint8_t*, size_t, int, int, int, uint64_t) {}
+void CaptureSession::handleUnexpectedStop(const std::string&) {}
+void CaptureSession::stop() {
+    isStopped.store(true);
+    isCancelled.store(true);
+    completionCv.notify_all();
+}
+
+MacOSScreenCapture::MacOSScreenCapture(std::unique_ptr<IScreenCaptureBackend> backend)
+    : m_backend(std::move(backend)) {}
 MacOSScreenCapture::~MacOSScreenCapture() { stopCapture(); }
-core::Result<void> MacOSScreenCapture::initialize() { return core::Result<void>::ok(); }
+core::Result<void> MacOSScreenCapture::initialize() { return core::Result<void>::err("ScreenCaptureKit is only available on macOS"); }
 core::Result<void> MacOSScreenCapture::startCapture(int, int, int) { return core::Result<void>::err("macOS ScreenCapture requires macOS host"); }
-void MacOSScreenCapture::stopCapture() {}
+void MacOSScreenCapture::stopCapture() { m_state.store(CaptureLifecycleState::Stopped); }
 bool MacOSScreenCapture::isCapturing() const noexcept { return false; }
 std::vector<ScreenResolution> MacOSScreenCapture::getAvailableDisplays() const { return {}; }
-void MacOSScreenCapture::onFrameAvailable(FrameCallback) {}
-void MacOSScreenCapture::deliverFrame(const uint8_t*, size_t, int, int, int, uint64_t) {}
-void MacOSScreenCapture::captureWorker() {}
+void MacOSScreenCapture::onFrameAvailable(FrameCallback cb) { m_callback = std::move(cb); }
+CaptureLifecycleState MacOSScreenCapture::getLifecycleState() const noexcept { return m_state.load(); }
+std::string MacOSScreenCapture::getLastError() const { return m_lastError; }
+uint64_t MacOSScreenCapture::getFrameCount() const noexcept { return m_frameCount.load(); }
+bool MacOSScreenCapture::hasPermission() const noexcept { return false; }
+void MacOSScreenCapture::onFirstFrameReceived() {}
+void MacOSScreenCapture::onUnexpectedStop(CaptureLifecycleState st, const std::string& err) {
+    m_state.store(st);
+    m_lastError = err;
+}
 
 core::Result<void> MacOSRemoteInput::injectMouseMove(int, int) { return core::Result<void>::err("Unsupported on non-macOS"); }
 core::Result<void> MacOSRemoteInput::injectMouseButton(MouseButton, KeyState, int, int) { return core::Result<void>::err("Unsupported on non-macOS"); }

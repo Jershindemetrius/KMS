@@ -608,6 +608,19 @@ kms-server/fast:
 .PHONY : kms-server/fast
 
 #=============================================================================
+# Target rules for targets named kms-console
+
+# Build rule for target.
+kms-console: cmake_check_build_system
+	$(MAKE) $(MAKESILENT) -f CMakeFiles/Makefile2 kms-console
+.PHONY : kms-console
+
+# fast build rule for target.
+kms-console/fast:
+	$(MAKE) $(MAKESILENT) -f apps/kms-console/CMakeFiles/kms-console.dir/build.make apps/kms-console/CMakeFiles/kms-console.dir/build
+.PHONY : kms-console/fast
+
+#=============================================================================
 # Target rules for targets named kms-agent
 
 # Build rule for target.
@@ -691,6 +704,7 @@ help:
 	@echo "... NightlyUpdate"
 	@echo "... kms-agent"
 	@echo "... kms-certgen"
+	@echo "... kms-console"
 	@echo "... kms-server"
 	@echo "... kms_core"
 	@echo "... kms_database"

@@ -26,186 +26,124 @@
 
 #ifdef __APPLE__
 @interface KMSScreenStreamOutput : NSObject <SCStreamOutput>
-@property(nonatomic, assign) kms::platform::macos::MacOSScreenCapture* owner;
+@property(nonatomic, assign) std::weak_ptr<kms::platform::macos::CaptureSession>* weakSession;
 @end
 
 @implementation KMSScreenStreamOutput
+- (void)dealloc {
+    if (_weakSession) {
+        delete _weakSession;
+        _weakSession = nullptr;
+    }
+#if !__has_feature(objc_arc)
+    [super dealloc];
+#endif
+}
+
 - (void)stream:(SCStream*)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type {
     (void)stream;
-    if (type != SCStreamOutputTypeScreen || !self.owner || !CMSampleBufferIsValid(sampleBuffer)) return;
+    if (type != SCStreamOutputTypeScreen) return;
+    if (!sampleBuffer || !CMSampleBufferIsValid(sampleBuffer)) return;
+    if (!self.weakSession) return;
 
-    CVPixelBufferRef pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer);
-    if (!pixelBuffer || CVPixelBufferGetPixelFormatType(pixelBuffer) != kCVPixelFormatType_32BGRA) return;
+    auto session = self.weakSession->lock();
+    if (!session || session->isStopped.load()) return;
 
-    CVPixelBufferLockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
+    CVImageBufferRef imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer);
+    if (!imageBuffer) return;
+
+    CVPixelBufferRef pixelBuffer = (CVPixelBufferRef)imageBuffer;
+    if (CVPixelBufferGetPixelFormatType(pixelBuffer) != kCVPixelFormatType_32BGRA) return;
+
+    if (CVPixelBufferLockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) return;
+
     const auto* base = static_cast<const uint8_t*>(CVPixelBufferGetBaseAddress(pixelBuffer));
-    size_t size = CVPixelBufferGetDataSize(pixelBuffer);
     int width = static_cast<int>(CVPixelBufferGetWidth(pixelBuffer));
     int height = static_cast<int>(CVPixelBufferGetHeight(pixelBuffer));
     int stride = static_cast<int>(CVPixelBufferGetBytesPerRow(pixelBuffer));
-    if (size == 0 && width > 0 && height > 0) {
-        size = static_cast<size_t>(stride * height);
-    }
+    size_t size = static_cast<size_t>(stride * height);
+
     CMTime presentationTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
-    uint64_t timestampMs = presentationTime.timescale > 0
-        ? static_cast<uint64_t>((presentationTime.value * 1000) / presentationTime.timescale)
-        : 0;
-    if (base && size > 0) {
-        self.owner->deliverFrame(base, size, width, height, stride, timestampMs);
+    uint64_t timestampMs = 0;
+    if (CMTIME_IS_VALID(presentationTime) && presentationTime.timescale > 0) {
+        timestampMs = static_cast<uint64_t>((presentationTime.value * 1000) / presentationTime.timescale);
+    } else {
+        timestampMs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
     }
+
+    if (base && width > 0 && height > 0 && stride > 0 && size > 0) {
+        session->deliverFrame(base, size, width, height, stride, timestampMs);
+    }
+
     CVPixelBufferUnlockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
+}
+@end
+
+@interface KMSScreenStreamDelegate : NSObject <SCStreamDelegate>
+@property(nonatomic, assign) std::weak_ptr<kms::platform::macos::CaptureSession>* weakSession;
+@end
+
+@implementation KMSScreenStreamDelegate
+- (void)dealloc {
+    if (_weakSession) {
+        delete _weakSession;
+        _weakSession = nullptr;
+    }
+#if !__has_feature(objc_arc)
+    [super dealloc];
+#endif
+}
+
+- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+    (void)stream;
+    if (!self.weakSession) return;
+    auto session = self.weakSession->lock();
+    if (!session || session->isStopped.load()) return;
+
+    std::string errDesc = error ? std::string(error.localizedDescription.UTF8String) : "Screen capture stream stopped unexpectedly";
+    session->handleUnexpectedStop(errDesc);
 }
 @end
 #endif
 
 namespace kms::platform::macos {
 
-// -------------------------------------------------------------------------------------------------
-// 1. Screen Capture
-// -------------------------------------------------------------------------------------------------
-MacOSScreenCapture::MacOSScreenCapture() = default;
-MacOSScreenCapture::~MacOSScreenCapture() { stopCapture(); }
-
-core::Result<void> MacOSScreenCapture::initialize() {
-#ifdef __APPLE__
-    if (!CGPreflightScreenCaptureAccess()) {
-        return core::Result<void>::err("Screen Recording permission is required for ScreenCaptureKit");
+const char* captureLifecycleStateToString(CaptureLifecycleState state) {
+    switch (state) {
+        case CaptureLifecycleState::Stopped: return "Stopped";
+        case CaptureLifecycleState::Starting: return "Starting";
+        case CaptureLifecycleState::ActiveWaitingFrame: return "ActiveWaitingFrame";
+        case CaptureLifecycleState::ActiveReceiving: return "ActiveReceiving";
+        case CaptureLifecycleState::FailedPermission: return "FailedPermission";
+        case CaptureLifecycleState::FailedSetup: return "FailedSetup";
+        case CaptureLifecycleState::FailedStart: return "FailedStart";
+        case CaptureLifecycleState::StoppedUnexpectedly: return "StoppedUnexpectedly";
     }
-    return core::Result<void>::ok();
-#else
-    return core::Result<void>::err("ScreenCaptureKit is only available on macOS");
-#endif
+    return "Unknown";
 }
 
-core::Result<void> MacOSScreenCapture::startCapture(int targetFps, int targetWidth, int targetHeight) {
-#ifdef __APPLE__
-    auto initialized = initialize();
-    if (!initialized.isOk()) return initialized;
-    if (m_isCapturing) stopCapture();
-
-    m_targetFps = (targetFps > 0) ? targetFps : 2;
-    m_targetWidth = (targetWidth > 0) ? targetWidth : 1280;
-    m_targetHeight = (targetHeight > 0) ? targetHeight : 720;
-    m_stopRequested = false;
-
-    // Use semaphore to synchronize async SCStream setup
-    dispatch_semaphore_t setupSem = dispatch_semaphore_create(0);
-    __block MacOSScreenCapture* owner = this;
-    __block core::Result<void> setupResult = core::Result<void>::ok();
-    
-    [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES completionHandler:^(SCShareableContent* content, NSError* error) {
-        if (owner->m_stopRequested) {
-            dispatch_semaphore_signal(setupSem);
-            return;
+void CaptureSession::notifyStartupResult(CaptureLifecycleState st, core::Result<void> res) {
+    {
+        std::lock_guard<std::mutex> lock(completionMutex);
+        failureState = st;
+        if (!res.isOk()) {
+            failureMessage = res.error();
         }
-        if (error || content.displays.count == 0) {
-            setupResult = core::Result<void>::err("ScreenCaptureKit could not enumerate displays: " + (error ? std::string(error.localizedDescription.UTF8String) : "no display available"));
-            core::Logger::instance().error(setupResult.error());
-            dispatch_semaphore_signal(setupSem);
-            return;
-        }
-
-        SCDisplay* display = content.displays.firstObject;
-        SCContentFilter* filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
-        SCStreamConfiguration* configuration = [[SCStreamConfiguration alloc] init];
-        configuration.width = owner->m_targetWidth;
-        configuration.height = owner->m_targetHeight;
-        configuration.minimumFrameInterval = CMTimeMake(1, owner->m_targetFps);
-        configuration.pixelFormat = kCVPixelFormatType_32BGRA;
-        configuration.queueDepth = 3;
-
-        KMSScreenStreamOutput* output = [[KMSScreenStreamOutput alloc] init];
-        output.owner = owner;
-        dispatch_queue_t queue = dispatch_queue_create("org.kms.screencapture", DISPATCH_QUEUE_SERIAL);
-        SCStream* stream = [[SCStream alloc] initWithFilter:filter configuration:configuration delegate:nil];
-        NSError* outputError = nil;
-        if (![stream addStreamOutput:output type:SCStreamOutputTypeScreen sampleHandlerQueue:queue error:&outputError]) {
-            setupResult = core::Result<void>::err("ScreenCaptureKit output setup failed: " + (outputError ? std::string(outputError.localizedDescription.UTF8String) : "unknown error"));
-            core::Logger::instance().error(setupResult.error());
-            dispatch_semaphore_signal(setupSem);
-            return;
-        }
-
-        owner->m_stream = (void*)CFBridgingRetain(stream);
-        owner->m_streamOutput = (void*)CFBridgingRetain(output);
-        owner->m_sampleQueue = (void*)CFBridgingRetain(queue);
-        owner->m_isCapturing = true;
-        [stream startCaptureWithCompletionHandler:^(NSError* startError) {
-            if (startError) {
-                owner->m_isCapturing = false;
-                core::Logger::instance().error("ScreenCaptureKit start failed: " + std::string(startError.localizedDescription.UTF8String));
-            }
-            dispatch_semaphore_signal(setupSem);
-        }];
-    }];
-    
-    // Wait for async setup to complete (5 second timeout)
-    dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, 5LL * NSEC_PER_SEC);
-    long waitResult = dispatch_semaphore_wait(setupSem, deadline);
-    
-    // Return actual setup result, not optimistic "ok"
-    if (waitResult != 0) {
-        // Timeout occurred
-        owner->m_isCapturing = false;
-        return core::Result<void>::err("ScreenCaptureKit setup timed out");
+        startResult = std::move(res);
+        startCompleted.store(true);
     }
-    
-    return setupResult;
-#else
-    (void)targetFps; (void)targetWidth; (void)targetHeight;
-    return core::Result<void>::err("ScreenCaptureKit is only available on macOS");
-#endif
+    completionCv.notify_all();
 }
 
-void MacOSScreenCapture::stopCapture() {
-#ifdef __APPLE__
-    m_stopRequested = true;
-    // Invalidate the stream output owner first so late sample-buffer callbacks
-    // are dropped by the owner guard instead of touching a torn-down object.
-    if (m_streamOutput) {
-        KMSScreenStreamOutput* output = (__bridge KMSScreenStreamOutput*)m_streamOutput;
-        output.owner = nil;
-    }
-    if (m_stream) {
-        SCStream* stream = (__bridge SCStream*)m_stream;
-        [stream stopCaptureWithCompletionHandler:^(__unused NSError* error) {}];
-        CFRelease(m_stream);
-        m_stream = nullptr;
-    }
-    if (m_streamOutput) {
-        CFRelease(m_streamOutput);
-        m_streamOutput = nullptr;
-    }
-    if (m_sampleQueue) {
-        CFRelease(m_sampleQueue);
-        m_sampleQueue = nullptr;
-    }
-    m_isCapturing = false;
-#else
-    m_stopRequested = true;
-    m_isCapturing = false;
-#endif
-}
+void CaptureSession::deliverFrame(const uint8_t* data, size_t size, int width, int height, int stride, uint64_t timestampMs) {
+    if (isStopped.load()) return;
+    if (!data || size == 0 || width <= 0 || height <= 0 || stride <= 0) return;
 
-bool MacOSScreenCapture::isCapturing() const noexcept { return m_isCapturing; }
+    if (owner) {
+        owner->onFirstFrameReceived();
+    }
 
-std::vector<ScreenResolution> MacOSScreenCapture::getAvailableDisplays() const {
-#ifdef __APPLE__
-    CGDirectDisplayID mainDisplay = CGMainDisplayID();
-    size_t w = CGDisplayPixelsWide(mainDisplay);
-    size_t h = CGDisplayPixelsHigh(mainDisplay);
-    return { ScreenResolution{ .width = static_cast<int>(w), .height = static_cast<int>(h), .refreshRate = 60 } };
-#else
-    return { ScreenResolution{ .width = 1920, .height = 1080, .refreshRate = 60 } };
-#endif
-}
-
-void MacOSScreenCapture::onFrameAvailable(FrameCallback callback) {
-    std::lock_guard<std::mutex> lock(m_callbackMutex);
-    m_callback = std::move(callback);
-}
-
-void MacOSScreenCapture::deliverFrame(const uint8_t* data, size_t size, int width, int height, int stride, uint64_t timestampMs) {
     CapturedFrame frame;
     frame.buffer.assign(data, data + size);
     frame.width = width;
@@ -213,22 +151,464 @@ void MacOSScreenCapture::deliverFrame(const uint8_t* data, size_t size, int widt
     frame.stride = stride;
     frame.timestampMs = timestampMs;
     frame.isKeyFrame = true;
-    std::lock_guard<std::mutex> lock(m_callbackMutex);
-    if (m_callback) m_callback(frame);
+
+    FrameCallback cb;
+    {
+        std::lock_guard<std::mutex> lock(callbackMutex);
+        cb = callback;
+    }
+    if (cb) {
+        cb(frame);
+    }
 }
 
-void MacOSScreenCapture::captureWorker() {
-    using namespace std::chrono;
-    auto frameInterval = milliseconds(1000 / m_targetFps);
+void CaptureSession::handleUnexpectedStop(const std::string& errorDescription) {
+    if (isStopped.exchange(true)) return;
 
-    while (!m_stopRequested) {
-        auto startTime = steady_clock::now();
+    bool permissionRevoked = false;
+    if (owner && !owner->hasPermission()) {
+        permissionRevoked = true;
+    }
 
-        auto elapsed = duration_cast<milliseconds>(steady_clock::now() - startTime);
-        if (elapsed < frameInterval) {
-            std::this_thread::sleep_for(frameInterval - elapsed);
+    CaptureLifecycleState st = permissionRevoked ? CaptureLifecycleState::FailedPermission : CaptureLifecycleState::StoppedUnexpectedly;
+    std::string msg = permissionRevoked ? "Screen Recording permission was revoked in System Settings" : errorDescription;
+
+    if (owner) {
+        owner->onUnexpectedStop(st, msg);
+    }
+}
+
+void CaptureSession::stop() {
+    isStopped.store(true);
+    isCancelled.store(true);
+    completionCv.notify_all();
+
+#ifdef __APPLE__
+    SCStream* streamToStop = nullptr;
+    KMSScreenStreamOutput* outputToClean = nullptr;
+    KMSScreenStreamDelegate* delegateToClean = nullptr;
+    void* queueToClean = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(sessionMutex);
+        if (stream) {
+#if __has_feature(objc_arc)
+            streamToStop = (__bridge_transfer SCStream*)stream;
+#else
+            streamToStop = (SCStream*)stream;
+#endif
+            stream = nullptr;
+        }
+        if (output) {
+#if __has_feature(objc_arc)
+            outputToClean = (__bridge_transfer KMSScreenStreamOutput*)output;
+#else
+            outputToClean = (KMSScreenStreamOutput*)output;
+#endif
+            output = nullptr;
+        }
+        if (delegate) {
+#if __has_feature(objc_arc)
+            delegateToClean = (__bridge_transfer KMSScreenStreamDelegate*)delegate;
+#else
+            delegateToClean = (KMSScreenStreamDelegate*)delegate;
+#endif
+            delegate = nullptr;
+        }
+        if (sampleQueue) {
+            queueToClean = sampleQueue;
+            sampleQueue = nullptr;
         }
     }
+
+    if (outputToClean) {
+        if (outputToClean.weakSession) {
+            delete outputToClean.weakSession;
+            outputToClean.weakSession = nullptr;
+        }
+#if !__has_feature(objc_arc)
+        CFRelease((CFTypeRef)outputToClean);
+#endif
+    }
+    if (delegateToClean) {
+        if (delegateToClean.weakSession) {
+            delete delegateToClean.weakSession;
+            delegateToClean.weakSession = nullptr;
+        }
+#if !__has_feature(objc_arc)
+        CFRelease((CFTypeRef)delegateToClean);
+#endif
+    }
+
+    if (streamToStop) {
+        [streamToStop stopCaptureWithCompletionHandler:^(__unused NSError* err) {}];
+#if !__has_feature(objc_arc)
+        CFRelease((CFTypeRef)streamToStop);
+#endif
+    }
+    if (queueToClean) {
+#if !__has_feature(objc_arc)
+        CFRelease((CFTypeRef)queueToClean);
+#endif
+    }
+#endif
+}
+
+#ifdef __APPLE__
+class NativeScreenCaptureKitBackend : public IScreenCaptureBackend {
+public:
+    bool hasScreenRecordingPermission() override {
+        return CGPreflightScreenCaptureAccess();
+    }
+
+    void requestScreenRecordingPermission() override {
+        CGRequestScreenCaptureAccess();
+    }
+
+    void startStream(
+        int targetFps, int targetWidth, int targetHeight,
+        std::shared_ptr<CaptureSession> session,
+        std::function<void(core::Result<void>)> completionHandler
+    ) override {
+        std::weak_ptr<CaptureSession> weakSession = session;
+        [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES completionHandler:^(SCShareableContent* content, NSError* error) {
+            auto sess = weakSession.lock();
+            if (!sess || sess->isStopped.load()) {
+                completionHandler(core::Result<void>::err("Screen capture cancelled"));
+                return;
+            }
+
+            if (error || !content || content.displays.count == 0) {
+                std::string errMsg = "ScreenCaptureKit could not enumerate displays: " + (error ? std::string(error.localizedDescription.UTF8String) : "no display available");
+                core::Logger::instance().error(errMsg);
+                sess->failureState = CaptureLifecycleState::FailedSetup;
+                sess->failureMessage = errMsg;
+                completionHandler(core::Result<void>::err(errMsg));
+                return;
+            }
+
+            SCDisplay* display = content.displays.firstObject;
+            SCContentFilter* filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
+            SCStreamConfiguration* configuration = [[SCStreamConfiguration alloc] init];
+            configuration.width = targetWidth;
+            configuration.height = targetHeight;
+            configuration.minimumFrameInterval = CMTimeMake(1, targetFps);
+            configuration.pixelFormat = kCVPixelFormatType_32BGRA;
+            configuration.queueDepth = 3;
+            configuration.showsCursor = YES;
+
+            KMSScreenStreamOutput* output = [[KMSScreenStreamOutput alloc] init];
+            output.weakSession = new std::weak_ptr<CaptureSession>(sess);
+
+            KMSScreenStreamDelegate* delegate = [[KMSScreenStreamDelegate alloc] init];
+            delegate.weakSession = new std::weak_ptr<CaptureSession>(sess);
+
+            dispatch_queue_t queue = dispatch_queue_create("org.kms.screencapture.samplequeue", DISPATCH_QUEUE_SERIAL);
+            SCStream* stream = [[SCStream alloc] initWithFilter:filter configuration:configuration delegate:delegate];
+
+            NSError* outputError = nil;
+            if (![stream addStreamOutput:output type:SCStreamOutputTypeScreen sampleHandlerQueue:queue error:&outputError]) {
+                std::string errMsg = "ScreenCaptureKit output setup failed: " + (outputError ? std::string(outputError.localizedDescription.UTF8String) : "unknown error");
+                core::Logger::instance().error(errMsg);
+                sess->failureState = CaptureLifecycleState::FailedSetup;
+                sess->failureMessage = errMsg;
+                if (output.weakSession) {
+                    delete output.weakSession;
+                    output.weakSession = nullptr;
+                }
+                if (delegate.weakSession) {
+                    delete delegate.weakSession;
+                    delegate.weakSession = nullptr;
+                }
+                completionHandler(core::Result<void>::err(errMsg));
+                return;
+            }
+
+            {
+                std::lock_guard<std::mutex> lk(sess->sessionMutex);
+                sess->stream = (void*)CFBridgingRetain(stream);
+                sess->output = (void*)CFBridgingRetain(output);
+                sess->delegate = (void*)CFBridgingRetain(delegate);
+                sess->sampleQueue = (void*)CFBridgingRetain(queue);
+            }
+
+            [stream startCaptureWithCompletionHandler:^(NSError* startError) {
+                auto s = weakSession.lock();
+                if (!s || s->isStopped.load()) {
+                    completionHandler(core::Result<void>::err("Screen capture stopped during startup"));
+                    return;
+                }
+                if (startError) {
+                    std::string startErrMsg = "ScreenCaptureKit start failed: " + std::string(startError.localizedDescription.UTF8String);
+                    core::Logger::instance().error(startErrMsg);
+                    s->failureState = CaptureLifecycleState::FailedStart;
+                    s->failureMessage = startErrMsg;
+                    completionHandler(core::Result<void>::err(startErrMsg));
+                    return;
+                }
+
+                completionHandler(core::Result<void>::ok());
+            }];
+        }];
+    }
+
+    void stopStream(std::shared_ptr<CaptureSession> session) override {
+        if (session) {
+            session->stop();
+        }
+    }
+
+    std::vector<ScreenResolution> getAvailableDisplays() override {
+        CGDirectDisplayID mainDisplay = CGMainDisplayID();
+        size_t w = CGDisplayPixelsWide(mainDisplay);
+        size_t h = CGDisplayPixelsHigh(mainDisplay);
+        return { ScreenResolution{ .width = static_cast<int>(w), .height = static_cast<int>(h), .refreshRate = 60 } };
+    }
+};
+#endif
+
+// -------------------------------------------------------------------------------------------------
+// 1. Screen Capture
+// -------------------------------------------------------------------------------------------------
+MacOSScreenCapture::MacOSScreenCapture(std::unique_ptr<IScreenCaptureBackend> backend)
+    : m_backend(std::move(backend))
+{
+#ifdef __APPLE__
+    if (!m_backend) {
+        m_backend = std::make_unique<NativeScreenCaptureKitBackend>();
+    }
+#endif
+}
+
+MacOSScreenCapture::~MacOSScreenCapture() {
+    stopCapture();
+    onFrameAvailable(nullptr);
+}
+
+core::Result<void> MacOSScreenCapture::initialize() {
+    if (!m_backend) {
+        m_state.store(CaptureLifecycleState::FailedSetup);
+        m_lastError = "Screen capture backend is unavailable";
+        return core::Result<void>::err(m_lastError);
+    }
+    if (!m_backend->hasScreenRecordingPermission()) {
+        m_state.store(CaptureLifecycleState::FailedPermission);
+        m_lastError = "Screen Recording permission not granted (enable in System Settings > Privacy & Security > Screen Recording)";
+        return core::Result<void>::err(m_lastError);
+    }
+    return core::Result<void>::ok();
+}
+
+core::Result<void> MacOSScreenCapture::startCapture(int targetFps, int targetWidth, int targetHeight) {
+    // 1. Parameter validation
+    if (targetFps < 1 || targetFps > 120) {
+        std::lock_guard<std::mutex> lock(m_lifecycleMutex);
+        m_state.store(CaptureLifecycleState::Stopped);
+        m_lastError = "Invalid capture parameter: targetFps must be between 1 and 120 (received " + std::to_string(targetFps) + ")";
+        return core::Result<void>::err(m_lastError);
+    }
+    if (targetWidth < 16 || targetWidth > 7680 || targetHeight < 16 || targetHeight > 4320) {
+        std::lock_guard<std::mutex> lock(m_lifecycleMutex);
+        m_state.store(CaptureLifecycleState::Stopped);
+        m_lastError = "Invalid capture parameter: width and height must be positive and within valid display bounds (received "
+                      + std::to_string(targetWidth) + "x" + std::to_string(targetHeight) + ")";
+        return core::Result<void>::err(m_lastError);
+    }
+
+    if (!m_backend) {
+        std::lock_guard<std::mutex> lock(m_lifecycleMutex);
+        m_state.store(CaptureLifecycleState::FailedSetup);
+        m_lastError = "Screen capture backend is unavailable";
+        return core::Result<void>::err(m_lastError);
+    }
+
+    // 2. Permission check
+    if (!m_backend->hasScreenRecordingPermission()) {
+        std::lock_guard<std::mutex> lock(m_lifecycleMutex);
+        m_state.store(CaptureLifecycleState::FailedPermission);
+        m_lastError = "Screen Recording permission not granted (enable in System Settings > Privacy & Security > Screen Recording)";
+        return core::Result<void>::err(m_lastError);
+    }
+
+    // 3. Serialize lifecycle & stop existing session if active
+    std::shared_ptr<CaptureSession> session;
+    {
+        std::lock_guard<std::mutex> lock(m_lifecycleMutex);
+        std::shared_ptr<CaptureSession> oldSession;
+        if (m_currentSession) {
+            oldSession = std::move(m_currentSession);
+        }
+        if (oldSession) {
+            if (m_backend) {
+                m_backend->stopStream(oldSession);
+            } else {
+                oldSession->stop();
+            }
+        }
+
+        m_state.store(CaptureLifecycleState::Starting);
+        m_lastError.clear();
+        m_targetFps = targetFps;
+        m_targetWidth = targetWidth;
+        m_targetHeight = targetHeight;
+
+        session = std::make_shared<CaptureSession>();
+        session->owner = this;
+        session->targetFps = targetFps;
+        session->targetWidth = targetWidth;
+        session->targetHeight = targetHeight;
+        {
+            std::lock_guard<std::mutex> cbLock(m_callbackMutex);
+            session->callback = m_callback;
+        }
+
+        m_currentSession = session;
+    }
+
+    // 4. Kick off backend asynchronous start (WITHOUT holding m_lifecycleMutex)
+    std::weak_ptr<CaptureSession> weakSession = session;
+    m_backend->startStream(targetFps, targetWidth, targetHeight, session, [weakSession](core::Result<void> res) {
+        auto s = weakSession.lock();
+        if (!s) return;
+        if (s->isStopped.load()) return;
+        if (res.isOk()) {
+            s->notifyStartupResult(CaptureLifecycleState::ActiveWaitingFrame, res);
+        } else {
+            CaptureLifecycleState failureState = s->failureState != CaptureLifecycleState::Stopped ? s->failureState : CaptureLifecycleState::FailedStart;
+            s->notifyStartupResult(failureState, res);
+        }
+    });
+
+    // 5. Wait for startup completion safely (Deadlock-free!)
+    constexpr auto kTimeout = std::chrono::seconds(5);
+#ifdef __APPLE__
+    if ([NSThread isMainThread]) {
+        const auto deadline = std::chrono::steady_clock::now() + kTimeout;
+        while (!session->startCompleted.load() && std::chrono::steady_clock::now() < deadline) {
+            if (session->isStopped.load() || session->isCancelled.load()) {
+                break;
+            }
+            @autoreleasepool {
+                [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+            }
+        }
+    } else {
+        std::unique_lock<std::mutex> waitLock(session->completionMutex);
+        session->completionCv.wait_for(waitLock, kTimeout, [&] {
+            return session->startCompleted.load() || session->isStopped.load() || session->isCancelled.load();
+        });
+    }
+#else
+    {
+        std::unique_lock<std::mutex> waitLock(session->completionMutex);
+        session->completionCv.wait_for(waitLock, kTimeout, [&] {
+            return session->startCompleted.load() || session->isStopped.load() || session->isCancelled.load();
+        });
+    }
+#endif
+
+    // 6. Inspect startup result
+    std::lock_guard<std::mutex> lock(m_lifecycleMutex);
+    if (session->isStopped.load() || session->isCancelled.load()) {
+        m_state.store(CaptureLifecycleState::Stopped);
+        m_lastError = "Screen capture startup cancelled or stopped";
+        return core::Result<void>::err(m_lastError);
+    }
+
+    if (!session->startCompleted.load()) {
+        // Startup timed out!
+        session->stop();
+        m_state.store(CaptureLifecycleState::FailedStart);
+        m_lastError = "ScreenCaptureKit setup timed out after 5 seconds";
+        return core::Result<void>::err(m_lastError);
+    }
+
+    if (!session->startResult.isOk()) {
+        m_state.store(session->failureState != CaptureLifecycleState::Stopped ? session->failureState : CaptureLifecycleState::FailedStart);
+        m_lastError = session->failureMessage.empty() ? session->startResult.error() : session->failureMessage;
+        session->stop();
+        return core::Result<void>::err(m_lastError);
+    }
+
+    // Startup succeeded! Transition to ActiveWaitingFrame only if first frame hasn't already arrived
+    CaptureLifecycleState expectedStarting = CaptureLifecycleState::Starting;
+    m_state.compare_exchange_strong(expectedStarting, CaptureLifecycleState::ActiveWaitingFrame);
+    return core::Result<void>::ok();
+}
+
+void MacOSScreenCapture::stopCapture() {
+    std::shared_ptr<CaptureSession> sessionToStop;
+    {
+        std::lock_guard<std::mutex> lock(m_lifecycleMutex);
+        if (m_state.load() == CaptureLifecycleState::Stopped && !m_currentSession) {
+            return;
+        }
+        sessionToStop = std::move(m_currentSession);
+        m_state.store(CaptureLifecycleState::Stopped);
+    }
+    if (sessionToStop) {
+        if (m_backend) {
+            m_backend->stopStream(sessionToStop);
+        } else {
+            sessionToStop->stop();
+        }
+    }
+}
+
+bool MacOSScreenCapture::isCapturing() const noexcept {
+    auto st = m_state.load();
+    return st == CaptureLifecycleState::ActiveWaitingFrame || st == CaptureLifecycleState::ActiveReceiving;
+}
+
+std::vector<ScreenResolution> MacOSScreenCapture::getAvailableDisplays() const {
+    if (m_backend) {
+        return m_backend->getAvailableDisplays();
+    }
+    return {};
+}
+
+void MacOSScreenCapture::onFrameAvailable(FrameCallback callback) {
+    std::lock_guard<std::mutex> lock(m_callbackMutex);
+    m_callback = std::move(callback);
+    std::lock_guard<std::mutex> lifecycleLock(m_lifecycleMutex);
+    if (m_currentSession) {
+        std::lock_guard<std::mutex> cbLock(m_currentSession->callbackMutex);
+        m_currentSession->callback = m_callback;
+    }
+}
+
+CaptureLifecycleState MacOSScreenCapture::getLifecycleState() const noexcept {
+    return m_state.load();
+}
+
+std::string MacOSScreenCapture::getLastError() const {
+    std::lock_guard<std::mutex> lock(m_lifecycleMutex);
+    return m_lastError;
+}
+
+uint64_t MacOSScreenCapture::getFrameCount() const noexcept {
+    return m_frameCount.load();
+}
+
+bool MacOSScreenCapture::hasPermission() const noexcept {
+    return m_backend ? m_backend->hasScreenRecordingPermission() : false;
+}
+
+void MacOSScreenCapture::onFirstFrameReceived() {
+    auto current = m_state.load();
+    while (current == CaptureLifecycleState::ActiveWaitingFrame || current == CaptureLifecycleState::Starting) {
+        if (m_state.compare_exchange_weak(current, CaptureLifecycleState::ActiveReceiving)) {
+            core::Logger::instance().info("[MacOSScreenCapture] First frame received, transition to ActiveReceiving");
+            break;
+        }
+    }
+    m_frameCount.fetch_add(1, std::memory_order_relaxed);
+}
+
+void MacOSScreenCapture::onUnexpectedStop(CaptureLifecycleState failureState, const std::string& errorMsg) {
+    std::lock_guard<std::mutex> lock(m_lifecycleMutex);
+    m_state.store(failureState);
+    m_lastError = errorMsg;
+    core::Logger::instance().error("[MacOSScreenCapture] Stream stopped unexpectedly: " + errorMsg);
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -699,9 +1079,16 @@ core::Result<void> MacOSSessionManager::lockScreen(std::string_view lockMessage)
         {
             std::lock_guard<std::mutex> lock(selfPtr->m_mutex);
             if (selfPtr->m_curtainWindow) {
+#if __has_feature(objc_arc)
                 NSWindow *oldCurtain = (__bridge_transfer NSWindow*)selfPtr->m_curtainWindow;
+#else
+                NSWindow *oldCurtain = (NSWindow*)selfPtr->m_curtainWindow;
+#endif
                 [oldCurtain orderOut:nil];
                 [oldCurtain close];
+#if !__has_feature(objc_arc)
+                CFRelease((CFTypeRef)oldCurtain);
+#endif
                 selfPtr->m_curtainWindow = nullptr;
             }
         }
@@ -759,7 +1146,6 @@ core::Result<void> MacOSSessionManager::lockScreen(std::string_view lockMessage)
     });
 
     // 2. Invoke macOS display sleep (fork outside lock to prevent deadlock)
-#ifdef __APPLE__
     pid_t pid = fork();
     if (pid == 0) {
         int devNull = open("/dev/null", O_RDWR);
@@ -790,10 +1176,17 @@ core::Result<void> MacOSSessionManager::unlockScreen() {
     dispatch_async(dispatch_get_main_queue(), ^{
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_curtainWindow) {
+#if __has_feature(objc_arc)
             NSWindow *curtain = (__bridge_transfer NSWindow*)m_curtainWindow;
+#else
+            NSWindow *curtain = (NSWindow*)m_curtainWindow;
+#endif
             m_curtainWindow = nullptr;
             [curtain orderOut:nil];
             [curtain close];
+#if !__has_feature(objc_arc)
+            CFRelease((CFTypeRef)curtain);
+#endif
         }
     });
 #endif
@@ -816,11 +1209,20 @@ core::Result<void> MacOSSessionManager::displayBroadcastMessage(std::string_view
             [alert setInformativeText:bodyStr];
             [alert addButtonWithTitle:@"Dismiss"];
             
-            // Use non-blocking completion handler instead of runModal to prevent main queue blockage
-            [alert beginSheetModalForWindow:nil completionHandler:^(NSModalResponse response) {
-                (void)response;
+            NSWindow *targetWindow = [NSApp keyWindow] ? [NSApp keyWindow] : [NSApp mainWindow];
+            if (targetWindow) {
+                [alert beginSheetModalForWindow:targetWindow completionHandler:^(NSModalResponse response) {
+                    (void)response;
+#if !__has_feature(objc_arc)
+                    [alert release];
+#endif
+                }];
+            } else {
+                [alert runModal];
+#if !__has_feature(objc_arc)
                 [alert release];
-            }];
+#endif
+            }
         });
     }
 #endif

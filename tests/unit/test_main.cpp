@@ -20,6 +20,8 @@ extern "C" {
     void runStressResourcesTests();
 }
 
+void runMacOSScreenCaptureTests();
+
 void testBulkCsvImport();
 void testPolicyWatchdogFailSafe();
 void test60DeviceScaleConcurrency();
@@ -68,7 +70,7 @@ int main(int argc, char* argv[]) {
         "binding", "agent", "secneg", "crossplatform", "apipaths",
         "offlinedb", "secbound", "bulk", "watchdog", "scale60",
         "frames304", "reconnect", "stress-screen", "stress-res",
-        "tls", "classmgmt", "hardening24"
+        "tls", "classmgmt", "hardening24", "macscreen"
     };
     if (listOnly) {
         for (const char* n : kSuiteNames) std::cout << n << "\n";
@@ -155,6 +157,9 @@ int main(int argc, char* argv[]) {
 
     // 12. Complete Logical, Security, and Device Hardening Suite (24 Integration Scenarios)
     if (want("hardening24")) kms::tests::testCompleteHardeningIntegration24Scenarios();
+
+    // 13. macOS Screen Capture Lifecycle Repair Suite (PHASE 1)
+    if (want("macscreen")) runMacOSScreenCaptureTests();
 
     // Clean up test database file
     kms::db::DatabaseManager::instance().disconnect();

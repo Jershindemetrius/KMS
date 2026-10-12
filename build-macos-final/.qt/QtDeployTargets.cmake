@@ -6,6 +6,8 @@ set(__QT_DEPLOY_TARGET_kms_database_FILE /Users/Jivithesh/Desktop/PROJECTS/KMS/b
 set(__QT_DEPLOY_TARGET_kms_database_TYPE STATIC_LIBRARY)
 set(__QT_DEPLOY_TARGET_kms-server_FILE /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final/apps/kms-server/kms-server)
 set(__QT_DEPLOY_TARGET_kms-server_TYPE EXECUTABLE)
+set(__QT_DEPLOY_TARGET_kms-console_FILE /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final/apps/kms-console/kms-console.app/Contents/MacOS/kms-console)
+set(__QT_DEPLOY_TARGET_kms-console_TYPE EXECUTABLE)
 set(__QT_DEPLOY_TARGET_kms-agent_FILE /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final/apps/kms-agent/kms-agent)
 set(__QT_DEPLOY_TARGET_kms-agent_TYPE EXECUTABLE)
 set(__QT_DEPLOY_TARGET_kms-certgen_FILE /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final/apps/kms-tools/kms-certgen)
