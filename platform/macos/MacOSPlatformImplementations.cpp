@@ -68,10 +68,37 @@ core::Result<void> MacOSClipboardControl::setText(std::string_view text) { if (m
 
 MacOSAppRestriction::MacOSAppRestriction() = default;
 MacOSAppRestriction::~MacOSAppRestriction() { (void)clearRestrictions(); }
-core::Result<void> MacOSAppRestriction::applyRestrictions(const std::vector<std::string>&, const std::vector<std::string>&, bool) { m_isActive = true; return core::Result<void>::ok(); }
-core::Result<void> MacOSAppRestriction::clearRestrictions() { m_isActive = false; return core::Result<void>::ok(); }
+core::Result<void> MacOSAppRestriction::applyRestrictions(const std::vector<std::string>& b, const std::vector<std::string>& a, bool s) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_blockedApps = b;
+    m_allowedApps = a;
+    m_blockAppSwitching = s;
+    m_isActive = true;
+    return core::Result<void>::ok();
+}
+core::Result<void> MacOSAppRestriction::clearRestrictions() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_isActive = false;
+    m_blockedApps.clear();
+    m_allowedApps.clear();
+    return core::Result<void>::ok();
+}
 bool MacOSAppRestriction::isRestrictionActive() const noexcept { return m_isActive.load(); }
+std::vector<std::string> MacOSAppRestriction::getBlockedApps() const { std::lock_guard<std::mutex> lock(m_mutex); return m_blockedApps; }
+std::vector<std::string> MacOSAppRestriction::getAllowedApps() const { std::lock_guard<std::mutex> lock(m_mutex); return m_allowedApps; }
+bool MacOSAppRestriction::isAppSwitchingBlocked() const noexcept { return m_blockAppSwitching; }
 void MacOSAppRestriction::monitorWorker() {}
+
+bool MacOSAppRestriction::shouldTerminateApp(
+    std::string_view bundleId,
+    std::string_view appName,
+    uint32_t pid,
+    const std::vector<std::string>& blockedList,
+    const std::vector<std::string>& allowedList
+) {
+    (void)bundleId; (void)appName; (void)pid; (void)blockedList; (void)allowedList;
+    return false;
+}
 
 std::string MacOSSystemInfo::getHostname() { return "macOS-workstation"; }
 std::vector<std::string> MacOSSystemInfo::getMacAddresses() { return {}; }
@@ -102,19 +129,31 @@ bool MacOSPermissions::hasAccessibilityPermission() { return false; }
 bool MacOSPermissions::isRunningAsAdministrator() { return false; }
 core::Result<void> MacOSPermissions::requestPermissions() { return core::Result<void>::err("Unsupported on non-macOS"); }
 
+struct SessionContext {
+    std::atomic<bool> isLocked{false};
+    std::string message;
+};
+
+MacOSSessionManager::MacOSSessionManager() : m_context(std::make_shared<SessionContext>()) {}
+MacOSSessionManager::~MacOSSessionManager() = default;
+
 core::Result<void> MacOSSessionManager::lockScreen(std::string_view lockMessage) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_isLocked = true;
-    m_lockMessage = std::string(lockMessage);
+    if (m_context) {
+        m_context->isLocked = true;
+        m_context->message = std::string(lockMessage);
+    }
     return core::Result<void>::ok();
 }
 core::Result<void> MacOSSessionManager::unlockScreen() {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_isLocked = false;
+    if (m_context) {
+        m_context->isLocked = false;
+    }
     return core::Result<void>::ok();
 }
-bool MacOSSessionManager::isScreenLocked() const noexcept { return m_isLocked.load(); }
+bool MacOSSessionManager::isScreenLocked() const noexcept { return m_context ? m_context->isLocked.load() : false; }
 core::Result<void> MacOSSessionManager::displayBroadcastMessage(std::string_view, std::string_view) { return core::Result<void>::err("Unsupported on non-macOS"); }
+size_t MacOSSessionManager::getCurtainWindowCount() const { return 0; }
+std::string MacOSSessionManager::getLockMessage() const { return m_context ? m_context->message : ""; }
 
 } // namespace kms::platform::macos
 

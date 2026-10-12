@@ -29,19 +29,83 @@ namespace kms::core {
 }
 
 [[nodiscard]] inline std::string normalizeMac(std::string_view mac) {
+    // 1. Trim leading and trailing whitespace
+    size_t start = 0;
+    while (start < mac.size() && (mac[start] == ' ' || mac[start] == '\t' || mac[start] == '\r' || mac[start] == '\n')) {
+        ++start;
+    }
+    size_t end = mac.size();
+    while (end > start && (mac[end - 1] == ' ' || mac[end - 1] == '\t' || mac[end - 1] == '\r' || mac[end - 1] == '\n')) {
+        --end;
+    }
+    std::string_view trimmed = mac.substr(start, end - start);
+    if (trimmed.empty()) {
+        return "";
+    }
+
+    // 2. Syntax validation and format recognition
+    // Accepted formats:
+    // - Colon-separated: 17 chars (XX:XX:XX:XX:XX:XX)
+    // - Hyphen-separated: 17 chars (XX-XX-XX-XX-XX-XX)
+    // - Dot-separated (Cisco): 14 chars (XXXX.XXXX.XXXX)
+    // - Bare hex: 12 chars (XXXXXXXXXXXX)
+    char delimiter = 0;
+    if (trimmed.size() == 17) {
+        if (trimmed[2] == ':' && trimmed[5] == ':' && trimmed[8] == ':' && trimmed[11] == ':' && trimmed[14] == ':') {
+            delimiter = ':';
+        } else if (trimmed[2] == '-' && trimmed[5] == '-' && trimmed[8] == '-' && trimmed[11] == '-' && trimmed[14] == '-') {
+            delimiter = '-';
+        } else {
+            return "";
+        }
+    } else if (trimmed.size() == 14) {
+        if (trimmed[4] == '.' && trimmed[9] == '.') {
+            delimiter = '.';
+        } else {
+            return "";
+        }
+    } else if (trimmed.size() == 12) {
+        delimiter = 0;
+    } else {
+        return "";
+    }
+
     std::string hex;
     hex.reserve(12);
-    for (char c : mac) {
+    for (size_t i = 0; i < trimmed.size(); ++i) {
+        char c = trimmed[i];
+        if (delimiter != 0 && c == delimiter) {
+            continue;
+        }
         if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
             hex.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        } else {
+            // Any invalid non-hex character rejected
+            return "";
         }
     }
+
     if (hex.size() != 12) {
         return "";
     }
+
+    // 3. Reject all-zeroes and all-ones (broadcast)
     if (hex == "000000000000" || hex == "ffffffffffff") {
         return "";
     }
+
+    // 4. Reject multicast addresses (least significant bit of first octet is 1)
+    // hex[1] is the low nibble of the first octet.
+    char lowNibble = hex[1];
+    int lowVal = (lowNibble >= '0' && lowNibble <= '9') ? (lowNibble - '0') : (lowNibble - 'a' + 10);
+    if ((lowVal & 0x01) != 0) {
+        // Multicast / Group address (e.g. 01:00:5e:..., 33:33:..., ff:ff:...)
+        return "";
+    }
+
+    // Note: Locally administered unicast has bit 1 == 1 (lowVal & 0x02 != 0) and bit 0 == 0 (lowVal & 0x01 == 0),
+    // which is preserved! E.g. 02:xx:xx:xx:xx:xx is valid.
+
     std::string result;
     result.reserve(17);
     for (size_t i = 0; i < 12; i += 2) {

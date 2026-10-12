@@ -153,12 +153,26 @@ public:
     [[nodiscard]] core::Result<void> clearRestrictions() override;
     [[nodiscard]] bool isRestrictionActive() const noexcept override;
 
+    [[nodiscard]] std::vector<std::string> getBlockedApps() const;
+    [[nodiscard]] std::vector<std::string> getAllowedApps() const;
+    [[nodiscard]] bool isAppSwitchingBlocked() const noexcept;
+
+    // Pure matcher helper for deterministic policy verification
+    static bool shouldTerminateApp(
+        std::string_view bundleId,
+        std::string_view appName,
+        uint32_t pid,
+        const std::vector<std::string>& blockedList,
+        const std::vector<std::string>& allowedList
+    );
+
 private:
     void monitorWorker();
 
     std::atomic<bool> m_isActive{false};
     std::atomic<bool> m_stopRequested{false};
-    std::mutex m_mutex;
+    mutable std::mutex m_mutex;
+    std::condition_variable m_cv;
     std::vector<std::string> m_blockedApps;
     std::vector<std::string> m_allowedApps;
     bool m_blockAppSwitching{false};
@@ -191,18 +205,24 @@ public:
     [[nodiscard]] core::Result<void> requestPermissions() override;
 };
 
+struct SessionContext;
+
 class MacOSSessionManager : public ISessionManager {
 public:
+    MacOSSessionManager();
+    ~MacOSSessionManager() override;
+
     [[nodiscard]] core::Result<void> lockScreen(std::string_view lockMessage) override;
     [[nodiscard]] core::Result<void> unlockScreen() override;
     [[nodiscard]] bool isScreenLocked() const noexcept override;
     [[nodiscard]] core::Result<void> displayBroadcastMessage(std::string_view title, std::string_view body) override;
 
+    // Diagnostics / Test inspection
+    [[nodiscard]] size_t getCurtainWindowCount() const;
+    [[nodiscard]] std::string getLockMessage() const;
+
 private:
-    std::atomic<bool> m_isLocked{false};
-    std::string m_lockMessage;
-    mutable std::mutex m_mutex;
-    void* m_curtainWindow{nullptr};
+    std::shared_ptr<SessionContext> m_context;
 };
 
 } // namespace kms::platform::macos
