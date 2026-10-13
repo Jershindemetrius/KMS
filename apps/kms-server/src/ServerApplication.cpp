@@ -433,6 +433,7 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
 
 int ServerApplication::run(int argc, char* argv[]) {
     bool headless = false;
+    core::PathManager::instance().initializeEnvironment();
     config::ServerConfig cfg = config::ServerConfig::loadFromFileOrDefault(core::PathManager::instance().getServerConfigFilePath());
 
     for (int i = 1; i < argc; ++i) {

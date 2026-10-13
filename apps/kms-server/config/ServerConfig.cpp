@@ -85,7 +85,10 @@ ServerConfig ServerConfig::deserialize(std::string_view jsonStr) {
         cfg.database.port = static_cast<uint16_t>(db["port"].asInt(5432));
         cfg.database.dbName = db["dbName"].asStringOr("kms_db");
         cfg.database.user = db["user"].asStringOr("postgres");
-        cfg.database.password = db["password"].asStringOr(cfg.database.password);
+        std::string rawPass = db["password"].asString();
+        if (!rawPass.empty()) {
+            cfg.database.password = rawPass;
+        }
         cfg.database.maxPoolSize = db["maxPoolSize"].asInt(20);
         cfg.database.connectTimeoutSeconds = db["connectTimeoutSeconds"].asInt(5);
         cfg.database.sslMode = db["sslMode"].asStringOr("prefer");

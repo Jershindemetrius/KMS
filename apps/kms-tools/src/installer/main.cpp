@@ -231,6 +231,47 @@ static void writeCleanDatabaseIfMissing(const std::wstring& dbPath) {
     }
 }
 
+static void writeDefaultServerConfigIfMissing(const std::wstring& cfgPath) {
+    if (!fs::exists(cfgPath)) {
+        try {
+            fs::path p(cfgPath);
+            if (p.has_parent_path()) {
+                fs::create_directories(p.parent_path());
+            }
+            std::ofstream f(cfgPath);
+            f << "{\n"
+              << "  \"server\": {\n"
+              << "    \"name\": \"Karunya Monitoring System Server\",\n"
+              << "    \"environment\": \"Campus-Production\",\n"
+              << "    \"version\": \"1.0.0\"\n"
+              << "  },\n"
+              << "  \"network\": {\n"
+              << "    \"bindAddress\": \"0.0.0.0\",\n"
+              << "    \"httpPort\": 8080,\n"
+              << "    \"httpsPort\": 8443,\n"
+              << "    \"wssPort\": 8444,\n"
+              << "    \"enableTls\": false\n"
+              << "  },\n"
+              << "  \"database\": {\n"
+              << "    \"storageBackend\": \"postgres\",\n"
+              << "    \"host\": \"127.0.0.1\",\n"
+              << "    \"port\": 5432,\n"
+              << "    \"dbName\": \"kms_db\",\n"
+              << "    \"user\": \"postgres\",\n"
+              << "    \"password\": \"Zanvis@2026\",\n"
+              << "    \"sslMode\": \"prefer\"\n"
+              << "  },\n"
+              << "  \"monitoring\": {\n"
+              << "    \"maxGridFps\": 10,\n"
+              << "    \"maxFocusFps\": 30,\n"
+              << "    \"heartbeatTimeoutSeconds\": 15,\n"
+              << "    \"maxConcurrentDevices\": 120\n"
+              << "  }\n"
+              << "}\n";
+        } catch (...) {}
+    }
+}
+
 static bool runNetshHidden(const std::wstring& args) {
     std::wstring cmd = L"netsh.exe " + args;
     STARTUPINFOW si = {};
@@ -380,16 +421,24 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
     }
     Sleep(100);
 
-    // Write default database
+    // Write default database and server configuration
     if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 80, 0);
-    g_statusText = L"Initializing Database & Master Admin Account...";
+    g_statusText = L"Initializing Database & Master Configuration...";
     if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
     writeCleanDatabaseIfMissing((dataDir / "kms_database.json").wstring());
+    writeDefaultServerConfigIfMissing((target / "config" / "server_config.json").wstring());
+
     wchar_t localApp[MAX_PATH] = {};
     if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, localApp))) {
         fs::path appDataDb = fs::path(localApp) / "Karunya" / "KMS" / "data" / "kms_database.json";
         writeCleanDatabaseIfMissing(appDataDb.wstring());
     }
+    wchar_t roamingApp[MAX_PATH] = {};
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, roamingApp))) {
+        fs::path appDataCfg = fs::path(roamingApp) / "Karunya" / "KMS" / "config" / "server_config.json";
+        writeDefaultServerConfigIfMissing(appDataCfg.wstring());
+    }
+    writeDefaultServerConfigIfMissing(L"C:\\ProgramData\\Karunya\\KMS\\config\\server_config.json");
     Sleep(100);
 
     // Create Shortcuts

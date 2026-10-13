@@ -16,7 +16,7 @@ struct DatabaseSettings {
     uint16_t port{5432};
     std::string dbName{"kms_db"};
     std::string user{"postgres"};
-    std::string password{""};
+    std::string password{"Zanvis@2026"};
     int maxPoolSize{20};
     int connectTimeoutSeconds{5};
     std::string sslMode{"prefer"};
