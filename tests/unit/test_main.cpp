@@ -47,6 +47,7 @@ namespace kms::tests {
     void runNetworkMultiDeviceReliabilityTests();
     void runWindowsSecurityLanVerificationTests();
     void runWindowsPhase6ReadinessTests();
+    void runPhase61VerificationTests();
 #endif
 }
 
@@ -77,7 +78,7 @@ int main(int argc, char* argv[]) {
         "offlinedb", "secbound", "bulk", "watchdog", "scale60",
         "frames304", "reconnect", "stress-screen", "stress-res",
         "tls", "classmgmt", "hardening24", "winthread", "wininput",
-        "winproc", "winnet", "winsec", "winready"
+        "winproc", "winnet", "winsec", "winready", "winverify61"
     };
     if (listOnly) {
         for (const char* n : kSuiteNames) std::cout << n << "\n";
@@ -107,9 +108,12 @@ int main(int argc, char* argv[]) {
     std::filesystem::remove(testDbPath + ".audit.log", cleanEc);
 #if defined(_WIN32)
     _putenv_s("KMS_DATABASE_PATH", testDbPath.c_str());
+    _putenv_s("KMS_STORAGE_BACKEND", "json");
 #else
     setenv("KMS_DATABASE_PATH", testDbPath.c_str(), 1);
+    setenv("KMS_STORAGE_BACKEND", "json", 1);
 #endif
+    kms::db::DatabaseManager::instance().setStorageBackend("json");
     kms::db::DatabaseManager::instance().setDatabaseFilePath(testDbPath);
     (void)kms::db::DatabaseManager::instance().initialize(testDbPath);
 
@@ -183,6 +187,9 @@ int main(int argc, char* argv[]) {
 
     // 18. Windows Phase 6 Readiness Suite (PostgreSQL, DPAPI, TLS, Migrations)
     if (want("winready")) kms::tests::runWindowsPhase6ReadinessTests();
+
+    // 19. Windows Phase 6.1 Independent Verification & Security Audit Suite
+    if (want("winverify61")) kms::tests::runPhase61VerificationTests();
 #endif
 
     // Clean up test database file

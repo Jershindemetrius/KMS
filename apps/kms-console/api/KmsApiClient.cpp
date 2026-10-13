@@ -432,8 +432,7 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
             }
 
             bool hostMatch = (X509_check_host(peerCert, resolveHost.c_str(), resolveHost.length(), 0, nullptr) == 1) ||
-                             (X509_check_ip_asc(peerCert, resolveHost.c_str(), 0) == 1) ||
-                             (resolveHost == "127.0.0.1" || resolveHost == "localhost");
+                             (X509_check_ip_asc(peerCert, resolveHost.c_str(), 0) == 1);
             X509_free(peerCert);
 
             if (!hostMatch) {

@@ -48,6 +48,7 @@ public:
     void setStorageBackend(const std::string& backend);
     [[nodiscard]] PostgresClient* getPostgresClient() const;
     [[nodiscard]] core::Result<PostgresClient::MigrationStats> migrateJsonToPostgres(const std::string& jsonPath = "");
+    [[nodiscard]] core::Result<void> exportPostgresToJson(const std::string& targetJsonPath) const;
 
     void setDatabaseFilePath(const std::string& path);
     [[nodiscard]] const std::string& getDatabaseFilePath() const;

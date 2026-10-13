@@ -350,6 +350,17 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
     }
 
     // 3. DatabaseManager initialization (Single Authoritative Database)
+    db::DatabaseConfig dbCfg;
+    dbCfg.storageBackend = m_config.database.storageBackend;
+    dbCfg.host = m_config.database.host;
+    dbCfg.port = m_config.database.port;
+    dbCfg.dbName = m_config.database.dbName;
+    dbCfg.user = m_config.database.user;
+    dbCfg.password = m_config.database.password;
+    dbCfg.connectTimeoutSeconds = m_config.database.connectTimeoutSeconds;
+    dbCfg.sslMode = m_config.database.sslMode;
+    dbCfg.filePath = dbPath;
+    db::DatabaseManager::instance().setDatabaseConfig(dbCfg);
     db::DatabaseManager::instance().setStorageBackend(m_config.database.storageBackend);
     auto initRes = db::DatabaseManager::instance().initialize(dbPath);
     if (!initRes.isOk()) {

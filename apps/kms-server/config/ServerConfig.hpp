@@ -5,6 +5,9 @@
 #include <string>
 #include <cstdint>
 
+#include <cstdlib>
+#include <cstring>
+
 namespace kms::server::config {
 
 struct DatabaseSettings {
@@ -17,6 +20,19 @@ struct DatabaseSettings {
     int maxPoolSize{20};
     int connectTimeoutSeconds{5};
     std::string sslMode{"prefer"};
+
+    DatabaseSettings() {
+        if (const char* env = std::getenv("KMS_STORAGE_BACKEND")) {
+            if (env && std::strlen(env) > 0) {
+                storageBackend = env;
+            }
+        }
+        if (const char* envPass = std::getenv("KMS_DB_PASSWORD")) {
+            if (envPass && std::strlen(envPass) > 0) {
+                password = envPass;
+            }
+        }
+    }
 };
 
 

@@ -268,11 +268,34 @@ core::Result<void> PostgresClient::rollbackTransaction() {
 }
 
 core::Result<void> PostgresClient::runMigrations() {
+    auto txRes = beginTransaction();
+    if (!txRes.isOk()) return txRes;
+
+    // Concurrency safety: acquire transaction advisory lock to serialize concurrent server migrations
+    auto lockRes = queryParams("SELECT pg_advisory_xact_lock(742918237);");
+    if (!lockRes.ok) {
+        (void)rollbackTransaction();
+        return core::Result<void>::err("Failed to acquire PostgreSQL advisory migration lock: " + lockRes.error);
+    }
+
+    // Ensure schema_migrations tracking table exists
+    auto initMigrationsTable = executeParams(
+        "CREATE TABLE IF NOT EXISTS schema_migrations ("
+        "  version INT PRIMARY KEY,"
+        "  name VARCHAR(128) NOT NULL,"
+        "  applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"
+        ");"
+    );
+    if (!initMigrationsTable.isOk()) {
+        (void)rollbackTransaction();
+        return initMigrationsTable;
+    }
+
     // Check if migration 1 is already applied
     auto check = queryParams("SELECT version FROM schema_migrations WHERE version = 1;");
     if (check.ok && !check.rows.empty()) {
         KMS_LOG_INFO("PostgreSQL schema migration v1 already applied.");
-        return core::Result<void>::ok();
+        return commitTransaction();
     }
 
     // Execute Initial Schema DDL statements
@@ -412,9 +435,6 @@ CREATE TABLE IF NOT EXISTS kms_metadata (
 
 INSERT INTO schema_migrations (version, name) VALUES (1, '001_initial_schema') ON CONFLICT (version) DO NOTHING;
 )SQL";
-
-    auto txRes = beginTransaction();
-    if (!txRes.isOk()) return txRes;
 
     auto execRes = executeParams(migrationSql);
     if (!execRes.isOk()) {
@@ -1342,6 +1362,44 @@ core::Result<PostgresClient::MigrationStats> PostgresClient::migrateFromJson(con
             setDatabaseVersion(static_cast<uint64_t>(root["dbVersion"].asInt64(1)));
         }
 
+        // G. Post-migration record-level validation: verify stable identifiers and critical fields from PostgreSQL
+        if (root.hasKey("users") && root["users"].isArray()) {
+            for (const auto& uVal : root["users"].asArray()) {
+                if (!uVal.isObject()) continue;
+                std::string uId = uVal["userId"].asString();
+                if (uId.empty()) continue;
+                auto pgU = getUserById(uId, true);
+                if (!pgU.has_value() || pgU->username != uVal["username"].asString() || pgU->email != uVal["email"].asString()) {
+                    (void)rollbackTransaction();
+                    return core::Result<MigrationStats>::err("Post-migration record validation failed for user " + uId);
+                }
+            }
+        }
+        if (root.hasKey("classes") && root["classes"].isArray()) {
+            for (const auto& cVal : root["classes"].asArray()) {
+                if (!cVal.isObject()) continue;
+                std::string cId = cVal["classId"].asString();
+                if (cId.empty()) continue;
+                auto pgC = getClassById(cId, true);
+                if (!pgC.has_value() || pgC->courseCode != cVal["courseCode"].asString()) {
+                    (void)rollbackTransaction();
+                    return core::Result<MigrationStats>::err("Post-migration record validation failed for class " + cId);
+                }
+            }
+        }
+        if (root.hasKey("devices") && root["devices"].isArray()) {
+            for (const auto& dVal : root["devices"].asArray()) {
+                if (!dVal.isObject()) continue;
+                std::string dId = dVal["deviceId"].asString();
+                if (dId.empty()) continue;
+                auto pgD = getDeviceById(dId);
+                if (!pgD.has_value() || pgD->hostname != dVal["hostname"].asString()) {
+                    (void)rollbackTransaction();
+                    return core::Result<MigrationStats>::err("Post-migration record validation failed for device " + dId);
+                }
+            }
+        }
+
         auto commitRes = commitTransaction();
         if (!commitRes.isOk()) {
             (void)rollbackTransaction();
@@ -1360,6 +1418,144 @@ core::Result<PostgresClient::MigrationStats> PostgresClient::migrateFromJson(con
         (void)rollbackTransaction();
         return core::Result<MigrationStats>::err("Exception during database migration: " + std::string(e.what()));
     }
+}
+
+core::Result<void> PostgresClient::exportToJson(const std::string& targetJsonPath) const {
+    core::json::Value root(core::json::Object{});
+    core::json::Value meta(core::json::Object{});
+    meta["version"] = "1.0.0";
+    meta["dbVersion"] = static_cast<int64_t>(getDatabaseVersion());
+    meta["format"] = "kms-database";
+    meta["lastUpdated"] = core::DateTime::nowIso8601();
+    meta["exportedFrom"] = "PostgreSQL 16 Authoritative";
+    root["metadata"] = meta;
+
+    // Users
+    auto users = getAllUsers();
+    core::json::Value uArr(core::json::Array{});
+    for (const auto& u : users) {
+        core::json::Value uObj(core::json::Object{});
+        uObj["userId"] = u.userId;
+        uObj["username"] = u.username;
+        uObj["passwordHash"] = u.passwordHash;
+        uObj["fullName"] = u.fullName;
+        uObj["email"] = u.email;
+        uObj["role"] = std::string(core::roleToString(u.role));
+        uObj["isActive"] = u.isActive;
+        uObj["registrationNumber"] = u.registrationNumber;
+        uObj["employeeId"] = u.employeeId;
+        uObj["department"] = u.department;
+        uObj["macAddress"] = u.macAddress;
+        uObj["ipOrHostname"] = u.ipOrHostname;
+        uObj["courseCoordinator"] = u.courseCoordinator;
+        uObj["assignedClassId"] = u.assignedClassId;
+        uObj["assignedClassName"] = u.assignedClassName;
+        uObj["assignedDeviceId"] = u.assignedDeviceId;
+        uObj["mustChangePassword"] = u.mustChangePassword;
+        uObj["revision"] = static_cast<int64_t>(u.revision);
+        uObj["updatedAtMs"] = u.updatedAtMs;
+        uObj["deleted"] = u.deleted;
+        uArr.push_back(uObj);
+    }
+    root["users"] = uArr;
+
+    // Classes
+    auto classes = getAllClasses(false);
+    core::json::Value cArr(core::json::Array{});
+    for (const auto& c : classes) {
+        core::json::Value cObj(core::json::Object{});
+        cObj["classId"] = c.classId;
+        cObj["courseCode"] = c.courseCode;
+        cObj["courseName"] = c.courseName;
+        cObj["section"] = c.section;
+        cObj["academicYear"] = c.academicYear;
+        cObj["semester"] = c.semester;
+        cObj["assignedFacultyId"] = c.assignedFacultyId;
+        cObj["assignedFacultyEmail"] = c.assignedFacultyEmail;
+        cObj["assignedFacultyName"] = c.assignedFacultyName;
+        cObj["labRoom"] = c.labRoom;
+        cObj["scheduleTiming"] = c.scheduleTiming;
+        cObj["revision"] = static_cast<int64_t>(c.revision);
+        cObj["updatedAtMs"] = c.updatedAtMs;
+        cObj["deleted"] = c.deleted;
+        core::json::Value stArr(core::json::Array{});
+        for (const auto& s : c.enrolledStudentIds) stArr.push_back(core::json::Value(s));
+        cObj["enrolledStudentIds"] = stArr;
+        cArr.push_back(cObj);
+    }
+    root["classes"] = cArr;
+
+    // Devices
+    auto devices = getAllDevices();
+    core::json::Value dArr(core::json::Array{});
+    for (const auto& d : devices) {
+        core::json::Value dObj(core::json::Object{});
+        dObj["deviceId"] = d.deviceId;
+        dObj["deviceUuid"] = d.deviceUuid;
+        dObj["hostname"] = d.hostname;
+        dObj["macAddress"] = d.macAddress;
+        dObj["currentIpAddress"] = d.currentIpAddress;
+        dObj["osType"] = std::string(core::osTypeToString(d.osType));
+        dObj["platform"] = d.platform;
+        dObj["osVersion"] = d.osVersion;
+        dObj["cpuArchitecture"] = d.cpuArchitecture;
+        dObj["agentVersion"] = d.agentVersion;
+        dObj["status"] = std::string(core::deviceStatusToString(d.status));
+        dObj["assignedLab"] = d.assignedLab;
+        dObj["assignedSeat"] = d.assignedSeat;
+        dObj["assignedUserId"] = d.currentUserId;
+        dObj["currentUserId"] = d.currentUserId;
+        dObj["assignedUserRole"] = d.assignedUserRole;
+        dObj["authToken"] = d.authToken;
+        dObj["provisioningSecret"] = d.provisioningSecret;
+        dObj["revision"] = static_cast<int64_t>(d.revision);
+        dObj["updatedAtMs"] = d.updatedAtMs;
+        dObj["deleted"] = d.deleted;
+        core::json::Value macArr(core::json::Array{});
+        for (const auto& m : d.macAddresses) macArr.push_back(core::json::Value(m));
+        dObj["macAddresses"] = macArr;
+        dArr.push_back(dObj);
+    }
+    root["devices"] = dArr;
+
+    // Sessions
+    auto sessions = getAllSessions();
+    core::json::Value sArr(core::json::Array{});
+    for (const auto& s : sessions) {
+        core::json::Value sObj(core::json::Object{});
+        sObj["sessionId"] = s.sessionId;
+        sObj["sessionTitle"] = s.sessionTitle;
+        sObj["classId"] = s.classId;
+        sObj["facultyId"] = s.facultyId;
+        sObj["status"] = static_cast<int>(s.status);
+        sArr.push_back(sObj);
+    }
+    root["sessions"] = sArr;
+
+    // Audit
+    auto audits = getRecentAuditEvents(500);
+    core::json::Value aArr(core::json::Array{});
+    for (const auto& a : audits) {
+        core::json::Value aObj(core::json::Object{});
+        aObj["eventId"] = a.eventId;
+        aObj["actorId"] = a.actorId;
+        aObj["actorRole"] = std::string(core::roleToString(a.actorRole));
+        aObj["action"] = a.action;
+        aObj["outcome"] = a.outcome;
+        aObj["detailsJson"] = a.detailsJson;
+        aObj["targetDeviceId"] = a.targetDeviceId;
+        aObj["ipAddress"] = a.ipAddress;
+        aArr.push_back(aObj);
+    }
+    root["auditEvents"] = aArr;
+
+    std::ofstream out(targetJsonPath, std::ios::trunc | std::ios::binary);
+    if (!out.is_open()) {
+        return core::Result<void>::err("Failed to open file for export: " + targetJsonPath);
+    }
+    out << root.serialize();
+    out.close();
+    return core::Result<void>::ok();
 }
 
 } // namespace kms::db

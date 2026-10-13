@@ -177,6 +177,7 @@ void testDatabasePersistence() {
     std::filesystem::remove(testDbPath + ".audit.log", ecClean);
 
     db::DatabaseConfig cfg;
+    cfg.storageBackend = "json";
     cfg.filePath = testDbPath;
     db::DatabaseManager dbManager(cfg);
 
@@ -259,6 +260,7 @@ void testDatabasePersistence() {
 
     // 7. Simulate server restart: Read into a fresh new DatabaseManager instance
     db::DatabaseConfig cfgReload;
+    cfgReload.storageBackend = "json";
     cfgReload.filePath = testDbPath;
     db::DatabaseManager dbManagerReloaded(cfgReload);
     auto reloadRes = dbManagerReloaded.loadFromDisk();

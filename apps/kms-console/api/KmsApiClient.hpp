@@ -334,9 +334,9 @@ public:
         std::string body;
         std::map<std::string, std::string> headers;
     };
+    [[nodiscard]] HttpResponseRaw request(const std::string& method, const std::string& path, const std::string& jsonBody = "") const;
 
 private:
-    [[nodiscard]] HttpResponseRaw request(const std::string& method, const std::string& path, const std::string& jsonBody = "") const;
 
     mutable std::mutex m_mutex;
     mutable std::string m_serverHost{"127.0.0.1"};

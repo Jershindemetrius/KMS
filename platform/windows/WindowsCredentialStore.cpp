@@ -38,8 +38,22 @@ static std::string sanitizeKey(const std::string& key) {
 WindowsCredentialStore::WindowsCredentialStore(std::string vaultDirectory)
     : m_vaultDir(std::move(vaultDirectory)) {
     if (m_vaultDir.empty()) {
-        core::PathManager::instance().initializeEnvironment();
-        m_vaultDir = (std::filesystem::path(core::PathManager::instance().getConfigDirectory()) / "vault").string();
+        const char* envVault = std::getenv("KMS_VAULT_DIR");
+        if (envVault && std::strlen(envVault) > 0) {
+            m_vaultDir = envVault;
+        } else {
+            core::PathManager::instance().initializeEnvironment();
+            const char* progData = std::getenv("ProgramData");
+            if (progData && std::strlen(progData) > 0) {
+                fs::path pdVault = fs::path(progData) / "Karunya" / "KMS" / "config" / "vault";
+                if (fs::exists(pdVault)) {
+                    m_vaultDir = pdVault.string();
+                }
+            }
+            if (m_vaultDir.empty()) {
+                m_vaultDir = (std::filesystem::path(core::PathManager::instance().getConfigDirectory()) / "vault").string();
+            }
+        }
     }
 }
 
@@ -129,6 +143,22 @@ core::Result<std::string> WindowsCredentialStore::retrieveSecret(const std::stri
     fs::path targetFile = getSecretPath(key);
     std::error_code ec;
     if (!fs::exists(targetFile, ec)) {
+        const char* progData = std::getenv("ProgramData");
+        if (progData && std::strlen(progData) > 0) {
+            fs::path altFile = fs::path(progData) / "Karunya" / "KMS" / "config" / "vault" / (sanitizeKey(key) + ".dpapi");
+            if (fs::exists(altFile, ec)) {
+                targetFile = altFile;
+            }
+        }
+        if (!fs::exists(targetFile, ec)) {
+            core::PathManager::instance().initializeEnvironment();
+            fs::path userAltFile = fs::path(core::PathManager::instance().getConfigDirectory()) / "vault" / (sanitizeKey(key) + ".dpapi");
+            if (fs::exists(userAltFile, ec)) {
+                targetFile = userAltFile;
+            }
+        }
+    }
+    if (!fs::exists(targetFile, ec)) {
         return core::Result<std::string>::err("Secret not found: " + sanitizeKey(key));
     }
 
@@ -205,7 +235,15 @@ bool WindowsCredentialStore::hasSecret(const std::string& key) {
     std::lock_guard<std::mutex> lock(m_mutex);
     fs::path targetFile = getSecretPath(key);
     std::error_code ec;
-    return fs::exists(targetFile, ec);
+    if (fs::exists(targetFile, ec)) return true;
+    const char* progData = std::getenv("ProgramData");
+    if (progData && std::strlen(progData) > 0) {
+        fs::path altFile = fs::path(progData) / "Karunya" / "KMS" / "config" / "vault" / (sanitizeKey(key) + ".dpapi");
+        if (fs::exists(altFile, ec)) return true;
+    }
+    core::PathManager::instance().initializeEnvironment();
+    fs::path userAltFile = fs::path(core::PathManager::instance().getConfigDirectory()) / "vault" / (sanitizeKey(key) + ".dpapi");
+    return fs::exists(userAltFile, ec);
 }
 
 } // namespace kms::platform::windows

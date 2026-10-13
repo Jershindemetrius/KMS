@@ -18,6 +18,7 @@ target_include_directories(kms_database PUBLIC
 
 target_link_libraries(kms_database PUBLIC
     kms_core
+    kms_platform
 )
 
 if(PostgreSQL_FOUND)

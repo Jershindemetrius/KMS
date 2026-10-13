@@ -115,6 +115,7 @@ public:
         std::string backupPath;
     };
     [[nodiscard]] core::Result<MigrationStats> migrateFromJson(const std::string& jsonFilePath);
+    [[nodiscard]] core::Result<void> exportToJson(const std::string& targetJsonPath) const;
 
     [[nodiscard]] const PostgresConfig& getConfig() const noexcept { return m_config; }
 

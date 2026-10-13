@@ -2263,6 +2263,43 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         std::string deviceId = req.getPathParam("id");
+
+        if (sess->role == core::UserRole::Faculty) {
+            auto devOpt = services::DeviceRegistryService::instance().getDevice(deviceId);
+            if (!devOpt) {
+                return HttpResponse::error(404, "Device not found: " + deviceId);
+            }
+            bool authorized = false;
+            if (!devOpt->currentUserId.empty()) {
+                auto userClasses = SessionCoordinatorService::instance().getClassesForFaculty(sess->userId);
+                for (const auto& c : userClasses) {
+                    for (const auto& sId : c.enrolledStudentIds) {
+                        if (sId == devOpt->currentUserId) {
+                            authorized = true;
+                            break;
+                        }
+                    }
+                    if (authorized) break;
+                }
+            }
+            if (!authorized) {
+                auto activeSessions = SessionCoordinatorService::instance().getActiveSessions();
+                for (const auto& as : activeSessions) {
+                    if (as.facultyId == sess->userId) {
+                        for (const auto& p : as.participants) {
+                            if (p.deviceId == deviceId) {
+                                authorized = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (authorized) break;
+                }
+            }
+            if (!authorized) {
+                return HttpResponse::error(403, "Forbidden: Faculty may only rotate credentials for devices in their assigned classes or active sessions");
+            }
+        }
         auto rotateRes = services::DeviceRegistryService::instance().rotateDeviceCredentials(deviceId, sess->userId);
         if (!rotateRes.isOk()) {
             if (rotateRes.error().find("not found") != std::string::npos || rotateRes.error().find("Device not found") != std::string::npos) {
@@ -2626,7 +2663,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
                           (!existing->provisioningSecret.empty()))
                          ? core::DeviceStatus::Approved : existing->status;
             dev.deviceId = existing->deviceId;
-            dev.provisioningSecret = provSecret;
+            dev.provisioningSecret = provSecret; // Passed to DeviceRegistryService which verifies and permanently consumes it
             dev.registeredAtMs = (existing->registeredAtMs > 0) ? existing->registeredAtMs :
                 std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         } else {

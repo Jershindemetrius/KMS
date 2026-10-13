@@ -182,8 +182,7 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
                 return resp;
             }
             bool hostMatch = (X509_check_host(peerCert, host.c_str(), host.length(), 0, nullptr) == 1) ||
-                             (X509_check_ip_asc(peerCert, host.c_str(), 0) == 1) ||
-                             (host == "127.0.0.1" || host == "localhost");
+                             (X509_check_ip_asc(peerCert, host.c_str(), 0) == 1);
             X509_free(peerCert);
             if (!hostMatch) {
                 SSL_free(ssl);

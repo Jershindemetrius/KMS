@@ -9,6 +9,7 @@
 #include "core/security/CryptoUtils.hpp"
 #include "core/common/DateTime.hpp"
 #include "core/logging/Logger.hpp"
+#include "platform/interface/PlatformFactory.hpp"
 
 #include <fstream>
 #include <sstream>
@@ -220,12 +221,16 @@ core::Result<void> DatabaseManager::initialize(const std::string& dbFilePath) {
         m_config.filePath = resolveSafeDatabasePath("");
     }
 
-    // Explicit environment variable overrides
-    const char* envBackend = std::getenv("KMS_STORAGE_BACKEND");
-    if (envBackend && std::strlen(envBackend) > 0) {
-        m_config.storageBackend = envBackend;
-    } else if (!dbFilePath.empty() && (dbFilePath.ends_with(".json") || dbFilePath.find(".json") != std::string::npos)) {
-        m_config.storageBackend = "json";
+    // Explicit environment variable overrides (only apply if storageBackend was not explicitly configured)
+    if (m_config.storageBackend.empty()) {
+        const char* envBackend = std::getenv("KMS_STORAGE_BACKEND");
+        if (envBackend && std::strlen(envBackend) > 0) {
+            m_config.storageBackend = envBackend;
+        } else if (!dbFilePath.empty() && (dbFilePath.ends_with(".json") || dbFilePath.find(".json") != std::string::npos)) {
+            m_config.storageBackend = "json";
+        } else {
+            m_config.storageBackend = "postgres";
+        }
     }
 
     if (const char* envHost = std::getenv("KMS_DB_HOST")) m_config.host = envHost;
@@ -233,6 +238,23 @@ core::Result<void> DatabaseManager::initialize(const std::string& dbFilePath) {
     if (const char* envName = std::getenv("KMS_DB_NAME")) m_config.dbName = envName;
     if (const char* envUser = std::getenv("KMS_DB_USER")) m_config.user = envUser;
     if (const char* envPass = std::getenv("KMS_DB_PASSWORD")) m_config.password = envPass;
+
+    // Retrieve database password from Windows DPAPI secret store if empty
+    if (m_config.password.empty()) {
+        try {
+            auto credStore = platform::PlatformFactory::createCredentialStore();
+            if (credStore) {
+                auto dbSec = credStore->retrieveSecret("kms_db_password");
+                if (!dbSec.isOk() || dbSec.value().empty()) {
+                    dbSec = credStore->retrieveSecret("kms_postgres_password");
+                }
+                if (dbSec.isOk() && !dbSec.value().empty()) {
+                    m_config.password = dbSec.value();
+                    KMS_LOG_INFO("DatabaseManager: Retrieved database password from protected secret store.");
+                }
+            }
+        } catch (...) {}
+    }
 
     if (m_initialized) {
         return core::Result<void>::ok();
@@ -437,6 +459,15 @@ core::Result<PostgresClient::MigrationStats> DatabaseManager::migrateJsonToPostg
         m_dbVersion = m_postgresClient->getDatabaseVersion();
     }
     return res;
+}
+
+core::Result<void> DatabaseManager::exportPostgresToJson(const std::string& targetJsonPath) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_postgresClient || !m_postgresClient->isConnected()) {
+        return core::Result<void>::err("PostgreSQL client is not connected");
+    }
+    std::string path = targetJsonPath.empty() ? m_config.filePath : targetJsonPath;
+    return m_postgresClient->exportToJson(path);
 }
 
 
