@@ -347,7 +347,7 @@ private:
     mutable std::string m_lastConnectionError;
     mutable bool m_useTls{false};
     mutable std::string m_tlsCaPath;
-    mutable bool m_allowSelfSigned{true};
+    mutable bool m_allowSelfSigned{false};
 };
 
 } // namespace kms::console::api

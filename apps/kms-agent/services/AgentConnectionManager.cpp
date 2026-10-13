@@ -57,14 +57,17 @@ static int nextBackoffWithJitter(int currentMs) {
     return (std::min)(doubled + jitter(rng), core::constants::RECONNECT_MAX_DELAY_MS);
 }
 
-static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port, const std::string& path, const void* data, size_t dataLen, const std::string& contentType, const std::string& token = "", const std::string& method = "POST") {
+static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port, const std::string& path,
+                                        const void* data, size_t dataLen, const std::string& contentType,
+                                        const std::string& token = "", const std::string& method = "POST",
+                                        bool isSecure = false, const std::string& expectedHost = "") {
     HttpAgentResponse resp{};
     if (host.empty()) {
         return resp;
     }
     core::networking::WinsockGuard::ensureInitialized();
 
-    bool useTls = false;
+    bool useTls = isSecure;
     if (const char* envTls = std::getenv("KMS_TLS_ENABLED")) {
         std::string s(envTls);
         useTls = (s == "1" || s == "true" || s == "TRUE" || s == "yes");
@@ -129,24 +132,27 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
             return resp;
         }
 
-        bool strictTls = false;
-        if (const char* envStrict = std::getenv("KMS_TLS_STRICT")) {
-            strictTls = (std::strcmp(envStrict, "1") == 0 || std::strcmp(envStrict, "true") == 0);
+        bool allowInsecureDev = false;
+        if (const char* envInsecure = std::getenv("KMS_ALLOW_INSECURE_DEV")) {
+            allowInsecureDev = (std::strcmp(envInsecure, "1") == 0 || std::strcmp(envInsecure, "true") == 0);
         }
 
         const char* envCa = std::getenv("KMS_TLS_CA");
         if (envCa && std::strlen(envCa) > 0) {
             if (SSL_CTX_load_verify_locations(sslCtx, envCa, nullptr) > 0) {
                 SSL_CTX_set_verify(sslCtx, SSL_VERIFY_PEER, nullptr);
-                strictTls = true;
             } else {
-                SSL_CTX_set_verify(sslCtx, SSL_VERIFY_NONE, nullptr);
+                KMS_LOG_ERROR("AgentConnectionManager: Failed to load TLS CA file from: " + std::string(envCa));
+                CLOSE_SOCK(s);
+                return resp;
             }
-        } else if (strictTls) {
+        } else if (allowInsecureDev) {
+            KMS_LOG_WARN("AgentConnectionManager: KMS_ALLOW_INSECURE_DEV active, SSL_VERIFY_NONE enabled (DEV ONLY)");
+            SSL_CTX_set_verify(sslCtx, SSL_VERIFY_NONE, nullptr);
+        } else {
+            // Production default: enforce trusted CA verification using system/OpenSSL default paths
             SSL_CTX_set_default_verify_paths(sslCtx);
             SSL_CTX_set_verify(sslCtx, SSL_VERIFY_PEER, nullptr);
-        } else {
-            SSL_CTX_set_verify(sslCtx, SSL_VERIFY_NONE, nullptr);
         }
 
         ssl = SSL_new(sslCtx);
@@ -156,19 +162,22 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
             return resp;
         }
 
-        SSL_set_tlsext_host_name(ssl, host.c_str());
+        std::string sniHost = expectedHost.empty() ? host : expectedHost;
+        SSL_set_tlsext_host_name(ssl, sniHost.c_str());
         SSL_set_fd(ssl, static_cast<int>(s));
 
         if (SSL_connect(ssl) <= 0) {
+            KMS_LOG_ERROR("AgentConnectionManager: TLS handshake failed connecting to " + host + ":" + std::to_string(port));
             SSL_free(ssl);
             SSL_CTX_free(sslCtx);
             CLOSE_SOCK(s);
             return resp;
         }
 
-        if (strictTls) {
+        if (!allowInsecureDev) {
             long verifyRes = SSL_get_verify_result(ssl);
             if (verifyRes != X509_V_OK) {
+                KMS_LOG_ERROR("AgentConnectionManager: TLS peer certificate verification failed (code=" + std::to_string(verifyRes) + ")");
                 SSL_free(ssl);
                 SSL_CTX_free(sslCtx);
                 CLOSE_SOCK(s);
@@ -176,15 +185,17 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
             }
             X509* peerCert = SSL_get_peer_certificate(ssl);
             if (!peerCert) {
+                KMS_LOG_ERROR("AgentConnectionManager: TLS peer certificate missing from server");
                 SSL_free(ssl);
                 SSL_CTX_free(sslCtx);
                 CLOSE_SOCK(s);
                 return resp;
             }
-            bool hostMatch = (X509_check_host(peerCert, host.c_str(), host.length(), 0, nullptr) == 1) ||
-                             (X509_check_ip_asc(peerCert, host.c_str(), 0) == 1);
+            bool hostMatch = (X509_check_host(peerCert, sniHost.c_str(), sniHost.length(), 0, nullptr) == 1) ||
+                             (X509_check_ip_asc(peerCert, sniHost.c_str(), 0) == 1);
             X509_free(peerCert);
             if (!hostMatch) {
+                KMS_LOG_ERROR("AgentConnectionManager: TLS certificate hostname mismatch for target: " + sniHost);
                 SSL_free(ssl);
                 SSL_CTX_free(sslCtx);
                 CLOSE_SOCK(s);
@@ -313,7 +324,7 @@ AgentConnectionManager::AgentConnectionManager() {
         }
 
         std::string jsonStr = pingData.serialize();
-        auto resp = sendHttpRequest(activeServer.ipAddress, activeServer.port, "/api/v1/devices/heartbeat", jsonStr.data(), jsonStr.size(), "application/json", token);
+        auto resp = sendHttpRequest(activeServer.ipAddress, activeServer.port, "/api/v1/devices/heartbeat", jsonStr.data(), jsonStr.size(), "application/json", token, "POST", activeServer.isSecure, activeServer.hostname);
         if (resp.statusCode == 401) {
             KMS_LOG_WARN("Server rejected heartbeat with 401 Unauthorized - renewing registration");
             m_heartbeatFailures = 0;
@@ -625,9 +636,9 @@ void AgentConnectionManager::frameUploadLoop() {
         int h = frame.height > 0 ? frame.height : 720;
         std::vector<uint8_t> compressed = core::media::encodeQoi(frame.buffer.data(), w, h, true);
         if (!compressed.empty()) {
-            sendHttpRequest(activeServer.ipAddress, activeServer.port, path, compressed.data(), compressed.size(), "image/qoi", token);
+            sendHttpRequest(activeServer.ipAddress, activeServer.port, path, compressed.data(), compressed.size(), "image/qoi", token, "POST", activeServer.isSecure, activeServer.hostname);
         } else {
-            sendHttpRequest(activeServer.ipAddress, activeServer.port, path, frame.buffer.data(), frame.buffer.size(), "application/octet-stream", token);
+            sendHttpRequest(activeServer.ipAddress, activeServer.port, path, frame.buffer.data(), frame.buffer.size(), "application/octet-stream", token, "POST", activeServer.isSecure, activeServer.hostname);
         }
     }
 }
@@ -642,16 +653,20 @@ AgentConnectionManager::~AgentConnectionManager() {
     stop();
 }
 
-void AgentConnectionManager::setServerEndpoint(const std::string& host, uint16_t port) {
+void AgentConnectionManager::setServerEndpoint(const std::string& host, uint16_t port, bool isSecure) {
     std::lock_guard<std::mutex> lock(m_serverMutex);
     m_activeServer.ipAddress = host;
     m_activeServer.hostname = host;
     m_activeServer.port = port;
-    m_activeServer.isSecure = false;  // HTTP by default (TLS support is future work)
-    // TODO: default to TLS / fail-closed when the server advertises HTTPS so
-    // device tokens and screen frames are not sent in cleartext. Kept as
-    // plaintext HTTP for now to avoid breaking existing lab deployments.
-    KMS_LOG_WARN("Agent transport is plaintext HTTP (isSecure=false); credentials and screen frames are not encrypted");
+    if (port == 443 || port == 8443) {
+        isSecure = true;
+    }
+    m_activeServer.isSecure = isSecure;
+    if (isSecure) {
+        KMS_LOG_INFO("Agent transport configured: TLS/HTTPS enabled on " + host + ":" + std::to_string(port));
+    } else {
+        KMS_LOG_WARN("Agent transport configured: Plaintext HTTP on " + host + ":" + std::to_string(port) + " (development mode)");
+    }
     KMS_LOG_INFO("Agent server endpoint configured: " + host + ":" + std::to_string(port));
 }
 
@@ -772,7 +787,7 @@ void AgentConnectionManager::stateMachineLoop() {
                     break;
                 }
                 // Verify socket connection to server
-                auto testResp = sendHttpRequest(activeServer.ipAddress, activeServer.port, "/api/v1/health", nullptr, 0, "application/json", "", "GET");
+                auto testResp = sendHttpRequest(activeServer.ipAddress, activeServer.port, "/api/v1/health", nullptr, 0, "application/json", "", "GET", activeServer.isSecure, activeServer.hostname);
                 // Any valid HTTP response confirms socket connectivity to server
                 if (testResp.statusCode > 0) {
                     setState(AgentConnectionState::Authenticating);
@@ -806,7 +821,7 @@ void AgentConnectionManager::stateMachineLoop() {
                     std::lock_guard<std::mutex> lock(m_authMutex);
                     existingToken = m_deviceAuthToken;
                 }
-                auto resp = sendHttpRequest(activeServer.ipAddress, activeServer.port, "/api/v1/devices/register", body.data(), body.size(), "application/json", existingToken);
+                auto resp = sendHttpRequest(activeServer.ipAddress, activeServer.port, "/api/v1/devices/register", body.data(), body.size(), "application/json", existingToken, "POST", activeServer.isSecure, activeServer.hostname);
 
                 if (!m_running) break;
 

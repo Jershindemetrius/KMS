@@ -37,9 +37,12 @@ AgentApplication::~AgentApplication() {
 int AgentApplication::run(int argc, char* argv[]) {
     std::string cliHost;
     int cliPort = -1;
+    bool cliSecure = false;
     for (int i = 1; i < argc; ++i) {
         std::string_view arg(argv[i]);
-        if ((arg == "--server" || arg == "--host") && i + 1 < argc) {
+        if (arg == "--tls" || arg == "--secure") {
+            cliSecure = true;
+        } else if ((arg == "--server" || arg == "--host") && i + 1 < argc) {
             std::string val(argv[++i]);
             size_t colon = val.find(':');
             if (arg == "--server" && colon != std::string::npos) {
@@ -84,8 +87,19 @@ int AgentApplication::run(int argc, char* argv[]) {
     std::string serverHost = !cliHost.empty() ? cliHost : (envHost ? std::string(envHost) : "");
     std::string portStr = (cliPort > 0) ? std::to_string(cliPort) : (envPort ? std::string(envPort) : "");
 
-    // Fallback: check config file if host or port missing
-    if (serverHost.empty() || portStr.empty()) {
+    bool isSecure = cliSecure;
+    if (!isSecure) {
+        if (const char* envTls = std::getenv("KMS_TLS_ENABLED")) {
+            std::string s(envTls);
+            isSecure = (s == "1" || s == "true" || s == "TRUE" || s == "yes");
+        } else if (const char* envServerTls = std::getenv("KMS_SERVER_TLS")) {
+            std::string s(envServerTls);
+            isSecure = (s == "1" || s == "true" || s == "TRUE" || s == "yes");
+        }
+    }
+
+    // Fallback: check config file if host or port missing or TLS setting present
+    {
         const std::string cfgPath = "configs/agent_config.json";
         if (std::filesystem::exists(cfgPath)) {
             try {
@@ -107,6 +121,13 @@ int AgentApplication::run(int argc, char* argv[]) {
                                 portStr = std::to_string(root["network"]["serverPort"].asInt());
                             } else if (root.hasKey("serverPort")) {
                                 portStr = std::to_string(root["serverPort"].asInt());
+                            }
+                        }
+                        if (!isSecure) {
+                            if (root.hasKey("network") && root["network"].isObject() && root["network"].hasKey("useTls")) {
+                                isSecure = root["network"]["useTls"].asBool();
+                            } else if (root.hasKey("useTls")) {
+                                isSecure = root["useTls"].asBool();
                             }
                         }
                     }
@@ -144,8 +165,12 @@ int AgentApplication::run(int argc, char* argv[]) {
         return 1;
     }
 
+    if (serverPort == 443 || serverPort == 8443) {
+        isSecure = true;
+    }
+
     m_connManager = std::make_unique<services::AgentConnectionManager>();
-    m_connManager->setServerEndpoint(serverHost, serverPort);
+    m_connManager->setServerEndpoint(serverHost, serverPort, isSecure);
     m_connManager->start();
 
     m_running = true;

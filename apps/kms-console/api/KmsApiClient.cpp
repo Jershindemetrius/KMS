@@ -253,7 +253,7 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
     std::string token;
     bool useTls = false;
     std::string caPath;
-    bool allowSelfSigned = true;
+    bool allowSelfSigned = false;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         host = m_serverHost;
@@ -262,6 +262,11 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
         useTls = m_useTls;
         caPath = m_tlsCaPath;
         allowSelfSigned = m_allowSelfSigned;
+    }
+    if (!allowSelfSigned) {
+        if (const char* envInsecure = std::getenv("KMS_ALLOW_INSECURE_DEV")) {
+            allowSelfSigned = (std::strcmp(envInsecure, "1") == 0 || std::strcmp(envInsecure, "true") == 0);
+        }
     }
 
     std::string resolveHost = host.empty() ? "127.0.0.1" : host;
