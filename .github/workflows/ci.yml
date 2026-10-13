@@ -24,24 +24,18 @@ jobs:
             preset: "x64-release"
             build_type: "Release"
             shell: pwsh
-            targets: "kms_core kms_platform kms_database kms-server kms-console kms-agent kms-certgen kms-uninstall kms-setup kms_unit_tests"
-            test_target: "kms_unit_tests"
 
           - name: "Linux Native (Ubuntu 24.04 GCC/X11)"
             os: ubuntu-24.04
             preset: "linux-release"
             build_type: "Release"
             shell: bash
-            targets: "kms_core kms_platform kms_database kms-server kms-console kms-agent kms-certgen kms_unit_tests"
-            test_target: "kms_unit_tests"
 
           - name: "macOS Native (Apple Silicon / Xcode)"
             os: macos-latest
             preset: "macos-release"
             build_type: "Release"
             shell: bash
-            targets: "kms_core kms_platform kms_database kms-server kms-console kms-agent kms-certgen kms_unit_tests"
-            test_target: "kms_unit_tests"
 
     defaults:
       run:
@@ -50,17 +44,19 @@ jobs:
     steps:
       - name: Checkout Source Revision
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
       - name: Install Dependencies (Windows)
         if: runner.os == 'Windows'
         run: |
           choco install ninja openssl.light -y --no-progress
+          $opensslPath = ""
           if (Test-Path "C:\Program Files\OpenSSL") {
-            echo "OPENSSL_ROOT_DIR=C:\Program Files\OpenSSL" >> $env:GITHUB_ENV
+            $opensslPath = "C:\Program Files\OpenSSL"
           } elseif (Test-Path "C:\Program Files\OpenSSL-Win64") {
-            echo "OPENSSL_ROOT_DIR=C:\Program Files\OpenSSL-Win64" >> $env:GITHUB_ENV
+            $opensslPath = "C:\Program Files\OpenSSL-Win64"
+          }
+          if ($opensslPath) {
+            "OPENSSL_ROOT_DIR=$opensslPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           }
 
       - name: Set up MSVC Developer Command Prompt (Windows)
@@ -109,7 +105,7 @@ jobs:
 
       - name: Build Native Project Targets
         run: |
-          cmake --build build --config ${{ matrix.build_type }} --target ${{ matrix.targets }} -- -j 4
+          cmake --build build --config ${{ matrix.build_type }} -j 4
 
       - name: Execute Native Unit & Integration Tests (Windows)
         if: runner.os == 'Windows'
