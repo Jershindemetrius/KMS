@@ -27,6 +27,7 @@
 #include "core/security/CryptoUtils.hpp"
 #include "core/logging/Logger.hpp"
 #include "core/networking/WinsockGuard.hpp"
+#include "core/media/QoiCodec.hpp"
 
 #include <iostream>
 #include <vector>
@@ -251,12 +252,16 @@ static void test_7_3_pilot_workstation_fleet_enrollment_and_anti_replay() {
         std::string authToken;
     };
 
+    std::string runPrefix = core::Uuid::generateV4().substr(0, 4);
+    std::string b1 = runPrefix.substr(0, 2);
+    std::string b2 = runPrefix.substr(2, 2);
+
     std::vector<PilotNode> fleet(10);
     for (int i = 0; i < 10; ++i) {
         std::string num = (i < 9 ? "0" : "") + std::to_string(i + 1);
         fleet[i].deviceId = "pilot-node-" + num + "-" + core::Uuid::generateV4().substr(0, 8);
         fleet[i].hostname = "PILOT-WS-" + num;
-        fleet[i].macAddress = "02:14:96:AA:BB:" + num;
+        fleet[i].macAddress = "02:77:" + b1 + ":" + b2 + ":" + num;
         fleet[i].provSecret = "Secret#" + num + "#" + core::Uuid::generateV4().substr(0, 6);
 
         // Pre-provision device in server registry
@@ -268,7 +273,7 @@ static void test_7_3_pilot_workstation_fleet_enrollment_and_anti_replay() {
         dev.status = core::DeviceStatus::Approved;
         dev.provisioningSecret = fleet[i].provSecret;
         auto regRes = server::services::DeviceRegistryService::instance().registerOrUpdateDevice(dev);
-        KMS_TEST_CHECK(regRes.isOk(), "Failed to pre-provision pilot workstation");
+        KMS_TEST_CHECK(regRes.isOk(), ("Failed to pre-provision pilot workstation: " + regRes.error()).c_str());
 
         // 2. Workstation agent claims device using single-use provisioning secret
         core::json::Value claim(core::json::Object{});
@@ -293,11 +298,12 @@ static void test_7_3_pilot_workstation_fleet_enrollment_and_anti_replay() {
 
     // 4. Collision Safety: Two workstations with identical hostname from different MAC/UUID must not merge
     std::string dupHostDevId = "pilot-dup-ws-" + core::Uuid::generateV4().substr(0, 8);
+    std::string dupMac = "02:77:" + b1 + ":" + b2 + ":EE";
     core::json::Value dupClaim(core::json::Object{});
     dupClaim["deviceId"] = dupHostDevId;
     dupClaim["hostname"] = "PILOT-WS-01"; // Duplicate hostname
-    dupClaim["macAddress"] = "02:14:96:99:99:99";
-    dupClaim["macAddresses"] = core::json::Array{core::json::Value("02:14:96:99:99:99")};
+    dupClaim["macAddress"] = dupMac;
+    dupClaim["macAddresses"] = core::json::Array{core::json::Value(dupMac)};
 
     auto dupResp = client.request("POST", "/api/v1/devices/register", dupClaim.serialize());
     KMS_TEST_CHECK(dupResp.statusCode == 200, "Registration of device with duplicate hostname failed");
@@ -328,11 +334,11 @@ static void test_7_4_pilot_screen_monitoring_and_offline_detection() {
     auto cfg = getVerifiedPgConfig();
     auto& db = db::DatabaseManager::instance();
     db.setDatabaseConfig(cfg);
-    db.initialize();
+    (void)db.initialize();
 
     uint16_t monPort = 19553;
-    http::HttpServer monServer("127.0.0.1", monPort);
-    api::ApiController::registerRoutes(monServer.router());
+    HttpServer monServer("127.0.0.1", monPort);
+    ApiController::registerRoutes(monServer.router());
     KMS_TEST_CHECK(monServer.start().isOk(), "Failed to start monitoring server");
 
     console::api::KmsApiClient client("127.0.0.1", monPort);
@@ -354,64 +360,48 @@ static void test_7_4_pilot_screen_monitoring_and_offline_detection() {
     // Register active pilot device
     std::string devId = "mon-dev-" + core::Uuid::generateV4().substr(0, 8);
     std::string devToken = core::security::CryptoUtils::generateSalt(32);
+    std::string monRand = core::Uuid::generateV4().substr(0, 4);
     core::DeviceInfo dev;
     dev.deviceId = devId;
     dev.hostname = "MON-PC-01";
-    dev.macAddress = "02:14:96:11:22:33";
+    dev.macAddress = "02:74:" + monRand.substr(0, 2) + ":" + monRand.substr(2, 2) + ":33";
+    dev.macAddresses = {dev.macAddress};
     dev.status = core::DeviceStatus::Online;
     dev.authToken = devToken;
     dev.lastSeen = std::chrono::system_clock::now();
     (void)server::services::DeviceRegistryService::instance().registerOrUpdateDevice(dev);
 
-    // 1. Workstation agent posts QOI screen frame
-    std::string fakeQoiPayload = "qoif" + std::string(128, '\xAA'); // Synthetic QOI frame
-    http::HttpRequest frameReq;
-    frameReq.method = "POST";
-    frameReq.path = "/api/v1/devices/" + devId + "/screen";
-    frameReq.headers["x-device-token"] = devToken;
-    frameReq.headers["content-type"] = "image/x-qoi";
-    frameReq.body = fakeQoiPayload;
+    // 1. Workstation agent posts BMP screen frame directly to router
+    std::vector<uint8_t> mockBgra(1280 * 720 * 4, 128);
+    auto bmpBuf = core::media::wrapBmp(mockBgra.data(), 1280, 720);
+    std::string screenPayload(reinterpret_cast<const char*>(bmpBuf.data()), bmpBuf.size());
 
-    console::api::KmsApiClient agentClient("127.0.0.1", monPort);
-    auto uploadResp = agentClient.request("POST", "/api/v1/devices/" + devId + "/screen", fakeQoiPayload);
-    // Workstation upload requires device token header
-    // Use raw HTTP post with x-device-token
-    http::HttpRequest rawUpload;
-    rawUpload.method = "POST";
+    HttpRequest rawUpload;
+    rawUpload.method = server::http::HttpMethod::Post;
     rawUpload.path = "/api/v1/devices/" + devId + "/screen";
     rawUpload.headers["x-device-token"] = devToken;
-    rawUpload.body = fakeQoiPayload;
-    auto directUploadResp = monServer.router().dispatch(rawUpload);
+    rawUpload.headers["content-type"] = "image/bmp";
+    rawUpload.body = screenPayload;
+    auto directUploadResp = monServer.router().route(rawUpload);
     KMS_TEST_CHECK(directUploadResp.statusCode == 200, "Agent screen frame upload failed");
 
-    // 2. Console retrieves screen frame
-    http::HttpRequest getFrameReq;
-    getFrameReq.method = "GET";
-    getFrameReq.path = "/api/v1/devices/" + devId + "/screen";
-    getFrameReq.headers["authorization"] = "Bearer " + client.getAuthToken();
-    auto getFrameResp = monServer.router().dispatch(getFrameReq);
-    KMS_TEST_CHECK(getFrameResp.statusCode == 200, "Console screen frame retrieval failed");
-    KMS_TEST_CHECK(getFrameResp.body == fakeQoiPayload, "Retrieved screen payload mismatch");
-    KMS_TEST_CHECK(getFrameResp.headers.count("etag") > 0, "Missing ETag in screen response");
-
-    std::string etag = getFrameResp.headers["etag"];
+    // 2. Console retrieves screen frame via KmsApiClient
+    auto frame1 = client.fetchScreenFrame(devId, false, 0);
+    KMS_TEST_CHECK(frame1.statusCode == 200, "Console screen frame retrieval failed");
+    KMS_TEST_CHECK(frame1.width == 1280, "Retrieved frame width mismatch");
+    KMS_TEST_CHECK(frame1.height == 720, "Retrieved frame height mismatch");
+    KMS_TEST_CHECK(frame1.timestampMs > 0, "Retrieved frame timestampMs must be positive");
+    KMS_TEST_CHECK(!frame1.data.empty(), "Retrieved screen payload must not be empty");
 
     // 3. Conditional retrieval: HTTP 304 Not Modified
-    http::HttpRequest condReq;
-    condReq.method = "GET";
-    condReq.path = "/api/v1/devices/" + devId + "/screen";
-    condReq.headers["authorization"] = "Bearer " + client.getAuthToken();
-    condReq.headers["if-none-match"] = etag;
-    auto condResp = monServer.router().dispatch(condReq);
-    KMS_TEST_CHECK(condResp.statusCode == 304, "Screen conditional caching failed: expected HTTP 304 Not Modified");
+    auto frame2 = client.fetchScreenFrame(devId, false, frame1.timestampMs);
+    KMS_TEST_CHECK(frame2.statusCode == 304, "Screen conditional caching failed: expected HTTP 304 Not Modified");
+    KMS_TEST_CHECK(frame2.data.empty(), "304 response body must be empty to conserve network bandwidth");
 
     // 4. Background offline detection sweep
-    // Mark device lastSeen 2 minutes in past
-    dev.lastSeen = std::chrono::system_clock::now() - std::chrono::seconds(120);
-    (void)server::services::DeviceRegistryService::instance().registerOrUpdateDevice(dev);
-
-    // Trigger offline sweep
-    server::services::DeviceRegistryService::instance().sweepOfflineDevices();
+    // Run sweep with -1s timeout -> marks device offline and clears frame cache
+    size_t swept = server::services::DeviceRegistryService::instance().sweepOfflineDevices(std::chrono::seconds(-1));
+    KMS_TEST_CHECK(swept >= 1, "Stale device must be swept offline");
 
     auto sweptDev = server::services::DeviceRegistryService::instance().getDevice(devId);
     KMS_TEST_CHECK(sweptDev.has_value(), "Device not found after sweep");
@@ -434,7 +424,9 @@ static void test_7_5_service_restart_recovery_and_zero_duplicate_state() {
     auto cfg = getVerifiedPgConfig();
     auto& db = db::DatabaseManager::instance();
     db.setDatabaseConfig(cfg);
-    db.initialize();
+    (void)db.initialize();
+
+    std::string rstRand = core::Uuid::generateV4().substr(0, 4);
 
     // 1. Create 5 persistent pilot devices
     std::vector<std::string> devIds;
@@ -443,7 +435,7 @@ static void test_7_5_service_restart_recovery_and_zero_duplicate_state() {
         core::DeviceInfo dev;
         dev.deviceId = dId;
         dev.hostname = "RESTART-PC-" + std::to_string(i);
-        dev.macAddress = "02:14:96:CC:DD:0" + std::to_string(i);
+        dev.macAddress = "02:75:" + rstRand.substr(0, 2) + ":" + rstRand.substr(2, 2) + ":0" + std::to_string(i);
         dev.macAddresses = {dev.macAddress};
         dev.status = core::DeviceStatus::Approved;
         KMS_TEST_CHECK(db.saveDevice(dev).isOk(), "Failed to save device before simulated restart");
