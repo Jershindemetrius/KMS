@@ -1473,18 +1473,31 @@ core::Result<void> DatabaseManager::saveDevice(const core::DeviceInfo& device) {
 core::Result<void> DatabaseManager::deleteDevice(const core::DeviceId& deviceId) {
     std::lock_guard<std::mutex> lock(m_mutex);
 
+    if (m_config.storageBackend == "postgres" && m_postgresClient) {
+        auto pgRes = m_postgresClient->deleteDevice(deviceId);
+        if (!pgRes.isOk()) {
+            KMS_LOG_WARN("PostgresClient::deleteDevice warning: " + pgRes.error());
+        }
+    }
+
     // Transactional mutation:
     // 1. Create candidate state
     auto candidateUsers = m_users;
     auto candidateClasses = m_classes;
     auto candidateDevices = m_devices;
 
-    // 2. Apply mutation to candidate
+    // 2. Apply mutation to candidate (match deviceId or deviceUuid)
     auto it = candidateDevices.find(deviceId);
-    if (it == candidateDevices.end()) {
-        return core::Result<void>::ok();
+    if (it != candidateDevices.end()) {
+        candidateDevices.erase(it);
+    } else {
+        for (auto iter = candidateDevices.begin(); iter != candidateDevices.end(); ++iter) {
+            if (iter->second.deviceUuid == deviceId) {
+                candidateDevices.erase(iter);
+                break;
+            }
+        }
     }
-    candidateDevices.erase(it);
 
     // 3. Commit candidate state atomically
     return commitCandidateState_locked(std::move(candidateUsers), std::move(candidateClasses), std::move(candidateDevices), m_dbVersion + 1);

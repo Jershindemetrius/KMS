@@ -3869,8 +3869,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
         if (deviceId.empty()) return HttpResponse::error(400, "deviceId is required");
 
-        auto delRes = db::DatabaseManager::instance().deleteDevice(deviceId);
+        auto delRes = DeviceRegistryService::instance().deleteDevice(deviceId);
         if (!delRes.isOk()) return HttpResponse::error(400, delRes.error());
+
+        AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_DELETE", "SUCCESS", "Workstation deleted and unregistered: " + deviceId, "", req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;

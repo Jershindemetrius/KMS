@@ -107,20 +107,34 @@ core::Result<void> DeviceRegistryService::deleteDevice(const core::DeviceId& dev
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_devices.find(deviceId);
     if (it == m_devices.end()) {
-        return core::Result<void>::ok();
+        for (auto iter = m_devices.begin(); iter != m_devices.end(); ++iter) {
+            if (iter->second.deviceUuid == deviceId) {
+                it = iter;
+                break;
+            }
+        }
+    }
+    if (it == m_devices.end()) {
+        // Not found in memory cache, but must forward deletion to database
+        return db::DatabaseManager::instance().deleteDevice(deviceId);
     }
 
     // 1. Save current state for rollback
     core::DeviceInfo oldDev = it->second;
+    std::string actualId = oldDev.deviceId;
 
     // 2. Remove from memory (Candidate)
-    m_devices.erase(deviceId);
-    m_screenFrames.erase(deviceId);
-    m_frameAliasMap.erase(deviceId);
-    m_frameAliasTimestamp.erase(deviceId);
-    m_pendingCommands.erase(deviceId);
-    m_deviceLastBroadcastSeq.erase(deviceId);
-    m_lastHeartbeatPersistedMs.erase(deviceId);
+    m_devices.erase(it);
+    m_screenFrames.erase(actualId);
+    m_frameAliasMap.erase(actualId);
+    m_frameAliasTimestamp.erase(actualId);
+    m_pendingCommands.erase(actualId);
+    m_deviceLastBroadcastSeq.erase(actualId);
+    m_lastHeartbeatPersistedMs.erase(actualId);
+    if (!oldDev.deviceUuid.empty()) {
+        m_devices.erase(oldDev.deviceUuid);
+        m_screenFrames.erase(oldDev.deviceUuid);
+    }
     if (!oldDev.hostname.empty()) {
         m_frameAliasMap.erase(oldDev.hostname);
         m_frameAliasTimestamp.erase(oldDev.hostname);
@@ -139,11 +153,11 @@ core::Result<void> DeviceRegistryService::deleteDevice(const core::DeviceId& dev
     }
 
     // 3. Persist deletion to Database on disk
-    auto dbRes = db::DatabaseManager::instance().deleteDevice(deviceId);
+    auto dbRes = db::DatabaseManager::instance().deleteDevice(actualId);
     if (!dbRes.isOk()) {
         KMS_LOG_WARN("Failed to delete device from database: " + dbRes.error());
         // Rollback memory
-        m_devices[deviceId] = oldDev;
+        m_devices[actualId] = oldDev;
         for (const auto& mac : oldDev.macAddresses) {
             std::string norm = core::normalizeMac(mac);
             if (!norm.empty()) {
@@ -154,9 +168,9 @@ core::Result<void> DeviceRegistryService::deleteDevice(const core::DeviceId& dev
     }
 
     // Drop ephemeral stream state post-commit (transient by design; rebuilt on next offer).
-    StreamSignalingService::instance().clearDeviceSession(deviceId);
+    StreamSignalingService::instance().clearDeviceSession(actualId);
 
-    KMS_LOG_INFO("Device deleted from registry & database: " + deviceId);
+    KMS_LOG_INFO("Device deleted from registry & database: " + actualId);
     return core::Result<void>::ok();
 }
 

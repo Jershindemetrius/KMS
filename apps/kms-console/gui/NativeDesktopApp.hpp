@@ -191,6 +191,7 @@ private:
     void promptStartSession();
     void toggleStudentHandRaise();
     void promptServerSettingsModal();
+    void promptClearTestDevicesModal();
 
     // Modern Drawing Helpers (SaaS / Web Style)
     void drawSoftCard(HDC hdc, const RECT& rc, int radius = 10, COLORREF bg = RGB(255, 255, 255), COLORREF border = RGB(226, 232, 240));
@@ -243,6 +244,7 @@ private:
     int m_windowHeight{860};
     int m_scrollOffsetY{0};
     int m_animationTick{0};
+    int m_devicePageIndex{0};
 
     bool m_focusModalActive{false};
     int m_focusStationIndex{-1};

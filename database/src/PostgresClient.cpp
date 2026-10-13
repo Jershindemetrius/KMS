@@ -834,7 +834,7 @@ ON CONFLICT (device_id) DO UPDATE SET
 }
 
 core::Result<void> PostgresClient::deleteDevice(const core::DeviceId& deviceId) {
-    return executeParams("UPDATE devices SET deleted = TRUE, status = 'Disabled' WHERE device_id = $1;", {deviceId});
+    return executeParams("UPDATE devices SET deleted = TRUE, status = 'Disabled' WHERE device_id = $1 OR device_uuid = $1;", {deviceId});
 }
 
 static core::DeviceInfo rowToDevice(const PgRow& row) {

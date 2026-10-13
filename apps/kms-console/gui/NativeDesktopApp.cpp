@@ -1191,28 +1191,63 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
                 rowY += 40;
             }
         } else if (m_activeAdminTab == AdminTab::DeviceRegistry) {
-            if (x >= 200 && x <= 370 && y >= 115 && y <= 150) {
+            if (x >= 190 && x <= 340 && y >= 115 && y <= 150) {
                 promptRegisterDeviceModal();
                 return;
             }
-            if (x >= 380 && x <= 530 && y >= 115 && y <= 150) {
+            if (x >= 350 && x <= 480 && y >= 115 && y <= 150) {
                 refreshDataFromServices();
                 InvalidateRect(m_hwnd, nullptr, FALSE);
                 return;
             }
+            if (x >= 490 && x <= 680 && y >= 115 && y <= 150) {
+                promptClearTestDevicesModal();
+                return;
+            }
+
+            const size_t pageSize = 10;
+            size_t totalCount = m_stations.size();
+            size_t totalPages = (totalCount + pageSize - 1) / pageSize;
+            if (totalPages == 0) totalPages = 1;
+            if (m_devicePageIndex >= static_cast<int>(totalPages)) m_devicePageIndex = static_cast<int>(totalPages) - 1;
+            if (m_devicePageIndex < 0) m_devicePageIndex = 0;
+
+            size_t startIdx = static_cast<size_t>(m_devicePageIndex) * pageSize;
+            size_t endIdx = (std::min)(startIdx + pageSize, totalCount);
+            size_t visibleCount = (endIdx > startIdx) ? (endIdx - startIdx) : 0;
+
             int rowY = 158 + 38;
-            for (size_t i = 0; i < m_stations.size(); ++i) {
-                if (y >= rowY && y <= rowY + 36) {
+            for (size_t i = 0; i < visibleCount; ++i) {
+                size_t stationIdx = startIdx + i;
+                if (stationIdx < m_stations.size() && y >= rowY && y <= rowY + 36) {
                     if (x >= m_windowWidth - 200 && x <= m_windowWidth - 115) {
-                        promptEditDeviceModal(m_stations[i].deviceId);
+                        promptEditDeviceModal(m_stations[stationIdx].deviceId);
                         return;
                     }
                     if (x >= m_windowWidth - 105 && x <= m_windowWidth - 25) {
-                        promptDeleteDeviceModal(m_stations[i].deviceId);
+                        promptDeleteDeviceModal(m_stations[stationIdx].deviceId);
                         return;
                     }
                 }
                 rowY += 36;
+            }
+
+            // Pagination button clicks
+            if (totalPages > 1) {
+                int tableH = 40 + static_cast<int>(visibleCount == 0 ? 1 : visibleCount) * 36;
+                int pageBarY = 158 + tableH + 12;
+                if (y >= pageBarY && y <= pageBarY + 32) {
+                    if (x >= 20 && x <= 130 && m_devicePageIndex > 0) {
+                        m_devicePageIndex--;
+                        InvalidateRect(m_hwnd, nullptr, FALSE);
+                        return;
+                    }
+                    if (x >= 450 && x <= 550 && m_devicePageIndex + 1 < static_cast<int>(totalPages)) {
+                        m_devicePageIndex++;
+                        InvalidateRect(m_hwnd, nullptr, FALSE);
+                        return;
+                    }
+                }
             }
         } else if (m_activeAdminTab == AdminTab::Profile) {
             int cardW = 680;
@@ -1852,18 +1887,32 @@ void NativeDesktopApp::renderAdminClassesTab(HDC hdc, int width, int /*height*/)
 }
 
 void NativeDesktopApp::renderAdminDevicesTab(HDC hdc, int width, int /*height*/) {
+    const size_t pageSize = 10;
+    size_t totalCount = m_stations.size();
+    size_t totalPages = (totalCount + pageSize - 1) / pageSize;
+    if (totalPages == 0) totalPages = 1;
+    if (m_devicePageIndex >= static_cast<int>(totalPages)) m_devicePageIndex = static_cast<int>(totalPages) - 1;
+    if (m_devicePageIndex < 0) m_devicePageIndex = 0;
+
+    size_t startIdx = static_cast<size_t>(m_devicePageIndex) * pageSize;
+    size_t endIdx = (std::min)(startIdx + pageSize, totalCount);
+    size_t visibleCount = (endIdx > startIdx) ? (endIdx - startIdx) : 0;
+
     // Top stat pills & Action Buttons
     RECT p1 = {20, 115, 180, 145};
-    drawPillBadge(hdc, p1, L"Total Stations: " + std::to_wstring(m_stations.size()), RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
+    drawPillBadge(hdc, p1, L"Total Stations: " + std::to_wstring(totalCount), RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
 
-    RECT btnAddDevRc = {200, 115, 370, 145};
+    RECT btnAddDevRc = {190, 115, 340, 145};
     drawModernButton(hdc, btnAddDevRc, L"+ Register Station", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
 
-    RECT btnRefRc = {380, 115, 530, 145};
+    RECT btnRefRc = {350, 115, 480, 145};
     drawModernButton(hdc, btnRefRc, L"🔄 Refresh Status", RGB(241, 245, 249), RGB(71, 85, 105), m_fontBold, 8, RGB(203, 213, 225));
 
+    RECT btnClearTestRc = {490, 115, 680, 145};
+    drawModernButton(hdc, btnClearTestRc, L"🧹 Clear Test Stations", RGB(254, 243, 199), RGB(180, 83, 9), m_fontBold, 8, RGB(253, 230, 138));
+
     int tableY = 158;
-    int tableH = 40 + static_cast<int>(m_stations.empty() ? 1 : m_stations.size()) * 36;
+    int tableH = 40 + static_cast<int>(visibleCount == 0 ? 1 : visibleCount) * 36;
     RECT tableCardRc = {20, tableY, width - 20, tableY + tableH};
     drawSoftCard(hdc, tableCardRc, 10, RGB(255, 255, 255), RGB(226, 232, 240));
 
@@ -1883,14 +1932,15 @@ void NativeDesktopApp::renderAdminDevicesTab(HDC hdc, int width, int /*height*/)
 
     int rowY = tableY + 38;
 
-    if (m_stations.empty()) {
+    if (visibleCount == 0) {
         RECT emptyRc = {20, rowY, width - 20, rowY + 50};
         SetTextColor(hdc, RGB(148, 163, 184));
         SelectObject(hdc, m_fontRegular);
         DrawTextW(hdc, L"No lab workstations registered yet. Workstations appear when students are imported with IP/MAC or native agents connect.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     } else {
-        for (size_t i = 0; i < m_stations.size(); ++i) {
-            const auto& st = m_stations[i];
+        for (size_t i = 0; i < visibleCount; ++i) {
+            size_t stationIdx = startIdx + i;
+            const auto& st = m_stations[stationIdx];
             RECT rowRc = {20, rowY, width - 20, rowY + 36};
             if (i % 2 == 1) {
                 HBRUSH zebraBrush = CreateSolidBrush(RGB(248, 250, 252));
@@ -1930,6 +1980,30 @@ void NativeDesktopApp::renderAdminDevicesTab(HDC hdc, int width, int /*height*/)
             drawModernButton(hdc, btnDelRc, L"🗑️ Delete", RGB(254, 242, 242), RGB(220, 38, 38), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
 
             rowY += 36;
+        }
+    }
+
+    // Pagination Controls (placed below the table card)
+    if (totalPages > 1) {
+        int pageBarY = tableY + tableH + 12;
+
+        RECT prevRc = {20, pageBarY, 130, pageBarY + 32};
+        if (m_devicePageIndex > 0) {
+            drawModernButton(hdc, prevRc, L"◀ Previous", RGB(238, 242, 255), RGB(37, 99, 235), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6, RGB(199, 210, 254));
+        } else {
+            drawModernButton(hdc, prevRc, L"◀ Previous", RGB(241, 245, 249), RGB(148, 163, 184), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
+        }
+
+        std::wstring pageStr = L"Page " + std::to_wstring(m_devicePageIndex + 1) + L" of " + std::to_wstring(totalPages) +
+                               L"  (" + std::to_wstring(startIdx + 1) + L"-" + std::to_wstring(endIdx) + L" of " + std::to_wstring(totalCount) + L")";
+        RECT infoRc = {140, pageBarY, 440, pageBarY + 32};
+        drawPillBadge(hdc, infoRc, pageStr, RGB(248, 250, 252), RGB(71, 85, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
+
+        RECT nextRc = {450, pageBarY, 550, pageBarY + 32};
+        if (m_devicePageIndex + 1 < static_cast<int>(totalPages)) {
+            drawModernButton(hdc, nextRc, L"Next ▶", RGB(238, 242, 255), RGB(37, 99, 235), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6, RGB(199, 210, 254));
+        } else {
+            drawModernButton(hdc, nextRc, L"Next ▶", RGB(241, 245, 249), RGB(148, 163, 184), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
         }
     }
 }
@@ -5531,6 +5605,28 @@ void NativeDesktopApp::promptRegisterDeviceModal() {
     runKmsModalDialog(cfg);
     refreshDataFromServices();
     InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void NativeDesktopApp::promptClearTestDevicesModal() {
+    std::wstring msg = L"Are you sure you want to remove all offline test & mock workstations from the database?\n\nThis will remove legacy test artifacts and keep active lab workstations.";
+    if (MessageBoxW(m_hwnd, msg.c_str(), L"Clean Up Test Workstations", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES) {
+        int deletedCount = 0;
+        std::vector<std::string> toDelete;
+        for (const auto& st : m_stations) {
+            if (!st.isOnline) {
+                toDelete.push_back(st.deviceId);
+            }
+        }
+        for (const auto& id : toDelete) {
+            auto res = KmsApiClient::instance().deleteDevice(id);
+            if (res.isOk()) deletedCount++;
+        }
+        refreshDataFromServices();
+        m_devicePageIndex = 0;
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        std::wstring finMsg = L"Successfully cleaned up " + std::to_wstring(deletedCount) + L" test workstations.";
+        MessageBoxW(m_hwnd, finMsg.c_str(), L"Cleanup Complete", MB_OK | MB_ICONINFORMATION);
+    }
 }
 
 void NativeDesktopApp::promptStartSession() {
