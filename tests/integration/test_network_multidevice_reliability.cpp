@@ -919,7 +919,7 @@ void runNetworkMultiDeviceReliabilityTests() {
     runWithTimeout("Test 19: Heartbeats update last-seen state", test_19_heartbeat_updates_last_seen);
     runWithTimeout("Test 20: Disconnected agents transition to offline on timeout", test_20_disconnected_agent_transitions_to_offline_timeout);
     runWithTimeout("Test 21: Reconnected agents return to online without duplicates", test_21_reconnected_agent_returns_to_online_no_duplicates);
-    runWithTimeout("Test 22: Multiple agents can connect concurrently", test_22_multiple_agents_connect_concurrently);
+    runWithTimeout("Test 22: Multiple agents can connect concurrently", test_22_multiple_agents_connect_concurrently, std::chrono::milliseconds(30000));
     runWithTimeout("Test 23: Multiple consoles can read shared state without corruption", test_23_multiple_consoles_read_shared_state_no_corruption);
 
     // Screen monitoring

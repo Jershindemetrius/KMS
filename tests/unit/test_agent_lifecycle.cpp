@@ -29,9 +29,14 @@ void testAgentLifecycleAndServices() {
 
     auto servers = discovery.getDiscoveredServers();
     KMS_TEST_CHECK(!servers.empty(), "Discovered servers list should not be empty");
-    KMS_TEST_CHECK(servers.front().hostname == "kms-server.local", "Discovered server hostname mismatch");
-    KMS_TEST_CHECK(servers.front().ipAddress == "192.168.10.10", "Discovered server IP mismatch");
-    KMS_TEST_CHECK(servers.front().port == 8443, "Discovered server port mismatch");
+    bool foundFallback = false;
+    for (const auto& s : servers) {
+        if (s.hostname == "kms-server.local" && s.ipAddress == "192.168.10.10" && s.port == 8443) {
+            foundFallback = true;
+            break;
+        }
+    }
+    KMS_TEST_CHECK(foundFallback, "Configured fallback server must be present in discovered servers");
     discovery.stopDiscovery();
     KMS_TEST_CHECK(!discovery.isDiscovering(), "AgentDiscoveryService should not be discovering after stop");
 

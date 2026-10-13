@@ -2595,29 +2595,28 @@ void ApiController::registerRoutes(HttpRouter& router) {
             std::string devToken = req.getHeader("x-device-token");
             if (devToken.empty()) devToken = req.getBearerToken();
 
-            // Impersonation & takeover check:
-            // 1. Enrolled/active devices (Online, InSession, Offline) require valid credentials to update.
-            // 2. Any attempt to re-bind or alter the hostname of an existing device requires valid credentials.
+            // 1. Pre-provisioned device claiming: must validate provisioning secret
+            if (!existing->provisioningSecret.empty()) {
+                if (provSecret.empty() ||
+                    !core::security::CryptoUtils::constantTimeCompare(provSecret, existing->provisioningSecret)) {
+                    return HttpResponse::error(403, "Invalid or missing provisioning secret for pre-provisioned device");
+                }
+            } else if (!provSecret.empty()) {
+                // Replay protection: if client provides a provisioning secret for an already-enrolled device
+                return HttpResponse::error(403, "Provisioning secret already consumed for enrolled device");
+            }
+
+            // 2. Impersonation & takeover check:
+            // - Active/enrolled devices (Online, InSession, Offline) require valid credentials to update.
+            // - Any attempt to re-bind or alter the hostname of an existing device requires valid credentials.
             bool isEnrolled = (existing->status == core::DeviceStatus::Online) ||
                               (existing->status == core::DeviceStatus::InSession) ||
                               (existing->status == core::DeviceStatus::Offline) ||
                               (!dev.hostname.empty() && !existing->hostname.empty() && dev.hostname != existing->hostname);
             if (isEnrolled) {
-                // Replay protection: if client provides a provisioning secret for an already-enrolled device
-                if (!provSecret.empty() && existing->provisioningSecret.empty()) {
-                    return HttpResponse::error(403, "Provisioning secret already consumed for enrolled device");
-                }
                 if (!existing->authToken.empty() && !isAuthenticated) {
                     if (devToken.empty() || !core::security::CryptoUtils::constantTimeCompare(devToken, existing->authToken)) {
                         return HttpResponse::error(403, "Invalid device credentials: valid device token required to update enrolled device");
-                    }
-                }
-            } else {
-                // Pre-provisioned device initial claiming
-                if (!existing->provisioningSecret.empty()) {
-                    if (provSecret.empty() ||
-                        !core::security::CryptoUtils::constantTimeCompare(provSecret, existing->provisioningSecret)) {
-                        return HttpResponse::error(403, "Invalid or missing provisioning secret for pre-provisioned device");
                     }
                 }
             }

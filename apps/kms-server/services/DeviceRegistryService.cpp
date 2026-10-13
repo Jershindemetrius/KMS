@@ -812,16 +812,27 @@ size_t DeviceRegistryService::sweepOfflineDevices(std::chrono::seconds timeout) 
     std::lock_guard<std::mutex> lock(m_mutex);
     auto now = std::chrono::system_clock::now();
     size_t count = 0;
+    std::vector<core::DeviceInfo> sweptDevs;
     for (auto& [id, dev] : m_devices) {
         if (dev.status == core::DeviceStatus::Online || dev.status == core::DeviceStatus::InSession) {
             auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - dev.lastSeen);
             if (elapsed > timeout) {
                 dev.status = core::DeviceStatus::Offline;
-                (void)db::DatabaseManager::instance().saveDevice(dev);
+                sweptDevs.push_back(dev);
                 m_screenFrames.erase(dev.deviceId);
                 ++count;
                 KMS_LOG_INFO("Device timed out and marked offline: " + dev.hostname + " (" + dev.deviceId + ")");
             }
+        }
+    }
+    if (!sweptDevs.empty()) {
+        if (db::DatabaseManager::instance().getStorageBackend() == "postgres") {
+            for (const auto& dev : sweptDevs) {
+                (void)db::DatabaseManager::instance().saveDevice(dev);
+            }
+        } else {
+            // In JSON mode, saving one device persists the entire updated in-memory database to disk once
+            (void)db::DatabaseManager::instance().saveDevice(sweptDevs.back());
         }
     }
     return count;

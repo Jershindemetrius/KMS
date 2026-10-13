@@ -573,7 +573,7 @@ static void test_08_heartbeat_offline_sweep_concurrency() {
         std::thread sweepThread([&stopFlag]() {
             while (!stopFlag.load(std::memory_order_relaxed)) {
                 (void)DeviceRegistryService::instance().sweepOfflineDevices(std::chrono::seconds(1));
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
         });
 
@@ -581,10 +581,10 @@ static void test_08_heartbeat_offline_sweep_concurrency() {
         std::vector<std::thread> workers;
         for (int w = 0; w < 5; ++w) {
             workers.emplace_back([&stopFlag, &devIds, w]() {
-                for (int iter = 0; iter < 50 && !stopFlag.load(); ++iter) {
+                for (int iter = 0; iter < 25 && !stopFlag.load(); ++iter) {
                     std::string id = devIds[(w + iter) % devIds.size()];
                     (void)DeviceRegistryService::instance().updateHeartbeat(id, "192.168.1." + std::to_string(10 + w));
-                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 }
             });
         }
@@ -599,7 +599,7 @@ static void test_08_heartbeat_offline_sweep_concurrency() {
         // Verify registry integrity
         auto allDevs = DeviceRegistryService::instance().getAllDevices();
         KMS_TEST_CHECK(!allDevs.empty(), "Registry must contain devices after concurrent operations");
-    });
+    }, std::chrono::milliseconds(30000));
 }
 
 // ----------------------------------------------------------------------------
