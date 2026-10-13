@@ -208,7 +208,7 @@ mkdir -p "${APP_BUNDLE}/Contents/Frameworks"
 
 # Copy native console binary
 cp "${CONSOLE_BIN}" "${APP_BUNDLE}/Contents/MacOS/kms-console"
-chmod +x "${APP_BUNDLE}/Contents/MacOS/kms-console"
+chmod 755 "${APP_BUNDLE}/Contents/MacOS/kms-console"
 
 # Write Info.plist
 cp "${SCRIPT_DIR}/Info.plist" "${APP_BUNDLE}/Contents/Info.plist"
@@ -241,6 +241,7 @@ bundle_dylibs_for_binary() {
     local frameworks_dir="$2"
     local rpath_ref="$3"
 
+    chmod u+w "${target_bin}" 2>/dev/null || true
     mkdir -p "${frameworks_dir}"
     local otool_output
     otool_output="$(otool -L "${target_bin}")"
@@ -299,7 +300,7 @@ echo "[*] Staging Student Agent role..."
 AGENT_DIR="${STAGING_DIR}/Student-Agent"
 mkdir -p "${AGENT_DIR}/lib"
 cp "${AGENT_BIN}" "${AGENT_DIR}/kms-agent"
-chmod +x "${AGENT_DIR}/kms-agent"
+chmod 755 "${AGENT_DIR}/kms-agent"
 bundle_dylibs_for_binary "${AGENT_DIR}/kms-agent" "${AGENT_DIR}/lib" "@executable_path/lib"
 
 cat << 'EOF' > "${AGENT_DIR}/run_agent.command"
@@ -359,7 +360,7 @@ echo "[*] Staging KMS Server role..."
 SERVER_DIR="${STAGING_DIR}/Server"
 mkdir -p "${SERVER_DIR}/lib"
 cp "${SERVER_BIN}" "${SERVER_DIR}/kms-server"
-chmod +x "${SERVER_DIR}/kms-server"
+chmod 755 "${SERVER_DIR}/kms-server"
 bundle_dylibs_for_binary "${SERVER_DIR}/kms-server" "${SERVER_DIR}/lib" "@executable_path/lib"
 
 cat << 'EOF' > "${SERVER_DIR}/run_server.command"

@@ -121,6 +121,9 @@ void runMacOSPackagingTests() {
         fs::create_directories(outDir, ec);
 
         CmdResult r = runCmd(buildDmgScript + " --build-dir " + canonicalBuildDir + " --output-dir " + outDir);
+        if (r.exitCode != 0) {
+            std::cerr << "\n[TEST 3 FAILED] build_dmg exit code: " << r.exitCode << "\n--- OUTPUT ---\n" << r.output << "\n--------------\n" << std::endl;
+        }
         TEST_ASSERT(r.exitCode == 0, "Build with valid inputs should succeed");
 
         // Verify staging directory was cleaned up and not left stale
@@ -212,6 +215,14 @@ void runMacOSPackagingTests() {
         std::cout << "[TEST] 8. Dependency validation covers console, server, and agent..." << std::endl;
         // Mount the built DMG and inspect bundled binaries for unbundled /opt/homebrew paths
         std::string dmgPath = repoRoot + "/out/installer/KMS-Setup-1.0.0-macOS-AppleSilicon.dmg";
+        if (!fs::exists(dmgPath)) {
+            std::string altDmg = tempTestDir + "/out_stale/KMS-Setup-1.0.0-macOS-AppleSilicon.dmg";
+            if (fs::exists(altDmg)) {
+                dmgPath = altDmg;
+            } else {
+                runCmd(buildDmgScript + " --build-dir " + canonicalBuildDir + " --output-dir " + repoRoot + "/out/installer");
+            }
+        }
         TEST_ASSERT(fs::exists(dmgPath), "Built DMG must exist");
 
         std::string mountPoint = tempTestDir + "/mnt_check";

@@ -129,6 +129,9 @@ void runMacOSPhase5Tests() {
     {
         std::cout << "[TEST] 4. Secrets are not embedded in the artifact or logs..." << std::endl;
         std::string dmgPath = repoRoot + "/out/installer/KMS-Setup-1.0.0-macOS-AppleSilicon.dmg";
+        if (!fs::exists(dmgPath)) {
+            runCmd(buildDmgScript + " --build-dir " + canonicalBuildDir + " --output-dir " + repoRoot + "/out/installer");
+        }
         TEST_ASSERT(fs::exists(dmgPath), "Production DMG artifact must exist");
 
         std::string mountPoint = tempTestDir + "/mnt_secrets_check";
