@@ -64,10 +64,10 @@ void runMacOSPhase5Tests() {
     }
     const std::string repoRoot = searchRoot.string();
     const std::string buildDmgScript = repoRoot + "/installer/macos/build_dmg.sh";
-    std::string canonicalBuildDir = repoRoot + "/build-macos-final";
+    std::string canonicalBuildDir = repoRoot + "/build";
     if (!fs::exists(canonicalBuildDir + "/apps/kms-server/kms-server")) {
-        if (fs::exists(repoRoot + "/build/apps/kms-server/kms-server")) {
-            canonicalBuildDir = repoRoot + "/build";
+        if (fs::exists(repoRoot + "/build-macos-final/apps/kms-server/kms-server")) {
+            canonicalBuildDir = repoRoot + "/build-macos-final";
         }
     }
     const std::string notarizeScript = repoRoot + "/installer/macos/notarize_release.sh";
