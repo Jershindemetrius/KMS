@@ -447,15 +447,6 @@ int ServerApplication::run(int argc, char* argv[]) {
     }
 
     if (!start(&cfg)) {
-#ifdef _WIN32
-        if (!headless) {
-            std::wstring wErr(m_lastError.begin(), m_lastError.end());
-            if (wErr.empty()) wErr = L"KMS Server failed to start. See the server log for details.";
-            std::wstring wLog(core::PathManager::instance().getServerLogFilePath().begin(),
-                              core::PathManager::instance().getServerLogFilePath().end());
-            MessageBoxW(nullptr, (wErr + L"\n\nLog: " + wLog).c_str(), L"KMS Server failed to start", MB_OK | MB_ICONERROR);
-        }
-#endif
         return 1;
     }
 
