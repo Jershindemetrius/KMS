@@ -350,7 +350,7 @@ AgentConnectionManager::AgentConnectionManager() {
                     if (pObj.hasKey("screenMonitoringWidth")) policy.screenMonitoringWidth = pObj["screenMonitoringWidth"].asInt(policy.screenMonitoringWidth);
                     if (pObj.hasKey("screenMonitoringHeight")) policy.screenMonitoringHeight = pObj["screenMonitoringHeight"].asInt(policy.screenMonitoringHeight);
                     if (pObj.hasKey("clipboardAccess")) policy.clipboardAccess = (pObj["clipboardAccess"].asString() == "Deny") ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
-                    if (pObj.hasKey("screenLock")) policy.screenLock = (pObj["screenLock"].asString() == "Deny") ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
+                    if (pObj.hasKey("screenLock")) policy.screenLock = (pObj["screenLock"].asString() == "Allow") ? core::PolicyPermission::Allow : core::PolicyPermission::Deny;
                     if (pObj.hasKey("appSwitching")) policy.appSwitching = (pObj["appSwitching"].asString() == "Deny") ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
                     if (pObj.hasKey("blockedProcessNames") && pObj["blockedProcessNames"].isArray()) {
                         for (const auto& item : pObj["blockedProcessNames"].asArray()) {
@@ -363,6 +363,9 @@ AgentConnectionManager::AgentConnectionManager() {
                         }
                     }
                     AgentPolicyWatchdog::instance().applyPolicy(policy);
+                } else {
+                    // No active lab session policy attached to this device: restore normal default workstation state
+                    AgentPolicyWatchdog::instance().resetToDefaultState();
                 }
 
                 // Execute real commands received from server

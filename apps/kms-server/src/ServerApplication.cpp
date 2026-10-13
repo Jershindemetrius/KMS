@@ -385,26 +385,30 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
     // 5. Start UDP Beacon on port 5353 broadcasting server info and dbVersion
     startBeacon();
 
-    // 6. Auto-launch background workstation agent if present
-    std::string agentExe = core::PathManager::instance().getAgentExecutablePath();
-    if (fs::exists(agentExe)) {
-        std::string agentHost = m_config.network.bindAddress;
-        if (agentHost == "0.0.0.0" || agentHost.empty()) agentHost = "127.0.0.1";
-        std::string agentPort = std::to_string(effectivePort);
+    // 6. Workstation agent is for student PCs. Do NOT auto-launch on server PC unless explicitly requested
+    const char* envAutoAgent = std::getenv("KMS_AUTO_LAUNCH_AGENT");
+    bool shouldAutoLaunchAgent = (envAutoAgent && (std::string(envAutoAgent) == "1" || std::string(envAutoAgent) == "true"));
+    if (shouldAutoLaunchAgent) {
+        std::string agentExe = core::PathManager::instance().getAgentExecutablePath();
+        if (fs::exists(agentExe)) {
+            std::string agentHost = m_config.network.bindAddress;
+            if (agentHost == "0.0.0.0" || agentHost.empty()) agentHost = "127.0.0.1";
+            std::string agentPort = std::to_string(effectivePort);
 #ifdef _WIN32
-        _putenv(("KMS_SERVER_HOST=" + agentHost).c_str());
-        _putenv(("KMS_SERVER_PORT=" + agentPort).c_str());
-        std::string agentDir = fs::path(agentExe).parent_path().string();
-        std::string quotedExe = "\"" + agentExe + "\"";
-        ShellExecuteA(nullptr, "open", quotedExe.c_str(), "--background", agentDir.c_str(), SW_HIDE);
-        KMS_LOG_INFO("Auto-started background Workstation Agent: " + agentExe);
+            _putenv(("KMS_SERVER_HOST=" + agentHost).c_str());
+            _putenv(("KMS_SERVER_PORT=" + agentPort).c_str());
+            std::string agentDir = fs::path(agentExe).parent_path().string();
+            std::string quotedExe = "\"" + agentExe + "\"";
+            ShellExecuteA(nullptr, "open", quotedExe.c_str(), "--background", agentDir.c_str(), SW_HIDE);
+            KMS_LOG_INFO("Auto-started background Workstation Agent: " + agentExe);
 #else
-        setenv("KMS_SERVER_HOST", agentHost.c_str(), 1);
-        setenv("KMS_SERVER_PORT", agentPort.c_str(), 1);
-        std::string agentCmd = "\"" + agentExe + "\" --background &";
-        (void)std::system(agentCmd.c_str());
-        KMS_LOG_INFO("Auto-started background Workstation Agent: " + agentExe);
+            setenv("KMS_SERVER_HOST", agentHost.c_str(), 1);
+            setenv("KMS_SERVER_PORT", agentPort.c_str(), 1);
+            std::string agentCmd = "\"" + agentExe + "\" --background &";
+            (void)std::system(agentCmd.c_str());
+            KMS_LOG_INFO("Auto-started background Workstation Agent: " + agentExe);
 #endif
+        }
     }
 
     // 7. Start periodic background offline sweep

@@ -2703,7 +2703,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             core::json::Value pObj(core::json::Object{});
             pObj["screenMonitoringEnabled"] = activeSess->policy.screenMonitoringEnabled;
             pObj["clipboardAccess"] = (activeSess->policy.clipboardAccess == core::PolicyPermission::Deny) ? "Deny" : "Allow";
-            pObj["screenLock"] = (activeSess->policy.screenLock == core::PolicyPermission::Deny) ? "Deny" : "Allow";
+            pObj["screenLock"] = (activeSess->policy.screenLock == core::PolicyPermission::Allow) ? "Allow" : "Deny";
             pObj["appSwitching"] = (activeSess->policy.appSwitching == core::PolicyPermission::Deny) ? "Deny" : "Allow";
             core::json::Array blocked;
             for (const auto& b : activeSess->policy.blockedProcessNames) blocked.push_back(b);

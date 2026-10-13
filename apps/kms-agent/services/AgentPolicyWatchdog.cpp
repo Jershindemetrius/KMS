@@ -120,10 +120,10 @@ void AgentPolicyWatchdog::applyPolicy(const core::LabSessionPolicy& policy) {
         }
     }
 
-    // 4. Screen Lock Policy: enforce Deny immediately (not only on
-    // fail-secure timeout) so a lock command takes effect on this heartbeat.
+    // 4. Screen Lock Policy: lock workstation only when faculty/policy explicitly enables it (Allow).
+    // Default / normal state is Deny (unlocked).
     if (m_sessionManager) {
-        if (policy.screenLock == core::PolicyPermission::Deny) {
+        if (policy.screenLock == core::PolicyPermission::Allow) {
             auto lockRes = m_sessionManager->lockScreen("Workstation locked by active lab policy");
             if (!lockRes.isOk()) {
                 KMS_LOG_WARN("Failed to enforce screenLock policy: " + lockRes.error());
@@ -180,8 +180,8 @@ void AgentPolicyWatchdog::watchdogLoop() {
                     core::Logger::instance().warn("Server heartbeat timeout (>15s) - maintaining fail-secure active restriction state.");
                     m_failSecureLogged = true;
                 }
-                // Re-affirm screen lock if active in policy
-                if (m_currentPolicy.screenLock == core::PolicyPermission::Deny && m_sessionManager) {
+                // Re-affirm screen lock only if actively enabled in policy
+                if (m_currentPolicy.screenLock == core::PolicyPermission::Allow && m_sessionManager) {
                     (void)m_sessionManager->lockScreen("Exam in progress - workstation locked in fail-secure mode");
                 }
             } else {

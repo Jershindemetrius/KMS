@@ -95,13 +95,21 @@ void AgentDiscoveryService::startDiscovery() {
         CLOSE_SOCK(udpSock);
     }
 
-    // Fall back to configured fallback server if UDP broadcast yielded no server
+    // Include configured fallback server if explicitly provided
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        if (m_servers.empty()) {
-            if (!m_fallbackServer.hostname.empty() && !m_fallbackServer.ipAddress.empty() && m_fallbackServer.port != 0) {
+        if (!m_fallbackServer.hostname.empty() && !m_fallbackServer.ipAddress.empty() && m_fallbackServer.port != 0) {
+            bool exists = false;
+            for (const auto& s : m_servers) {
+                if (s.ipAddress == m_fallbackServer.ipAddress && s.port == m_fallbackServer.port) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
                 m_servers.push_back(m_fallbackServer);
-            } else {
+            }
+        } else if (m_servers.empty()) {
                 // Default local fallback (HTTP Port 8080)
                 uint16_t fallbackPort = core::constants::DEFAULT_HTTP_PORT;
                 std::string fallbackHost = "127.0.0.1";
@@ -158,7 +166,6 @@ void AgentDiscoveryService::startDiscovery() {
                 localFallback.isSecure = false;
                 m_servers.push_back(localFallback);
             }
-        }
         if (m_callback && !m_servers.empty()) {
             m_callback(m_servers.front());
         }

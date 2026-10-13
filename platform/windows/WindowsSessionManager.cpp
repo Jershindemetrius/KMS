@@ -147,6 +147,23 @@ LRESULT CALLBACK WindowsSessionManager::CurtainWndProc(HWND hWnd, UINT msg, WPAR
             return 0;
         }
 
+        case WM_KEYDOWN: {
+            // Emergency administrator unlock: Ctrl+Shift+F12
+            if (wParam == VK_F12) {
+                bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                if (ctrl && shift) {
+                    auto* mgr = reinterpret_cast<WindowsSessionManager*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA));
+                    if (mgr) {
+                        core::Logger::instance().warn("WindowsSessionManager: Emergency administrator unlock hotkey (Ctrl+Shift+F12) triggered.");
+                        (void)mgr->unlockScreen();
+                    }
+                    return 0;
+                }
+            }
+            break;
+        }
+
         case WM_USER + 101: {
             // Signal to close curtain window cleanly on unlock (executed on GUI thread)
             SetWindowLongPtrW(hWnd, GWLP_USERDATA, 0);
