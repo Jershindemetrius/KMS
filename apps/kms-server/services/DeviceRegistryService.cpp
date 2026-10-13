@@ -181,15 +181,7 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
         }
     }
 
-    // 3. Fall back to Hostname
-    if (it == m_devices.end() && !device.hostname.empty()) {
-        for (auto devIt = m_devices.begin(); devIt != m_devices.end(); ++devIt) {
-            if (!devIt->second.hostname.empty() && devIt->second.hostname == device.hostname) {
-                it = devIt;
-                break;
-            }
-        }
-    }
+
 
     if (it != m_devices.end()) {
         // Enforce administrative lifecycle status constraints
