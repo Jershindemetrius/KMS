@@ -175,6 +175,14 @@ void KmsApiClient::clearAuth() {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_authToken.clear();
     m_currentUser = AuthModel{};
+    m_sessionExpired = false;
+}
+
+bool KmsApiClient::consumeSessionExpired() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    bool expired = m_sessionExpired;
+    m_sessionExpired = false;
+    return expired;
 }
 
 static std::string extractErrorMessage(const KmsApiClient::HttpResponseRaw& r) {
@@ -629,6 +637,12 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
         std::lock_guard<std::mutex> lock(m_mutex);
         m_serverOnline = true;
         m_lastConnectionError.clear();
+        // Phase 2 (KMS-D-005): a 401 answered to a token-bearing request means
+        // the session died server-side (expiry/revocation). Login failures
+        // carry no token, so they never set this.
+        if (res.statusCode == 401 && !token.empty()) {
+            m_sessionExpired = true;
+        }
     }
 
     return res;
@@ -691,9 +705,15 @@ core::Result<void> KmsApiClient::setupAdmin(const std::string& email, const std:
 }
 
 core::Result<AuthModel> KmsApiClient::login(const std::string& emailOrUser, const std::string& password) {
+    return login(emailOrUser, password, "", "");
+}
+
+core::Result<AuthModel> KmsApiClient::login(const std::string& emailOrUser, const std::string& password, const std::string& deviceId, const std::string& deviceToken) {
     core::json::Value body(core::json::Object{});
     body["email"] = emailOrUser;
     body["password"] = password;
+    if (!deviceId.empty()) body["deviceId"] = deviceId;
+    if (!deviceToken.empty()) body["deviceToken"] = deviceToken;
 
     auto r = request("POST", "/api/v1/auth/login", body.serialize());
     if (r.statusCode != 200) {
@@ -721,6 +741,7 @@ core::Result<AuthModel> KmsApiClient::login(const std::string& emailOrUser, cons
         std::lock_guard<std::mutex> lock(m_mutex);
         m_authToken = auth.token;
         m_currentUser = auth;
+        m_sessionExpired = false;
     }
 
     return core::Result<AuthModel>::ok(auth);
@@ -1245,6 +1266,9 @@ core::Result<void> KmsApiClient::updateUser(const std::string& userId, const Use
     body["assignedDeviceId"] = user.assignedDeviceId;
     body["macAddress"] = user.macAddress;
     body["ipOrHostname"] = user.ipOrHostname;
+    // Phase 2: the admin console's disable/enable flows depend on this. It
+    // was silently dropped, so "disabled" students stayed active server-side.
+    body["isActive"] = user.isActive;
 
     auto r = request("PUT", "/api/v1/users/" + userId, body.serialize());
     return (r.statusCode == 200 || r.statusCode == 204) ? core::Result<void>::ok() : core::Result<void>::err("Failed to update user");
@@ -1743,6 +1767,11 @@ core::Result<void> KmsApiClient::remoteEnforceRules(const PolicyModel& rules) {
     body["lockScreens"] = rules.lockScreens;
     body["blockUsb"] = rules.blockUsb;
     body["restrictInternet"] = rules.restrictInternet;
+    // Phase 2 (KMS-D-016): fields the server actually applies to session policy.
+    body["blockClipboard"] = rules.blockClipboard;
+    body["blockAppSwitching"] = rules.blockAppSwitching;
+    body["screenMonitoring"] = rules.screenMonitoring;
+    if (!rules.classId.empty()) body["classId"] = rules.classId;
     core::json::Value allowArr(core::json::Array{});
     for (const auto& d : rules.allowedDomains) allowArr.push_back(core::json::Value(d));
     core::json::Value blockArr(core::json::Array{});
@@ -1751,6 +1780,38 @@ core::Result<void> KmsApiClient::remoteEnforceRules(const PolicyModel& rules) {
     body["blockedApps"] = blockArr;
     auto r = request("POST", "/api/v1/remote/enforce-rules", body.serialize());
     return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
+}
+
+core::Result<void> KmsApiClient::remoteBroadcast(const std::string& title, const std::string& content) {
+    core::json::Value body(core::json::Object{});
+    body["title"] = title;
+    body["content"] = content;
+    auto r = request("POST", "/api/v1/remote/broadcast", body.serialize());
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
+}
+
+core::Result<StudentActiveSessionModel> KmsApiClient::fetchStudentActiveSession() {
+    auto r = request("GET", "/api/v1/student/active-session");
+    if (r.statusCode != 200) {
+        return core::Result<StudentActiveSessionModel>::err(extractErrorMessage(r));
+    }
+    auto json = core::json::Value::parse(r.body);
+    StudentActiveSessionModel info;
+    info.active = json["active"].asBool(false);
+    if (!info.active) return core::Result<StudentActiveSessionModel>::ok(info);
+    info.sessionId = json["sessionId"].asStringOr("");
+    info.title = json["title"].asStringOr("");
+    info.classId = json["classId"].asStringOr("");
+    info.facultyName = json["facultyName"].asStringOr("");
+    info.startTime = json["startTime"].asStringOr("");
+    if (json.hasKey("policy") && json["policy"].isObject()) {
+        const auto& p = json["policy"];
+        info.screenMonitoring = p["screenMonitoring"].asBool(true);
+        info.remoteControl = p["remoteControl"].asBool(false);
+        info.blockClipboard = p["blockClipboard"].asBool(false);
+        info.blockAppSwitching = p["blockAppSwitching"].asBool(false);
+    }
+    return core::Result<StudentActiveSessionModel>::ok(info);
 }
 
 static int clampNorm(int v) {

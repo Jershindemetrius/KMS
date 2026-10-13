@@ -1206,6 +1206,7 @@ Recommended examples:
 GET    /api/v1/classes
 GET    /api/v1/classes/:id
 GET    /api/v1/classes/:id/students
+GET    /api/v1/classes/:id/eligible-students
 
 POST   /api/v1/classes
 POST   /api/v1/classes/:id/faculty
@@ -1216,12 +1217,28 @@ POST   /api/v1/classes/:id/students/bulk
 DELETE /api/v1/classes/:id/students/:studentId
 
 POST   /api/v1/classes/:id/roster/preview
-POST   /api/v1/classes/:id/roster/import
+POST   /api/v1/classes/:id/roster/import   (single handler; also serves /students/bulk)
 
 GET    /api/v1/devices
+GET    /api/v1/devices/available | /assigned | /grid
+GET    /api/v1/devices/:id/screen | /by-mac/:mac/screen   (MAC resolved to device id)
 POST   /api/v1/devices/register
 POST   /api/v1/devices/heartbeat
+POST   /api/v1/devices/:id/input | /clipboard   (takeover, session-policy gated)
+PUT    /api/v1/devices/:id | /devices/:id/status   (status: Online/Offline/InSession/Approved/PendingApproval/Disabled)
+
+POST   /api/v1/remote/lock-all | /unlock-all | /message | /broadcast | /open-url | /power
+POST   /api/v1/remote/enforce-rules   (writes ACTIVE session policy; 404 with no session)
+
+GET    /api/v1/ws   (RFC 6455 upgrade, bearer/device token required)
 ```
+
+Auth model: no token → `401`; valid session + insufficient role → `403`;
+structured `{error, message}` bodies; reason phrases match status codes.
+Device status and class timing accept the documented aliases (`timing`,
+`currentIpAddress`, `macAddresses`, `osType`) but responses use canonical keys.
+Legacy non-`/api/v1` aliases (`/devices/:id/screen`, `/heartbeat`,
+`/sync/snapshot`) share handlers with canonical paths and identical auth.
 
 Client and server route definitions must remain synchronized.
 

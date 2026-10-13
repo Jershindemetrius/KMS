@@ -19,7 +19,7 @@ The test file `tests/integration/test_api_paths.cpp` contains 7 comprehensive te
 **What it validates:**
 - User creation via HTTP API (`POST /api/v1/users/create`)
 - User authentication via HTTP API (`POST /api/v1/users/login`)
-- Admin setup via HTTP API (`POST /api/v1/setup/admin`)
+- Admin setup via HTTP API (`POST /api/v1/auth/setup-admin`)
 - All requests go through KmsApiClient, never direct service calls
 
 **Correct Pattern:**
@@ -36,7 +36,7 @@ auto result = client.createUser("user@example.com", "John", "Doe", "U123", "pass
 
 **Endpoints Tested:**
 - `GET /api/v1/health` - Health check
-- `POST /api/v1/setup/admin` - Admin setup
+- `POST /api/v1/auth/setup-admin` - Admin setup
 - `POST /api/v1/users/create` - Create user
 - `POST /api/v1/users/login` - Authenticate
 

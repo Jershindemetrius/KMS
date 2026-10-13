@@ -404,10 +404,14 @@ void testScreenFrameHeaderContractAnd304() {
     auto uploadResp = sendSocketHttp("127.0.0.1", testPort, "POST", "/api/v1/devices/" + devId + "/screen?id=" + devId, screenPayload, devToken);
     KMS_TEST_CHECK(uploadResp.statusCode == 200, "Screen frame upload must succeed");
 
-    // Authenticate KmsApiClient as admin
+    // Authenticate KmsApiClient as admin (self-contained for hermetic suites).
     auto loginRes = console::api::KmsApiClient::instance().login("admin@karunya.edu", "AdminPass#2026!");
     if (!loginRes.isOk()) {
         loginRes = console::api::KmsApiClient::instance().login("admin@karunya.edu", "Admin Pass 123");
+    }
+    if (!loginRes.isOk()) {
+        (void)AuthService::instance().setupInitialAdmin("admin@karunya.edu", "admin", "AdminPass#2026!", "Administrator");
+        loginRes = console::api::KmsApiClient::instance().login("admin@karunya.edu", "AdminPass#2026!");
     }
     KMS_TEST_CHECK(loginRes.isOk(), "KmsApiClient admin login must succeed for screen frame access");
 
@@ -476,6 +480,10 @@ void testReconnectAndServerRestartRecovery() {
     auto loginRes = console::api::KmsApiClient::instance().login("admin@karunya.edu", "AdminPass#2026!");
     if (!loginRes.isOk()) {
         loginRes = console::api::KmsApiClient::instance().login("admin@karunya.edu", "Admin Pass 123");
+    }
+    if (!loginRes.isOk()) {
+        (void)AuthService::instance().setupInitialAdmin("admin@karunya.edu", "admin", "AdminPass#2026!", "Administrator");
+        loginRes = console::api::KmsApiClient::instance().login("admin@karunya.edu", "AdminPass#2026!");
     }
     KMS_TEST_CHECK(loginRes.isOk(), "Admin login must succeed");
 

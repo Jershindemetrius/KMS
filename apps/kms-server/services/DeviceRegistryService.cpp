@@ -886,6 +886,19 @@ core::Result<void> DeviceRegistryService::updateScreenFrame(const core::DeviceId
     int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
 
+    // Heap-safety: the serve path renders width*height*4 raw bytes. Reject
+    // absurd dimensions and short buffers up front instead of over-reading.
+    if (width <= 0 || height <= 0 || width > 7680 || height > 4320) {
+        return core::Result<void>::err("Invalid screen frame dimensions");
+    }
+    if (frameData.empty()) {
+        return core::Result<void>::err("Screen frame payload is empty");
+    }
+    const bool isBmp = (frameData.size() >= 2 && frameData[0] == 'B' && frameData[1] == 'M');
+    if (!isBmp && frameData.size() < static_cast<size_t>(width) * static_cast<size_t>(height) * 4) {
+        return core::Result<void>::err("Screen frame buffer smaller than its dimensions");
+    }
+
     // Store single canonical frame buffer (moves memory, no duplication)
     m_screenFrames[canonicalId] = ScreenFrameBuffer{std::move(frameData), width, height, nowMs};
 

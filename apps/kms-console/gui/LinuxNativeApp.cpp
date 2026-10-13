@@ -321,10 +321,13 @@ private:
     bool m_middleDown{false};
     std::chrono::steady_clock::time_point m_lastTakeoverMove{};
     bool m_studentHandRaised{false};
+    // Phase 2 (KMS-D-003/D-010): Linux devices pager index.
+    int m_devicePageIndex{0};
 
     int m_loginFocusField{1}; // 1 = email, 2 = password
     std::string m_loginEmail{""};
     std::string m_loginPass{""};
+    std::string m_loginErrorMessage;
 
     std::string m_activeCourseCode{"CS3012"};
     std::string m_activeCourseName{"Operating Systems & Networking Laboratory"};
@@ -492,8 +495,20 @@ private:
         }
     }
 
+    void checkSessionExpiry() {
+        // Phase 2 (KMS-D-005): mirror of the Win32 behavior — a 401 on a
+        // token-bearing call means the session died server-side.
+        if (!m_isAuthenticated) return;
+        if (!KmsApiClient::instance().consumeSessionExpired()) return;
+        performLogout();
+        m_loginErrorMessage = "Session expired — please sign in again.";
+    }
+
     void refreshData() {
+        if (!m_isAuthenticated) return;
         auto devRes = KmsApiClient::instance().getAllDevices();
+        checkSessionExpiry();
+        if (!m_isAuthenticated) return;
         std::vector<kms::console::api::DeviceModel> devices;
         if (devRes.isOk()) devices = devRes.value();
         m_stations.clear();
@@ -535,6 +550,17 @@ private:
     }
 
     void performLogin() {
+        // Phase 2 (KMS-D-010): first-run bootstrap, mirroring Win32. Without
+        // this a Linux console could never initialize a fresh server.
+        auto healthRes = KmsApiClient::instance().checkHealth();
+        if (healthRes.isOk() && healthRes.value().requiresSetup) {
+            auto setupRes = KmsApiClient::instance().setupAdmin(m_loginEmail, m_loginEmail, m_loginPass, "System Administrator");
+            if (!setupRes.isOk()) {
+                m_loginErrorMessage = "First-run setup failed: " + setupRes.error();
+                render();
+                return;
+            }
+        }
         auto localRes = KmsApiClient::instance().login(m_loginEmail, m_loginPass);
         if (localRes.isOk()) {
             auto sess = localRes.value();
@@ -543,6 +569,8 @@ private:
             m_authEmail = sess.email.empty() ? sess.username : sess.email;
             m_authFullName = sess.fullName.empty() ? m_authEmail : sess.fullName;
             m_authRoleString = kms::core::roleToString(sess.role);
+            m_loginErrorMessage.clear();
+            m_devicePageIndex = 0;
 
             if (m_userRole == kms::core::UserRole::Admin) m_activeAdminTab = AdminTab::FacultyData;
             else if (m_userRole == kms::core::UserRole::Faculty) m_activeFacultyTab = FacultyTab::LiveGrid;
@@ -553,6 +581,9 @@ private:
                 "Native Linux X11 sign-in: " + m_authEmail, "", ""
             );
             refreshData();
+            checkSessionExpiry();
+        } else {
+            m_loginErrorMessage = localRes.error();
         }
     }
 
@@ -567,11 +598,17 @@ private:
         m_userRole = kms::core::UserRole::Unknown;
         m_authEmail.clear();
         m_authFullName.clear();
+        m_authRoleString.clear();
         m_stations.clear();
         m_focusModalActive = false;
         m_isRemoteControlActive = false;
         m_leftDown = false; m_rightDown = false; m_middleDown = false;
+        m_devicePageIndex = 0;
         kms::console::api::FrameRefreshManager::instance().clearFocusedDevice();
+        // Phase 2 (KMS-D-010): invalidate server-side (previously the token
+        // leaked server-side after Linux logout).
+        (void)KmsApiClient::instance().logout();
+        KmsApiClient::instance().clearAuth();
     }
 
     void render() {
@@ -648,9 +685,14 @@ private:
         drawRect(cardX + 35, cardY + 225, cardW - 70, 38, cBlue);
         drawString(cardX + 180, cardY + 248, "Sign In to KMS", cWhite);
 
+        // Login / setup error line (Phase 2, KMS-D-010).
+        if (!m_loginErrorMessage.empty()) {
+            drawString(cardX + 35, cardY + 272, m_loginErrorMessage.substr(0, 62), getColor(220, 38, 38));
+        }
+
         // Settings Button
-        drawRect(cardX + 35, cardY + 275, cardW - 70, 32, getColor(241, 245, 249), cBorder);
-        drawString(cardX + 110, cardY + 295, "Campus Server Connection Settings", cGray);
+        drawRect(cardX + 35, cardY + 292, cardW - 70, 32, getColor(241, 245, 249), cBorder);
+        drawString(cardX + 110, cardY + 312, "Campus Server Connection Settings", cGray);
     }
 
     void renderTopNav() {
@@ -923,7 +965,17 @@ private:
         drawString(205, 227, "Refresh Status", getColor(51, 65, 85));
 
         int tableY = 250;
-        int tableH = 40 + (m_stations.empty() ? 1 : static_cast<int>(m_stations.size())) * 38;
+        // Phase 2 (KMS-D-003/D-010): page the registry like the Win32 client.
+        const size_t pageSize = 10;
+        size_t totalCount = m_stations.size();
+        size_t totalPages = (totalCount + pageSize - 1) / pageSize;
+        if (totalPages == 0) totalPages = 1;
+        if (m_devicePageIndex >= static_cast<int>(totalPages)) m_devicePageIndex = static_cast<int>(totalPages) - 1;
+        if (m_devicePageIndex < 0) m_devicePageIndex = 0;
+        size_t startIdx = static_cast<size_t>(m_devicePageIndex) * pageSize;
+        size_t endIdx = (std::min)(startIdx + pageSize, totalCount);
+        size_t visibleCount = (endIdx > startIdx) ? (endIdx - startIdx) : 0;
+        int tableH = 40 + (visibleCount == 0 ? 1 : static_cast<int>(visibleCount)) * 38;
         drawRect(20, tableY, m_width - 40, tableH, cWhite, cBorder);
 
         drawRect(20, tableY, m_width - 40, 38, getColor(241, 245, 249), cBorder);
@@ -936,8 +988,8 @@ private:
         drawString(m_width - 180, tableY + 24, "ACTIONS", getColor(71, 85, 105));
 
         int rowY = tableY + 38;
-        for (size_t i = 0; i < m_stations.size(); ++i) {
-            const auto& d = m_stations[i];
+        for (size_t i = 0; i < visibleCount; ++i) {
+            const auto& d = m_stations[startIdx + i];
             drawString(35, rowY + 24, d.hostname, cDark);
             drawString(245, rowY + 24, d.ipAddress, getColor(51, 65, 85));
             drawString(415, rowY + 24, d.macAddress, getColor(100, 116, 139));
@@ -957,6 +1009,20 @@ private:
             drawString(m_width - 85, rowY + 23, "Delete", getColor(220, 38, 38));
 
             rowY += 38;
+        }
+
+        if (totalPages > 1) {
+            int pageBarY = tableY + tableH + 12;
+            if (m_devicePageIndex > 0) {
+                drawRect(20, pageBarY, 110, 32, getColor(238, 242, 255), getColor(199, 210, 254));
+                drawString(35, pageBarY + 21, "< Prev", cBlue);
+            }
+            std::string pageStr = "Page " + std::to_string(m_devicePageIndex + 1) + " of " + std::to_string(totalPages);
+            drawString(145, pageBarY + 21, pageStr, getColor(71, 85, 105));
+            if (m_devicePageIndex + 1 < static_cast<int>(totalPages)) {
+                drawRect(330, pageBarY, 110, 32, getColor(238, 242, 255), getColor(199, 210, 254));
+                drawString(350, pageBarY + 21, "Next >", cBlue);
+            }
         }
     }
 
@@ -2006,16 +2072,42 @@ private:
                     render();
                     return;
                 }
+                const size_t pageSize = 10;
+                size_t totalCount = m_stations.size();
+                size_t totalPages = (totalCount + pageSize - 1) / pageSize;
+                if (totalPages == 0) totalPages = 1;
+                if (m_devicePageIndex >= static_cast<int>(totalPages)) m_devicePageIndex = static_cast<int>(totalPages) - 1;
+                if (m_devicePageIndex < 0) m_devicePageIndex = 0;
+                size_t startIdx = static_cast<size_t>(m_devicePageIndex) * pageSize;
+                size_t endIdx = (std::min)(startIdx + pageSize, totalCount);
+                size_t visibleCount = (endIdx > startIdx) ? (endIdx - startIdx) : 0;
                 int tableY = 250;
                 int rowY = tableY + 38;
-                for (size_t i = 0; i < m_stations.size(); ++i) {
+                for (size_t i = 0; i < visibleCount; ++i) {
+                    size_t idx = startIdx + i;
                     if (x >= m_width - 105 && x <= m_width - 25 && y >= rowY + 6 && y <= rowY + 32) {
-                        (void)KmsApiClient::instance().deleteDevice(m_stations[i].deviceId);
+                        (void)KmsApiClient::instance().deleteDevice(m_stations[idx].deviceId);
                         refreshData();
                         render();
                         return;
                     }
                     rowY += 38;
+                }
+                if (totalPages > 1) {
+                    int tableH = 40 + (visibleCount == 0 ? 1 : static_cast<int>(visibleCount)) * 38;
+                    int pageBarY = tableY + tableH + 12;
+                    if (y >= pageBarY && y <= pageBarY + 32) {
+                        if (x >= 20 && x <= 130 && m_devicePageIndex > 0) {
+                            m_devicePageIndex--;
+                            render();
+                            return;
+                        }
+                        if (x >= 330 && x <= 440 && m_devicePageIndex + 1 < static_cast<int>(totalPages)) {
+                            m_devicePageIndex++;
+                            render();
+                            return;
+                        }
+                    }
                 }
             }
         }

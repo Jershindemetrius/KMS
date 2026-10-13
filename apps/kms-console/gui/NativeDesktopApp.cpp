@@ -473,6 +473,83 @@ void NativeDesktopApp::drawMetricStatCard(HDC hdc, const RECT& rc, const std::ws
     }
 }
 
+// Phase 2 (KMS-D-003): shared list pager used by every unbounded table.
+size_t NativeDesktopApp::clampListPage(int& pageIdx, size_t totalCount, size_t pageSize) {
+    if (pageSize == 0) pageSize = 10;
+    size_t totalPages = (totalCount + pageSize - 1) / pageSize;
+    if (totalPages == 0) totalPages = 1;
+    if (pageIdx >= static_cast<int>(totalPages)) pageIdx = static_cast<int>(totalPages) - 1;
+    if (pageIdx < 0) pageIdx = 0;
+    return static_cast<size_t>(pageIdx) * pageSize;
+}
+
+void NativeDesktopApp::drawListPager(HDC hdc, int tableY, size_t visibleCount, int rowH, int& pageIdx, size_t totalCount, size_t pageSize, int& outPageBarY) {
+    outPageBarY = -1;
+    if (pageSize == 0) pageSize = 10;
+    size_t totalPages = (totalCount + pageSize - 1) / pageSize;
+    if (totalPages == 0) totalPages = 1;
+    if (totalPages <= 1 || totalCount == 0) return;
+    size_t startIdx = static_cast<size_t>(pageIdx) * pageSize;
+    size_t endIdx = (std::min)(startIdx + pageSize, totalCount);
+    int tableH = 40 + static_cast<int>(visibleCount == 0 ? 1 : visibleCount) * rowH;
+    int pageBarY = tableY + tableH + 12;
+    outPageBarY = pageBarY;
+
+    RECT prevRc = {20, pageBarY, 130, pageBarY + 32};
+    if (pageIdx > 0) {
+        drawModernButton(hdc, prevRc, L"◀ Previous", RGB(238, 242, 255), RGB(37, 99, 235), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6, RGB(199, 210, 254));
+    } else {
+        drawModernButton(hdc, prevRc, L"◀ Previous", RGB(241, 245, 249), RGB(148, 163, 184), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
+    }
+
+    std::wstring pageStr = L"Page " + std::to_wstring(pageIdx + 1) + L" of " + std::to_wstring(totalPages) +
+                           L"  (" + std::to_wstring(startIdx + 1) + L"-" + std::to_wstring(endIdx) + L" of " + std::to_wstring(totalCount) + L")";
+    RECT infoRc = {140, pageBarY, 440, pageBarY + 32};
+    drawPillBadge(hdc, infoRc, pageStr, RGB(248, 250, 252), RGB(71, 85, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
+
+    RECT nextRc = {450, pageBarY, 550, pageBarY + 32};
+    if (pageIdx + 1 < static_cast<int>(totalPages)) {
+        drawModernButton(hdc, nextRc, L"Next ▶", RGB(238, 242, 255), RGB(37, 99, 235), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6, RGB(199, 210, 254));
+    } else {
+        drawModernButton(hdc, nextRc, L"Next ▶", RGB(241, 245, 249), RGB(148, 163, 184), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
+    }
+}
+
+bool NativeDesktopApp::handleListPagerClick(int x, int y, int pageBarY, int& pageIdx, size_t totalCount, size_t pageSize) {
+    if (pageBarY < 0) return false;
+    if (pageSize == 0) pageSize = 10;
+    size_t totalPages = (totalCount + pageSize - 1) / pageSize;
+    if (totalPages <= 1) return false;
+    if (y < pageBarY || y > pageBarY + 32) return false;
+    if (x >= 20 && x <= 130 && pageIdx > 0) {
+        pageIdx--;
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return true;
+    }
+    if (x >= 450 && x <= 550 && pageIdx + 1 < static_cast<int>(totalPages)) {
+        pageIdx++;
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return true;
+    }
+    return false;
+}
+
+void NativeDesktopApp::checkSessionExpiry() {
+    if (!m_isAuthenticated) return;
+    if (!KmsApiClient::instance().consumeSessionExpired()) return;
+    // Phase 2 (KMS-D-005): the server answered 401 to a token-bearing call,
+    // so this session is dead (expired/revoked). Drop all state and show why.
+    std::string notice = m_pendingLogoutNotice.empty()
+        ? "Your session expired or was revoked by the server. Please sign in again."
+        : m_pendingLogoutNotice;
+    m_pendingLogoutNotice.clear();
+    performLogout();
+    m_loginErrorMessage = notice;
+    showLoginControls(true);
+    onSize(m_windowWidth, m_windowHeight);
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
 bool NativeDesktopApp::initialize(int nCmdShow) {
     WNDCLASSEXW wcex = {};
     wcex.cbSize = sizeof(WNDCLASSEXW);
@@ -768,9 +845,17 @@ void NativeDesktopApp::performLogin() {
     m_authRoleString = core::roleToString(sess.role);
     m_authToken = sess.token;
     m_loginErrorMessage.clear();
+    m_facultyPageIndex = m_studentPageIndex = m_classPageIndex = 0;
+    m_auditPageIndex = m_devicePageIndex = 0;
+    m_facultyStudentsPageIndex = m_handRaisePageIndex = 0;
     showLoginControls(false);
 
     refreshDataFromServices();
+    // Phase 2 (KMS-D-012): a forced-change flag blocks the dashboard until
+    // the password is actually rotated.
+    if (m_isAuthenticated && sess.mustChangePassword) {
+        promptChangePasswordModal();
+    }
     onSize(m_windowWidth, m_windowHeight);
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
@@ -811,6 +896,11 @@ void NativeDesktopApp::refreshDataFromServices() {
     // Build into a temp list and swap only on success: a failed fetch must
     // never wipe the grid (previously the page went blank with no message).
     auto devRes = KmsApiClient::instance().fetchDevices();
+    // Phase 2 (KMS-D-005): a dead session must log out, not linger on stale data.
+    checkSessionExpiry();
+    if (!m_isAuthenticated) {
+        return;
+    }
     if (!devRes.isOk()) {
         std::wstring wErr(devRes.error().begin(), devRes.error().end());
         MessageBoxW(m_hwnd, (L"Could not refresh workstations:\n\n" + wErr + L"\n\nShowing last known data.").c_str(), L"Refresh Failed", MB_OK | MB_ICONERROR);
@@ -872,6 +962,18 @@ void NativeDesktopApp::refreshDataFromServices() {
 
         auto sessRes = KmsApiClient::instance().fetchSessions();
         if (sessRes.isOk()) m_cachedSessions = sessRes.value();
+
+        // Phase 2 (KMS-D-017): student's live session/policy for Rules+Telemetry.
+        if (m_userRole == core::UserRole::Student) {
+            auto stuSess = KmsApiClient::instance().fetchStudentActiveSession();
+            if (stuSess.isOk()) {
+                m_studentSession = stuSess.value();
+                m_ruleClipboardLocked = m_studentSession.blockClipboard;
+                m_ruleAppSwitchLocked = m_studentSession.blockAppSwitching;
+            }
+        }
+        // Any of these may have answered 401 on a dead session.
+        checkSessionExpiry();
     }
 }
 
@@ -1178,6 +1280,9 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
             int tabW = 165;
             int tabIdx = (x - 20) / tabW;
             if (tabIdx >= 0 && tabIdx <= 5) {
+                // Phase 2 (KMS-D-003): reset pager when switching lists.
+                m_facultyPageIndex = m_studentPageIndex = m_classPageIndex = 0;
+                m_auditPageIndex = m_devicePageIndex = 0;
                 m_activeAdminTab = static_cast<AdminTab>(tabIdx);
                 InvalidateRect(m_hwnd, nullptr, FALSE);
                 return;
@@ -1186,6 +1291,7 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
             int tabW = 165;
             int tabIdx = (x - 20) / tabW;
             if (tabIdx >= 0 && tabIdx <= 5) {
+                m_facultyStudentsPageIndex = m_handRaisePageIndex = 0;
                 m_activeFacultyTab = static_cast<FacultyTab>(tabIdx);
                 InvalidateRect(m_hwnd, nullptr, FALSE);
                 return;
@@ -1214,19 +1320,28 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
             }
             auto facultiesRes = KmsApiClient::instance().getUsersByRole(core::UserRole::Faculty);
             auto faculties = facultiesRes.valueOr({});
+            const size_t pageSize = 12;
+            size_t startIdx = clampListPage(m_facultyPageIndex, faculties.size(), pageSize);
+            size_t endIdx = (std::min)(startIdx + pageSize, faculties.size());
+            size_t visibleCount = (endIdx > startIdx) ? (endIdx - startIdx) : 0;
             int rowY = 165 + 38;
-            for (size_t i = 0; i < faculties.size(); ++i) {
+            for (size_t i = 0; i < visibleCount; ++i) {
+                size_t idx = startIdx + i;
                 if (y >= rowY && y <= rowY + 36) {
                     if (x >= m_windowWidth - 200 && x <= m_windowWidth - 115) {
-                        promptEditFacultyModal(faculties[i].userId);
+                        promptEditFacultyModal(faculties[idx].userId);
                         return;
                     }
                     if (x >= m_windowWidth - 105 && x <= m_windowWidth - 25) {
-                        promptDeleteFacultyModal(faculties[i].userId);
+                        promptDeleteFacultyModal(faculties[idx].userId);
                         return;
                     }
                 }
                 rowY += 36;
+            }
+            int facultyTableH = 40 + static_cast<int>(visibleCount == 0 ? 1 : visibleCount) * 36;
+            if (handleListPagerClick(x, y, 165 + facultyTableH + 12, m_facultyPageIndex, faculties.size(), pageSize)) {
+                return;
             }
         } else if (m_activeAdminTab == AdminTab::StudentData) {
             if (x >= 20 && x <= 180 && y >= 115 && y <= 150) {
@@ -1239,19 +1354,28 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
             }
             auto studentsRes = KmsApiClient::instance().getUsersByRole(core::UserRole::Student);
             auto students = studentsRes.valueOr({});
+            const size_t pageSize = 12;
+            size_t startIdx = clampListPage(m_studentPageIndex, students.size(), pageSize);
+            size_t endIdx = (std::min)(startIdx + pageSize, students.size());
+            size_t visibleCount = (endIdx > startIdx) ? (endIdx - startIdx) : 0;
             int rowY = 165 + 38;
-            for (size_t i = 0; i < students.size(); ++i) {
+            for (size_t i = 0; i < visibleCount; ++i) {
+                size_t idx = startIdx + i;
                 if (y >= rowY && y <= rowY + 36) {
                     if (x >= m_windowWidth - 200 && x <= m_windowWidth - 115) {
-                        promptEditStudentModal(students[i].userId);
+                        promptEditStudentModal(students[idx].userId);
                         return;
                     }
                     if (x >= m_windowWidth - 105 && x <= m_windowWidth - 25) {
-                        promptDeleteStudentModal(students[i].userId);
+                        promptDeleteStudentModal(students[idx].userId);
                         return;
                     }
                 }
                 rowY += 36;
+            }
+            int studentTableH = 40 + static_cast<int>(visibleCount == 0 ? 1 : visibleCount) * 36;
+            if (handleListPagerClick(x, y, 165 + studentTableH + 12, m_studentPageIndex, students.size(), pageSize)) {
+                return;
             }
         } else if (m_activeAdminTab == AdminTab::Classes) {
             if (x >= 20 && x <= 170 && y >= 115 && y <= 150) {
@@ -1268,23 +1392,32 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
             }
             auto classesRes = KmsApiClient::instance().getAllClasses();
             auto classes = classesRes.valueOr({});
+            const size_t pageSize = 10;
+            size_t startIdx = clampListPage(m_classPageIndex, classes.size(), pageSize);
+            size_t endIdx = (std::min)(startIdx + pageSize, classes.size());
+            size_t visibleCount = (endIdx > startIdx) ? (endIdx - startIdx) : 0;
             int rowY = 165 + 38;
-            for (size_t i = 0; i < classes.size(); ++i) {
+            for (size_t i = 0; i < visibleCount; ++i) {
+                size_t idx = startIdx + i;
                 if (y >= rowY && y <= rowY + 40) {
                     if (x >= m_windowWidth - 260 && x <= m_windowWidth - 175) {
-                        promptManageClassRosterModal(classes[i].classId);
+                        promptManageClassRosterModal(classes[idx].classId);
                         return;
                     }
                     if (x >= m_windowWidth - 170 && x <= m_windowWidth - 95) {
-                        promptEditClassModal(classes[i].classId);
+                        promptEditClassModal(classes[idx].classId);
                         return;
                     }
                     if (x >= m_windowWidth - 90 && x <= m_windowWidth - 20) {
-                        promptDeleteClassModal(classes[i].classId);
+                        promptDeleteClassModal(classes[idx].classId);
                         return;
                     }
                 }
                 rowY += 40;
+            }
+            int classTableH = 40 + static_cast<int>(visibleCount == 0 ? 1 : visibleCount) * 40;
+            if (handleListPagerClick(x, y, 165 + classTableH + 12, m_classPageIndex, classes.size(), pageSize)) {
+                return;
             }
         } else if (m_activeAdminTab == AdminTab::DeviceRegistry) {
             if (x >= 190 && x <= 340 && y >= 115 && y <= 150) {
@@ -1345,6 +1478,18 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
                     }
                 }
             }
+        } else if (m_activeAdminTab == AdminTab::AuditLogs) {
+            // Phase 2 (KMS-D-003): audit pager clicks (rows are display-only).
+            auto auditRes = KmsApiClient::instance().fetchAuditLogs(50);
+            auto audits = auditRes.valueOr({});
+            const size_t auditPageSize = 12;
+            size_t auditStart = clampListPage(m_auditPageIndex, audits.size(), auditPageSize);
+            size_t auditEnd = (std::min)(auditStart + auditPageSize, audits.size());
+            size_t auditVisible = (auditEnd > auditStart) ? (auditEnd - auditStart) : 0;
+            int auditTableH = 40 + static_cast<int>(auditVisible == 0 ? 1 : auditVisible) * 36;
+            if (handleListPagerClick(x, y, 120 + auditTableH + 12, m_auditPageIndex, audits.size(), auditPageSize)) {
+                return;
+            }
         } else if (m_activeAdminTab == AdminTab::Profile) {
             int cardW = 680;
             int cardH = 410;
@@ -1401,6 +1546,31 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
         } else if (m_activeFacultyTab == FacultyTab::StudentManagement) {
             if (x >= 20 && x <= 180 && y >= 115 && y <= 150) promptAddStudentModal();
             else if (x >= 190 && x <= 390 && y >= 115 && y <= 150) promptBulkImportStudentModal();
+            // Phase 2 (KMS-D-003): faculty roster pager clicks.
+            {
+                auto fClassesRes = KmsApiClient::instance().fetchClasses();
+                size_t facRowTotal = 0;
+                if (fClassesRes.isOk()) {
+                    std::vector<std::string> facSeen;
+                    for (const auto& c : fClassesRes.value()) {
+                        auto fStuRes = KmsApiClient::instance().getClassStudents(c.classId);
+                        if (!fStuRes.isOk()) continue;
+                        for (const auto& st : fStuRes.value()) {
+                            if (std::find(facSeen.begin(), facSeen.end(), st.userId) != facSeen.end()) continue;
+                            facSeen.push_back(st.userId);
+                            facRowTotal++;
+                        }
+                    }
+                }
+                const size_t facPageSize = 12;
+                size_t facStart = clampListPage(m_facultyStudentsPageIndex, facRowTotal, facPageSize);
+                size_t facEnd = (std::min)(facStart + facPageSize, facRowTotal);
+                size_t facVisible = (facEnd > facStart) ? (facEnd - facStart) : 0;
+                int facTableH = 40 + static_cast<int>(facVisible == 0 ? 1 : facVisible) * 36;
+                if (handleListPagerClick(x, y, 165 + facTableH + 12, m_facultyStudentsPageIndex, facRowTotal, facPageSize)) {
+                    return;
+                }
+            }
         } else if (m_activeFacultyTab == FacultyTab::RemoteControls) {
             int cardW = 720;
             int cardX = (m_windowWidth - cardW) / 2;
@@ -1423,8 +1593,13 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
         } else if (m_activeFacultyTab == FacultyTab::HandRaises) {
             auto handsRes = KmsApiClient::instance().fetchRaisedHands();
             auto hands = handsRes.valueOr({});
+            const size_t handPageSize = 10;
+            size_t handStart = clampListPage(m_handRaisePageIndex, hands.size(), handPageSize);
+            size_t handEnd = (std::min)(handStart + handPageSize, hands.size());
+            size_t handVisible = (handEnd > handStart) ? (handEnd - handStart) : 0;
             int rowY = 120 + 38;
-            for (const auto& h : hands) {
+            for (size_t hi = 0; hi < handVisible; ++hi) {
+                const auto& h = hands[handStart + hi];
                 if (x >= 1050 && x <= 1180 && y >= rowY + 6 && y <= rowY + 34) {
                     auto res = KmsApiClient::instance().lowerHandRaise(h.userId);
                     if (!res.isOk()) {
@@ -1435,6 +1610,10 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
                     return;
                 }
                 rowY += 40;
+            }
+            int handTableH = 40 + static_cast<int>(handVisible == 0 ? 1 : handVisible) * 40;
+            if (handleListPagerClick(x, y, 120 + handTableH + 12, m_handRaisePageIndex, hands.size(), handPageSize)) {
+                return;
             }
         } else if (m_activeFacultyTab == FacultyTab::Profile) {
             int cardW = 680;
@@ -1751,9 +1930,13 @@ void NativeDesktopApp::renderAdminFacultyTab(HDC hdc, int width, int /*height*/)
     RECT statPillRc = {width - 200, 118, width - 20, 146};
     drawPillBadge(hdc, statPillRc, L"Registered: " + std::to_wstring(faculties.size()) + L" Faculty", RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
 
-    // Data Table Container Card
+    // Data Table Container Card (Phase 2, KMS-D-003: paged like devices tab)
+    const size_t pageSize = 12;
+    size_t startIdx = clampListPage(m_facultyPageIndex, faculties.size(), pageSize);
+    size_t endIdx = (std::min)(startIdx + pageSize, faculties.size());
+    size_t visibleCount = (endIdx > startIdx) ? (endIdx - startIdx) : 0;
     int tableY = 165;
-    int tableH = 40 + static_cast<int>(faculties.empty() ? 1 : faculties.size()) * 36;
+    int tableH = 40 + static_cast<int>(visibleCount == 0 ? 1 : visibleCount) * 36;
     RECT tableCardRc = {20, tableY, width - 20, tableY + tableH};
     drawSoftCard(hdc, tableCardRc, 10, RGB(255, 255, 255), RGB(226, 232, 240));
 
@@ -1779,8 +1962,8 @@ void NativeDesktopApp::renderAdminFacultyTab(HDC hdc, int width, int /*height*/)
         SelectObject(hdc, m_fontRegular);
         DrawTextW(hdc, L"No faculty records registered yet. Click '+ Add Faculty' or '📁 Bulk Import Faculty (CSV)' to enroll faculty.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     } else {
-        for (size_t i = 0; i < faculties.size(); ++i) {
-            const auto& f = faculties[i];
+        for (size_t i = 0; i < visibleCount; ++i) {
+            const auto& f = faculties[startIdx + i];
             RECT rowRc = {20, rowY, width - 20, rowY + 36};
             if (i % 2 == 1) {
                 HBRUSH zebraBrush = CreateSolidBrush(RGB(248, 250, 252));
@@ -1813,6 +1996,9 @@ void NativeDesktopApp::renderAdminFacultyTab(HDC hdc, int width, int /*height*/)
             rowY += 36;
         }
     }
+
+    int facultyPageBarY = -1;
+    drawListPager(hdc, tableY, visibleCount, 36, m_facultyPageIndex, faculties.size(), pageSize, facultyPageBarY);
 }
 
 void NativeDesktopApp::renderAdminStudentTab(HDC hdc, int width, int /*height*/) {
@@ -1829,7 +2015,11 @@ void NativeDesktopApp::renderAdminStudentTab(HDC hdc, int width, int /*height*/)
     drawPillBadge(hdc, statPillRc, L"Enrolled: " + std::to_wstring(students.size()) + L" Students", RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
 
     int tableY = 165;
-    int tableH = 40 + static_cast<int>(students.empty() ? 1 : students.size()) * 36;
+    const size_t studentPageSize = 12;
+    size_t studentStartIdx = clampListPage(m_studentPageIndex, students.size(), studentPageSize);
+    size_t studentEndIdx = (std::min)(studentStartIdx + studentPageSize, students.size());
+    size_t studentVisible = (studentEndIdx > studentStartIdx) ? (studentEndIdx - studentStartIdx) : 0;
+    int tableH = 40 + static_cast<int>(studentVisible == 0 ? 1 : studentVisible) * 36;
     RECT tableCardRc = {20, tableY, width - 20, tableY + tableH};
     drawSoftCard(hdc, tableCardRc, 10, RGB(255, 255, 255), RGB(226, 232, 240));
 
@@ -1855,8 +2045,8 @@ void NativeDesktopApp::renderAdminStudentTab(HDC hdc, int width, int /*height*/)
         SelectObject(hdc, m_fontRegular);
         DrawTextW(hdc, L"No student records enrolled yet. Click '+ Add Student' or '📁 Bulk Import Student (CSV)' to enroll students.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     } else {
-        for (size_t i = 0; i < students.size(); ++i) {
-            const auto& s = students[i];
+        for (size_t i = 0; i < studentVisible; ++i) {
+            const auto& s = students[studentStartIdx + i];
             RECT rowRc = {20, rowY, width - 20, rowY + 36};
             if (i % 2 == 1) {
                 HBRUSH zebraBrush = CreateSolidBrush(RGB(248, 250, 252));
@@ -1893,6 +2083,9 @@ void NativeDesktopApp::renderAdminStudentTab(HDC hdc, int width, int /*height*/)
             rowY += 36;
         }
     }
+
+    int studentPageBarY = -1;
+    drawListPager(hdc, tableY, studentVisible, 36, m_studentPageIndex, students.size(), studentPageSize, studentPageBarY);
 }
 
 void NativeDesktopApp::renderAdminClassesTab(HDC hdc, int width, int /*height*/) {
@@ -1912,7 +2105,11 @@ void NativeDesktopApp::renderAdminClassesTab(HDC hdc, int width, int /*height*/)
     drawPillBadge(hdc, statPillRc, L"Active Classes: " + std::to_wstring(classes.size()), RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
 
     int tableY = 165;
-    int tableH = 40 + static_cast<int>(classes.empty() ? 1 : classes.size()) * 40;
+    const size_t classPageSize = 10;
+    size_t classStartIdx = clampListPage(m_classPageIndex, classes.size(), classPageSize);
+    size_t classEndIdx = (std::min)(classStartIdx + classPageSize, classes.size());
+    size_t classVisible = (classEndIdx > classStartIdx) ? (classEndIdx - classStartIdx) : 0;
+    int tableH = 40 + static_cast<int>(classVisible == 0 ? 1 : classVisible) * 40;
     RECT tableCardRc = {20, tableY, width - 20, tableY + tableH};
     drawSoftCard(hdc, tableCardRc, 10, RGB(255, 255, 255), RGB(226, 232, 240));
 
@@ -1938,8 +2135,8 @@ void NativeDesktopApp::renderAdminClassesTab(HDC hdc, int width, int /*height*/)
         SelectObject(hdc, m_fontRegular);
         DrawTextW(hdc, L"No academic lab classes created yet. Click '+ Create Class' to register a new course and laboratory section.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     } else {
-        for (size_t i = 0; i < classes.size(); ++i) {
-            const auto& c = classes[i];
+        for (size_t i = 0; i < classVisible; ++i) {
+            const auto& c = classes[classStartIdx + i];
             RECT rowRc = {20, rowY, width - 20, rowY + 40};
             if (i % 2 == 1) {
                 HBRUSH zebraBrush = CreateSolidBrush(RGB(248, 250, 252));
@@ -1980,6 +2177,9 @@ void NativeDesktopApp::renderAdminClassesTab(HDC hdc, int width, int /*height*/)
             rowY += 40;
         }
     }
+
+    int classPageBarY = -1;
+    drawListPager(hdc, tableY, classVisible, 40, m_classPageIndex, classes.size(), classPageSize, classPageBarY);
 }
 
 void NativeDesktopApp::renderAdminDevicesTab(HDC hdc, int width, int /*height*/) {
@@ -2106,10 +2306,15 @@ void NativeDesktopApp::renderAdminDevicesTab(HDC hdc, int width, int /*height*/)
 
 void NativeDesktopApp::renderAdminAuditTab(HDC hdc, int width, int /*height*/) {
     int tableY = 120;
-    auto eventsRes = KmsApiClient::instance().getRecentEvents(12);
+    // Phase 2 (KMS-D-003): page the full 50-row audit window, not just 12 rows.
+    auto eventsRes = KmsApiClient::instance().fetchAuditLogs(50);
     auto events = eventsRes.valueOr({});
 
-    int tableH = 40 + static_cast<int>(events.empty() ? 1 : events.size()) * 36;
+    const size_t auditPageSize = 12;
+    size_t auditStartIdx = clampListPage(m_auditPageIndex, events.size(), auditPageSize);
+    size_t auditEndIdx = (std::min)(auditStartIdx + auditPageSize, events.size());
+    size_t auditVisible = (auditEndIdx > auditStartIdx) ? (auditEndIdx - auditStartIdx) : 0;
+    int tableH = 40 + static_cast<int>(auditVisible == 0 ? 1 : auditVisible) * 36;
     RECT tableCardRc = {20, tableY, width - 20, tableY + tableH};
     drawSoftCard(hdc, tableCardRc, 10, RGB(255, 255, 255), RGB(226, 232, 240));
 
@@ -2126,8 +2331,8 @@ void NativeDesktopApp::renderAdminAuditTab(HDC hdc, int width, int /*height*/) {
     TextOutW(hdc, 1080, tableY + 10, L"OUTCOME", 7);
 
     int rowY = tableY + 38;
-    for (size_t i = 0; i < events.size(); ++i) {
-        const auto& ev = events[i];
+    for (size_t i = 0; i < auditVisible; ++i) {
+        const auto& ev = events[auditStartIdx + i];
         RECT rowRc = {20, rowY, width - 20, rowY + 36};
         if (i % 2 == 1) {
             HBRUSH zebraBrush = CreateSolidBrush(RGB(248, 250, 252));
@@ -2159,6 +2364,9 @@ void NativeDesktopApp::renderAdminAuditTab(HDC hdc, int width, int /*height*/) {
 
         rowY += 36;
     }
+
+    int auditPageBarY = -1;
+    drawListPager(hdc, tableY, auditVisible, 36, m_auditPageIndex, events.size(), auditPageSize, auditPageBarY);
 }
 
 void NativeDesktopApp::renderAdminProfileTab(HDC hdc, int width, int /*height*/) {
@@ -2582,7 +2790,11 @@ void NativeDesktopApp::renderFacultyStudentsTab(HDC hdc, int width, int height) 
     drawPillBadge(hdc, statPillRc, L"Enrolled: " + std::to_wstring(rows.size()) + L" Students", RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
 
     int tableY = 165;
-    int tableH = 40 + static_cast<int>(rows.empty() ? 1 : rows.size()) * 36;
+    const size_t facStuPageSize = 12;
+    size_t facStuStart = clampListPage(m_facultyStudentsPageIndex, rows.size(), facStuPageSize);
+    size_t facStuEnd = (std::min)(facStuStart + facStuPageSize, rows.size());
+    size_t facStuVisible = (facStuEnd > facStuStart) ? (facStuEnd - facStuStart) : 0;
+    int tableH = 40 + static_cast<int>(facStuVisible == 0 ? 1 : facStuVisible) * 36;
     RECT tableCardRc = {20, tableY, width - 20, tableY + tableH};
     drawSoftCard(hdc, tableCardRc, 10, RGB(255, 255, 255), RGB(226, 232, 240));
 
@@ -2607,8 +2819,8 @@ void NativeDesktopApp::renderFacultyStudentsTab(HDC hdc, int width, int height) 
         SelectObject(hdc, m_fontRegular);
         DrawTextW(hdc, L"No students enrolled in your classes yet. Students appear here once the Administrator assigns them to your class.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     } else {
-        for (size_t i = 0; i < rows.size(); ++i) {
-            const auto& st = rows[i].student;
+        for (size_t i = 0; i < facStuVisible; ++i) {
+            const auto& st = rows[facStuStart + i].student;
             RECT rowRc = {20, rowY, width - 20, rowY + 36};
             if (i % 2 == 1) {
                 HBRUSH zebraBrush = CreateSolidBrush(RGB(248, 250, 252));
@@ -2620,7 +2832,7 @@ void NativeDesktopApp::renderFacultyStudentsTab(HDC hdc, int width, int height) 
             SelectObject(hdc, m_fontRegular);
             std::wstring wEmail(st.email.begin(), st.email.end());
             std::wstring wReg(st.registrationNumber.begin(), st.registrationNumber.end());
-            std::wstring wClass(rows[i].classLabel.begin(), rows[i].classLabel.end());
+            std::wstring wClass(rows[facStuStart + i].classLabel.begin(), rows[facStuStart + i].classLabel.end());
             std::wstring wMac(st.macAddress.begin(), st.macAddress.end());
             std::wstring wIp(st.ipOrHostname.begin(), st.ipOrHostname.end());
             TextOutW(hdc, 35, rowY + 8, wEmail.c_str(), static_cast<int>(wEmail.size()));
@@ -2638,6 +2850,9 @@ void NativeDesktopApp::renderFacultyStudentsTab(HDC hdc, int width, int height) 
             rowY += 36;
         }
     }
+
+    int facStuPageBarY = -1;
+    drawListPager(hdc, tableY, facStuVisible, 36, m_facultyStudentsPageIndex, rows.size(), facStuPageSize, facStuPageBarY);
 }
 
 void NativeDesktopApp::renderFacultyControlsTab(HDC hdc, int width, int /*height*/) {
@@ -2695,8 +2910,17 @@ void NativeDesktopApp::renderFacultyControlsTab(HDC hdc, int width, int /*height
 }
 
 void NativeDesktopApp::renderFacultyHandRaisesTab(HDC hdc, int width, int /*height*/) {
+    auto handsRes = KmsApiClient::instance().fetchRaisedHands();
+    auto hands = handsRes.valueOr({});
+
+    // Phase 2 (KMS-D-003): page hand-raises; table sizes from hands, not stations.
+    const size_t handPageSize = 10;
+    size_t handStart = clampListPage(m_handRaisePageIndex, hands.size(), handPageSize);
+    size_t handEnd = (std::min)(handStart + handPageSize, hands.size());
+    size_t handVisible = (handEnd > handStart) ? (handEnd - handStart) : 0;
+
     int tableY = 120;
-    int tableH = 40 + static_cast<int>(m_stations.empty() ? 1 : m_stations.size()) * 40;
+    int tableH = 40 + static_cast<int>(handVisible == 0 ? 1 : handVisible) * 40;
     RECT tableCardRc = {20, tableY, width - 20, tableY + tableH};
     drawSoftCard(hdc, tableCardRc, 10, RGB(255, 255, 255), RGB(226, 232, 240));
 
@@ -2711,13 +2935,12 @@ void NativeDesktopApp::renderFacultyHandRaisesTab(HDC hdc, int width, int /*heig
     TextOutW(hdc, 650, tableY + 10, L"TIME RAISED", 11);
     TextOutW(hdc, 1050, tableY + 10, L"ACTION", 6);
 
-    auto handsRes = KmsApiClient::instance().fetchRaisedHands();
-    auto hands = handsRes.valueOr({});
     int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
 
     int rowY = tableY + 38;
-    for (const auto& h : hands) {
+    for (size_t hi = 0; hi < handVisible; ++hi) {
+        const auto& h = hands[handStart + hi];
         {
             RECT rowRc = {20, rowY, width - 20, rowY + 40};
             drawSoftCard(hdc, rowRc, 0, RGB(254, 243, 199), RGB(253, 230, 138));
@@ -2747,6 +2970,9 @@ void NativeDesktopApp::renderFacultyHandRaisesTab(HDC hdc, int width, int /*heig
         SelectObject(hdc, m_fontRegular);
         DrawTextW(hdc, L"No student hand-raise requests active currently.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
+
+    int handPageBarY = -1;
+    drawListPager(hdc, tableY, handVisible, 40, m_handRaisePageIndex, hands.size(), handPageSize, handPageBarY);
 }
 
 void NativeDesktopApp::renderFacultyProfileTab(HDC hdc, int width, int /*height*/) {
@@ -3135,25 +3361,35 @@ void NativeDesktopApp::renderStudentRulesTab(HDC hdc, int width, int /*height*/)
     SelectObject(hdc, m_fontHeader);
     TextOutW(hdc, cardX + 30, cardY + 24, L"Active Examination & Laboratory Security Policies", 49);
 
-    // Rule 1 Card
+    // Rule 1 Card — Phase 2 (KMS-D-017): live from the student's active session.
+    const bool hasSession = m_studentSession.active;
+    const bool appLocked = hasSession && m_studentSession.blockAppSwitching;
+    const bool clipLocked = hasSession && m_studentSession.blockClipboard;
+    const bool monitored = hasSession && m_studentSession.screenMonitoring;
     RECT r1Rc = {cardX + 30, cardY + 68, cardX + cardW - 30, cardY + 145};
-    drawSoftCard(hdc, r1Rc, 10, RGB(254, 242, 242), RGB(254, 202, 202));
-    SetTextColor(hdc, RGB(185, 28, 28));
+    drawSoftCard(hdc, r1Rc, 10, appLocked ? RGB(254, 242, 242) : RGB(241, 245, 249), appLocked ? RGB(254, 202, 202) : RGB(226, 232, 240));
+    SetTextColor(hdc, appLocked ? RGB(185, 28, 28) : RGB(51, 65, 85));
     SelectObject(hdc, m_fontBold);
     TextOutW(hdc, cardX + 45, cardY + 80, L"RULE 1: Application Switch Lockdown During Active Session", 57);
     SelectObject(hdc, m_fontRegular);
-    SetTextColor(hdc, RGB(127, 29, 29));
-    TextOutW(hdc, cardX + 45, cardY + 106, L"Status: PLANNED — Agent-side Alt+Tab and task-switching lock is monitored in real-time.", 87);
+    SetTextColor(hdc, appLocked ? RGB(127, 29, 29) : RGB(100, 116, 139));
+    std::wstring appStatus = !hasSession ? L"Status: INACTIVE — no active exam session; restrictions apply only during exams."
+        : (appLocked ? L"Status: ENFORCED — Alt+Tab and task-switching lock is active on your workstation."
+                     : L"Status: NOT RESTRICTED — app switching is currently allowed.");
+    TextOutW(hdc, cardX + 45, cardY + 106, appStatus.c_str(), static_cast<int>(appStatus.size()));
 
     // Rule 2 Card
     RECT r2Rc = {cardX + 30, cardY + 160, cardX + cardW - 30, cardY + 237};
-    drawSoftCard(hdc, r2Rc, 10, RGB(254, 242, 242), RGB(254, 202, 202));
-    SetTextColor(hdc, RGB(185, 28, 28));
+    drawSoftCard(hdc, r2Rc, 10, clipLocked ? RGB(254, 242, 242) : RGB(241, 245, 249), clipLocked ? RGB(254, 202, 202) : RGB(226, 232, 240));
+    SetTextColor(hdc, clipLocked ? RGB(185, 28, 28) : RGB(51, 65, 85));
     SelectObject(hdc, m_fontBold);
     TextOutW(hdc, cardX + 45, cardY + 172, L"RULE 2: Cross-Application Clipboard Copy & Paste Restriction", 60);
     SelectObject(hdc, m_fontRegular);
-    SetTextColor(hdc, RGB(127, 29, 29));
-    TextOutW(hdc, cardX + 45, cardY + 198, L"Status: PLANNED — Clipboard access is restricted to designated exam resources.", 79);
+    SetTextColor(hdc, clipLocked ? RGB(127, 29, 29) : RGB(100, 116, 139));
+    std::wstring clipStatus = !hasSession ? L"Status: INACTIVE — no active exam session."
+        : (clipLocked ? L"Status: ENFORCED — clipboard is restricted to designated exam resources."
+                      : L"Status: NOT RESTRICTED — clipboard is currently allowed.");
+    TextOutW(hdc, cardX + 45, cardY + 198, clipStatus.c_str(), static_cast<int>(clipStatus.size()));
 
     SetTextColor(hdc, RGB(71, 85, 105));
     SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
@@ -3161,8 +3397,13 @@ void NativeDesktopApp::renderStudentRulesTab(HDC hdc, int width, int /*height*/)
 
     SelectObject(hdc, m_fontSmall);
     SetTextColor(hdc, RGB(100, 116, 139));
-    TextOutW(hdc, cardX + 30, cardY + 285, L"• USB Storage Lockdown: PLANNED (Mass storage media access blocked during lab)", 78);
-    TextOutW(hdc, cardX + 30, cardY + 310, L"• Network Whitelist: PLANNED (Only designated university intranet servers reachable)", 84);
+    std::wstring monStatus = !hasSession ? L"• Screen Monitoring: INACTIVE (no active exam session)"
+        : (monitored ? L"• Screen Monitoring: ACTIVE — your screen is visible to the invigilator"
+                     : L"• Screen Monitoring: PAUSED by session policy");
+    TextOutW(hdc, cardX + 30, cardY + 285, monStatus.c_str(), static_cast<int>(monStatus.size()));
+    std::wstring sessStatus = hasSession ? (L"• Active Session: " + std::wstring(m_studentSession.title.begin(), m_studentSession.title.end()))
+                                         : L"• Active Session: none — sign in during a scheduled exam";
+    TextOutW(hdc, cardX + 30, cardY + 310, sessStatus.c_str(), static_cast<int>(sessStatus.size()));
 }
 
 void NativeDesktopApp::renderStudentTelemetryTab(HDC hdc, int width, int /*height*/) {
@@ -3199,9 +3440,14 @@ void NativeDesktopApp::renderStudentTelemetryTab(HDC hdc, int width, int /*heigh
     RECT st4 = {cardX + 50 + statW, cardY + 190, cardX + cardW - 30, cardY + 295};
     drawMetricStatCard(hdc, st4, L"ASSIGNED LAB CLASS", std::wstring(assignedClass.begin(), assignedClass.end()), L"Class Enrollment", RGB(16, 185, 129), L"\u25CB");
 
-    SetTextColor(hdc, RGB(148, 163, 184));
+    // Phase 2 (KMS-D-017): live enforcement state instead of a static caption.
+    std::wstring liveLine = m_studentSession.active
+        ? (m_studentSession.screenMonitoring ? L"Live: exam session ACTIVE — screen monitoring on; policy enforced by agent."
+                                            : L"Live: exam session ACTIVE — screen monitoring paused by policy.")
+        : L"Live: no active exam session — open Active Lab Session during a scheduled exam.";
+    SetTextColor(hdc, RGB(71, 85, 105));
     SelectObject(hdc, m_fontSmall);
-    TextOutW(hdc, cardX + 30, cardY + 325, L"Telemetry Engine: KMS HTTP latest-frame monitor (5 FPS focus polling)", 66);
+    TextOutW(hdc, cardX + 30, cardY + 325, liveLine.c_str(), static_cast<int>(liveLine.size()));
 }
 
 void NativeDesktopApp::renderStudentProfileTab(HDC hdc, int width, int /*height*/) {
@@ -4686,12 +4932,15 @@ void NativeDesktopApp::promptEditFacultyModal(const std::string& userId) {
     }
     UserModel u = uOpt.value();
 
-    HWND hEmail = nullptr, hCoord = nullptr, hDept = nullptr, hClass = nullptr, hPass = nullptr;
+    HWND hEmail = nullptr, hCoord = nullptr, hDept = nullptr, hClass = nullptr, hPass = nullptr, hActiveBtn = nullptr;
+    // Phase 2: admin disable/enable (see student modal).
+    bool newActive = u.isActive;
+    constexpr int IDD_TOGGLE_ACTIVE = 3104;
 
     KmsModalConfig cfg;
     cfg.title = L"Edit Faculty Member Details";
     cfg.width = 540;
-    cfg.height = 450;
+    cfg.height = 500;
     cfg.parentHwnd = m_hwnd;
     cfg.hInstance = m_hInstance;
     cfg.fontRegular = m_fontRegular;
@@ -4717,10 +4966,25 @@ void NativeDesktopApp::promptEditFacultyModal(const std::string& userId) {
         createModernLabel(hDlg, 30, 274, 480, 18, L"New Password / DOB (leave blank to keep current):", m_hInstance, m_fontBold);
         hPass = createModernEdit(hDlg, 30, 294, 480, 34, IDD_EDIT_5, m_hInstance, m_fontRegular, L"Leave blank to keep current password", L"", true);
 
-        createModernButtonControl(hDlg, 230, 350, 140, 36, IDD_BTN_OK, L"Save Changes", m_hInstance, m_fontBold, true);
-        createModernButtonControl(hDlg, 380, 350, 130, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
+        createModernLabel(hDlg, 30, 336, 480, 18, L"Account Status:", m_hInstance, m_fontBold);
+        hActiveBtn = createModernButtonControl(hDlg, 30, 356, 480, 32, IDD_TOGGLE_ACTIVE, L"", m_hInstance, m_fontRegular);
+        {
+            std::wstring activeText = newActive ? L"● ACTIVE — account can sign in" : L"○ DISABLED — sign-in blocked, sessions revoked";
+            SetWindowTextW(hActiveBtn, activeText.c_str());
+        }
+
+        createModernButtonControl(hDlg, 230, 400, 140, 36, IDD_BTN_OK, L"Save Changes", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 380, 400, 130, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
 
         SetFocus(hCoord);
+    };
+
+    cfg.onCommand = [&](HWND /*hDlg*/, int controlId) {
+        if (controlId == IDD_TOGGLE_ACTIVE) {
+            newActive = !newActive;
+            std::wstring activeText = newActive ? L"● ACTIVE — account can sign in" : L"○ DISABLED — sign-in blocked, sessions revoked";
+            SetWindowTextW(hActiveBtn, activeText.c_str());
+        }
     };
 
     cfg.onSave = [&](HWND hDlg) -> bool {
@@ -4745,6 +5009,7 @@ void NativeDesktopApp::promptEditFacultyModal(const std::string& userId) {
             u.assignedClassName = bufCl;
             u.assignedClassId = bufCl;
         }
+        u.isActive = newActive;
 
         auto res = KmsApiClient::instance().updateUser(userId, u);
         if (res.isOk()) {
@@ -4801,12 +5066,16 @@ void NativeDesktopApp::promptEditStudentModal(const std::string& userId) {
     }
     UserModel u = uOpt.value();
 
-    HWND hEmail = nullptr, hReg = nullptr, hClass = nullptr, hMac = nullptr, hIp = nullptr, hPass = nullptr;
+    HWND hEmail = nullptr, hReg = nullptr, hClass = nullptr, hMac = nullptr, hIp = nullptr, hPass = nullptr, hActiveBtn = nullptr;
+    // Phase 2: admin disable/enable was impossible from the GUI (isActive was
+    // fetched and echoed back unchanged, and updateUser never sent it).
+    bool newActive = u.isActive;
+    constexpr int IDD_TOGGLE_ACTIVE = 3104;
 
     KmsModalConfig cfg;
     cfg.title = L"Edit Student Record";
     cfg.width = 540;
-    cfg.height = 510;
+    cfg.height = 560;
     cfg.parentHwnd = m_hwnd;
     cfg.hInstance = m_hInstance;
     cfg.fontRegular = m_fontRegular;
@@ -4836,10 +5105,26 @@ void NativeDesktopApp::promptEditStudentModal(const std::string& userId) {
         createModernLabel(hDlg, 30, 338, 480, 18, L"Password / DOB (leave blank to keep current):", m_hInstance, m_fontBold);
         hPass = createModernEdit(hDlg, 30, 358, 480, 34, IDD_EDIT_6, m_hInstance, m_fontRegular, L"Leave blank to keep current password", L"", true);
 
-        createModernButtonControl(hDlg, 230, 415, 140, 36, IDD_BTN_OK, L"Save Changes", m_hInstance, m_fontBold, true);
-        createModernButtonControl(hDlg, 380, 415, 130, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
+        auto paintActive = [&]() {
+            std::wstring text = newActive ? L"● ACTIVE — account can sign in" : L"○ DISABLED — sign-in blocked, sessions revoked";
+            SetWindowTextW(hActiveBtn, text.c_str());
+        };
+        createModernLabel(hDlg, 30, 400, 480, 18, L"Account Status:", m_hInstance, m_fontBold);
+        hActiveBtn = createModernButtonControl(hDlg, 30, 420, 480, 32, IDD_TOGGLE_ACTIVE, L"", m_hInstance, m_fontRegular);
+        paintActive();
+
+        createModernButtonControl(hDlg, 230, 465, 140, 36, IDD_BTN_OK, L"Save Changes", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 380, 465, 130, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
 
         SetFocus(hReg);
+    };
+
+    cfg.onCommand = [&](HWND /*hDlg*/, int controlId) {
+        if (controlId == IDD_TOGGLE_ACTIVE) {
+            newActive = !newActive;
+            std::wstring text = newActive ? L"● ACTIVE — account can sign in" : L"○ DISABLED — sign-in blocked, sessions revoked";
+            SetWindowTextW(hActiveBtn, text.c_str());
+        }
     };
 
     cfg.onSave = [&](HWND hDlg) -> bool {
@@ -4873,6 +5158,7 @@ void NativeDesktopApp::promptEditStudentModal(const std::string& userId) {
         }
         if (bufM[0]) u.macAddress = bufM;
         if (bufIp[0]) u.ipOrHostname = bufIp;
+        u.isActive = newActive;
 
         auto res = KmsApiClient::instance().updateUser(userId, u);
         if (res.isOk()) {
@@ -5602,22 +5888,129 @@ void NativeDesktopApp::promptVeyonPowerAction(int stationIdx) {
 }
 
 void NativeDesktopApp::promptVeyonEnforceRules() {
-    api::PolicyModel rules;
-    rules.lockScreens = true;
-    rules.blockUsb = false;
-    rules.restrictInternet = false;
-    auto res = KmsApiClient::instance().remoteEnforceRules(rules);
-    if (!res.isOk()) {
-        std::wstring wErr(res.error().begin(), res.error().end());
-        MessageBoxW(m_hwnd, (L"Failed to record lab security rules:\n\n" + wErr).c_str(), L"KMS Security Enforcement", MB_OK | MB_ICONERROR);
-        return;
-    }
-    MessageBoxW(m_hwnd, L"Lab security rules recorded on the server audit log.\n\nNote: workstation clipboard and app restrictions are applied by agents through session policy on next heartbeat.", L"KMS Security Enforcement", MB_OK | MB_ICONINFORMATION);
+    // Phase 2 (KMS-D-016): previously hardcoded {lockScreens=true, ...} with
+    // no UI and an audit-only server endpoint. Now the faculty picks the
+    // restrictions and an optional class scope; the server applies them to the
+    // matching ACTIVE exam session policies, which agents enforce on next
+    // heartbeat. With no active session the server answers 404 and nothing
+    // claims to be enforced.
+    bool lockScreens = true;
+    bool blockClipboard = false;
+    bool blockAppSwitch = false;
+    HWND hLockBtn = nullptr, hClipBtn = nullptr, hAppBtn = nullptr, hClassEdit = nullptr;
+    constexpr int IDD_TOGGLE_LOCK = 3101;
+    constexpr int IDD_TOGGLE_CLIP = 3102;
+    constexpr int IDD_TOGGLE_APP = 3103;
+    auto paintToggle = [&](HWND hBtn, bool on, const wchar_t* label) {
+        std::wstring text = std::wstring(on ? L"● ON  — " : L"○ OFF — ") + label;
+        SetWindowTextW(hBtn, text.c_str());
+    };
+
+    KmsModalConfig cfg;
+    cfg.title = L"Enforce Lab Rules on Active Exam Session";
+    cfg.width = 540;
+    cfg.height = 430;
+    cfg.parentHwnd = m_hwnd;
+    cfg.hInstance = m_hInstance;
+    cfg.fontRegular = m_fontRegular;
+    cfg.fontBold = m_fontBold;
+
+    cfg.onInit = [&](HWND hDlg) {
+        createModernLabel(hDlg, 30, 16, 480, 18, L"Class Scope (optional — blank = all your active sessions):", m_hInstance, m_fontBold);
+        hClassEdit = createModernEdit(hDlg, 30, 36, 480, 32, IDD_EDIT_1, m_hInstance, m_fontRegular, L"e.g. CLS-CS301-SECTION-A (blank = all mine)", L"");
+
+        createModernLabel(hDlg, 30, 78, 480, 18, L"Restrictions applied to the ACTIVE session policy:", m_hInstance, m_fontBold);
+        hLockBtn = createModernButtonControl(hDlg, 30, 100, 480, 36, IDD_TOGGLE_LOCK, L"", m_hInstance, m_fontRegular);
+        hClipBtn = createModernButtonControl(hDlg, 30, 142, 480, 36, IDD_TOGGLE_CLIP, L"", m_hInstance, m_fontRegular);
+        hAppBtn = createModernButtonControl(hDlg, 30, 184, 480, 36, IDD_TOGGLE_APP, L"", m_hInstance, m_fontRegular);
+        paintToggle(hLockBtn, lockScreens, L"Lock student screens");
+        paintToggle(hClipBtn, blockClipboard, L"Block clipboard copy/paste");
+        paintToggle(hAppBtn, blockAppSwitch, L"Block app switching (focus lockdown)");
+
+        createModernLabel(hDlg, 30, 228, 480, 52, L"Agents fetch this policy on their next heartbeat (≤5s). Rules have no effect outside an ACTIVE exam session.", m_hInstance, m_fontRegular);
+        createModernButtonControl(hDlg, 220, 320, 170, 36, IDD_BTN_OK, L"⚡ Enforce Rules", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 400, 320, 100, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
+    };
+
+    cfg.onCommand = [&](HWND /*hDlg*/, int controlId) {
+        if (controlId == IDD_TOGGLE_LOCK) { lockScreens = !lockScreens; paintToggle(hLockBtn, lockScreens, L"Lock student screens"); }
+        else if (controlId == IDD_TOGGLE_CLIP) { blockClipboard = !blockClipboard; paintToggle(hClipBtn, blockClipboard, L"Block clipboard copy/paste"); }
+        else if (controlId == IDD_TOGGLE_APP) { blockAppSwitch = !blockAppSwitch; paintToggle(hAppBtn, blockAppSwitch, L"Block app switching (focus lockdown)"); }
+    };
+
+    cfg.onSave = [&](HWND hDlg) -> bool {
+        wchar_t szC[128] = {};
+        GetWindowTextW(hClassEdit, szC, 128);
+        char bufC[128] = {};
+        WideCharToMultiByte(CP_UTF8, 0, szC, -1, bufC, 128, nullptr, nullptr);
+        api::PolicyModel rules;
+        rules.lockScreens = lockScreens;
+        rules.blockClipboard = blockClipboard;
+        rules.blockAppSwitching = blockAppSwitch;
+        rules.classId = bufC;
+        auto res = KmsApiClient::instance().remoteEnforceRules(rules);
+        if (!res.isOk()) {
+            std::wstring wErr(res.error().begin(), res.error().end());
+            MessageBoxW(hDlg, (L"Failed to enforce lab rules:\n\n" + wErr).c_str(), L"KMS Security Enforcement", MB_OK | MB_ICONERROR);
+            return false;
+        }
+        MessageBoxW(hDlg, L"Session policy updated on the server.\n\nAgents enforce the new restrictions on next heartbeat.", L"KMS Security Enforcement", MB_OK | MB_ICONINFORMATION);
+        return true;
+    };
+
+    runKmsModalDialog(cfg);
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
 void NativeDesktopApp::promptBroadcastModal() {
-    MessageBoxW(m_hwnd, L"Live faculty-desktop broadcast is not available in this build.\n\nUse Send Announcement to reach student workstations; agents display queued messages on next heartbeat.", L"KMS Faculty Desktop Broadcast", MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
+    // Phase 2 (KMS-D-009): previously a dead info box. Now collects a title
+    // and notice and POSTs /api/v1/remote/broadcast; agents display the
+    // queued broadcast on their next heartbeat.
+    HWND hTitle = nullptr, hContent = nullptr;
+    KmsModalConfig cfg;
+    cfg.title = L"Faculty Broadcast to All Lab Workstations";
+    cfg.width = 520;
+    cfg.height = 330;
+    cfg.parentHwnd = m_hwnd;
+    cfg.hInstance = m_hInstance;
+    cfg.fontRegular = m_fontRegular;
+    cfg.fontBold = m_fontBold;
+
+    cfg.onInit = [&](HWND hDlg) {
+        createModernLabel(hDlg, 30, 20, 460, 18, L"Broadcast Title:", m_hInstance, m_fontBold);
+        hTitle = createModernEdit(hDlg, 30, 40, 460, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"e.g. Exam Instruction", L"");
+
+        createModernLabel(hDlg, 30, 84, 460, 18, L"Notice Content (shown on every student workstation):", m_hInstance, m_fontBold);
+        hContent = createModernEdit(hDlg, 30, 104, 460, 80, IDD_EDIT_2, m_hInstance, m_fontRegular, L"Enter broadcast notice...", L"");
+
+        createModernButtonControl(hDlg, 200, 230, 170, 36, IDD_BTN_OK, L"Broadcast Now", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 380, 230, 100, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
+        SetFocus(hTitle);
+    };
+
+    cfg.onSave = [&](HWND hDlg) -> bool {
+        wchar_t szT[256] = {}, szC[1024] = {};
+        GetWindowTextW(hTitle, szT, 256);
+        GetWindowTextW(hContent, szC, 1024);
+        char bufT[256] = {}, bufC[1024] = {};
+        WideCharToMultiByte(CP_UTF8, 0, szT, -1, bufT, 256, nullptr, nullptr);
+        WideCharToMultiByte(CP_UTF8, 0, szC, -1, bufC, 1024, nullptr, nullptr);
+        std::string title = bufT, content = bufC;
+        if (title.empty() || content.empty()) {
+            MessageBoxW(hDlg, L"Please enter both a title and notice content.", L"Input Error", MB_OK | MB_ICONWARNING);
+            return false;
+        }
+        auto res = KmsApiClient::instance().remoteBroadcast(title, content);
+        if (!res.isOk()) {
+            std::wstring wErr(res.error().begin(), res.error().end());
+            MessageBoxW(hDlg, (L"Failed to queue broadcast:\n\n" + wErr).c_str(), L"KMS Faculty Broadcast", MB_OK | MB_ICONERROR);
+            return false;
+        }
+        MessageBoxW(hDlg, L"Broadcast queued on server.\n\nAgents display it on next heartbeat.", L"KMS Faculty Broadcast", MB_OK | MB_ICONINFORMATION);
+        return true;
+    };
+
+    runKmsModalDialog(cfg);
 }
 
 void NativeDesktopApp::promptRegisterDeviceModal() {

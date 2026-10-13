@@ -201,6 +201,15 @@ private:
     static int showKmsAlert(HWND parent, const std::wstring& title, const std::wstring& message, UINT uType);
     void drawStatusDot(HDC hdc, int cx, int cy, int radius, COLORREF color);
     void drawMetricStatCard(HDC hdc, const RECT& rc, const std::wstring& label, const std::wstring& value, const std::wstring& subtext, COLORREF accentColor, const std::wstring& icon = L"");
+    // Phase 2 (KMS-D-003): shared list pager. Returns the clamped start index;
+    // draws the Previous/Page/Next bar at tableY+tableH+12 and reports its Y
+    // via outPageBarY (-1 when a single page). Consumed by every list tab so
+    // paint and hit-test slice identically.
+    size_t clampListPage(int& pageIdx, size_t totalCount, size_t pageSize);
+    void drawListPager(HDC hdc, int tableY, size_t visibleCount, int rowH, int& pageIdx, size_t totalCount, size_t pageSize, int& outPageBarY);
+    bool handleListPagerClick(int x, int y, int pageBarY, int& pageIdx, size_t totalCount, size_t pageSize);
+    // Phase 2 (KMS-D-005): force logout when the client flags a dead session.
+    void checkSessionExpiry();
 
     HINSTANCE m_hInstance{nullptr};
     HWND m_hwnd{nullptr};
@@ -245,6 +254,18 @@ private:
     int m_scrollOffsetY{0};
     int m_animationTick{0};
     int m_devicePageIndex{0};
+    // Phase 2 (KMS-D-003): every unbounded list gets the same pager the
+    // devices tab already had. Indices reset on refresh/tab switch.
+    int m_facultyPageIndex{0};
+    int m_studentPageIndex{0};
+    int m_classPageIndex{0};
+    int m_auditPageIndex{0};
+    int m_facultyStudentsPageIndex{0};
+    int m_handRaisePageIndex{0};
+
+    // Phase 2 (KMS-D-005/D-017): forced-logout notice + student's live session.
+    std::string m_pendingLogoutNotice;
+    api::StudentActiveSessionModel m_studentSession;
 
     bool m_focusModalActive{false};
     int m_focusStationIndex{-1};

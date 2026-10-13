@@ -1,5 +1,12 @@
 #include "database/src/DatabaseManager.hpp"
+#include "database/src/PostgresClient.hpp"
+#include "apps/kms-server/services/AuthService.hpp"
+#include "apps/kms-server/services/DeviceRegistryService.hpp"
+#include "apps/kms-server/services/SessionCoordinatorService.hpp"
+#include "apps/kms-server/services/AuditService.hpp"
 #include <filesystem>
+#include <functional>
+#include <cstdlib>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -21,8 +28,7 @@ extern "C" {
 }
 
 void testBulkCsvImport();
-void testPolicyWatchdogFailSafe();
-void test60DeviceScaleConcurrency();
+void testPolicyWatchdogFailSafe();void test60DeviceScaleConcurrency();
 void testScreenFrameHeaderContractAnd304();
 void testReconnectAndServerRestartRecovery();
 void testTlsTransportFullSuite();
@@ -30,6 +36,7 @@ void testTlsTransportFullSuite();
 namespace kms::tests {
     void runAllTests();
     void testServerAuthorityLockAndRefusal();
+    void testApiContractAndAuthorization();
     void testHttpRouterAndApi();
     void testClientDataConsistencyWindowsMac();
     void testAgentLifecycleAndServices();
@@ -77,7 +84,7 @@ int main(int argc, char* argv[]) {
     static const char* const kSuiteNames[] = {
         "core", "authority", "api", "consistency", "sync", "webrtc",
         "binding", "agent", "secneg", "crossplatform", "apipaths",
-        "offlinedb", "secbound", "bulk", "watchdog", "scale60",
+        "apicontract", "offlinedb", "secbound", "bulk", "watchdog", "scale60",
         "frames304", "reconnect", "stress-screen", "stress-res",
         "tls", "classmgmt", "hardening24", "winthread", "wininput",
         "winproc", "winnet", "winsec", "winready", "winverify61",
@@ -124,82 +131,121 @@ int main(int argc, char* argv[]) {
     std::cout << "STARTING KMS FULL TEST SUITE EXECUTION" << std::endl;
     std::cout << "========================================================\n" << std::endl;
 
-    // 1. Core Unit Tests
-    if (want("core")) kms::tests::runAllTests();
-
-    // 2. Server API and Authority Tests
-    if (want("authority")) kms::tests::testServerAuthorityLockAndRefusal();
-    if (want("api")) kms::tests::testHttpRouterAndApi();
-    if (want("consistency")) kms::tests::testClientDataConsistencyWindowsMac();
-    if (want("sync")) kms::tests::testSyncSnapshotReplication();
-    if (want("webrtc")) kms::tests::testWebRtcSignalingAndStreamAuthorization();
-    if (want("binding")) kms::tests::testDeviceBindingAndAuthorization();
-    if (want("binding")) kms::tests::testConcurrentAssignConsistency();
-
-    // 3. Agent Lifecycle & Security Concurrency Tests
-    if (want("agent")) kms::tests::testAgentLifecycleAndServices();
-    if (want("secneg")) kms::tests::testSecurityNegativeAndConcurrency();
-
-    // 4. Cross-Platform Consistency Tests (PHASE F)
-    if (want("crossplatform")) runCrossPlatformConsistencyTests();
-
-    // 5. API Paths Integration Tests (PHASE H)
-    if (want("apipaths")) runApiPathTests();
-
-    // 6. Offline Database Prevention Tests (PHASE I)
-    if (want("offlinedb")) runOfflineDatabaseTests();
-
-    // 7. Security Boundary Tests (PHASE O)
-    if (want("secbound")) runSecurityBoundaryTests();
-
-    // 8. Scale, Watchdog & Concurrency Integration Tests
-    if (want("bulk")) testBulkCsvImport();
-    if (want("watchdog")) testPolicyWatchdogFailSafe();
-    if (want("scale60")) test60DeviceScaleConcurrency();
-    if (want("frames304")) testScreenFrameHeaderContractAnd304();
-    if (want("reconnect")) testReconnectAndServerRestartRecovery();
-
-    // 9. Stress Tests (PHASE N)
-    if (want("stress-screen")) runStressScreenCaptureTests();
-    if (want("stress-res")) runStressResourcesTests();
-
-    // 10. Real TLS Transport Suite (PHASE 8)
-    if (want("tls")) testTlsTransportFullSuite();
-
-    // 11. Class Management & Academic Invariants Acceptance Suite (Scenarios 1-24)
-    if (want("classmgmt")) kms::tests::runClassManagementAcceptanceTests();
-
-    // 12. Complete Logical, Security, and Device Hardening Suite (24 Integration Scenarios)
-    if (want("hardening24")) kms::tests::testCompleteHardeningIntegration24Scenarios();
-
-#ifdef _WIN32
-    // 13. Windows Threading, Deadlock & Lifecycle Regression Suite (PHASE 1 & 2)
-    if (want("winthread")) kms::tests::runWindowsThreadingLifecycleTests();
-
-    // 14. Windows Remote Input & Clipboard Reliability Suite (PHASE 3)
-    if (want("wininput")) kms::tests::runWindowsRemoteInputClipboardTests();
-
-    // 15. Windows Process Restrictions & Session UI Reliability Suite (PHASE 4)
-    if (want("winproc")) kms::tests::runWindowsProcessRestrictionSessionUiTests();
-
-    // 16. Windows Network & Multi-Device Reliability Suite (PHASE 5)
-    if (want("winnet")) kms::tests::runNetworkMultiDeviceReliabilityTests();
-
-    // 17. Windows Security, Enrollment Hardening & Physical LAN Verification Suite (PHASE 5.1)
-    if (want("winsec")) kms::tests::runWindowsSecurityLanVerificationTests();
-
-    // 18. Windows Phase 6 Readiness Suite (PostgreSQL, DPAPI, TLS, Migrations)
-    if (want("winready")) kms::tests::runWindowsPhase6ReadinessTests();
-
-    // 19. Windows Phase 6.1 Independent Verification & Security Audit Suite
-    if (want("winverify61")) kms::tests::runPhase61VerificationTests();
-
-    // 20. Windows Phase 7 Physical Laboratory Pilot Verification Suite
-    if (want("winpilot7")) kms::tests::runPhase7PilotVerificationTests();
-
-    // 21. Windows Phase 8 Deployment Architecture & Security Suite
-    if (want("winphase8")) kms::tests::runPhase8DeploymentSecurityTests();
+    // Phase 2: hermetic suites. Every suite used to share one temp database
+    // file plus in-memory service caches, so fixture collisions (e.g.
+    // duplicate registration numbers) failed later suites with healthy code
+    // (classmgmt leftovers broke hardening24 Scenario 23). Each selected
+    // suite now starts from a fresh empty database with all service caches
+    // reloaded. Sessions are in-memory only, so they are invalidated per user
+    // before the wipe; every suite performs its own admin setup.
+    auto resetTestDatabase = [&]() {
+        using namespace kms::server::services;
+        for (const auto& u : kms::db::DatabaseManager::instance().getAllUsers()) {
+            AuthService::instance().invalidateUserSessions(u.userId);
+            SessionCoordinatorService::instance().setHandRaised(u.userId, false);
+        }
+        // Clear in-memory maps first: deleting the files alone is NOT enough
+        // (load of a missing file early-returns and stale maps get re-saved).
+        kms::db::DatabaseManager::instance().clearAllData();
+        kms::db::DatabaseManager::instance().disconnect();
+        std::error_code resetEc;
+        std::filesystem::remove(testDbPath, resetEc);
+        std::filesystem::remove(testDbPath + ".bak", resetEc);
+        std::filesystem::remove(testDbPath + ".tmp", resetEc);
+        std::filesystem::remove(testDbPath + ".audit.log", resetEc);
+        // Suites such as classmgmt switch the storage backend to PostgreSQL
+        // mid-run and never switch back; without this, every later suite
+        // silently runs against the shared live PG database instead of the
+        // hermetic temp JSON file.
+        kms::db::DatabaseManager::instance().setStorageBackend("json");
+        kms::db::DatabaseManager::instance().setDatabaseFilePath(testDbPath);
+        (void)kms::db::DatabaseManager::instance().initialize(testDbPath);
+        AuthService::instance().reloadFromDatabase();
+        DeviceRegistryService::instance().reloadFromDatabase();
+        SessionCoordinatorService::instance().reloadFromDatabase();
+        AuditService::instance().reloadFromDatabase();
+        // The suites share the live dev PostgreSQL (127.0.0.1:5432/kms_db):
+        // sync tests import its rows into the JSON DB, so its accumulated
+        // junk (100+ users, 276 devices) broke later suites' integrity
+        // checks even with a fresh JSON file. Wipe test data tables between
+        // suites (FK-safe order; roles + schema_migrations preserved).
+        // Unreachable PG => skip; PG-dependent suites fail on their own.
+#ifdef KMS_POSTGRES_SUPPORT
+        {
+            kms::db::PostgresConfig pg;
+            if (const char* h = std::getenv("KMS_DB_HOST")) pg.host = h;
+            if (const char* p = std::getenv("KMS_DB_PORT")) {
+                try { pg.port = static_cast<uint16_t>(std::stoi(p)); } catch (...) {}
+            }
+            if (const char* n = std::getenv("KMS_DB_NAME")) pg.dbName = n;
+            if (const char* u = std::getenv("KMS_DB_USER")) pg.user = u;
+            // DatabaseManager::initialize reads the same variable (plus DPAPI
+            // fallback), which is how the suites themselves connect.
+            if (const char* pw = std::getenv("KMS_DB_PASSWORD")) pg.password = pw;
+            kms::db::PostgresClient pgc(pg);
+            if (pgc.connect().isOk()) {
+                static const char* const kTables[] = {
+                    "device_assignments", "monitoring_sessions", "audit_logs",
+                    "devices", "classes", "users", "kms_metadata",
+                };
+                for (const char* t : kTables) {
+                    (void)pgc.executeParams(std::string("DELETE FROM ") + t, {});
+                }
+                pgc.disconnect();
+            } else {
+                std::cout << "[test-hermetic] PostgreSQL unreachable; skipping PG wipe." << std::endl;
+            }
+        }
 #endif
+    };
+
+    struct SuiteEntry {
+        const char* name;
+        std::function<void()> run;
+    };
+    const std::vector<SuiteEntry> allSuites = {
+        {"core", []() { kms::tests::runAllTests(); }},
+        {"authority", []() { kms::tests::testServerAuthorityLockAndRefusal(); }},
+        {"api", []() { kms::tests::testHttpRouterAndApi(); }},
+        {"consistency", []() { kms::tests::testClientDataConsistencyWindowsMac(); }},
+        {"sync", []() { kms::tests::testSyncSnapshotReplication(); }},
+        {"webrtc", []() { kms::tests::testWebRtcSignalingAndStreamAuthorization(); }},
+        {"binding", []() { kms::tests::testDeviceBindingAndAuthorization(); }},
+        {"binding", []() { kms::tests::testConcurrentAssignConsistency(); }},
+        {"agent", []() { kms::tests::testAgentLifecycleAndServices(); }},
+        {"secneg", []() { kms::tests::testSecurityNegativeAndConcurrency(); }},
+        {"crossplatform", []() { runCrossPlatformConsistencyTests(); }},
+        {"apipaths", []() { runApiPathTests(); }},
+        {"apicontract", []() { kms::tests::testApiContractAndAuthorization(); }},
+        {"offlinedb", []() { runOfflineDatabaseTests(); }},
+        {"secbound", []() { runSecurityBoundaryTests(); }},
+        {"bulk", []() { testBulkCsvImport(); }},
+        {"watchdog", []() { testPolicyWatchdogFailSafe(); }},
+        {"scale60", []() { test60DeviceScaleConcurrency(); }},
+        {"frames304", []() { testScreenFrameHeaderContractAnd304(); }},
+        {"reconnect", []() { testReconnectAndServerRestartRecovery(); }},
+        {"stress-screen", []() { runStressScreenCaptureTests(); }},
+        {"stress-res", []() { runStressResourcesTests(); }},
+        {"tls", []() { testTlsTransportFullSuite(); }},
+        {"classmgmt", []() { kms::tests::runClassManagementAcceptanceTests(); }},
+        {"hardening24", []() { kms::tests::testCompleteHardeningIntegration24Scenarios(); }},
+#ifdef _WIN32
+        {"winthread", []() { kms::tests::runWindowsThreadingLifecycleTests(); }},
+        {"wininput", []() { kms::tests::runWindowsRemoteInputClipboardTests(); }},
+        {"winproc", []() { kms::tests::runWindowsProcessRestrictionSessionUiTests(); }},
+        {"winnet", []() { kms::tests::runNetworkMultiDeviceReliabilityTests(); }},
+        {"winsec", []() { kms::tests::runWindowsSecurityLanVerificationTests(); }},
+        {"winready", []() { kms::tests::runWindowsPhase6ReadinessTests(); }},
+        {"winverify61", []() { kms::tests::runPhase61VerificationTests(); }},
+        {"winpilot7", []() { kms::tests::runPhase7PilotVerificationTests(); }},
+        {"winphase8", []() { kms::tests::runPhase8DeploymentSecurityTests(); }},
+#endif
+    };
+    for (const auto& entry : allSuites) {
+        if (!want(entry.name)) continue;
+        resetTestDatabase();
+        entry.run();
+    }
 
     // Clean up test database file
     kms::db::DatabaseManager::instance().disconnect();

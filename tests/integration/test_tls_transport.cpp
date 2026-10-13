@@ -2,6 +2,7 @@
 #include "apps/kms-server/api/ApiController.hpp"
 #include "apps/kms-console/api/KmsApiClient.hpp"
 #include "apps/kms-server/services/DeviceRegistryService.hpp"
+#include "core/media/QoiCodec.hpp"
 #include "core/networking/WinsockGuard.hpp"
 #include "core/networking/SocketCompat.hpp"
 #include <iostream>
@@ -131,7 +132,10 @@ void testTlsTransportFullSuite() {
     assert(client.isAuthenticated() && "Client auth token not stored");
     std::cout << "[TLS TEST 3/8] PASS: REST Authentication succeeded over TLS" << std::endl;
 
-    // 3. Screen Frame GET & 304 Not Modified over TLS
+    // 3. Screen Frame GET & 304 Not Modified over TLS. The stored frame must
+    // be a real buffer matching its dimensions (undersized buffers are
+    // rejected by the service; a previous fake 13-byte payload crashed the
+    // server in wrapBmp).
     std::string testDeviceId = "tls_dev_001";
     kms::core::DeviceInfo devInfo{};
     devInfo.deviceId = testDeviceId;
@@ -145,8 +149,11 @@ void testTlsTransportFullSuite() {
     devInfo.status = kms::core::DeviceStatus::Online;
     (void)kms::server::services::DeviceRegistryService::instance().registerOrUpdateDevice(devInfo);
 
-    std::vector<uint8_t> frameData = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4, 5};
-    (void)kms::server::services::DeviceRegistryService::instance().updateScreenFrame(testDeviceId, frameData, 640, 480);
+    std::vector<uint8_t> mockBgra(static_cast<size_t>(640) * 480 * 4, 200);
+    auto bmpBuf = kms::core::media::wrapBmp(mockBgra.data(), 640, 480);
+    std::vector<uint8_t> frameData(bmpBuf.begin(), bmpBuf.end());
+    auto storeRes = kms::server::services::DeviceRegistryService::instance().updateScreenFrame(testDeviceId, frameData, 640, 480);
+    assert(storeRes.isOk() && "TLS test frame must store successfully");
 
     auto frame200 = client.fetchScreenFrame(testDeviceId, false, 0);
     assert(frame200.statusCode == 200 && "TLS screen frame GET should return HTTP 200");

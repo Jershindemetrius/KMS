@@ -116,6 +116,24 @@ struct PolicyModel {
     bool restrictInternet{false};
     std::vector<std::string> allowedDomains;
     std::vector<std::string> blockedApps;
+    // Phase 2: actually-enforced session policy fields (KMS-D-016).
+    bool blockClipboard{false};
+    bool blockAppSwitching{false};
+    bool screenMonitoring{true};
+    std::string classId; // scope; empty = caller's own active sessions
+};
+
+struct StudentActiveSessionModel {
+    bool active{false};
+    std::string sessionId;
+    std::string title;
+    std::string classId;
+    std::string facultyName;
+    std::string startTime;
+    bool screenMonitoring{true};
+    bool remoteControl{false};
+    bool blockClipboard{false};
+    bool blockAppSwitching{false};
 };
 
 struct EligibleStudentModel {
@@ -220,6 +238,11 @@ public:
     // Authentication & Setup
     [[nodiscard]] core::Result<void> setupAdmin(const std::string& email, const std::string& username, const std::string& password, const std::string& fullName);
     [[nodiscard]] core::Result<AuthModel> login(const std::string& emailOrUser, const std::string& password);
+    // Phase 2: device-bound login. Accounts bound to a workstation must
+    // present its deviceId + deviceToken (headers or body), otherwise the
+    // server fail-closes with DEVICE_NOT_ASSIGNED_TO_USER — including the
+    // console itself when it runs on a bound lab PC.
+    [[nodiscard]] core::Result<AuthModel> login(const std::string& emailOrUser, const std::string& password, const std::string& deviceId, const std::string& deviceToken);
     [[nodiscard]] core::Result<AuthModel> getMe();
     [[nodiscard]] core::Result<void> logout();
     [[nodiscard]] core::Result<void> changePassword(const std::string& oldPass, const std::string& newPass);
@@ -298,6 +321,13 @@ public:
     [[nodiscard]] core::Result<void> remoteOpenUrl(const std::string& url, const std::string& target = "");
     [[nodiscard]] core::Result<void> remotePowerAction(const std::string& action, const std::string& target = "");
     [[nodiscard]] core::Result<void> remoteEnforceRules(const PolicyModel& rules);
+    // Phase 2 (KMS-D-009): faculty desktop broadcast (POST /api/v1/remote/broadcast).
+    [[nodiscard]] core::Result<void> remoteBroadcast(const std::string& title, const std::string& content);
+    // Phase 2 (KMS-D-017): student's own live session + enforced policy.
+    [[nodiscard]] core::Result<StudentActiveSessionModel> fetchStudentActiveSession();
+    // Phase 2 (KMS-D-005): true once per 401-answered request made with a
+    // token (i.e. the session died server-side). GUI consumes it to force logout.
+    [[nodiscard]] bool consumeSessionExpired();
     // Remote Takeover: per-device input injection (POST /api/v1/devices/:id/input).
     // Coordinates are normalized 0..10000 relative to the displayed frame.
     [[nodiscard]] core::Result<void> sendRemoteMouseMove(const std::string& deviceId, int x, int y);
@@ -348,6 +378,8 @@ private:
     mutable bool m_useTls{false};
     mutable std::string m_tlsCaPath;
     mutable bool m_allowSelfSigned{false};
+    // Phase 2 (KMS-D-005): set when a request carrying a token gets HTTP 401.
+    mutable bool m_sessionExpired{false};
 };
 
 } // namespace kms::console::api

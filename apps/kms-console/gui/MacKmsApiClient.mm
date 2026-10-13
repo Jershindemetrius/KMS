@@ -234,6 +234,28 @@
 
 #pragma mark - Authentication
 
+// Phase 2 (KMS-D-010): first-run bootstrap for the macOS console.
+- (void)setupAdminWithEmail:(NSString *)email
+                   password:(NSString *)password
+                   fullName:(NSString *)fullName
+                 completion:(void (^)(BOOL success, NSString * _Nullable errorMessage, NSInteger statusCode))completion {
+    NSDictionary *payload = @{
+        @"email": email ? email : @"",
+        @"username": email ? email : @"",
+        @"password": password ? password : @"",
+        @"fullName": fullName ? fullName : @"System Administrator"
+    };
+    [self sendRequestToPath:@"/api/v1/auth/setup-admin"
+                     method:@"POST"
+                       body:payload
+                 customHost:nil
+                 customPort:0
+                 completion:^(BOOL success, id  _Nullable json, NSString * _Nullable errorMessage, NSInteger statusCode) {
+        (void)json;
+        completion(success, errorMessage, statusCode);
+    }];
+}
+
 - (void)loginWithEmail:(NSString *)email
               password:(NSString *)password
             completion:(void (^)(BOOL success, NSDictionary * _Nullable userRecord, NSString * _Nullable errorMessage, NSInteger statusCode))completion {
@@ -753,6 +775,24 @@
     [self sendRequestToPath:@"/api/v1/remote/enforce-rules"
                      method:@"POST"
                        body:rules ? rules : @{}
+                 customHost:nil
+                 customPort:0
+                 completion:^(BOOL success, id  _Nullable json, NSString * _Nullable errorMessage, NSInteger statusCode) {
+        (void)json; (void)statusCode;
+        completion(success, errorMessage);
+    }];
+}
+
+- (void)remoteBroadcastWithTitle:(NSString *)title
+                         content:(NSString *)content
+                      completion:(void (^)(BOOL success, NSString * _Nullable errorMessage))completion {
+    NSDictionary *body = @{
+        @"title": title ? title : @"",
+        @"content": content ? content : @""
+    };
+    [self sendRequestToPath:@"/api/v1/remote/broadcast"
+                     method:@"POST"
+                       body:body
                  customHost:nil
                  customPort:0
                  completion:^(BOOL success, id  _Nullable json, NSString * _Nullable errorMessage, NSInteger statusCode) {

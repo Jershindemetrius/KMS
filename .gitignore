@@ -64,6 +64,7 @@ desktop.ini
 
 # ── Test / runtime data ───────────────────────────────────────────
 test_device_identity.json
+test_white.png
 data/test_*.json
 data/sync_token.txt
 data/kms_database.json
@@ -71,3 +72,9 @@ data/kms_sessions.json
 data/*.json
 data/*.lock
 data/kms-server.authority.lock/
+
+# ── Legacy / ad-hoc packaging outputs (build from source instead) ────
+KMS-Setup-*.exe
+setup.exe
+installer/linux/KMS-Setup-*.run
+installer/macos/KMS-Setup-*.command

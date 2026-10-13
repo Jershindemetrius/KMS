@@ -23,8 +23,15 @@ kms_unit_tests.exe
   ├── 15. Reconnect & Server Restart Recovery (Thread lifecycle, socket reconnect)
   ├── 16. Screen Capture & Resource Stress Tests
   ├── 17. TLS Transport Suite (OpenSSL certificate validation & HTTPS)
-  └── 18. Class Management Acceptance Suite (Scenarios 1–24)
+   └── 18. Class Management Acceptance Suite (Scenarios 1-24)
+   ├── 19. Device Hardening 24-Scenario Suite
+   ├── 20. API Contract and Authorization Suite (Phase 2)
+   └── 21-28. Windows lifecycle/input/clipboard/network/security/readiness/pilot/phase-8 suites
 ```
+
+Run a subset with kms_unit_tests.exe --suite=name (--list-suites lists 33 suites including apicontract).
+```
+
 
 ---
 
@@ -38,7 +45,9 @@ out\build\x64-release\tests\kms_unit_tests.exe
 
 ### Linux / macOS:
 ```bash
-ctest --test-dir build --output-on-failure
+cmake --preset linux-debug # or macos-debug
+cmake --build out/build/linux-debug
+ctest --test-dir out/build/linux-debug --output-on-failure
 ```
 
 ---

@@ -458,40 +458,6 @@ core::Result<ImportSummary> BulkImportService::importUsersFromCsv(const std::str
     return core::Result<ImportSummary>::ok(summary);
 }
 
-core::Result<ImportSummary> BulkImportService::importClassRosterCsv(const core::ClassId& classId, const std::string& csvContent) {
-    auto preview = SessionCoordinatorService::instance().previewRosterImport(classId, csvContent);
-    ImportSummary summary;
-    summary.totalRows = preview.totalRows;
-
-    std::vector<std::string> validIds;
-    for (const auto& item : preview.items) {
-        if (item.status == "VALID") {
-            validIds.push_back(item.studentId.empty() ? item.identifier : item.studentId);
-        } else {
-            summary.failedCount++;
-            if (item.status == "ALREADY_ASSIGNED") {
-                summary.errorMessages.push_back("Student '" + item.identifier + "' is already assigned to another class (" + item.currentClassName + ")");
-            } else if (item.status == "NOT_FOUND") {
-                summary.errorMessages.push_back("Student '" + item.identifier + "' not found in directory");
-            } else if (item.status == "INVALID_ROLE") {
-                summary.errorMessages.push_back("User '" + item.identifier + "' is not a student account");
-            } else if (item.status == "DUPLICATE") {
-                summary.errorMessages.push_back("Duplicate student identifier in CSV: " + item.identifier);
-            } else if (item.status == "INACTIVE") {
-                summary.errorMessages.push_back("Student account is inactive: " + item.identifier);
-            }
-        }
-    }
-
-    auto commitRes = SessionCoordinatorService::instance().commitRosterImport(classId, validIds);
-    summary.importedCount = commitRes.importedCount;
-    for (const auto& err : commitRes.errorMessages) {
-        summary.errorMessages.push_back(err);
-    }
-    return core::Result<ImportSummary>::ok(summary);
-}
-
-
 core::Result<ImportSummary> BulkImportService::importFacultyCsvFile(const std::string& filePath) {
     std::ifstream file(filePath);
     if (!file.is_open()) {

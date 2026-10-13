@@ -201,6 +201,7 @@ enum class ServerState {
 - (void)loadLogoImage;
 - (void)checkServerReadiness;
 - (void)performLogin;
+- (void)continueMacLoginWithEmail:(NSString *)email password:(NSString *)pass;
 - (void)performLogout;
 - (void)refreshData;
 - (void)updateControlsVisibility;
@@ -1009,6 +1010,30 @@ enum class ServerState {
 
     [self.signInButton setEnabled:NO];
     [self.signInButton setTitle:@"Authenticating..."];
+    // Phase 2 (KMS-D-010): first-run bootstrap, mirroring Win32/Linux.
+    [[MacKmsApiClient sharedClient] checkHealth:^(BOOL online, NSDictionary *healthData, NSString *statusString) {
+        (void)online; (void)statusString;
+        BOOL requiresSetup = [healthData isKindOfClass:[NSDictionary class]] && [healthData[@"requiresSetup"] boolValue];
+        if (!requiresSetup) {
+            [self continueMacLoginWithEmail:email password:pass];
+            return;
+        }
+        [[MacKmsApiClient sharedClient] setupAdminWithEmail:email password:pass fullName:@"System Administrator" completion:^(BOOL sOK, NSString * _Nullable sErr, NSInteger sCode) {
+            (void)sCode;
+            if (!sOK) {
+                [self.signInButton setEnabled:YES];
+                [self.signInButton setTitle:@"Sign In to KMS"];
+                self->m_loginErrorMessage = (sErr && sErr.length > 0) ? [sErr UTF8String] : "First-run setup failed.";
+                [self layoutLoginControls];
+                [self setNeedsDisplay:YES];
+                return;
+            }
+            [self continueMacLoginWithEmail:email password:pass];
+        }];
+    }];
+}
+
+- (void)continueMacLoginWithEmail:(NSString *)email password:(NSString *)pass {
 
     [[MacKmsApiClient sharedClient] loginWithEmail:email password:pass completion:^(BOOL success, NSDictionary * _Nullable userRecord, NSString * _Nullable errorMessage, NSInteger statusCode) {
         [self.signInButton setEnabled:YES];
@@ -3195,10 +3220,45 @@ enum class ServerState {
 }
 
 - (void)promptBroadcastModal {
-    NSAlert *al = [[NSAlert alloc] init];
-    [al setMessageText:@"Broadcast Instructor Screen"];
-    [al setInformativeText:@"Screen broadcast active across enrolled workstations."];
-    [al runModal];
+    // Phase 2 (KMS-D-009): previously a false "broadcast active" alert that
+    // sent nothing. Now collects title+content and POSTs /api/v1/remote/broadcast.
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Faculty Broadcast to All Lab Workstations"];
+    [alert setInformativeText:@"Enter the notice shown on every student workstation:"];
+    [alert addButtonWithTitle:@"Broadcast Now"];
+    [alert addButtonWithTitle:@"Cancel"];
+
+    NSView *box = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 320, 84)];
+    NSTextField *titleField = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 54, 320, 24)];
+    [titleField setPlaceholderString:@"e.g. Exam Instruction"];
+    NSTextField *contentField = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 320, 48)];
+    [contentField setPlaceholderString:@"Notice content..."];
+    [box addSubview:titleField];
+    [box addSubview:contentField];
+    [alert setAccessoryView:box];
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        NSString *sTitle = [titleField stringValue];
+        NSString *sContent = [contentField stringValue];
+        if (sTitle.length == 0 || sContent.length == 0) {
+            NSAlert *warn = [[NSAlert alloc] init];
+            [warn setMessageText:@"Input Required"];
+            [warn setInformativeText:@"Please enter both a title and notice content."];
+            [warn runModal];
+            return;
+        }
+        [[MacKmsApiClient sharedClient] remoteBroadcastWithTitle:sTitle content:sContent completion:^(BOOL success, NSString * _Nullable errorMessage) {
+            NSAlert *done = [[NSAlert alloc] init];
+            if (success) {
+                [done setMessageText:@"Broadcast Queued"];
+                [done setInformativeText:@"Agents display the notice on next heartbeat."];
+            } else {
+                [done setMessageText:@"Broadcast Failed"];
+                [done setInformativeText:errorMessage ? errorMessage : @"Failed to queue broadcast."];
+            }
+            [done runModal];
+        }];
+    }
 }
 
 - (void)promptVeyonEnforceRules {
@@ -3210,7 +3270,9 @@ enum class ServerState {
         if (success) {
             NSAlert *al = [[NSAlert alloc] init];
             [al setMessageText:@"Security Policies Enforced"];
-            [al setInformativeText:@"Application-switch lockdown, clipboard isolation, and USB block active."];
+            // Phase 2 (KMS-D-016): report only what the server applies —
+            // app-switch and clipboard restrictions on the active session.
+            [al setInformativeText:@"Application-switch lockdown and clipboard isolation applied to the active exam session policy."];
             [al runModal];
         } else {
             NSAlert *al = [[NSAlert alloc] init];

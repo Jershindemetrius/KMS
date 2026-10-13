@@ -463,7 +463,10 @@ void testClientDataConsistencyWindowsMac() {
     auto macHealth = macClient.checkHealth();
     KMS_TEST_CHECK(macHealth.isOk() && macHealth.value().status == "healthy", "macOS client health check must succeed");
 
-    // 3. Authenticate both clients using the configured admin password
+    // 3. Authenticate both clients using the configured admin password.
+    // Self-contained (hermetic suites): create the admin when running on a
+    // fresh database; ignore the error when it already exists.
+    (void)windowsClient.setupAdmin("admin@karunya.edu", "admin", "CampusAuthority#2026!", "Administrator");
     auto winAuth = windowsClient.login("admin@karunya.edu", "CampusAuthority#2026!");
     KMS_TEST_CHECK(winAuth.isOk(), "Windows client admin login must succeed");
 
@@ -533,6 +536,20 @@ void testSyncSnapshotReplication() {
     HttpRouter router;
     server::api::ApiController::registerRoutes(router);
 
+    // Self-contained (hermetic suites): ensure the admin exists.
+    {
+        HttpRequest setupReq;
+        setupReq.method = HttpMethod::Post;
+        setupReq.path = "/api/v1/auth/setup-admin";
+        core::json::Value setupBody(core::json::Object{});
+        setupBody["email"] = "admin@karunya.edu";
+        setupBody["username"] = "admin@karunya.edu";
+        setupBody["password"] = "CampusAuthority#2026!";
+        setupBody["fullName"] = "Administrator";
+        setupReq.body = setupBody.serialize();
+        (void)router.route(setupReq); // 200 fresh, 403 when already set up
+    }
+
     // 1. Login as Admin
     HttpRequest loginReq;
     loginReq.method = HttpMethod::Post;
@@ -597,6 +614,20 @@ void testWebRtcSignalingAndStreamAuthorization() {
 
     HttpRouter router;
     server::api::ApiController::registerRoutes(router);
+
+    // Self-contained (hermetic suites): ensure the admin exists.
+    {
+        HttpRequest setupReq;
+        setupReq.method = HttpMethod::Post;
+        setupReq.path = "/api/v1/auth/setup-admin";
+        core::json::Value setupBody(core::json::Object{});
+        setupBody["email"] = "admin@karunya.edu";
+        setupBody["username"] = "admin@karunya.edu";
+        setupBody["password"] = "CampusAuthority#2026!";
+        setupBody["fullName"] = "Administrator";
+        setupReq.body = setupBody.serialize();
+        (void)router.route(setupReq); // 200 fresh, 403 when already set up
+    }
 
     // 1. Setup Admin, Faculty 1, Faculty 2, Class 1, and Student 1
     HttpRequest adminLoginReq;

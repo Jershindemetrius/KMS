@@ -416,6 +416,12 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
     KMS_LOG_INFO("REST API Server successfully listening on " + m_config.network.bindAddress + ":" + std::to_string(effectivePort) + (m_config.network.enableTls ? " (HTTPS/TLS)" : " (HTTP)"));
     if (m_config.network.enableTls) {
         KMS_LOG_INFO("TLS active: HTTPS=" + std::to_string(m_config.network.httpsPort) + " HTTP=" + std::to_string(m_config.network.httpPort) + " WSS=" + std::to_string(m_config.network.wssPort) + " UDP-Beacon=" + std::to_string(core::constants::UDP_BEACON_PORT));
+    } else if (m_config.network.bindAddress == "0.0.0.0" || (m_config.network.bindAddress != "127.0.0.1" && m_config.network.bindAddress != "::1" && m_config.network.bindAddress != "localhost")) {
+        // Phase 2 (KMS-D-020): plaintext on a LAN-wide bind used to start with
+        // only an HttpServer NOTICE. Escalate: LAN pilots must see that
+        // passwords, session tokens and screen frames traverse the network
+        // unencrypted until TLS is enabled (kms-certgen + KMS_SERVER_TLS=1).
+        KMS_LOG_ERROR("SECURITY: serving PLAINTEXT HTTP on LAN-visible " + m_config.network.bindAddress + ":" + std::to_string(effectivePort) + ". Credentials and screen frames traverse the LAN unencrypted. Enable TLS for any pilot: run kms-certgen, then set KMS_SERVER_TLS=1 (or KMS_TLS_ENABLED=1) with KMS_SERVER_TLS_CERT/KEY.");
     }
 
     // 5. Start UDP Beacon on port 5353 broadcasting server info and dbVersion

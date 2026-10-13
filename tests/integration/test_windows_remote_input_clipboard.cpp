@@ -573,6 +573,8 @@ static void testCancellationDuringMultiEventOperation() {
 }
 
 // 15. Authorization denied (Server-side API validation)
+// Phase 2 (KMS-D-006): missing/invalid credentials are 401 Unauthorized;
+// 403 is reserved for authenticated-but-insufficient roles.
 static void testAuthorizationDenied() {
     HttpRouter router;
     kms::server::api::ApiController::registerRoutes(router);
@@ -582,7 +584,7 @@ static void testAuthorizationDenied() {
     unauthReq.method = HttpMethod::Post;
     unauthReq.path = "/api/v1/devices/dev-001/input";
     auto unauthResp = router.route(unauthReq);
-    KMS_TEST_CHECK(unauthResp.statusCode == 403, "Unauthenticated input request must be rejected with 403 Forbidden");
+    KMS_TEST_CHECK(unauthResp.statusCode == 401, "Unauthenticated input request must be rejected with 401 Unauthorized");
 
     // Scenario B: Invalid bearer token attempting remote input takeover
     HttpRequest invalidTokenReq;
@@ -590,14 +592,14 @@ static void testAuthorizationDenied() {
     invalidTokenReq.path = "/api/v1/devices/dev-001/input";
     invalidTokenReq.headers["Authorization"] = "Bearer invalid-or-unauthorized-token-12345";
     auto invalidResp = router.route(invalidTokenReq);
-    KMS_TEST_CHECK(invalidResp.statusCode == 403, "Invalid bearer token must be rejected with 403 Forbidden");
+    KMS_TEST_CHECK(invalidResp.statusCode == 401, "Invalid bearer token must be rejected with 401 Unauthorized");
 
     // Scenario C: Unauthenticated clipboard setting
     HttpRequest unauthClipReq;
     unauthClipReq.method = HttpMethod::Post;
     unauthClipReq.path = "/api/v1/devices/dev-001/clipboard";
     auto unauthClipResp = router.route(unauthClipReq);
-    KMS_TEST_CHECK(unauthClipResp.statusCode == 403, "Unauthenticated clipboard request must be rejected with 403 Forbidden");
+    KMS_TEST_CHECK(unauthClipResp.statusCode == 401, "Unauthenticated clipboard request must be rejected with 401 Unauthorized");
 
     // Scenario D: Invalid token on clipboard setting
     HttpRequest invalidClipReq;
@@ -605,7 +607,7 @@ static void testAuthorizationDenied() {
     invalidClipReq.path = "/api/v1/devices/dev-001/clipboard";
     invalidClipReq.headers["Authorization"] = "Bearer invalid-token-999";
     auto invalidClipResp = router.route(invalidClipReq);
-    KMS_TEST_CHECK(invalidClipResp.statusCode == 403, "Invalid bearer token on clipboard route must be rejected with 403 Forbidden");
+    KMS_TEST_CHECK(invalidClipResp.statusCode == 401, "Invalid bearer token on clipboard route must be rejected with 401 Unauthorized");
 }
 
 // 16. Duplicate-request behavior and retry safety (held input reset)

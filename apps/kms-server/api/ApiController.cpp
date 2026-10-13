@@ -14,6 +14,7 @@
 #include "core/logging/Logger.hpp"
 #include "apps/kms-server/http/WebSocketServer.hpp"
 #include "apps/kms-server/services/StreamSignalingService.hpp"
+#include <algorithm>
 #include <optional>
 #include <utility>
 
@@ -97,6 +98,53 @@ static std::optional<std::pair<std::string, core::UserRole>> resolveStreamIdenti
                 core::security::CryptoUtils::constantTimeCompare(bearerToken, devOpt->authToken)) {
                 return std::make_pair(devOpt->deviceId, core::UserRole::Student);
             }
+        }
+    }
+    return std::nullopt;
+}
+
+// ---- Phase 2 centralized authorization guards (KMS-D-006) ----
+// Every protected route must answer 401 when the request carries no valid
+// session and 403 only when the session's role is insufficient. Routing both
+// cases through these helpers makes the two impossible to collapse again.
+using SessionOpt = std::optional<ActiveSession>;
+static std::optional<HttpResponse> denyUnlessAdmin(const SessionOpt& sess) {
+    if (!sess) return HttpResponse::error(401, "Unauthorized: authentication required");
+    if (sess->role != core::UserRole::Admin)
+        return HttpResponse::error(403, "Forbidden: Admin privileges required");
+    return std::nullopt;
+}
+// Staff = Admin or Faculty (faculty monitoring, remote control, class roster).
+static std::optional<HttpResponse> denyUnlessStaff(const SessionOpt& sess) {
+    if (!sess) return HttpResponse::error(401, "Unauthorized: authentication required");
+    if (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)
+        return HttpResponse::error(403, "Forbidden: Admin or Faculty privileges required");
+    return std::nullopt;
+}
+// Unified device-status vocabulary (KMS-D-011): both device update paths
+// accept the same set. Revoked stays exclusive to the revoke endpoint so a
+// generic update can never bypass revocation side-effects (token wipe,
+// unbind, session invalidation).
+static bool parseDeviceStatusValue(const std::string& s, core::DeviceStatus& out) {
+    if (core::iequals(s, "Online")) { out = core::DeviceStatus::Online; return true; }
+    if (core::iequals(s, "Offline")) { out = core::DeviceStatus::Offline; return true; }
+    if (core::iequals(s, "InSession")) { out = core::DeviceStatus::InSession; return true; }
+    if (core::iequals(s, "Approved")) { out = core::DeviceStatus::Approved; return true; }
+    if (core::iequals(s, "PendingApproval")) { out = core::DeviceStatus::PendingApproval; return true; }
+    if (core::iequals(s, "Disabled")) { out = core::DeviceStatus::Disabled; return true; }
+    return false;
+}
+// Resolve a by-mac-or-id token to a canonical deviceId (KMS-D-008): try the
+// registry by id first, then scan normalized MACs (macAddress + macAddresses[]).
+static std::optional<std::string> resolveDeviceIdByMacOrId(const std::string& macOrId) {
+    if (macOrId.empty()) return std::nullopt;
+    if (DeviceRegistryService::instance().getDevice(macOrId)) return macOrId;
+    const std::string want = core::normalizeMac(macOrId);
+    if (want.empty()) return std::nullopt;
+    for (const auto& d : DeviceRegistryService::instance().getAllDevices()) {
+        if (!d.macAddress.empty() && core::normalizeMac(d.macAddress) == want) return d.deviceId;
+        for (const auto& m : d.macAddresses) {
+            if (core::normalizeMac(m) == want) return d.deviceId;
         }
     }
     return std::nullopt;
@@ -272,13 +320,16 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
             // 2. Student Role Enforcements: One student bound to specific physical workstation
             // Fail closed with a generic error: never echo the bound workstation id
-            // (login-oracle / account-enumeration hardening).
+            // (login-oracle / account-enumeration hardening). Phase 2 (KMS-D-019):
+            // faculty and student mismatch now return the IDENTICAL code and
+            // body so the response reveals nothing about the account's role or
+            // binding state.
             if (targetUser && targetUser->role == core::UserRole::Student) {
                 if (!targetUser->assignedDeviceId.empty() && reqDeviceId != targetUser->assignedDeviceId) {
                     AuditService::instance().recordEvent(targetUser->userId, targetUser->role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Student " + targetUser->email + " attempted login from unauthorized device " + reqDeviceId + " (bound to " + targetUser->assignedDeviceId + ")", reqDeviceId, req.clientIp);
                     core::json::Value errObj(core::json::Object{});
                     errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
-                    errObj["message"] = "Forbidden: Workstation is not assigned to this student.";
+                    errObj["message"] = "Invalid email or password";
                     return HttpResponse::json(403, errObj);
                 }
                 // Check if this physical workstation is assigned to ANOTHER active student
@@ -294,14 +345,15 @@ void ApiController::registerRoutes(HttpRouter& router) {
                 }
             }
 
-            // 3. Faculty Role Enforcements (generic error: do not disclose binding)
+            // 3. Faculty Role Enforcements (generic error: do not disclose binding).
+            // Phase 2 (KMS-D-019): identical code/body as the student branch.
             if (targetUser && targetUser->role == core::UserRole::Faculty) {
                 if (!targetUser->assignedDeviceId.empty() && reqDeviceId != targetUser->assignedDeviceId) {
                     AuditService::instance().recordEvent(targetUser->userId, targetUser->role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Faculty " + targetUser->email + " attempted login from unauthorized device " + reqDeviceId, reqDeviceId, req.clientIp);
                     core::json::Value errObj(core::json::Object{});
-                    errObj["error"] = "INVALID_CREDENTIALS";
+                    errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
                     errObj["message"] = "Invalid email or password";
-                    return HttpResponse::json(401, errObj);
+                    return HttpResponse::json(403, errObj);
                 }
             }
 
@@ -343,12 +395,13 @@ void ApiController::registerRoutes(HttpRouter& router) {
         } else {
             // No device presented but the account is bound to a workstation:
             // treat empty as mismatch (fail closed, generic error).
+            // Phase 2 (KMS-D-019): same code/body as wrong-device branches.
             if (targetUser && !targetUser->assignedDeviceId.empty()) {
                 AuditService::instance().recordEvent(targetUser->userId, targetUser->role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Bound account " + targetUser->email + " attempted login without device context", "", req.clientIp);
                 core::json::Value errObj(core::json::Object{});
-                errObj["error"] = "DEVICE_NOT_ASSIGNED";
+                errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
                 errObj["message"] = "Invalid email or password";
-                return HttpResponse::json(401, errObj);
+                return HttpResponse::json(403, errObj);
             }
         }
 
@@ -358,7 +411,9 @@ void ApiController::registerRoutes(HttpRouter& router) {
             if (res.error().find("ACTIVE_SESSION_EXISTS") != std::string::npos) {
                 core::json::Value errObj(core::json::Object{});
                 errObj["error"] = "ACTIVE_SESSION_EXISTS";
-                errObj["message"] = res.error();
+                // Generic message: the service string names the other
+                // workstation, which must not leak to the new login attempt.
+                errObj["message"] = "An active session already exists for this account. Sign out the other session or ask an administrator to intervene.";
                 return HttpResponse::json(409, errObj);
             }
             // Device-binding failures stay generic: never echo which
@@ -464,6 +519,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             obj["deviceUuid"] = d.deviceUuid.empty() ? d.deviceId : d.deviceUuid;
             obj["hostname"] = d.hostname;
             obj["currentIp"] = d.currentIpAddress;
+            obj["currentIpAddress"] = d.currentIpAddress; // alias (KMS-D-014)
             std::string primMac = d.macAddress;
             if (primMac.empty() && !d.macAddresses.empty()) primMac = d.macAddresses.front();
             obj["macAddress"] = primMac;
@@ -531,6 +587,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         obj["deviceUuid"] = d.deviceUuid.empty() ? d.deviceId : d.deviceUuid;
         obj["hostname"] = d.hostname;
         obj["currentIp"] = d.currentIpAddress;
+        obj["currentIpAddress"] = d.currentIpAddress; // alias (KMS-D-014)
         std::string primMac = d.macAddress;
         if (primMac.empty() && !d.macAddresses.empty()) primMac = d.macAddresses.front();
         obj["macAddress"] = primMac;
@@ -799,8 +856,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     auto availableDevicesHandler = [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         auto devs = DeviceRegistryService::instance().getAvailableDevices();
@@ -813,7 +870,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
             std::string primMac = d.macAddress;
             if (primMac.empty() && !d.macAddresses.empty()) primMac = d.macAddresses.front();
             obj["macAddress"] = primMac;
+            { core::json::Value macs(core::json::Array{}); // alias (KMS-D-014)
+              for (const auto& m : d.macAddresses) macs.push_back(core::json::Value(m));
+              obj["macAddresses"] = macs; }
             obj["currentIp"] = d.currentIpAddress;
+            obj["currentIpAddress"] = d.currentIpAddress; // alias (KMS-D-014)
             obj["platform"] = d.platform.empty() ? std::string(core::osTypeToString(d.osType)) : d.platform;
             obj["os"] = std::string(core::osTypeToString(d.osType));
             obj["status"] = std::string(core::deviceStatusToString(d.status));
@@ -834,8 +895,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.get("/api/v1/devices/assigned", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         auto devs = DeviceRegistryService::instance().getAssignedDevices();
@@ -848,7 +909,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
             std::string primMac = d.macAddress;
             if (primMac.empty() && !d.macAddresses.empty()) primMac = d.macAddresses.front();
             obj["macAddress"] = primMac;
+            { core::json::Value macs(core::json::Array{}); // alias (KMS-D-014)
+              for (const auto& m : d.macAddresses) macs.push_back(core::json::Value(m));
+              obj["macAddresses"] = macs; }
             obj["currentIp"] = d.currentIpAddress;
+            obj["currentIpAddress"] = d.currentIpAddress; // alias (KMS-D-014)
             obj["platform"] = d.platform.empty() ? std::string(core::osTypeToString(d.osType)) : d.platform;
             obj["os"] = std::string(core::osTypeToString(d.osType));
             obj["status"] = std::string(core::deviceStatusToString(d.status));
@@ -895,7 +960,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
         std::string primMac = d.macAddress;
         if (primMac.empty() && !d.macAddresses.empty()) primMac = d.macAddresses.front();
         resp["macAddress"] = primMac;
+        { core::json::Value macs(core::json::Array{});
+          for (const auto& m : d.macAddresses) macs.push_back(core::json::Value(m));
+          resp["macAddresses"] = macs; } // alias (KMS-D-014)
         resp["currentIp"] = d.currentIpAddress;
+        resp["currentIpAddress"] = d.currentIpAddress; // alias (KMS-D-014)
         resp["platform"] = d.platform.empty() ? std::string(core::osTypeToString(d.osType)) : d.platform;
         resp["status"] = std::string(core::deviceStatusToString(d.status));
         resp["assignedUserId"] = d.currentUserId;
@@ -1014,8 +1083,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/classes", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
-            return HttpResponse::error(403, "Forbidden: Admin or Faculty privileges required");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         auto body = req.json();
@@ -1183,8 +1252,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.get("/api/v1/classes/:id/eligible-students", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
-            return HttpResponse::error(403, "Forbidden: Admin or Faculty privileges required");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         std::string classId = req.getPathParam("id");
@@ -1214,8 +1283,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/classes/:id/students", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         std::string classId = req.getPathParam("id");
@@ -1263,8 +1332,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.del("/api/v1/classes/:id/students/:studentId", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         std::string classId = req.getPathParam("id");
@@ -1287,8 +1356,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/classes/:id/roster/preview", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         std::string classId = req.getPathParam("id");
@@ -1334,15 +1403,36 @@ void ApiController::registerRoutes(HttpRouter& router) {
     });
 
     // 7i. Academic Classes: Bulk Student Assignment / Commit
+    // 7i. Academic Classes: Bulk Student Assignment / Roster Import Commit.
+    // Phase 2 (KMS-D-001): this is the SINGLE canonical handler for both
+    //   POST /api/v1/classes/:id/roster/import  (CSV import, GUI roster flow)
+    //   POST /api/v1/classes/:id/students/bulk  (explicit id list)
+    // A second registration of /roster/import used to shadow this handler at
+    // startup (HttpRouter now throws on duplicates). The response carries
+    // both the GUI roster schema (assigned/skippedAlreadyAssigned/notFound/
+    // invalidRole/duplicates/inactive/assignedStudentIds, as parsed by
+    // KmsApiClient::commitRosterCsv) and the legacy bulk keys
+    // (totalRows/importedCount/skippedCount/failedCount/errors).
     auto bulkStudentAssignHandler = [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         std::string classId = req.getPathParam("id");
         std::vector<std::string> validIds;
+        // Preview breakdown for CSV-sourced imports (empty for id lists).
+        size_t pvTotal = 0, pvValid = 0, pvAssigned = 0, pvNotFound = 0;
+        size_t pvInvalidRole = 0, pvDuplicate = 0, pvInactive = 0;
+
+        auto collectValid = [&validIds](const RosterPreviewResult& pv) {
+            for (const auto& it : pv.items) {
+                if (it.status == "VALID") {
+                    validIds.push_back(it.studentId.empty() ? it.identifier : it.studentId);
+                }
+            }
+        };
 
         if (req.headers.count("content-type") && req.headers.at("content-type").find("application/json") != std::string::npos) {
             auto body = req.json();
@@ -1356,19 +1446,19 @@ void ApiController::registerRoutes(HttpRouter& router) {
                 }
             } else if (body.hasKey("csv")) {
                 auto preview = SessionCoordinatorService::instance().previewRosterImport(classId, body["csv"].asString(), sess->userId, sess->role);
-                for (const auto& it : preview.items) {
-                    if (it.status == "VALID") {
-                        validIds.push_back(it.studentId.empty() ? it.identifier : it.studentId);
-                    }
-                }
+                pvTotal = preview.totalRows; pvValid = preview.validCount;
+                pvAssigned = preview.alreadyAssignedCount; pvNotFound = preview.notFoundCount;
+                pvInvalidRole = preview.invalidRoleCount; pvDuplicate = preview.duplicateCount;
+                pvInactive = preview.inactiveCount;
+                collectValid(preview);
             }
         } else {
             auto preview = SessionCoordinatorService::instance().previewRosterImport(classId, req.body, sess->userId, sess->role);
-            for (const auto& it : preview.items) {
-                if (it.status == "VALID") {
-                    validIds.push_back(it.studentId.empty() ? it.identifier : it.studentId);
-                }
-            }
+            pvTotal = preview.totalRows; pvValid = preview.validCount;
+            pvAssigned = preview.alreadyAssignedCount; pvNotFound = preview.notFoundCount;
+            pvInvalidRole = preview.invalidRoleCount; pvDuplicate = preview.duplicateCount;
+            pvInactive = preview.inactiveCount;
+            collectValid(preview);
         }
 
         auto commitRes = SessionCoordinatorService::instance().commitRosterImport(classId, validIds, sess->userId, sess->role);
@@ -1376,6 +1466,14 @@ void ApiController::registerRoutes(HttpRouter& router) {
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["classId"] = classId;
+        // GUI roster schema (KmsApiClient::commitRosterCsv).
+        resp["assigned"] = static_cast<int>(commitRes.importedCount);
+        resp["skippedAlreadyAssigned"] = static_cast<int>(pvAssigned + commitRes.skippedCount);
+        resp["notFound"] = static_cast<int>(pvNotFound);
+        resp["invalidRole"] = static_cast<int>(pvInvalidRole);
+        resp["duplicates"] = static_cast<int>(pvDuplicate);
+        resp["inactive"] = static_cast<int>(pvInactive);
+        // Legacy bulk keys (kept for backward compatibility).
         resp["totalRows"] = static_cast<int>(commitRes.totalRows);
         resp["importedCount"] = static_cast<int>(commitRes.importedCount);
         resp["skippedCount"] = static_cast<int>(commitRes.skippedCount);
@@ -1385,6 +1483,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
             errArr.push_back(core::json::Value(msg));
         }
         resp["errors"] = errArr;
+        if (commitRes.failedCount == 0) {
+            core::json::Value idsArr(core::json::Array{});
+            for (const auto& id : validIds) idsArr.push_back(core::json::Value(id));
+            resp["assignedStudentIds"] = idsArr;
+        }
         return HttpResponse::ok(resp);
     };
 
@@ -1395,7 +1498,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/students/:id/transfer", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized: authentication required");
+        }
+        if (sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required to transfer students");
         }
 
@@ -1453,7 +1559,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/sessions/start", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized: authentication required");
+        }
+        if (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Faculty privileges required");
         }
 
@@ -1485,7 +1594,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/sessions/:id/end", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized: authentication required");
+        }
+        if (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Faculty privileges required");
         }
 
@@ -1533,36 +1645,33 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 11b. Audit Logs: Record Event (GUI endpoint for recording audit events)
+    // 11b. Audit Logs: Record Event (GUI endpoint for recording audit events).
+    // Phase 2 (KMS-D-018): actor identity is server-stamped from the session.
+    // Caller-supplied userId/role/clientIp used to be stored verbatim,
+    // letting any admin token forge audit attribution. Only action/outcome/
+    // details/target are accepted from the client now.
     router.post("/api/v1/audit/events", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess) {
-            return HttpResponse::error(401, "Unauthorized");
-        }
-        if (sess->role != core::UserRole::Admin) {
-            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        if (auto denied = denyUnlessAdmin(sess)) {
+            return *denied;
         }
 
         auto body = req.json();
-        std::string userId = body["userId"].isString() ? body["userId"].asString() : sess->userId;
-        std::string roleStr = body["role"].isString() ? body["role"].asString() : std::string(core::roleToString(sess->role));
         std::string action = body["action"].isString() ? body["action"].asString() : "";
         std::string outcome = body["outcome"].isString() ? body["outcome"].asString() : "SUCCESS";
         std::string details = body["details"].isString() ? body["details"].asString() : "";
         std::string resourceId = body["resourceId"].isString() ? body["resourceId"].asString() : "";
-        std::string clientIp = body["clientIp"].isString() ? body["clientIp"].asString() : req.clientIp;
+        if (resourceId.empty() && body["targetDeviceId"].isString()) resourceId = body["targetDeviceId"].asString();
 
         if (action.empty()) {
             return HttpResponse::error(400, "action is required for audit event");
         }
+        if (action.size() > 128) {
+            return HttpResponse::error(400, "action must be at most 128 characters");
+        }
 
-        core::UserRole actorRole = core::UserRole::Unknown;
-        if (core::iequals(roleStr, "Admin")) actorRole = core::UserRole::Admin;
-        else if (core::iequals(roleStr, "Faculty")) actorRole = core::UserRole::Faculty;
-        else if (core::iequals(roleStr, "Student")) actorRole = core::UserRole::Student;
-
-        AuditService::instance().recordEvent(userId, actorRole, action, outcome, details, resourceId, clientIp);
+        AuditService::instance().recordEvent(sess->userId, sess->role, action, outcome, details, resourceId, req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
@@ -1945,7 +2054,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.get("/api/v1/hand-raises", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized: authentication required");
+        }
+        if (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Faculty or Admin privileges required");
         }
 
@@ -1985,7 +2097,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/hand-raises/:userId/lower", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized: authentication required");
+        }
+        if (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Faculty or Admin privileges required");
         }
 
@@ -2017,8 +2132,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/devices/:id/lock", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         std::string deviceId = req.getPathParam("id");
@@ -2039,8 +2154,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/devices/:id/unlock", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         std::string deviceId = req.getPathParam("id");
@@ -2067,9 +2182,13 @@ void ApiController::registerRoutes(HttpRouter& router) {
         std::string deviceId = req.getPathParam("id");
         if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
 
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            AuditService::instance().recordEvent(sess ? sess->userId : "anonymous", sess ? sess->role : core::UserRole::Unknown, "REMOTE_INPUT_DENIED", "FAILURE", "Forbidden: unauthorized role", deviceId, req.clientIp);
-            return HttpResponse::error(403, "Forbidden");
+        if (!sess) {
+            AuditService::instance().recordEvent("anonymous", core::UserRole::Unknown, "REMOTE_INPUT_DENIED", "FAILURE", "Forbidden: missing authentication", deviceId, req.clientIp);
+            return HttpResponse::error(401, "Unauthorized: authentication required");
+        }
+        if (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "REMOTE_INPUT_DENIED", "FAILURE", "Forbidden: unauthorized role", deviceId, req.clientIp);
+            return HttpResponse::error(403, "Forbidden: Faculty or Admin privileges required");
         }
 
         auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
@@ -2169,9 +2288,13 @@ void ApiController::registerRoutes(HttpRouter& router) {
         std::string deviceId = req.getPathParam("id");
         if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
 
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            AuditService::instance().recordEvent(sess ? sess->userId : "anonymous", sess ? sess->role : core::UserRole::Unknown, "CLIPBOARD_SET_DENIED", "FAILURE", "Forbidden: unauthorized role", deviceId, req.clientIp);
-            return HttpResponse::error(403, "Forbidden");
+        if (!sess) {
+            AuditService::instance().recordEvent("anonymous", core::UserRole::Unknown, "CLIPBOARD_SET_DENIED", "FAILURE", "Forbidden: missing authentication", deviceId, req.clientIp);
+            return HttpResponse::error(401, "Unauthorized: authentication required");
+        }
+        if (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "CLIPBOARD_SET_DENIED", "FAILURE", "Forbidden: unauthorized role", deviceId, req.clientIp);
+            return HttpResponse::error(403, "Forbidden: Faculty or Admin privileges required");
         }
 
         auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
@@ -2213,8 +2336,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.put("/api/v1/devices/:id/status", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         std::string deviceId = req.getPathParam("id");
@@ -2225,13 +2348,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(400, "status field is required");
         }
 
+        // Phase 2 (KMS-D-011): same vocabulary as PUT /devices/:id.
         core::DeviceStatus status = core::DeviceStatus::Online;
-        if (core::iequals(statusStr, "Online")) status = core::DeviceStatus::Online;
-        else if (core::iequals(statusStr, "Offline")) status = core::DeviceStatus::Offline;
-        else if (core::iequals(statusStr, "Approved")) status = core::DeviceStatus::Approved;
-        else if (core::iequals(statusStr, "Disabled")) status = core::DeviceStatus::Disabled;
-        else {
-            return HttpResponse::error(400, "Invalid status. Allowed: Online, Offline, Approved, Disabled");
+        if (!parseDeviceStatusValue(statusStr, status)) {
+            return HttpResponse::error(400, "Invalid status. Allowed: Online, Offline, InSession, Approved, PendingApproval, Disabled");
         }
 
         auto setRes = services::DeviceRegistryService::instance().setDeviceStatus(deviceId, status);
@@ -2319,8 +2439,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.put("/api/v1/devices/:id", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         std::string deviceId = req.getPathParam("id");
@@ -2337,21 +2457,34 @@ void ApiController::registerRoutes(HttpRouter& router) {
             dev.macAddresses.clear();
             dev.macAddresses.push_back(body["macAddress"].asString());
         }
+        if (body.hasKey("macAddresses") && body["macAddresses"].isArray()) {
+            dev.macAddresses.clear();
+            for (const auto& m : body["macAddresses"].asArray()) {
+                if (m.isString()) dev.macAddresses.push_back(m.asString());
+            }
+        }
         if (body.hasKey("currentIp")) dev.currentIpAddress = body["currentIp"].asString();
-        if (body.hasKey("os")) {
+        else if (body.hasKey("currentIpAddress")) dev.currentIpAddress = body["currentIpAddress"].asString();
+        else if (body.hasKey("ipAddress")) dev.currentIpAddress = body["ipAddress"].asString();
+        if (body.hasKey("os") || body.hasKey("osType")) {
             dev.osType = parseOsType(body);
         }
+        if (body.hasKey("platform") && body["platform"].isString()) dev.platform = body["platform"].asString();
         if (body.hasKey("osVersion")) dev.osVersion = body["osVersion"].asString();
         if (body.hasKey("cpuArch")) dev.cpuArchitecture = body["cpuArch"].asString();
+        else if (body.hasKey("cpuArchitecture")) dev.cpuArchitecture = body["cpuArchitecture"].asString();
         if (body.hasKey("agentVersion")) dev.agentVersion = body["agentVersion"].asString();
         if (body.hasKey("status")) {
             std::string statusStr = body["status"].asString();
-            if (core::iequals(statusStr, "Online")) dev.status = core::DeviceStatus::Online;
-            else if (core::iequals(statusStr, "Offline")) dev.status = core::DeviceStatus::Offline;
-            else if (core::iequals(statusStr, "InSession")) dev.status = core::DeviceStatus::InSession;
-            else if (core::iequals(statusStr, "Approved")) dev.status = core::DeviceStatus::Approved;
-            else if (core::iequals(statusStr, "Disabled")) dev.status = core::DeviceStatus::Disabled;
-            else dev.status = core::DeviceStatus::PendingApproval;
+            // Phase 2 (KMS-D-011): same vocabulary as PUT /devices/:id/status.
+            // Unknown values are rejected instead of silently becoming
+            // PendingApproval (which used to move devices into the approval
+            // queue on any typo).
+            core::DeviceStatus parsed = core::DeviceStatus::PendingApproval;
+            if (!parseDeviceStatusValue(statusStr, parsed)) {
+                return HttpResponse::error(400, "Invalid status. Allowed: Online, Offline, InSession, Approved, PendingApproval, Disabled");
+            }
+            dev.status = parsed;
         }
         if (body.hasKey("assignedSeat")) dev.assignedSeat = body["assignedSeat"].asString();
 
@@ -2478,42 +2611,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 19. Academic Classes: Import Roster CSV
-    router.post("/api/v1/classes/:id/roster/import", [](const HttpRequest& req) {
-        std::string token = req.getBearerToken();
-        auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
-            return HttpResponse::error(403, "Forbidden: Privileges required");
-        }
-
-        std::string classId = req.getPathParam("id");
-        if (classId.empty() && req.queryParams.count("id")) classId = req.queryParams.at("id");
-        std::string csvData;
-        if (req.headers.count("content-type") && req.headers.at("content-type").find("application/json") != std::string::npos) {
-            auto body = req.json();
-            csvData = body["csv"].asString();
-        } else {
-            csvData = req.body;
-        }
-
-        auto res = BulkImportService::instance().importClassRosterCsv(classId, csvData);
-        if (!res.isOk()) {
-            return HttpResponse::error(400, res.error());
-        }
-
-        auto summary = res.value();
-        core::json::Value auditVal(core::json::Object{});
-        auditVal["imported"] = static_cast<int>(summary.importedCount);
-        AuditService::instance().recordEvent(sess->userId, sess->role, "CLASS_ROSTER_IMPORTED", "SUCCESS", auditVal.serialize(), classId, req.clientIp);
-
-        core::json::Value resp(core::json::Object{});
-        resp["success"] = true;
-        resp["classId"] = classId;
-        resp["totalRows"] = static_cast<int>(summary.totalRows);
-        resp["importedCount"] = static_cast<int>(summary.importedCount);
-        resp["failedCount"] = static_cast<int>(summary.failedCount);
-        return HttpResponse::ok(resp);
-    });
+    // NOTE (Phase 2, KMS-D-001): the legacy second registration of
+    // POST /api/v1/classes/:id/roster/import (BulkImportService-based) was
+    // removed. The canonical bulkStudentAssignHandler above is the single
+    // handler for this path; HttpRouter now throws on duplicate registration
+    // so a shadow can never be reintroduced silently.
 
     // 20. Device Agent: Real Registration (Authenticated / Campus Token verified)
     router.post("/api/v1/devices/register", [](const HttpRequest& req) {
@@ -2896,9 +2998,21 @@ void ApiController::registerRoutes(HttpRouter& router) {
         int frameH = frame.height > 0 ? frame.height : 720;
         const uint8_t* rawPixels = frame.data.data();
         size_t rawSize = frame.data.size();
-        if (rawSize >= 54 && frame.data[0] == 'B' && frame.data[1] == 'M') {
+        const bool isBmpPayload = (frame.data.size() >= 2 && frame.data[0] == 'B' && frame.data[1] == 'M');
+        if (rawSize >= 54 && isBmpPayload) {
             rawPixels += 54;
             rawSize -= 54;
+        }
+        // Heap-safety: never trust stored dimensions over the actual buffer.
+        // A short/corrupt buffer with large dimensions used to over-read in
+        // wrapBmp below (crashed the server process). BMP payloads carry
+        // their own header and pass through untouched.
+        if (!isBmpPayload) {
+            const int64_t need = static_cast<int64_t>(frameW) * static_cast<int64_t>(frameH) * 4;
+            if (frameW <= 0 || frameH <= 0 || frameW > 7680 || frameH > 4320 ||
+                static_cast<int64_t>(rawSize) < need) {
+                return HttpResponse::error(404, "No valid screen frame available for device: " + targetId);
+            }
         }
 
         std::vector<uint8_t> bmp;
@@ -2938,7 +3052,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.get("/api/v1/devices/:id/screen", getScreenByIdHandler);
     router.get("/devices/:id/screen", getScreenByIdHandler);
 
-    // 23b. Screen Streaming: Fetch Latest Remote Frame by MAC address
+    // 23b. Screen Streaming: Fetch Latest Remote Frame by MAC address.
+    // Phase 2 (KMS-D-008): the mac token is resolved to a canonical deviceId
+    // first (registry id, then normalized MAC scan). Previously the raw mac
+    // string was passed as a device id, so grid thumbUrls 404'd unless
+    // deviceId happened to equal the MAC.
     auto getScreenByMacHandler = [serveScreenFrame](const HttpRequest& req) {
         std::string mac = req.getPathParam("mac");
         if (mac.empty() && req.queryParams.count("mac")) mac = req.queryParams.at("mac");
@@ -2954,7 +3072,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (mac.empty()) {
             return HttpResponse::error(400, "mac address parameter is required");
         }
-        return serveScreenFrame(req, mac);
+        auto resolved = resolveDeviceIdByMacOrId(mac);
+        if (!resolved) {
+            return HttpResponse::error(404, "Device not registered");
+        }
+        return serveScreenFrame(req, *resolved);
     };
     router.get("/api/v1/devices/by-mac/:mac/screen", getScreenByMacHandler);
     router.get("/devices/by-mac/:mac/screen", getScreenByMacHandler);
@@ -3510,6 +3632,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             obj["assignedFacultyName"] = c.assignedFacultyName;
             obj["labRoom"] = c.labRoom;
             obj["scheduleTiming"] = c.scheduleTiming;
+            obj["timing"] = c.scheduleTiming; // alias (KMS-D-014)
             core::json::Value stArr(core::json::Array{});
             for (const auto& s : c.enrolledStudentIds) {
                 stArr.push_back(core::json::Value(s));
@@ -3528,6 +3651,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             obj["deviceId"] = d.deviceId;
             obj["hostname"] = d.hostname;
             obj["currentIp"] = d.currentIpAddress;
+            obj["currentIpAddress"] = d.currentIpAddress; // alias (KMS-D-014)
             obj["status"] = std::string(core::deviceStatusToString(d.status));
             dArr.push_back(obj);
         }
@@ -3592,6 +3716,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             obj["assignedFacultyName"] = c.assignedFacultyName;
             obj["labRoom"] = c.labRoom;
             obj["scheduleTiming"] = c.scheduleTiming;
+            obj["timing"] = c.scheduleTiming; // alias (KMS-D-014)
             core::json::Value stArr(core::json::Array{});
             for (const auto& s : c.enrolledStudentIds) {
                 stArr.push_back(core::json::Value(s));
@@ -3797,8 +3922,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.put("/api/v1/classes/:id", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
-            return HttpResponse::error(403, "Forbidden: Admin or Faculty privileges required");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         auto body = req.json();
@@ -3819,6 +3944,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (body.hasKey("assignedFacultyName")) c.assignedFacultyName = body["assignedFacultyName"].asString();
         if (body.hasKey("labRoom")) c.labRoom = body["labRoom"].asString();
         if (body.hasKey("scheduleTiming")) c.scheduleTiming = body["scheduleTiming"].asString();
+        else if (body.hasKey("timing")) c.scheduleTiming = body["timing"].asString(); // alias (KMS-D-014)
 
         auto saveRes = SessionCoordinatorService::instance().updateClass(c, sess->userId, sess->role);
         if (!saveRes.isOk()) return HttpResponse::error(400, saveRes.error());
@@ -3884,8 +4010,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/remote/lock-all", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         auto devices = DeviceRegistryService::instance().getAllDevices();
@@ -3906,8 +4032,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/remote/unlock-all", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         auto devices = DeviceRegistryService::instance().getAllDevices();
@@ -3928,8 +4054,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/remote/message", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         auto body = req.json();
@@ -3958,8 +4084,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/remote/broadcast", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         auto body = req.json();
@@ -3983,8 +4109,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/remote/open-url", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         auto body = req.json();
@@ -4012,8 +4138,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/remote/power", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         auto body = req.json();
@@ -4039,20 +4165,82 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 38. Remote Controls: Enforce Lab Rules
+    // 38. Remote Controls: Enforce Lab Rules.
+    // Phase 2 (KMS-D-016): this used to be audit-only ("policyUpdated:true"
+    // while nothing changed). It now applies the requested restrictions to
+    // the caller's active exam session policy/policies, which agents pick up
+    // on their next heartbeat (see heartbeatHandler). Faculty are scoped to
+    // their own active sessions (optionally narrowed by classId); Admin must
+    // pass classId to avoid touching every live exam in the building.
     router.post("/api/v1/remote/enforce-rules", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         auto body = req.json();
-        AuditService::instance().recordEvent(sess->userId, sess->role, "ENFORCE_LAB_RULES", "SUCCESS", "Lab security rules updated in session policy: " + body.serialize(), "", req.clientIp);
+        std::string classId = body["classId"].isString() ? body["classId"].asString() : "";
+        // Legacy GUI fields (PolicyModel): lockScreens/blockUsb/restrictInternet.
+        bool lockScreens = body.hasKey("lockScreens") ? body["lockScreens"].asBool(false)
+            : (body.hasKey("lock_screens") ? body["lock_screens"].asBool(false) : true);
+        bool blockClipboard = body.hasKey("blockClipboard") ? body["blockClipboard"].asBool(false)
+            : (body.hasKey("block_clipboard") ? body["block_clipboard"].asBool(false) : false);
+        bool blockAppSwitch = body.hasKey("blockAppSwitching") ? body["blockAppSwitching"].asBool(false)
+            : (body.hasKey("block_app_switching") ? body["block_app_switching"].asBool(false) : false);
+        bool screenMonitoring = body.hasKey("screenMonitoring") ? body["screenMonitoring"].asBool(true)
+            : (body.hasKey("screen_monitoring") ? body["screen_monitoring"].asBool(true) : true);
+
+        if (sess->role == core::UserRole::Admin && classId.empty()) {
+            return HttpResponse::error(400, "classId is required for Admin enforce-rules (prevents blanket policy change across all live exams)");
+        }
+
+        std::vector<std::string> targetSessionIds;
+        for (const auto& as : SessionCoordinatorService::instance().getActiveSessions()) {
+            if (as.status != core::SessionStatus::Active) continue;
+            if (!classId.empty() && as.classId != classId) continue;
+            if (sess->role == core::UserRole::Faculty && as.facultyId != sess->userId) continue;
+            targetSessionIds.push_back(as.sessionId);
+        }
+        if (targetSessionIds.empty()) {
+            return HttpResponse::error(404, "No active exam session found for the requested scope; start a session before enforcing rules");
+        }
+
+        std::vector<std::string> updated;
+        for (const auto& sid : targetSessionIds) {
+            auto all = SessionCoordinatorService::instance().getAllSessions();
+            auto it = std::find_if(all.begin(), all.end(),
+                [&sid](const core::MonitoringSession& s) { return s.sessionId == sid; });
+            if (it == all.end()) continue;
+            core::LabSessionPolicy policy = it->policy;
+            policy.screenMonitoringEnabled = screenMonitoring;
+            policy.screenLock = lockScreens ? core::PolicyPermission::Allow : core::PolicyPermission::Deny;
+            policy.clipboardAccess = blockClipboard ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
+            policy.appSwitching = blockAppSwitch ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
+            auto upd = SessionCoordinatorService::instance().updateSessionPolicy(sid, policy, sess->userId);
+            if (upd.isOk()) updated.push_back(sid);
+        }
+        if (updated.empty()) {
+            return HttpResponse::error(403, "Forbidden: none of the matched sessions belong to you");
+        }
+
+        core::json::Value det(core::json::Object{});
+        det["lockScreens"] = lockScreens;
+        det["blockClipboard"] = blockClipboard;
+        det["blockAppSwitching"] = blockAppSwitch;
+        det["screenMonitoring"] = screenMonitoring;
+        AuditService::instance().recordEvent(sess->userId, sess->role, "ENFORCE_LAB_RULES", "SUCCESS", "Lab security rules applied to sessions: " + det.serialize(), classId, req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["policyUpdated"] = true;
+        core::json::Value arr(core::json::Array{});
+        for (const auto& sid : updated) arr.push_back(core::json::Value(sid));
+        resp["sessionsUpdated"] = arr;
+        resp["lockScreens"] = lockScreens;
+        resp["blockClipboard"] = blockClipboard;
+        resp["blockAppSwitching"] = blockAppSwitch;
+        resp["screenMonitoring"] = screenMonitoring;
         return HttpResponse::ok(resp);
     });
 
@@ -4060,8 +4248,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/sessions/configure-timing", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         auto body = req.json();
@@ -4082,6 +4270,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (body.hasKey("section")) c.section = body["section"].asString();
         if (body.hasKey("labRoom")) c.labRoom = body["labRoom"].asString();
         if (body.hasKey("scheduleTiming")) c.scheduleTiming = body["scheduleTiming"].asString();
+        else if (body.hasKey("timing")) c.scheduleTiming = body["timing"].asString(); // alias (KMS-D-014)
         auto updRes = SessionCoordinatorService::instance().updateClass(c, sess->userId, sess->role);
         if (!updRes.isOk()) {
             int code = (updRes.error().find("Forbidden") != std::string::npos) ? 403 : 400;
@@ -4132,12 +4321,41 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return router.route(r);
     });
 
-    // 41. WebSocket Transport: RFC 6455 persistent bidirectional control channel (HIGH-7)
+    // 41. WebSocket Transport: RFC 6455 persistent bidirectional control channel.
+    // Phase 2 (KMS-D-002): the upgrade used to be anonymous. A control channel
+    // that bypasses the bearer/device-token model is a privilege-escalation
+    // path, so the handshake now requires a valid user session or a
+    // cryptographically valid device token for an enrolled device.
     router.get("/api/v1/ws", [](const HttpRequest& req) {
-        if (WebSocketServer::isUpgradeRequest(req)) {
-            return WebSocketServer::createUpgradeResponse(req);
+        if (!WebSocketServer::isUpgradeRequest(req)) {
+            return HttpResponse::error(400, "Expected RFC 6455 WebSocket upgrade request");
         }
-        return HttpResponse::error(400, "Expected RFC 6455 WebSocket upgrade request");
+        std::string bearer = req.getBearerToken();
+        std::string devToken = req.getHeader("x-device-token");
+        std::string authedId;
+        if (auto sess = AuthService::instance().validateToken(bearer)) {
+            authedId = sess->userId;
+        } else if (auto sess2 = AuthService::instance().validateToken(devToken)) {
+            authedId = sess2->userId;
+        } else {
+            std::string candidate = !devToken.empty() ? devToken : bearer;
+            if (!candidate.empty()) {
+                for (const auto& d : DeviceRegistryService::instance().getAllDevices()) {
+                    if (!d.authToken.empty() &&
+                        core::security::CryptoUtils::constantTimeCompare(d.authToken, candidate)) {
+                        authedId = d.deviceId;
+                        break;
+                    }
+                }
+            }
+        }
+        if (authedId.empty()) {
+            return HttpResponse::error(401, "Unauthorized: valid session or device token required for WebSocket upgrade");
+        }
+        std::string regToken = !bearer.empty() ? bearer : devToken;
+        WebSocketServer::instance().registerClient(authedId, regToken);
+        AuditService::instance().recordEvent(authedId, core::UserRole::Unknown, "WS_UPGRADE", "SUCCESS", "WebSocket channel registered", "", req.clientIp);
+        return WebSocketServer::createUpgradeResponse(req);
     });
 
     // 42. Database Consistency Diagnostics & Reconciliation (Requirement 53)

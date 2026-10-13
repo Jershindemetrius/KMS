@@ -10,6 +10,7 @@ add_executable(kms_unit_tests
     integration/test_server_api.cpp
     integration/test_cross_platform_consistency.cpp
     integration/test_api_paths.cpp
+    integration/test_api_contract_auth.cpp
     integration/test_offline_database.cpp
     integration/test_stress_screen_capture.cpp
     integration/test_stress_resources.cpp

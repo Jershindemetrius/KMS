@@ -46,10 +46,32 @@ struct HttpResponse {
         return resp;
     }
 
+    // Canonical HTTP reason phrases (Phase 2, KMS-D-007). Every status code
+    // the server emits must carry its correct reason phrase so strict HTTP
+    // clients and proxies classify responses properly.
+    static const char* reasonPhrase(int code) {
+        switch (code) {
+            case 200: return "OK";
+            case 201: return "Created";
+            case 204: return "No Content";
+            case 304: return "Not Modified";
+            case 400: return "Bad Request";
+            case 401: return "Unauthorized";
+            case 403: return "Forbidden";
+            case 404: return "Not Found";
+            case 409: return "Conflict";
+            case 413: return "Content Too Large";
+            case 415: return "Unsupported Media Type";
+            case 429: return "Too Many Requests";
+            case 500: return "Internal Server Error";
+            default: return (code >= 200 && code < 300) ? "OK" : "Response";
+        }
+    }
+
     static HttpResponse json(int code, const core::json::Value& jsonVal) {
         HttpResponse resp;
         resp.statusCode = code;
-        resp.statusText = (code == 200) ? "OK" : (code == 201) ? "Created" : "Response";
+        resp.statusText = reasonPhrase(code);
         resp.headers["Content-Type"] = "application/json; charset=utf-8";
         resp.body = jsonVal.serialize();
         return resp;
@@ -58,7 +80,7 @@ struct HttpResponse {
     static HttpResponse error(int code, std::string_view message) {
         HttpResponse resp;
         resp.statusCode = code;
-        resp.statusText = (code == 400) ? "Bad Request" : (code == 401) ? "Unauthorized" : (code == 403) ? "Forbidden" : (code == 404) ? "Not Found" : "Internal Error";
+        resp.statusText = reasonPhrase(code);
         resp.headers["Content-Type"] = "application/json; charset=utf-8";
         
         core::json::Value errObj(core::json::Object{});
@@ -72,7 +94,7 @@ struct HttpResponse {
     static HttpResponse html(int code, std::string_view htmlContent) {
         HttpResponse resp;
         resp.statusCode = code;
-        resp.statusText = "OK";
+        resp.statusText = reasonPhrase(code);
         resp.headers["Content-Type"] = "text/html; charset=utf-8";
         resp.body = std::string(htmlContent);
         return resp;
@@ -81,7 +103,7 @@ struct HttpResponse {
     static HttpResponse raw(int code, const std::string& mimeType, std::string bodyData) {
         HttpResponse resp;
         resp.statusCode = code;
-        resp.statusText = "OK";
+        resp.statusText = reasonPhrase(code);
         resp.headers["Content-Type"] = mimeType;
         resp.body = std::move(bodyData);
         return resp;

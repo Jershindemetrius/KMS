@@ -732,20 +732,23 @@ static void test_24_frame_associated_with_correct_device() {
     (void)DeviceRegistryService::instance().registerOrUpdateDevice(dA);
     (void)DeviceRegistryService::instance().registerOrUpdateDevice(dB);
 
-    // Agent A uploads frame
-    std::vector<uint8_t> frameData = {10, 20, 30, 40};
+    // Agent A uploads frame (valid buffer: the service rejects short
+    // buffers for the claimed dimensions).
+    std::vector<uint8_t> testPixels(static_cast<size_t>(8) * 8 * 4, 0);
+    testPixels[0] = 10; testPixels[1] = 20; testPixels[2] = 30; testPixels[3] = 40;
+    auto bmpFrame = core::media::wrapBmp(testPixels.data(), 8, 8);
     HttpRequest postReq;
     postReq.method = HttpMethod::Post;
     postReq.path = "/api/v1/devices/" + devA + "/screen";
     postReq.headers["X-Device-Token"] = dA.authToken;
-    postReq.body = std::string(reinterpret_cast<const char*>(frameData.data()), frameData.size());
+    postReq.body = std::string(reinterpret_cast<const char*>(bmpFrame.data()), bmpFrame.size());
     auto postResp = router.route(postReq);
     KMS_TEST_CHECK(postResp.statusCode == 200, "Agent A frame upload succeeds");
 
     // Frame must be in devA cache, devB must be empty
     auto fA = DeviceRegistryService::instance().getLatestScreenFrame(devA);
     auto fB = DeviceRegistryService::instance().getLatestScreenFrame(devB);
-    KMS_TEST_CHECK(fA.data.size() == 4, "devA has frame");
+    KMS_TEST_CHECK(fA.data.size() == bmpFrame.size(), "devA has frame");
     KMS_TEST_CHECK(fB.data.empty(), "devB has no frame");
 }
 
@@ -868,9 +871,9 @@ static void test_28_disconnect_reconnect_no_frame_leak() {
     dev.authToken = core::Uuid::generateV4();
     (void)DeviceRegistryService::instance().registerOrUpdateDevice(dev);
 
-    // Upload initial frame
-    std::vector<uint8_t> frameData = {1, 2, 3, 4};
-    (void)DeviceRegistryService::instance().updateScreenFrame(devId, frameData);
+    // Upload initial frame (valid buffer matching the claimed dimensions).
+    std::vector<uint8_t> frameData(static_cast<size_t>(16) * 16 * 4, 7);
+    (void)DeviceRegistryService::instance().updateScreenFrame(devId, frameData, 16, 16);
 
     // Device disconnects and is swept offline
     dev.lastSeen = std::chrono::system_clock::now() - std::chrono::seconds(200);

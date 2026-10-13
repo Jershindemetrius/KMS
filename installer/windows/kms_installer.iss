@@ -61,8 +61,12 @@ Source: "..\..\out\build\x64-release\apps\kms-agent\kms-agent.exe"; DestDir: "{a
 ; Certificate Generation Utility
 Source: "..\..\out\build\x64-release\apps\kms-tools\kms-certgen.exe"; DestDir: "{app}\bin"; Components: tools; Flags: ignoreversion
 
-; Initial Database Setup Seed
-Source: "..\..\data\kms_database.json"; DestDir: "{app}\data"; Components: server; Flags: onlyifdoesntexist uninsneveruninstall
+; Initial Database: intentionally NOT shipped (Phase 2, KMS-D-013).
+; data/kms_database.json does not exist in the repo and must never be baked
+; into the installer. The server initializes its database on first start;
+; the administrator account is created via POST /api/v1/auth/setup-admin
+; (or KMS_ADMIN_INITIAL_PASSWORD). PostgreSQL deployments run migrations
+; 001 + 002 and the seeds in database/seeds/.
 
 ; Documentation
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
