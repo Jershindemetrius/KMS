@@ -27,7 +27,7 @@ public:
     void setDeviceStatus(core::DeviceStatus status) { m_deviceInfo.status = status; }
 
 private:
-    static void persistDeviceId(const std::string& identityFilePath, const std::string& deviceId);
+    static bool persistDeviceId(const std::string& identityFilePath, const std::string& deviceId);
 
     std::string m_identityFilePath;
     core::DeviceInfo m_deviceInfo;

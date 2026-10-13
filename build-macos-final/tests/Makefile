@@ -325,6 +325,126 @@ __/apps/kms-agent/services/AgentRegistrationService.cpp.s:
 	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-agent/services/AgentRegistrationService.cpp.s
 .PHONY : __/apps/kms-agent/services/AgentRegistrationService.cpp.s
 
+__/apps/kms-agent/src/AgentApplication.o: __/apps/kms-agent/src/AgentApplication.cpp.o
+.PHONY : __/apps/kms-agent/src/AgentApplication.o
+
+# target to build an object file
+__/apps/kms-agent/src/AgentApplication.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-agent/src/AgentApplication.cpp.o
+.PHONY : __/apps/kms-agent/src/AgentApplication.cpp.o
+
+__/apps/kms-agent/src/AgentApplication.i: __/apps/kms-agent/src/AgentApplication.cpp.i
+.PHONY : __/apps/kms-agent/src/AgentApplication.i
+
+# target to preprocess a source file
+__/apps/kms-agent/src/AgentApplication.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-agent/src/AgentApplication.cpp.i
+.PHONY : __/apps/kms-agent/src/AgentApplication.cpp.i
+
+__/apps/kms-agent/src/AgentApplication.s: __/apps/kms-agent/src/AgentApplication.cpp.s
+.PHONY : __/apps/kms-agent/src/AgentApplication.s
+
+# target to generate assembly for a file
+__/apps/kms-agent/src/AgentApplication.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-agent/src/AgentApplication.cpp.s
+.PHONY : __/apps/kms-agent/src/AgentApplication.cpp.s
+
+__/apps/kms-console/api/FrameRefreshManager.o: __/apps/kms-console/api/FrameRefreshManager.cpp.o
+.PHONY : __/apps/kms-console/api/FrameRefreshManager.o
+
+# target to build an object file
+__/apps/kms-console/api/FrameRefreshManager.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-console/api/FrameRefreshManager.cpp.o
+.PHONY : __/apps/kms-console/api/FrameRefreshManager.cpp.o
+
+__/apps/kms-console/api/FrameRefreshManager.i: __/apps/kms-console/api/FrameRefreshManager.cpp.i
+.PHONY : __/apps/kms-console/api/FrameRefreshManager.i
+
+# target to preprocess a source file
+__/apps/kms-console/api/FrameRefreshManager.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-console/api/FrameRefreshManager.cpp.i
+.PHONY : __/apps/kms-console/api/FrameRefreshManager.cpp.i
+
+__/apps/kms-console/api/FrameRefreshManager.s: __/apps/kms-console/api/FrameRefreshManager.cpp.s
+.PHONY : __/apps/kms-console/api/FrameRefreshManager.s
+
+# target to generate assembly for a file
+__/apps/kms-console/api/FrameRefreshManager.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-console/api/FrameRefreshManager.cpp.s
+.PHONY : __/apps/kms-console/api/FrameRefreshManager.cpp.s
+
+__/apps/kms-console/api/KmsApiClient.o: __/apps/kms-console/api/KmsApiClient.cpp.o
+.PHONY : __/apps/kms-console/api/KmsApiClient.o
+
+# target to build an object file
+__/apps/kms-console/api/KmsApiClient.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-console/api/KmsApiClient.cpp.o
+.PHONY : __/apps/kms-console/api/KmsApiClient.cpp.o
+
+__/apps/kms-console/api/KmsApiClient.i: __/apps/kms-console/api/KmsApiClient.cpp.i
+.PHONY : __/apps/kms-console/api/KmsApiClient.i
+
+# target to preprocess a source file
+__/apps/kms-console/api/KmsApiClient.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-console/api/KmsApiClient.cpp.i
+.PHONY : __/apps/kms-console/api/KmsApiClient.cpp.i
+
+__/apps/kms-console/api/KmsApiClient.s: __/apps/kms-console/api/KmsApiClient.cpp.s
+.PHONY : __/apps/kms-console/api/KmsApiClient.s
+
+# target to generate assembly for a file
+__/apps/kms-console/api/KmsApiClient.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-console/api/KmsApiClient.cpp.s
+.PHONY : __/apps/kms-console/api/KmsApiClient.cpp.s
+
+__/apps/kms-console/config/ConsoleConfig.o: __/apps/kms-console/config/ConsoleConfig.cpp.o
+.PHONY : __/apps/kms-console/config/ConsoleConfig.o
+
+# target to build an object file
+__/apps/kms-console/config/ConsoleConfig.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-console/config/ConsoleConfig.cpp.o
+.PHONY : __/apps/kms-console/config/ConsoleConfig.cpp.o
+
+__/apps/kms-console/config/ConsoleConfig.i: __/apps/kms-console/config/ConsoleConfig.cpp.i
+.PHONY : __/apps/kms-console/config/ConsoleConfig.i
+
+# target to preprocess a source file
+__/apps/kms-console/config/ConsoleConfig.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-console/config/ConsoleConfig.cpp.i
+.PHONY : __/apps/kms-console/config/ConsoleConfig.cpp.i
+
+__/apps/kms-console/config/ConsoleConfig.s: __/apps/kms-console/config/ConsoleConfig.cpp.s
+.PHONY : __/apps/kms-console/config/ConsoleConfig.s
+
+# target to generate assembly for a file
+__/apps/kms-console/config/ConsoleConfig.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-console/config/ConsoleConfig.cpp.s
+.PHONY : __/apps/kms-console/config/ConsoleConfig.cpp.s
+
+__/apps/kms-console/src/ConsoleApplication.o: __/apps/kms-console/src/ConsoleApplication.cpp.o
+.PHONY : __/apps/kms-console/src/ConsoleApplication.o
+
+# target to build an object file
+__/apps/kms-console/src/ConsoleApplication.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-console/src/ConsoleApplication.cpp.o
+.PHONY : __/apps/kms-console/src/ConsoleApplication.cpp.o
+
+__/apps/kms-console/src/ConsoleApplication.i: __/apps/kms-console/src/ConsoleApplication.cpp.i
+.PHONY : __/apps/kms-console/src/ConsoleApplication.i
+
+# target to preprocess a source file
+__/apps/kms-console/src/ConsoleApplication.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-console/src/ConsoleApplication.cpp.i
+.PHONY : __/apps/kms-console/src/ConsoleApplication.cpp.i
+
+__/apps/kms-console/src/ConsoleApplication.s: __/apps/kms-console/src/ConsoleApplication.cpp.s
+.PHONY : __/apps/kms-console/src/ConsoleApplication.s
+
+# target to generate assembly for a file
+__/apps/kms-console/src/ConsoleApplication.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-console/src/ConsoleApplication.cpp.s
+.PHONY : __/apps/kms-console/src/ConsoleApplication.cpp.s
+
 __/apps/kms-server/api/ApiController.o: __/apps/kms-server/api/ApiController.cpp.o
 .PHONY : __/apps/kms-server/api/ApiController.o
 
@@ -348,6 +468,30 @@ __/apps/kms-server/api/ApiController.s: __/apps/kms-server/api/ApiController.cpp
 __/apps/kms-server/api/ApiController.cpp.s:
 	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/api/ApiController.cpp.s
 .PHONY : __/apps/kms-server/api/ApiController.cpp.s
+
+__/apps/kms-server/config/ServerConfig.o: __/apps/kms-server/config/ServerConfig.cpp.o
+.PHONY : __/apps/kms-server/config/ServerConfig.o
+
+# target to build an object file
+__/apps/kms-server/config/ServerConfig.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/config/ServerConfig.cpp.o
+.PHONY : __/apps/kms-server/config/ServerConfig.cpp.o
+
+__/apps/kms-server/config/ServerConfig.i: __/apps/kms-server/config/ServerConfig.cpp.i
+.PHONY : __/apps/kms-server/config/ServerConfig.i
+
+# target to preprocess a source file
+__/apps/kms-server/config/ServerConfig.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/config/ServerConfig.cpp.i
+.PHONY : __/apps/kms-server/config/ServerConfig.cpp.i
+
+__/apps/kms-server/config/ServerConfig.s: __/apps/kms-server/config/ServerConfig.cpp.s
+.PHONY : __/apps/kms-server/config/ServerConfig.s
+
+# target to generate assembly for a file
+__/apps/kms-server/config/ServerConfig.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/config/ServerConfig.cpp.s
+.PHONY : __/apps/kms-server/config/ServerConfig.cpp.s
 
 __/apps/kms-server/http/HttpRouter.o: __/apps/kms-server/http/HttpRouter.cpp.o
 .PHONY : __/apps/kms-server/http/HttpRouter.o
@@ -373,53 +517,53 @@ __/apps/kms-server/http/HttpRouter.cpp.s:
 	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/http/HttpRouter.cpp.s
 .PHONY : __/apps/kms-server/http/HttpRouter.cpp.s
 
-__/apps/kms-server/http/StaticFileHandler.o: __/apps/kms-server/http/StaticFileHandler.cpp.o
-.PHONY : __/apps/kms-server/http/StaticFileHandler.o
+__/apps/kms-server/http/HttpServer.o: __/apps/kms-server/http/HttpServer.cpp.o
+.PHONY : __/apps/kms-server/http/HttpServer.o
 
 # target to build an object file
-__/apps/kms-server/http/StaticFileHandler.cpp.o:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/http/StaticFileHandler.cpp.o
-.PHONY : __/apps/kms-server/http/StaticFileHandler.cpp.o
+__/apps/kms-server/http/HttpServer.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/http/HttpServer.cpp.o
+.PHONY : __/apps/kms-server/http/HttpServer.cpp.o
 
-__/apps/kms-server/http/StaticFileHandler.i: __/apps/kms-server/http/StaticFileHandler.cpp.i
-.PHONY : __/apps/kms-server/http/StaticFileHandler.i
+__/apps/kms-server/http/HttpServer.i: __/apps/kms-server/http/HttpServer.cpp.i
+.PHONY : __/apps/kms-server/http/HttpServer.i
 
 # target to preprocess a source file
-__/apps/kms-server/http/StaticFileHandler.cpp.i:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/http/StaticFileHandler.cpp.i
-.PHONY : __/apps/kms-server/http/StaticFileHandler.cpp.i
+__/apps/kms-server/http/HttpServer.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/http/HttpServer.cpp.i
+.PHONY : __/apps/kms-server/http/HttpServer.cpp.i
 
-__/apps/kms-server/http/StaticFileHandler.s: __/apps/kms-server/http/StaticFileHandler.cpp.s
-.PHONY : __/apps/kms-server/http/StaticFileHandler.s
+__/apps/kms-server/http/HttpServer.s: __/apps/kms-server/http/HttpServer.cpp.s
+.PHONY : __/apps/kms-server/http/HttpServer.s
 
 # target to generate assembly for a file
-__/apps/kms-server/http/StaticFileHandler.cpp.s:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/http/StaticFileHandler.cpp.s
-.PHONY : __/apps/kms-server/http/StaticFileHandler.cpp.s
+__/apps/kms-server/http/HttpServer.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/http/HttpServer.cpp.s
+.PHONY : __/apps/kms-server/http/HttpServer.cpp.s
 
-__/apps/kms-server/http/WebPortalController.o: __/apps/kms-server/http/WebPortalController.cpp.o
-.PHONY : __/apps/kms-server/http/WebPortalController.o
+__/apps/kms-server/http/WebSocketServer.o: __/apps/kms-server/http/WebSocketServer.cpp.o
+.PHONY : __/apps/kms-server/http/WebSocketServer.o
 
 # target to build an object file
-__/apps/kms-server/http/WebPortalController.cpp.o:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/http/WebPortalController.cpp.o
-.PHONY : __/apps/kms-server/http/WebPortalController.cpp.o
+__/apps/kms-server/http/WebSocketServer.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/http/WebSocketServer.cpp.o
+.PHONY : __/apps/kms-server/http/WebSocketServer.cpp.o
 
-__/apps/kms-server/http/WebPortalController.i: __/apps/kms-server/http/WebPortalController.cpp.i
-.PHONY : __/apps/kms-server/http/WebPortalController.i
+__/apps/kms-server/http/WebSocketServer.i: __/apps/kms-server/http/WebSocketServer.cpp.i
+.PHONY : __/apps/kms-server/http/WebSocketServer.i
 
 # target to preprocess a source file
-__/apps/kms-server/http/WebPortalController.cpp.i:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/http/WebPortalController.cpp.i
-.PHONY : __/apps/kms-server/http/WebPortalController.cpp.i
+__/apps/kms-server/http/WebSocketServer.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/http/WebSocketServer.cpp.i
+.PHONY : __/apps/kms-server/http/WebSocketServer.cpp.i
 
-__/apps/kms-server/http/WebPortalController.s: __/apps/kms-server/http/WebPortalController.cpp.s
-.PHONY : __/apps/kms-server/http/WebPortalController.s
+__/apps/kms-server/http/WebSocketServer.s: __/apps/kms-server/http/WebSocketServer.cpp.s
+.PHONY : __/apps/kms-server/http/WebSocketServer.s
 
 # target to generate assembly for a file
-__/apps/kms-server/http/WebPortalController.cpp.s:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/http/WebPortalController.cpp.s
-.PHONY : __/apps/kms-server/http/WebPortalController.cpp.s
+__/apps/kms-server/http/WebSocketServer.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/http/WebSocketServer.cpp.s
+.PHONY : __/apps/kms-server/http/WebSocketServer.cpp.s
 
 __/apps/kms-server/services/AuditService.o: __/apps/kms-server/services/AuditService.cpp.o
 .PHONY : __/apps/kms-server/services/AuditService.o
@@ -517,54 +661,6 @@ __/apps/kms-server/services/DeviceRegistryService.cpp.s:
 	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/services/DeviceRegistryService.cpp.s
 .PHONY : __/apps/kms-server/services/DeviceRegistryService.cpp.s
 
-__/apps/kms-server/services/MasterDiscoveryBroadcaster.o: __/apps/kms-server/services/MasterDiscoveryBroadcaster.cpp.o
-.PHONY : __/apps/kms-server/services/MasterDiscoveryBroadcaster.o
-
-# target to build an object file
-__/apps/kms-server/services/MasterDiscoveryBroadcaster.cpp.o:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/services/MasterDiscoveryBroadcaster.cpp.o
-.PHONY : __/apps/kms-server/services/MasterDiscoveryBroadcaster.cpp.o
-
-__/apps/kms-server/services/MasterDiscoveryBroadcaster.i: __/apps/kms-server/services/MasterDiscoveryBroadcaster.cpp.i
-.PHONY : __/apps/kms-server/services/MasterDiscoveryBroadcaster.i
-
-# target to preprocess a source file
-__/apps/kms-server/services/MasterDiscoveryBroadcaster.cpp.i:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/services/MasterDiscoveryBroadcaster.cpp.i
-.PHONY : __/apps/kms-server/services/MasterDiscoveryBroadcaster.cpp.i
-
-__/apps/kms-server/services/MasterDiscoveryBroadcaster.s: __/apps/kms-server/services/MasterDiscoveryBroadcaster.cpp.s
-.PHONY : __/apps/kms-server/services/MasterDiscoveryBroadcaster.s
-
-# target to generate assembly for a file
-__/apps/kms-server/services/MasterDiscoveryBroadcaster.cpp.s:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/services/MasterDiscoveryBroadcaster.cpp.s
-.PHONY : __/apps/kms-server/services/MasterDiscoveryBroadcaster.cpp.s
-
-__/apps/kms-server/services/PeerSyncService.o: __/apps/kms-server/services/PeerSyncService.cpp.o
-.PHONY : __/apps/kms-server/services/PeerSyncService.o
-
-# target to build an object file
-__/apps/kms-server/services/PeerSyncService.cpp.o:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/services/PeerSyncService.cpp.o
-.PHONY : __/apps/kms-server/services/PeerSyncService.cpp.o
-
-__/apps/kms-server/services/PeerSyncService.i: __/apps/kms-server/services/PeerSyncService.cpp.i
-.PHONY : __/apps/kms-server/services/PeerSyncService.i
-
-# target to preprocess a source file
-__/apps/kms-server/services/PeerSyncService.cpp.i:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/services/PeerSyncService.cpp.i
-.PHONY : __/apps/kms-server/services/PeerSyncService.cpp.i
-
-__/apps/kms-server/services/PeerSyncService.s: __/apps/kms-server/services/PeerSyncService.cpp.s
-.PHONY : __/apps/kms-server/services/PeerSyncService.s
-
-# target to generate assembly for a file
-__/apps/kms-server/services/PeerSyncService.cpp.s:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/services/PeerSyncService.cpp.s
-.PHONY : __/apps/kms-server/services/PeerSyncService.cpp.s
-
 __/apps/kms-server/services/SessionCoordinatorService.o: __/apps/kms-server/services/SessionCoordinatorService.cpp.o
 .PHONY : __/apps/kms-server/services/SessionCoordinatorService.o
 
@@ -588,6 +684,126 @@ __/apps/kms-server/services/SessionCoordinatorService.s: __/apps/kms-server/serv
 __/apps/kms-server/services/SessionCoordinatorService.cpp.s:
 	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/services/SessionCoordinatorService.cpp.s
 .PHONY : __/apps/kms-server/services/SessionCoordinatorService.cpp.s
+
+__/apps/kms-server/services/StreamSignalingService.o: __/apps/kms-server/services/StreamSignalingService.cpp.o
+.PHONY : __/apps/kms-server/services/StreamSignalingService.o
+
+# target to build an object file
+__/apps/kms-server/services/StreamSignalingService.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/services/StreamSignalingService.cpp.o
+.PHONY : __/apps/kms-server/services/StreamSignalingService.cpp.o
+
+__/apps/kms-server/services/StreamSignalingService.i: __/apps/kms-server/services/StreamSignalingService.cpp.i
+.PHONY : __/apps/kms-server/services/StreamSignalingService.i
+
+# target to preprocess a source file
+__/apps/kms-server/services/StreamSignalingService.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/services/StreamSignalingService.cpp.i
+.PHONY : __/apps/kms-server/services/StreamSignalingService.cpp.i
+
+__/apps/kms-server/services/StreamSignalingService.s: __/apps/kms-server/services/StreamSignalingService.cpp.s
+.PHONY : __/apps/kms-server/services/StreamSignalingService.s
+
+# target to generate assembly for a file
+__/apps/kms-server/services/StreamSignalingService.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/services/StreamSignalingService.cpp.s
+.PHONY : __/apps/kms-server/services/StreamSignalingService.cpp.s
+
+__/apps/kms-server/src/ServerApplication.o: __/apps/kms-server/src/ServerApplication.cpp.o
+.PHONY : __/apps/kms-server/src/ServerApplication.o
+
+# target to build an object file
+__/apps/kms-server/src/ServerApplication.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/src/ServerApplication.cpp.o
+.PHONY : __/apps/kms-server/src/ServerApplication.cpp.o
+
+__/apps/kms-server/src/ServerApplication.i: __/apps/kms-server/src/ServerApplication.cpp.i
+.PHONY : __/apps/kms-server/src/ServerApplication.i
+
+# target to preprocess a source file
+__/apps/kms-server/src/ServerApplication.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/src/ServerApplication.cpp.i
+.PHONY : __/apps/kms-server/src/ServerApplication.cpp.i
+
+__/apps/kms-server/src/ServerApplication.s: __/apps/kms-server/src/ServerApplication.cpp.s
+.PHONY : __/apps/kms-server/src/ServerApplication.s
+
+# target to generate assembly for a file
+__/apps/kms-server/src/ServerApplication.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/__/apps/kms-server/src/ServerApplication.cpp.s
+.PHONY : __/apps/kms-server/src/ServerApplication.cpp.s
+
+integration/test_api_paths.o: integration/test_api_paths.cpp.o
+.PHONY : integration/test_api_paths.o
+
+# target to build an object file
+integration/test_api_paths.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/integration/test_api_paths.cpp.o
+.PHONY : integration/test_api_paths.cpp.o
+
+integration/test_api_paths.i: integration/test_api_paths.cpp.i
+.PHONY : integration/test_api_paths.i
+
+# target to preprocess a source file
+integration/test_api_paths.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/integration/test_api_paths.cpp.i
+.PHONY : integration/test_api_paths.cpp.i
+
+integration/test_api_paths.s: integration/test_api_paths.cpp.s
+.PHONY : integration/test_api_paths.s
+
+# target to generate assembly for a file
+integration/test_api_paths.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/integration/test_api_paths.cpp.s
+.PHONY : integration/test_api_paths.cpp.s
+
+integration/test_class_management.o: integration/test_class_management.cpp.o
+.PHONY : integration/test_class_management.o
+
+# target to build an object file
+integration/test_class_management.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/integration/test_class_management.cpp.o
+.PHONY : integration/test_class_management.cpp.o
+
+integration/test_class_management.i: integration/test_class_management.cpp.i
+.PHONY : integration/test_class_management.i
+
+# target to preprocess a source file
+integration/test_class_management.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/integration/test_class_management.cpp.i
+.PHONY : integration/test_class_management.cpp.i
+
+integration/test_class_management.s: integration/test_class_management.cpp.s
+.PHONY : integration/test_class_management.s
+
+# target to generate assembly for a file
+integration/test_class_management.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/integration/test_class_management.cpp.s
+.PHONY : integration/test_class_management.cpp.s
+
+integration/test_cross_platform_consistency.o: integration/test_cross_platform_consistency.cpp.o
+.PHONY : integration/test_cross_platform_consistency.o
+
+# target to build an object file
+integration/test_cross_platform_consistency.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/integration/test_cross_platform_consistency.cpp.o
+.PHONY : integration/test_cross_platform_consistency.cpp.o
+
+integration/test_cross_platform_consistency.i: integration/test_cross_platform_consistency.cpp.i
+.PHONY : integration/test_cross_platform_consistency.i
+
+# target to preprocess a source file
+integration/test_cross_platform_consistency.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/integration/test_cross_platform_consistency.cpp.i
+.PHONY : integration/test_cross_platform_consistency.cpp.i
+
+integration/test_cross_platform_consistency.s: integration/test_cross_platform_consistency.cpp.s
+.PHONY : integration/test_cross_platform_consistency.s
+
+# target to generate assembly for a file
+integration/test_cross_platform_consistency.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/integration/test_cross_platform_consistency.cpp.s
+.PHONY : integration/test_cross_platform_consistency.cpp.s
 
 integration/test_load_60_pcs.o: integration/test_load_60_pcs.cpp.o
 .PHONY : integration/test_load_60_pcs.o
@@ -613,6 +829,54 @@ integration/test_load_60_pcs.cpp.s:
 	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/integration/test_load_60_pcs.cpp.s
 .PHONY : integration/test_load_60_pcs.cpp.s
 
+integration/test_offline_database.o: integration/test_offline_database.cpp.o
+.PHONY : integration/test_offline_database.o
+
+# target to build an object file
+integration/test_offline_database.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/integration/test_offline_database.cpp.o
+.PHONY : integration/test_offline_database.cpp.o
+
+integration/test_offline_database.i: integration/test_offline_database.cpp.i
+.PHONY : integration/test_offline_database.i
+
+# target to preprocess a source file
+integration/test_offline_database.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/integration/test_offline_database.cpp.i
+.PHONY : integration/test_offline_database.cpp.i
+
+integration/test_offline_database.s: integration/test_offline_database.cpp.s
+.PHONY : integration/test_offline_database.s
+
+# target to generate assembly for a file
+integration/test_offline_database.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/integration/test_offline_database.cpp.s
+.PHONY : integration/test_offline_database.cpp.s
+
+integration/test_security_boundaries.o: integration/test_security_boundaries.cpp.o
+.PHONY : integration/test_security_boundaries.o
+
+# target to build an object file
+integration/test_security_boundaries.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/integration/test_security_boundaries.cpp.o
+.PHONY : integration/test_security_boundaries.cpp.o
+
+integration/test_security_boundaries.i: integration/test_security_boundaries.cpp.i
+.PHONY : integration/test_security_boundaries.i
+
+# target to preprocess a source file
+integration/test_security_boundaries.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/integration/test_security_boundaries.cpp.i
+.PHONY : integration/test_security_boundaries.cpp.i
+
+integration/test_security_boundaries.s: integration/test_security_boundaries.cpp.s
+.PHONY : integration/test_security_boundaries.s
+
+# target to generate assembly for a file
+integration/test_security_boundaries.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/integration/test_security_boundaries.cpp.s
+.PHONY : integration/test_security_boundaries.cpp.s
+
 integration/test_server_api.o: integration/test_server_api.cpp.o
 .PHONY : integration/test_server_api.o
 
@@ -636,6 +900,78 @@ integration/test_server_api.s: integration/test_server_api.cpp.s
 integration/test_server_api.cpp.s:
 	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/integration/test_server_api.cpp.s
 .PHONY : integration/test_server_api.cpp.s
+
+integration/test_stress_resources.o: integration/test_stress_resources.cpp.o
+.PHONY : integration/test_stress_resources.o
+
+# target to build an object file
+integration/test_stress_resources.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/integration/test_stress_resources.cpp.o
+.PHONY : integration/test_stress_resources.cpp.o
+
+integration/test_stress_resources.i: integration/test_stress_resources.cpp.i
+.PHONY : integration/test_stress_resources.i
+
+# target to preprocess a source file
+integration/test_stress_resources.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/integration/test_stress_resources.cpp.i
+.PHONY : integration/test_stress_resources.cpp.i
+
+integration/test_stress_resources.s: integration/test_stress_resources.cpp.s
+.PHONY : integration/test_stress_resources.s
+
+# target to generate assembly for a file
+integration/test_stress_resources.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/integration/test_stress_resources.cpp.s
+.PHONY : integration/test_stress_resources.cpp.s
+
+integration/test_stress_screen_capture.o: integration/test_stress_screen_capture.cpp.o
+.PHONY : integration/test_stress_screen_capture.o
+
+# target to build an object file
+integration/test_stress_screen_capture.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/integration/test_stress_screen_capture.cpp.o
+.PHONY : integration/test_stress_screen_capture.cpp.o
+
+integration/test_stress_screen_capture.i: integration/test_stress_screen_capture.cpp.i
+.PHONY : integration/test_stress_screen_capture.i
+
+# target to preprocess a source file
+integration/test_stress_screen_capture.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/integration/test_stress_screen_capture.cpp.i
+.PHONY : integration/test_stress_screen_capture.cpp.i
+
+integration/test_stress_screen_capture.s: integration/test_stress_screen_capture.cpp.s
+.PHONY : integration/test_stress_screen_capture.s
+
+# target to generate assembly for a file
+integration/test_stress_screen_capture.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/integration/test_stress_screen_capture.cpp.s
+.PHONY : integration/test_stress_screen_capture.cpp.s
+
+integration/test_tls_transport.o: integration/test_tls_transport.cpp.o
+.PHONY : integration/test_tls_transport.o
+
+# target to build an object file
+integration/test_tls_transport.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/integration/test_tls_transport.cpp.o
+.PHONY : integration/test_tls_transport.cpp.o
+
+integration/test_tls_transport.i: integration/test_tls_transport.cpp.i
+.PHONY : integration/test_tls_transport.i
+
+# target to preprocess a source file
+integration/test_tls_transport.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/integration/test_tls_transport.cpp.i
+.PHONY : integration/test_tls_transport.cpp.i
+
+integration/test_tls_transport.s: integration/test_tls_transport.cpp.s
+.PHONY : integration/test_tls_transport.s
+
+# target to generate assembly for a file
+integration/test_tls_transport.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/integration/test_tls_transport.cpp.s
+.PHONY : integration/test_tls_transport.cpp.s
 
 unit/test_agent_lifecycle.o: unit/test_agent_lifecycle.cpp.o
 .PHONY : unit/test_agent_lifecycle.o
@@ -685,6 +1021,126 @@ unit/test_core_types.cpp.s:
 	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_core_types.cpp.s
 .PHONY : unit/test_core_types.cpp.s
 
+unit/test_macos_packaging.o: unit/test_macos_packaging.cpp.o
+.PHONY : unit/test_macos_packaging.o
+
+# target to build an object file
+unit/test_macos_packaging.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_macos_packaging.cpp.o
+.PHONY : unit/test_macos_packaging.cpp.o
+
+unit/test_macos_packaging.i: unit/test_macos_packaging.cpp.i
+.PHONY : unit/test_macos_packaging.i
+
+# target to preprocess a source file
+unit/test_macos_packaging.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_macos_packaging.cpp.i
+.PHONY : unit/test_macos_packaging.cpp.i
+
+unit/test_macos_packaging.s: unit/test_macos_packaging.cpp.s
+.PHONY : unit/test_macos_packaging.s
+
+# target to generate assembly for a file
+unit/test_macos_packaging.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_macos_packaging.cpp.s
+.PHONY : unit/test_macos_packaging.cpp.s
+
+unit/test_macos_phase2.o: unit/test_macos_phase2.cpp.o
+.PHONY : unit/test_macos_phase2.o
+
+# target to build an object file
+unit/test_macos_phase2.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_macos_phase2.cpp.o
+.PHONY : unit/test_macos_phase2.cpp.o
+
+unit/test_macos_phase2.i: unit/test_macos_phase2.cpp.i
+.PHONY : unit/test_macos_phase2.i
+
+# target to preprocess a source file
+unit/test_macos_phase2.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_macos_phase2.cpp.i
+.PHONY : unit/test_macos_phase2.cpp.i
+
+unit/test_macos_phase2.s: unit/test_macos_phase2.cpp.s
+.PHONY : unit/test_macos_phase2.s
+
+# target to generate assembly for a file
+unit/test_macos_phase2.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_macos_phase2.cpp.s
+.PHONY : unit/test_macos_phase2.cpp.s
+
+unit/test_macos_phase3.o: unit/test_macos_phase3.cpp.o
+.PHONY : unit/test_macos_phase3.o
+
+# target to build an object file
+unit/test_macos_phase3.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_macos_phase3.cpp.o
+.PHONY : unit/test_macos_phase3.cpp.o
+
+unit/test_macos_phase3.i: unit/test_macos_phase3.cpp.i
+.PHONY : unit/test_macos_phase3.i
+
+# target to preprocess a source file
+unit/test_macos_phase3.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_macos_phase3.cpp.i
+.PHONY : unit/test_macos_phase3.cpp.i
+
+unit/test_macos_phase3.s: unit/test_macos_phase3.cpp.s
+.PHONY : unit/test_macos_phase3.s
+
+# target to generate assembly for a file
+unit/test_macos_phase3.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_macos_phase3.cpp.s
+.PHONY : unit/test_macos_phase3.cpp.s
+
+unit/test_macos_phase5.o: unit/test_macos_phase5.cpp.o
+.PHONY : unit/test_macos_phase5.o
+
+# target to build an object file
+unit/test_macos_phase5.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_macos_phase5.cpp.o
+.PHONY : unit/test_macos_phase5.cpp.o
+
+unit/test_macos_phase5.i: unit/test_macos_phase5.cpp.i
+.PHONY : unit/test_macos_phase5.i
+
+# target to preprocess a source file
+unit/test_macos_phase5.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_macos_phase5.cpp.i
+.PHONY : unit/test_macos_phase5.cpp.i
+
+unit/test_macos_phase5.s: unit/test_macos_phase5.cpp.s
+.PHONY : unit/test_macos_phase5.s
+
+# target to generate assembly for a file
+unit/test_macos_phase5.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_macos_phase5.cpp.s
+.PHONY : unit/test_macos_phase5.cpp.s
+
+unit/test_macos_screen_capture.o: unit/test_macos_screen_capture.cpp.o
+.PHONY : unit/test_macos_screen_capture.o
+
+# target to build an object file
+unit/test_macos_screen_capture.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_macos_screen_capture.cpp.o
+.PHONY : unit/test_macos_screen_capture.cpp.o
+
+unit/test_macos_screen_capture.i: unit/test_macos_screen_capture.cpp.i
+.PHONY : unit/test_macos_screen_capture.i
+
+# target to preprocess a source file
+unit/test_macos_screen_capture.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_macos_screen_capture.cpp.i
+.PHONY : unit/test_macos_screen_capture.cpp.i
+
+unit/test_macos_screen_capture.s: unit/test_macos_screen_capture.cpp.s
+.PHONY : unit/test_macos_screen_capture.s
+
+# target to generate assembly for a file
+unit/test_macos_screen_capture.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_macos_screen_capture.cpp.s
+.PHONY : unit/test_macos_screen_capture.cpp.s
+
 unit/test_main.o: unit/test_main.cpp.o
 .PHONY : unit/test_main.o
 
@@ -708,6 +1164,30 @@ unit/test_main.s: unit/test_main.cpp.s
 unit/test_main.cpp.s:
 	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_main.cpp.s
 .PHONY : unit/test_main.cpp.s
+
+unit/test_security_negative.o: unit/test_security_negative.cpp.o
+.PHONY : unit/test_security_negative.o
+
+# target to build an object file
+unit/test_security_negative.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_security_negative.cpp.o
+.PHONY : unit/test_security_negative.cpp.o
+
+unit/test_security_negative.i: unit/test_security_negative.cpp.i
+.PHONY : unit/test_security_negative.i
+
+# target to preprocess a source file
+unit/test_security_negative.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_security_negative.cpp.i
+.PHONY : unit/test_security_negative.cpp.i
+
+unit/test_security_negative.s: unit/test_security_negative.cpp.s
+.PHONY : unit/test_security_negative.s
+
+# target to generate assembly for a file
+unit/test_security_negative.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f tests/CMakeFiles/kms_unit_tests.dir/build.make tests/CMakeFiles/kms_unit_tests.dir/unit/test_security_negative.cpp.s
+.PHONY : unit/test_security_negative.cpp.s
 
 # Help Target
 help:
@@ -740,18 +1220,36 @@ help:
 	@echo "... __/apps/kms-agent/services/AgentRegistrationService.o"
 	@echo "... __/apps/kms-agent/services/AgentRegistrationService.i"
 	@echo "... __/apps/kms-agent/services/AgentRegistrationService.s"
+	@echo "... __/apps/kms-agent/src/AgentApplication.o"
+	@echo "... __/apps/kms-agent/src/AgentApplication.i"
+	@echo "... __/apps/kms-agent/src/AgentApplication.s"
+	@echo "... __/apps/kms-console/api/FrameRefreshManager.o"
+	@echo "... __/apps/kms-console/api/FrameRefreshManager.i"
+	@echo "... __/apps/kms-console/api/FrameRefreshManager.s"
+	@echo "... __/apps/kms-console/api/KmsApiClient.o"
+	@echo "... __/apps/kms-console/api/KmsApiClient.i"
+	@echo "... __/apps/kms-console/api/KmsApiClient.s"
+	@echo "... __/apps/kms-console/config/ConsoleConfig.o"
+	@echo "... __/apps/kms-console/config/ConsoleConfig.i"
+	@echo "... __/apps/kms-console/config/ConsoleConfig.s"
+	@echo "... __/apps/kms-console/src/ConsoleApplication.o"
+	@echo "... __/apps/kms-console/src/ConsoleApplication.i"
+	@echo "... __/apps/kms-console/src/ConsoleApplication.s"
 	@echo "... __/apps/kms-server/api/ApiController.o"
 	@echo "... __/apps/kms-server/api/ApiController.i"
 	@echo "... __/apps/kms-server/api/ApiController.s"
+	@echo "... __/apps/kms-server/config/ServerConfig.o"
+	@echo "... __/apps/kms-server/config/ServerConfig.i"
+	@echo "... __/apps/kms-server/config/ServerConfig.s"
 	@echo "... __/apps/kms-server/http/HttpRouter.o"
 	@echo "... __/apps/kms-server/http/HttpRouter.i"
 	@echo "... __/apps/kms-server/http/HttpRouter.s"
-	@echo "... __/apps/kms-server/http/StaticFileHandler.o"
-	@echo "... __/apps/kms-server/http/StaticFileHandler.i"
-	@echo "... __/apps/kms-server/http/StaticFileHandler.s"
-	@echo "... __/apps/kms-server/http/WebPortalController.o"
-	@echo "... __/apps/kms-server/http/WebPortalController.i"
-	@echo "... __/apps/kms-server/http/WebPortalController.s"
+	@echo "... __/apps/kms-server/http/HttpServer.o"
+	@echo "... __/apps/kms-server/http/HttpServer.i"
+	@echo "... __/apps/kms-server/http/HttpServer.s"
+	@echo "... __/apps/kms-server/http/WebSocketServer.o"
+	@echo "... __/apps/kms-server/http/WebSocketServer.i"
+	@echo "... __/apps/kms-server/http/WebSocketServer.s"
 	@echo "... __/apps/kms-server/services/AuditService.o"
 	@echo "... __/apps/kms-server/services/AuditService.i"
 	@echo "... __/apps/kms-server/services/AuditService.s"
@@ -764,30 +1262,72 @@ help:
 	@echo "... __/apps/kms-server/services/DeviceRegistryService.o"
 	@echo "... __/apps/kms-server/services/DeviceRegistryService.i"
 	@echo "... __/apps/kms-server/services/DeviceRegistryService.s"
-	@echo "... __/apps/kms-server/services/MasterDiscoveryBroadcaster.o"
-	@echo "... __/apps/kms-server/services/MasterDiscoveryBroadcaster.i"
-	@echo "... __/apps/kms-server/services/MasterDiscoveryBroadcaster.s"
-	@echo "... __/apps/kms-server/services/PeerSyncService.o"
-	@echo "... __/apps/kms-server/services/PeerSyncService.i"
-	@echo "... __/apps/kms-server/services/PeerSyncService.s"
 	@echo "... __/apps/kms-server/services/SessionCoordinatorService.o"
 	@echo "... __/apps/kms-server/services/SessionCoordinatorService.i"
 	@echo "... __/apps/kms-server/services/SessionCoordinatorService.s"
+	@echo "... __/apps/kms-server/services/StreamSignalingService.o"
+	@echo "... __/apps/kms-server/services/StreamSignalingService.i"
+	@echo "... __/apps/kms-server/services/StreamSignalingService.s"
+	@echo "... __/apps/kms-server/src/ServerApplication.o"
+	@echo "... __/apps/kms-server/src/ServerApplication.i"
+	@echo "... __/apps/kms-server/src/ServerApplication.s"
+	@echo "... integration/test_api_paths.o"
+	@echo "... integration/test_api_paths.i"
+	@echo "... integration/test_api_paths.s"
+	@echo "... integration/test_class_management.o"
+	@echo "... integration/test_class_management.i"
+	@echo "... integration/test_class_management.s"
+	@echo "... integration/test_cross_platform_consistency.o"
+	@echo "... integration/test_cross_platform_consistency.i"
+	@echo "... integration/test_cross_platform_consistency.s"
 	@echo "... integration/test_load_60_pcs.o"
 	@echo "... integration/test_load_60_pcs.i"
 	@echo "... integration/test_load_60_pcs.s"
+	@echo "... integration/test_offline_database.o"
+	@echo "... integration/test_offline_database.i"
+	@echo "... integration/test_offline_database.s"
+	@echo "... integration/test_security_boundaries.o"
+	@echo "... integration/test_security_boundaries.i"
+	@echo "... integration/test_security_boundaries.s"
 	@echo "... integration/test_server_api.o"
 	@echo "... integration/test_server_api.i"
 	@echo "... integration/test_server_api.s"
+	@echo "... integration/test_stress_resources.o"
+	@echo "... integration/test_stress_resources.i"
+	@echo "... integration/test_stress_resources.s"
+	@echo "... integration/test_stress_screen_capture.o"
+	@echo "... integration/test_stress_screen_capture.i"
+	@echo "... integration/test_stress_screen_capture.s"
+	@echo "... integration/test_tls_transport.o"
+	@echo "... integration/test_tls_transport.i"
+	@echo "... integration/test_tls_transport.s"
 	@echo "... unit/test_agent_lifecycle.o"
 	@echo "... unit/test_agent_lifecycle.i"
 	@echo "... unit/test_agent_lifecycle.s"
 	@echo "... unit/test_core_types.o"
 	@echo "... unit/test_core_types.i"
 	@echo "... unit/test_core_types.s"
+	@echo "... unit/test_macos_packaging.o"
+	@echo "... unit/test_macos_packaging.i"
+	@echo "... unit/test_macos_packaging.s"
+	@echo "... unit/test_macos_phase2.o"
+	@echo "... unit/test_macos_phase2.i"
+	@echo "... unit/test_macos_phase2.s"
+	@echo "... unit/test_macos_phase3.o"
+	@echo "... unit/test_macos_phase3.i"
+	@echo "... unit/test_macos_phase3.s"
+	@echo "... unit/test_macos_phase5.o"
+	@echo "... unit/test_macos_phase5.i"
+	@echo "... unit/test_macos_phase5.s"
+	@echo "... unit/test_macos_screen_capture.o"
+	@echo "... unit/test_macos_screen_capture.i"
+	@echo "... unit/test_macos_screen_capture.s"
 	@echo "... unit/test_main.o"
 	@echo "... unit/test_main.i"
 	@echo "... unit/test_main.s"
+	@echo "... unit/test_security_negative.o"
+	@echo "... unit/test_security_negative.i"
+	@echo "... unit/test_security_negative.s"
 .PHONY : help
 
 

@@ -18,6 +18,7 @@ public:
     bool isRunning() const noexcept { return m_running; }
     const config::ServerConfig& getConfig() const noexcept { return m_config; }
     const std::string& lastError() const noexcept { return m_lastError; }
+    const std::string& getLastError() const noexcept { return m_lastError; }
 
 private:
     bool acquireAuthorityLock();

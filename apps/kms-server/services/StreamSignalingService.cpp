@@ -18,8 +18,8 @@ core::Result<void> StreamSignalingService::authorizeStreamAccess(
     const std::string& requestingUserId,
     core::UserRole requestingRole) {
 
-    if (requestingRole == core::UserRole::Admin) {
-        return core::Result<void>::ok();
+    if (deviceId.empty() || requestingUserId.empty()) {
+        return core::Result<void>::error("Invalid device or user identity");
     }
 
     auto devOpt = db::DatabaseManager::instance().getDeviceById(deviceId);
@@ -28,7 +28,22 @@ core::Result<void> StreamSignalingService::authorizeStreamAccess(
     }
     const auto& dev = devOpt.value();
 
+    // Check device operational status: Disabled, Revoked, or PendingApproval devices cannot stream
+    if (dev.status == core::DeviceStatus::Disabled ||
+        dev.status == core::DeviceStatus::Revoked ||
+        dev.status == core::DeviceStatus::PendingApproval) {
+        return core::Result<void>::error("Forbidden: Workstation is disabled, revoked, or pending approval");
+    }
+
+    if (requestingRole == core::UserRole::Admin) {
+        return core::Result<void>::ok();
+    }
+
     if (requestingRole == core::UserRole::Student) {
+        // Workstation agent accessing or uploading its own stream feed
+        if (requestingUserId == deviceId) {
+            return core::Result<void>::ok();
+        }
         // Require authenticated student OR device token verification
         if (!dev.currentUserId.empty() && dev.currentUserId == requestingUserId) {
             return core::Result<void>::ok();
@@ -39,8 +54,6 @@ core::Result<void> StreamSignalingService::authorizeStreamAccess(
                 return core::Result<void>::ok();
             }
         }
-        // Device token verification for agent: require valid device token via header
-        // (handled at ApiController layer via authorizeStreamAccess with proper auth)
         return core::Result<void>::error("Forbidden: Students cannot access stream feeds of other workstations");
     }
 
@@ -88,6 +101,10 @@ core::Result<void> StreamSignalingService::startStream(
     const std::string& requestingUserId,
     core::UserRole requestingRole) {
 
+    if (requestingRole != core::UserRole::Admin && requestingRole != core::UserRole::Faculty) {
+        return core::Result<void>::error("Forbidden: Only faculty or administrator can initiate a stream session");
+    }
+
     auto auth = authorizeStreamAccess(deviceId, requestingUserId, requestingRole);
     if (!auth.isOk()) {
         AuditService::instance().recordEvent(requestingUserId, requestingRole, "STREAM_START_REJECTED", "FAILURE", auth.error(), deviceId);
@@ -111,6 +128,10 @@ core::Result<void> StreamSignalingService::stopStream(
     const core::DeviceId& deviceId,
     const std::string& requestingUserId,
     core::UserRole requestingRole) {
+
+    if (requestingRole != core::UserRole::Admin && requestingRole != core::UserRole::Faculty) {
+        return core::Result<void>::error("Forbidden: Only faculty or administrator can terminate a stream session");
+    }
 
     auto auth = authorizeStreamAccess(deviceId, requestingUserId, requestingRole);
     if (!auth.isOk()) {
@@ -209,6 +230,10 @@ std::optional<core::media::SdpSessionDescription> StreamSignalingService::getOff
     const std::string& requestingUserId,
     core::UserRole requestingRole) {
 
+    if (requestingRole != core::UserRole::Admin && requestingRole != core::UserRole::Faculty) {
+        return std::nullopt;
+    }
+
     auto auth = authorizeStreamAccess(deviceId, requestingUserId, requestingRole);
     if (!auth.isOk()) {
         return std::nullopt;
@@ -227,6 +252,10 @@ core::Result<void> StreamSignalingService::postAnswer(
     const core::media::SdpSessionDescription& answer,
     const std::string& requestingUserId,
     core::UserRole requestingRole) {
+
+    if (requestingRole != core::UserRole::Admin && requestingRole != core::UserRole::Faculty) {
+        return core::Result<void>::error("Forbidden: Only faculty or administrator can submit a stream answer");
+    }
 
     auto auth = authorizeStreamAccess(deviceId, requestingUserId, requestingRole);
     if (!auth.isOk()) {

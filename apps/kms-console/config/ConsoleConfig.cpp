@@ -1,16 +1,42 @@
 #include "ConsoleConfig.hpp"
 #include "core/logging/Logger.hpp"
+#include "core/serialization/JsonSerializer.hpp"
 #include <filesystem>
 #include <fstream>
 #include <cstdlib>
 #include <cstring>
+#include <sstream>
 
 namespace kms::console::config {
 
 ConsoleConfig ConsoleConfig::loadFromFileOrDefault(const std::string& configPath) {
     ConsoleConfig cfg;
 
-    // Environment variables override all configuration
+    // Attempt to load config file (console_config.json)
+    if (!configPath.empty() && std::filesystem::exists(configPath)) {
+        try {
+            std::ifstream file(configPath);
+            if (file.is_open()) {
+                std::stringstream buffer;
+                buffer << file.rdbuf();
+                auto jsonVal = core::json::Value::parse(buffer.str());
+                if (jsonVal.hasKey("serverHost") && jsonVal["serverHost"].isString()) {
+                    cfg.network.serverHost = jsonVal["serverHost"].asString();
+                }
+                if (jsonVal.hasKey("serverPort") && jsonVal["serverPort"].isInteger()) {
+                    cfg.network.serverPort = static_cast<uint16_t>(jsonVal["serverPort"].asInt());
+                }
+                if (jsonVal.hasKey("enableTls") && jsonVal["enableTls"].isBool()) {
+                    cfg.network.enableTls = jsonVal["enableTls"].asBool();
+                }
+                KMS_LOG_INFO("Console config file loaded: " + configPath);
+            }
+        } catch (const std::exception& e) {
+            KMS_LOG_WARN("Failed to load console config: " + std::string(e.what()));
+        }
+    }
+
+    // Environment variables override configuration file
     if (const char* host = std::getenv("KMS_SERVER_HOST")) {
         if (host && std::strlen(host) > 0) {
             cfg.network.serverHost = host;
@@ -26,22 +52,10 @@ ConsoleConfig ConsoleConfig::loadFromFileOrDefault(const std::string& configPath
         }
     }
 
-    // Attempt to load config file (console_config.json)
-    if (!configPath.empty() && std::filesystem::exists(configPath)) {
-        try {
-            std::ifstream file(configPath);
-            if (file.is_open()) {
-                // TODO: Parse JSON config if nlohmann/json or similar is added
-                // For now, environment variables are sufficient for Phase 0
-                KMS_LOG_INFO("Console config file loaded: " + configPath);
-            }
-        } catch (const std::exception& e) {
-            KMS_LOG_WARN("Failed to load console config: " + std::string(e.what()));
-        }
+    if (!cfg.network.serverHost.empty()) {
+        KMS_LOG_INFO("Console configured to connect to: " + cfg.network.serverHost + ":" + 
+                     std::to_string(cfg.network.serverPort));
     }
-
-    KMS_LOG_INFO("Console configured to connect to: " + cfg.network.serverHost + ":" + 
-                 std::to_string(cfg.network.serverPort));
 
     return cfg;
 }

@@ -31,8 +31,12 @@ void DeviceRegistryService::reloadFromDatabase() {
     auto devices = db::DatabaseManager::instance().getAllDevices();
     m_devices.clear();
     m_macIndex.clear();
+    m_adminDisabledDevices.clear();
     for (const auto& d : devices) {
         m_devices[d.deviceId] = d;
+        if (d.status == core::DeviceStatus::Disabled) {
+            m_adminDisabledDevices.insert(d.deviceId);
+        }
         for (const auto& mac : d.macAddresses) {
             std::string norm = core::normalizeMac(mac);
             if (!norm.empty()) {
@@ -152,17 +156,11 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
         it = m_devices.find(device.deviceId);
     }
 
-    // 3. Fall back to Hostname
-    if (it == m_devices.end() && !device.hostname.empty()) {
-        for (auto devIt = m_devices.begin(); devIt != m_devices.end(); ++devIt) {
-            if (!devIt->second.hostname.empty() && devIt->second.hostname == device.hostname) {
-                it = devIt;
-                break;
-            }
-        }
-    }
-
     if (it != m_devices.end()) {
+        if (it->second.status == core::DeviceStatus::Revoked) {
+            return core::Result<void>::err("Forbidden: Device has been permanently revoked by administrator");
+        }
+
         // Security check: verify device token if existing device is active
         if (!it->second.authToken.empty()) {
             if (!device.authToken.empty() && device.authToken != it->second.authToken) {
@@ -243,6 +241,9 @@ core::Result<void> DeviceRegistryService::approveDevice(const core::DeviceId& de
     if (it == m_devices.end()) {
         return core::Result<void>::err("Device not found: " + deviceId);
     }
+    if (it->second.status == core::DeviceStatus::Revoked) {
+        return core::Result<void>::err("Cannot approve a revoked device; device must be re-enrolled");
+    }
 
     core::DeviceInfo updatedDev = it->second;
     updatedDev.status = core::DeviceStatus::Approved;
@@ -263,6 +264,9 @@ core::Result<void> DeviceRegistryService::rejectDevice(const core::DeviceId& dev
     auto it = m_devices.find(deviceId);
     if (it == m_devices.end()) {
         return core::Result<void>::err("Device not found: " + deviceId);
+    }
+    if (it->second.status == core::DeviceStatus::Revoked) {
+        return core::Result<void>::err("Cannot reject an already revoked device");
     }
 
     core::DeviceInfo updatedDev = it->second;
@@ -285,7 +289,9 @@ core::Result<void> DeviceRegistryService::updateHeartbeat(const core::DeviceId& 
     if (it == m_devices.end()) {
         return core::Result<void>::err("Unregistered device sending heartbeat: " + deviceId);
     }
+    int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     it->second.lastSeen = std::chrono::system_clock::now();
+    it->second.lastSeenAtMs = nowMs;
     if (!currentIp.empty()) {
         it->second.currentIpAddress = currentIp;
     }
@@ -294,7 +300,6 @@ core::Result<void> DeviceRegistryService::updateHeartbeat(const core::DeviceId& 
         it->second.status = core::DeviceStatus::Online;
         statusChanged = true;
     }
-    int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     auto& lastPersist = m_lastHeartbeatPersistedMs[deviceId];
     if (statusChanged || (nowMs - lastPersist > 15000)) {
         lastPersist = nowMs;
@@ -308,6 +313,12 @@ core::Result<void> DeviceRegistryService::setDeviceStatus(const core::DeviceId& 
     auto it = m_devices.find(deviceId);
     if (it == m_devices.end()) {
         return core::Result<void>::err("Device not found: " + deviceId);
+    }
+    if (it->second.status == core::DeviceStatus::Revoked && status != core::DeviceStatus::Revoked) {
+        return core::Result<void>::err("Forbidden: Cannot change status of a revoked device");
+    }
+    if (it->second.status == core::DeviceStatus::PendingApproval && status == core::DeviceStatus::Online) {
+        return core::Result<void>::err("Forbidden: Cannot transition pending-approval device directly to Online; must be approved first");
     }
 
     core::DeviceInfo updatedDev = it->second;
@@ -346,8 +357,12 @@ core::Result<void> DeviceRegistryService::assignDeviceToUser(const core::DeviceI
     if (devIt == m_devices.end()) {
         return core::Result<void>::err("Device not found: " + deviceId);
     }
-    if (devIt->second.status == core::DeviceStatus::Disabled) {
-        return core::Result<void>::err("Cannot assign disabled device");
+    if (devIt->second.status == core::DeviceStatus::Disabled ||
+        devIt->second.status == core::DeviceStatus::Revoked) {
+        return core::Result<void>::err("Cannot assign disabled or revoked device");
+    }
+    if (devIt->second.status == core::DeviceStatus::PendingApproval) {
+        devIt->second.status = core::DeviceStatus::Approved;
     }
 
     // Idempotent check
@@ -504,12 +519,19 @@ core::Result<void> DeviceRegistryService::disableDevice(const core::DeviceId& de
     if (it == m_devices.end()) {
         return core::Result<void>::err("Device not found: " + deviceId);
     }
+    if (it->second.status == core::DeviceStatus::Revoked) {
+        return core::Result<void>::err("Cannot disable an already revoked device");
+    }
+    if (it->second.status == core::DeviceStatus::PendingApproval) {
+        return core::Result<void>::err("Cannot disable a pending device; device has not been approved");
+    }
     core::DeviceInfo updatedDev = it->second;
     updatedDev.status = core::DeviceStatus::Disabled;
     updatedDev.revision++;
     auto dbRes = db::DatabaseManager::instance().saveDevice(updatedDev);
     if (!dbRes.isOk()) return dbRes;
     it->second = updatedDev;
+    m_adminDisabledDevices.insert(deviceId);
     if (!updatedDev.currentUserId.empty()) {
         AuthService::instance().invalidateUserSessions(updatedDev.currentUserId);
     }
@@ -523,12 +545,19 @@ core::Result<void> DeviceRegistryService::enableDevice(const core::DeviceId& dev
     if (it == m_devices.end()) {
         return core::Result<void>::err("Device not found: " + deviceId);
     }
+    if (it->second.status == core::DeviceStatus::Revoked) {
+        return core::Result<void>::err("Cannot enable a revoked device; credentials have been permanently revoked");
+    }
+    if (it->second.status == core::DeviceStatus::PendingApproval) {
+        return core::Result<void>::err("Cannot enable a pending-approval device; use approve endpoint");
+    }
     core::DeviceInfo updatedDev = it->second;
     updatedDev.status = core::DeviceStatus::Approved;
     updatedDev.revision++;
     auto dbRes = db::DatabaseManager::instance().saveDevice(updatedDev);
     if (!dbRes.isOk()) return dbRes;
     it->second = updatedDev;
+    m_adminDisabledDevices.erase(deviceId);
     AuditService::instance().recordEvent(actorId.empty() ? "admin" : actorId, core::UserRole::Admin, "DEVICE_ENABLED", "SUCCESS", "Enabled device " + deviceId, deviceId);
     return core::Result<void>::ok();
 }
@@ -1023,6 +1052,21 @@ std::vector<DeviceRegistryService::DeviceCommand> DeviceRegistryService::popPend
     }
 
     return cmds;
+}
+
+bool DeviceRegistryService::isAdministrativelyDisabled(const core::DeviceId& deviceId) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_adminDisabledDevices.find(deviceId) != m_adminDisabledDevices.end();
+}
+
+void DeviceRegistryService::markAdministrativelyDisabled(const core::DeviceId& deviceId) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_adminDisabledDevices.insert(deviceId);
+}
+
+void DeviceRegistryService::unmarkAdministrativelyDisabled(const core::DeviceId& deviceId) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_adminDisabledDevices.erase(deviceId);
 }
 
 } // namespace kms::server::services

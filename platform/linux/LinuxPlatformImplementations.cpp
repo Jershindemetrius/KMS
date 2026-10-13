@@ -928,9 +928,6 @@ core::Result<void> LinuxSessionManager::unlockScreen() {
     core::Logger::instance().info("Linux Session unlocked");
     return core::Result<void>::ok();
 }
-    core::Logger::instance().info("Linux Session unlocked.");
-    return core::Result<void>::ok();
-}
 
 bool LinuxSessionManager::isScreenLocked() const noexcept { return m_isLocked; }
 

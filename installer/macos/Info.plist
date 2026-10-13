@@ -3,15 +3,15 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key>
-    <string>KMS</string>
+    <string>kms-console</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>edu.karunya.kms.console</string>
     <key>CFBundleName</key>
-    <string>Karunya Monitoring System</string>
+    <string>KMS Console</string>
     <key>CFBundleDisplayName</key>
-    <string>Karunya Monitoring System</string>
+    <string>KMS Console</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -19,23 +19,16 @@
     <key>CFBundleVersion</key>
     <string>1.0.0</string>
     <key>LSMinimumSystemVersion</key>
-    <string>11.0</string>
+    <string>13.0</string>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSHumanReadableCopyright</key>
     <string>Copyright © 2026 Karunya Institute of Technology and Sciences. All rights reserved.</string>
-    <key>NSAppTransportSecurity</key>
-    <dict>
-        <key>NSAllowsArbitraryLoads</key>
-        <true/>
-    </dict>
     <key>NSBonjourServices</key>
     <array>
         <string>_kms._tcp</string>
     </array>
-    <key>NSScreenCaptureUsageDescription</key>
-    <string>KMS needs Screen Recording permission to display live lab workstation screens in the faculty Live Grid.</string>
-    <key>NSAccessibilityUsageDescription</key>
-    <string>KMS needs Accessibility permission to forward keyboard and mouse input to lab workstations during remote takeover.</string>
 </dict>
 </plist>

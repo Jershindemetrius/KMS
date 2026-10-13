@@ -253,22 +253,6 @@ config/ServerConfig.cpp.s:
 	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/config/ServerConfig.cpp.s
 .PHONY : config/ServerConfig.cpp.s
 
-gui/MacKmsApiClient.o: gui/MacKmsApiClient.mm.o
-.PHONY : gui/MacKmsApiClient.o
-
-# target to build an object file
-gui/MacKmsApiClient.mm.o:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/gui/MacKmsApiClient.mm.o
-.PHONY : gui/MacKmsApiClient.mm.o
-
-gui/NativeDesktopApp_mac.o: gui/NativeDesktopApp_mac.mm.o
-.PHONY : gui/NativeDesktopApp_mac.o
-
-# target to build an object file
-gui/NativeDesktopApp_mac.mm.o:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/gui/NativeDesktopApp_mac.mm.o
-.PHONY : gui/NativeDesktopApp_mac.mm.o
-
 http/HttpRouter.o: http/HttpRouter.cpp.o
 .PHONY : http/HttpRouter.o
 
@@ -317,53 +301,29 @@ http/HttpServer.cpp.s:
 	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/http/HttpServer.cpp.s
 .PHONY : http/HttpServer.cpp.s
 
-http/StaticFileHandler.o: http/StaticFileHandler.cpp.o
-.PHONY : http/StaticFileHandler.o
+http/WebSocketServer.o: http/WebSocketServer.cpp.o
+.PHONY : http/WebSocketServer.o
 
 # target to build an object file
-http/StaticFileHandler.cpp.o:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/http/StaticFileHandler.cpp.o
-.PHONY : http/StaticFileHandler.cpp.o
+http/WebSocketServer.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/http/WebSocketServer.cpp.o
+.PHONY : http/WebSocketServer.cpp.o
 
-http/StaticFileHandler.i: http/StaticFileHandler.cpp.i
-.PHONY : http/StaticFileHandler.i
-
-# target to preprocess a source file
-http/StaticFileHandler.cpp.i:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/http/StaticFileHandler.cpp.i
-.PHONY : http/StaticFileHandler.cpp.i
-
-http/StaticFileHandler.s: http/StaticFileHandler.cpp.s
-.PHONY : http/StaticFileHandler.s
-
-# target to generate assembly for a file
-http/StaticFileHandler.cpp.s:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/http/StaticFileHandler.cpp.s
-.PHONY : http/StaticFileHandler.cpp.s
-
-http/WebPortalController.o: http/WebPortalController.cpp.o
-.PHONY : http/WebPortalController.o
-
-# target to build an object file
-http/WebPortalController.cpp.o:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/http/WebPortalController.cpp.o
-.PHONY : http/WebPortalController.cpp.o
-
-http/WebPortalController.i: http/WebPortalController.cpp.i
-.PHONY : http/WebPortalController.i
+http/WebSocketServer.i: http/WebSocketServer.cpp.i
+.PHONY : http/WebSocketServer.i
 
 # target to preprocess a source file
-http/WebPortalController.cpp.i:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/http/WebPortalController.cpp.i
-.PHONY : http/WebPortalController.cpp.i
+http/WebSocketServer.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/http/WebSocketServer.cpp.i
+.PHONY : http/WebSocketServer.cpp.i
 
-http/WebPortalController.s: http/WebPortalController.cpp.s
-.PHONY : http/WebPortalController.s
+http/WebSocketServer.s: http/WebSocketServer.cpp.s
+.PHONY : http/WebSocketServer.s
 
 # target to generate assembly for a file
-http/WebPortalController.cpp.s:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/http/WebPortalController.cpp.s
-.PHONY : http/WebPortalController.cpp.s
+http/WebSocketServer.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/http/WebSocketServer.cpp.s
+.PHONY : http/WebSocketServer.cpp.s
 
 services/AuditService.o: services/AuditService.cpp.o
 .PHONY : services/AuditService.o
@@ -461,54 +421,6 @@ services/DeviceRegistryService.cpp.s:
 	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/services/DeviceRegistryService.cpp.s
 .PHONY : services/DeviceRegistryService.cpp.s
 
-services/MasterDiscoveryBroadcaster.o: services/MasterDiscoveryBroadcaster.cpp.o
-.PHONY : services/MasterDiscoveryBroadcaster.o
-
-# target to build an object file
-services/MasterDiscoveryBroadcaster.cpp.o:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/services/MasterDiscoveryBroadcaster.cpp.o
-.PHONY : services/MasterDiscoveryBroadcaster.cpp.o
-
-services/MasterDiscoveryBroadcaster.i: services/MasterDiscoveryBroadcaster.cpp.i
-.PHONY : services/MasterDiscoveryBroadcaster.i
-
-# target to preprocess a source file
-services/MasterDiscoveryBroadcaster.cpp.i:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/services/MasterDiscoveryBroadcaster.cpp.i
-.PHONY : services/MasterDiscoveryBroadcaster.cpp.i
-
-services/MasterDiscoveryBroadcaster.s: services/MasterDiscoveryBroadcaster.cpp.s
-.PHONY : services/MasterDiscoveryBroadcaster.s
-
-# target to generate assembly for a file
-services/MasterDiscoveryBroadcaster.cpp.s:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/services/MasterDiscoveryBroadcaster.cpp.s
-.PHONY : services/MasterDiscoveryBroadcaster.cpp.s
-
-services/PeerSyncService.o: services/PeerSyncService.cpp.o
-.PHONY : services/PeerSyncService.o
-
-# target to build an object file
-services/PeerSyncService.cpp.o:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/services/PeerSyncService.cpp.o
-.PHONY : services/PeerSyncService.cpp.o
-
-services/PeerSyncService.i: services/PeerSyncService.cpp.i
-.PHONY : services/PeerSyncService.i
-
-# target to preprocess a source file
-services/PeerSyncService.cpp.i:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/services/PeerSyncService.cpp.i
-.PHONY : services/PeerSyncService.cpp.i
-
-services/PeerSyncService.s: services/PeerSyncService.cpp.s
-.PHONY : services/PeerSyncService.s
-
-# target to generate assembly for a file
-services/PeerSyncService.cpp.s:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/services/PeerSyncService.cpp.s
-.PHONY : services/PeerSyncService.cpp.s
-
 services/SessionCoordinatorService.o: services/SessionCoordinatorService.cpp.o
 .PHONY : services/SessionCoordinatorService.o
 
@@ -532,6 +444,30 @@ services/SessionCoordinatorService.s: services/SessionCoordinatorService.cpp.s
 services/SessionCoordinatorService.cpp.s:
 	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/services/SessionCoordinatorService.cpp.s
 .PHONY : services/SessionCoordinatorService.cpp.s
+
+services/StreamSignalingService.o: services/StreamSignalingService.cpp.o
+.PHONY : services/StreamSignalingService.o
+
+# target to build an object file
+services/StreamSignalingService.cpp.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/services/StreamSignalingService.cpp.o
+.PHONY : services/StreamSignalingService.cpp.o
+
+services/StreamSignalingService.i: services/StreamSignalingService.cpp.i
+.PHONY : services/StreamSignalingService.i
+
+# target to preprocess a source file
+services/StreamSignalingService.cpp.i:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/services/StreamSignalingService.cpp.i
+.PHONY : services/StreamSignalingService.cpp.i
+
+services/StreamSignalingService.s: services/StreamSignalingService.cpp.s
+.PHONY : services/StreamSignalingService.s
+
+# target to generate assembly for a file
+services/StreamSignalingService.cpp.s:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f apps/kms-server/CMakeFiles/kms-server.dir/build.make apps/kms-server/CMakeFiles/kms-server.dir/services/StreamSignalingService.cpp.s
+.PHONY : services/StreamSignalingService.cpp.s
 
 src/ServerApplication.o: src/ServerApplication.cpp.o
 .PHONY : src/ServerApplication.o
@@ -603,20 +539,15 @@ help:
 	@echo "... config/ServerConfig.o"
 	@echo "... config/ServerConfig.i"
 	@echo "... config/ServerConfig.s"
-	@echo "... gui/MacKmsApiClient.o"
-	@echo "... gui/NativeDesktopApp_mac.o"
 	@echo "... http/HttpRouter.o"
 	@echo "... http/HttpRouter.i"
 	@echo "... http/HttpRouter.s"
 	@echo "... http/HttpServer.o"
 	@echo "... http/HttpServer.i"
 	@echo "... http/HttpServer.s"
-	@echo "... http/StaticFileHandler.o"
-	@echo "... http/StaticFileHandler.i"
-	@echo "... http/StaticFileHandler.s"
-	@echo "... http/WebPortalController.o"
-	@echo "... http/WebPortalController.i"
-	@echo "... http/WebPortalController.s"
+	@echo "... http/WebSocketServer.o"
+	@echo "... http/WebSocketServer.i"
+	@echo "... http/WebSocketServer.s"
 	@echo "... services/AuditService.o"
 	@echo "... services/AuditService.i"
 	@echo "... services/AuditService.s"
@@ -629,15 +560,12 @@ help:
 	@echo "... services/DeviceRegistryService.o"
 	@echo "... services/DeviceRegistryService.i"
 	@echo "... services/DeviceRegistryService.s"
-	@echo "... services/MasterDiscoveryBroadcaster.o"
-	@echo "... services/MasterDiscoveryBroadcaster.i"
-	@echo "... services/MasterDiscoveryBroadcaster.s"
-	@echo "... services/PeerSyncService.o"
-	@echo "... services/PeerSyncService.i"
-	@echo "... services/PeerSyncService.s"
 	@echo "... services/SessionCoordinatorService.o"
 	@echo "... services/SessionCoordinatorService.i"
 	@echo "... services/SessionCoordinatorService.s"
+	@echo "... services/StreamSignalingService.o"
+	@echo "... services/StreamSignalingService.i"
+	@echo "... services/StreamSignalingService.s"
 	@echo "... src/ServerApplication.o"
 	@echo "... src/ServerApplication.i"
 	@echo "... src/ServerApplication.s"

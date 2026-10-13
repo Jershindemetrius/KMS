@@ -42,6 +42,8 @@ elseif(UNIX)
         linux/LinuxPlatformFactory.cpp
         linux/LinuxPlatformImplementations.hpp
         linux/LinuxPlatformImplementations.cpp
+        linux/LinuxWaylandScreenCapture.hpp
+        linux/LinuxWaylandScreenCapture.cpp
     )
 else()
     list(APPEND PLATFORM_SOURCES
@@ -97,6 +99,16 @@ elseif(UNIX)
             endif()
         endif()
         target_include_directories(kms_platform PUBLIC ${X11_INCLUDE_DIR})
+    endif()
+
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(PIPEWIRE libpipewire-0.3)
+        if(PIPEWIRE_FOUND)
+            target_compile_definitions(kms_platform PUBLIC HAVE_WAYLAND_PIPEWIRE=1)
+            target_include_directories(kms_platform PUBLIC ${PIPEWIRE_INCLUDE_DIRS})
+            target_link_libraries(kms_platform PUBLIC ${PIPEWIRE_LIBRARIES})
+        endif()
     endif()
 endif()
 

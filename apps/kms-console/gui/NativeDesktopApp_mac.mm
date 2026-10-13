@@ -140,18 +140,22 @@ struct UiAuditEvent {
     std::string ipAddress;
 };
 
-enum class ServerState {
-    Starting,
-    Ready,
-    Unreachable
+enum class ServerConnectionState {
+    Connecting,         // CONNECTING
+    Online,             // ONLINE
+    Offline,            // OFFLINE
+    AuthError,          // AUTHENTICATION ERROR
+    ServerError         // SERVER ERROR
 };
+using ServerState = ServerConnectionState;
 
 // -------------------------------------------------------------------------------------------------
 // KMSDesktopView: Real API-Driven KMS macOS Native Client View
 // -------------------------------------------------------------------------------------------------
 @interface KMSDesktopView : NSView <NSTextFieldDelegate> {
 @public
-    ServerState m_serverState;
+    ServerConnectionState m_serverState;
+    BOOL m_isCheckingReadiness;
     NSString *m_configuredHost;
     uint16_t m_configuredPort;
     NSImage *m_logoImage;
@@ -278,8 +282,8 @@ enum class ServerState {
             }
         } @catch (...) {
         }
-        if (!seedHost || seedHost.length == 0) {
-            seedHost = @"127.0.0.1";
+        if (!seedHost) {
+            seedHost = @"";
         }
         if (seedPort == 0) {
             seedPort = 8080;
@@ -288,7 +292,13 @@ enum class ServerState {
         m_configuredPort = seedPort;
         [[MacKmsApiClient sharedClient] updateServerHost:m_configuredHost port:m_configuredPort];
 
-        m_serverState = ServerState::Starting;
+        m_isCheckingReadiness = NO;
+        if (m_configuredHost.length == 0) {
+            m_serverState = ServerConnectionState::Offline;
+            m_loginErrorMessage = "No KMS Central Server configured. Click 'Campus Server Connection Settings' to set server endpoint.";
+        } else {
+            m_serverState = ServerConnectionState::Connecting;
+        }
         m_isAuthenticated = NO;
         m_userRole = kms::core::UserRole::Unknown;
         m_activeAdminTab = AdminTab::FacultyData;
@@ -309,26 +319,10 @@ enum class ServerState {
         m_activeFacultyEmail.clear();
 
         [self loadLogoImage];
-#ifdef __APPLE__
-        // TCC prompts: Screen Recording (capture status) + Accessibility
-        // (needed for CGEventPost injection on the agent side / takeover UX).
-        // Guarded for older SDKs / OS versions.
-        if (@available(macOS 10.15, *)) {
-            @try {
-                if (!CGPreflightScreenCaptureAccess()) {
-                    CGRequestScreenCaptureAccess();
-                }
-            } @catch (...) {
-            }
-        }
-        @try {
-            NSDictionary *axOpts = @{(id)kAXTrustedCheckOptionPrompt: @YES};
-            AXIsProcessTrustedWithOptions((CFDictionaryRef)axOpts);
-        } @catch (...) {
-        }
-#endif
         [self initLoginControls];
-        [self checkServerReadiness];
+        if (m_configuredHost.length > 0) {
+            [self checkServerReadiness];
+        }
 
         // Periodic API polling timer (every 2.5 seconds)
         m_refreshTimer = [NSTimer scheduledTimerWithTimeInterval:2.5
@@ -465,18 +459,36 @@ enum class ServerState {
 }
 
 - (void)checkServerReadiness {
+    if (m_isCheckingReadiness) return;
+    if (!m_configuredHost || m_configuredHost.length == 0) {
+        m_serverState = ServerConnectionState::Offline;
+        m_loginErrorMessage = "No KMS Central Server configured. Click 'Campus Server Connection Settings' to set server endpoint.";
+        [self updateControlsVisibility];
+        [self setNeedsDisplay:YES];
+        return;
+    }
+    m_isCheckingReadiness = YES;
     [[MacKmsApiClient sharedClient] checkHealth:^(BOOL online, NSDictionary * _Nullable healthData, NSString *statusString) {
         (void)healthData;
-        if (online && [statusString isEqualToString:@"CONNECTED"]) {
-            self->m_serverState = ServerState::Ready;
+        self->m_isCheckingReadiness = NO;
+        if (online && [statusString isEqualToString:@"ONLINE"]) {
+            self->m_serverState = ServerConnectionState::Online;
             self->m_loginErrorMessage.clear();
             if (self->m_isAuthenticated) {
                 [self refreshData];
             }
+        } else if ([statusString isEqualToString:@"AUTHENTICATION ERROR"]) {
+            self->m_serverState = ServerConnectionState::AuthError;
+            self->m_loginErrorMessage = "Central server reported authentication error (invalid access credentials).";
+        } else if ([statusString isEqualToString:@"SERVER ERROR"]) {
+            self->m_serverState = ServerConnectionState::ServerError;
+            self->m_loginErrorMessage = "KMS central server internal error (5xx).";
         } else {
-            self->m_serverState = ServerState::Unreachable;
+            self->m_serverState = ServerConnectionState::Offline;
             if (self->m_isAuthenticated) {
                 self->m_loginErrorMessage = "KMS server unavailable.";
+            } else {
+                self->m_loginErrorMessage = "KMS central server is offline or unreachable.";
             }
         }
         [self updateControlsVisibility];
@@ -876,7 +888,7 @@ enum class ServerState {
 
 - (void)onRetryAction:(id)sender {
     (void)sender;
-    m_serverState = ServerState::Starting;
+    m_serverState = ServerConnectionState::Connecting;
     [self updateControlsVisibility];
     [self setNeedsDisplay:YES];
     [self checkServerReadiness];
@@ -955,7 +967,7 @@ enum class ServerState {
             m_configuredHost = [newHost copy];
             m_configuredPort = static_cast<uint16_t>(newPort);
             [[MacKmsApiClient sharedClient] updateServerHost:m_configuredHost port:m_configuredPort];
-            m_serverState = ServerState::Starting;
+            m_serverState = ServerConnectionState::Connecting;
             [self updateControlsVisibility];
             [self setNeedsDisplay:YES];
             [self checkServerReadiness];
@@ -1049,8 +1061,15 @@ enum class ServerState {
             [self refreshData];
             [self setNeedsDisplay:YES];
         } else {
-            if (statusCode == 401) {
+            if (statusCode == 401 || statusCode == 403) {
+                self->m_serverState = ServerConnectionState::AuthError;
                 self->m_loginErrorMessage = "Invalid Karunya Mail Address or Password.";
+            } else if (statusCode >= 500 && statusCode < 600) {
+                self->m_serverState = ServerConnectionState::ServerError;
+                self->m_loginErrorMessage = "KMS central server internal error.";
+            } else if (statusCode <= 0) {
+                self->m_serverState = ServerConnectionState::Offline;
+                self->m_loginErrorMessage = "KMS central server is offline or unreachable.";
             } else if (errorMessage && errorMessage.length > 0) {
                 self->m_loginErrorMessage = [errorMessage UTF8String];
             } else {
@@ -1167,10 +1186,39 @@ enum class ServerState {
 
     // Status Pill
     NSRect statusRc = NSMakeRect(cardX + 35, cardY + 252, cardW - 70, 24);
-    NSString *statusStr = ([m_configuredHost isEqualToString:@"127.0.0.1"] || [m_configuredHost isEqualToString:@"localhost"])
-        ? @"● Campus Multi-System Standalone"
-        : [NSString stringWithFormat:@"● Campus Multi-System Server (%@:%u)", m_configuredHost, m_configuredPort];
-    drawPill(statusRc, statusStr, NSColorFromRGB(248, 250, 252), NSColorFromRGB(100, 116, 139), [NSFont systemFontOfSize:12 weight:NSFontWeightMedium]);
+    NSString *stateLabel = @"OFFLINE";
+    NSColor *stateBg = NSColorFromRGB(241, 245, 249);
+    NSColor *stateFg = NSColorFromRGB(100, 116, 139);
+    switch (m_serverState) {
+        case ServerConnectionState::Connecting:
+            stateLabel = [NSString stringWithFormat:@"● CONNECTING (%@:%u)", (m_configuredHost.length > 0 ? m_configuredHost : @"unconfigured"), m_configuredPort];
+            stateBg = NSColorFromRGB(254, 243, 199);
+            stateFg = NSColorFromRGB(180, 83, 9);
+            break;
+        case ServerConnectionState::Online:
+            stateLabel = [NSString stringWithFormat:@"● ONLINE — Central Server (%@:%u)", m_configuredHost, m_configuredPort];
+            stateBg = NSColorFromRGB(236, 253, 245);
+            stateFg = NSColorFromRGB(5, 150, 105);
+            break;
+        case ServerConnectionState::Offline:
+            stateLabel = (m_configuredHost.length == 0)
+                ? @"● OFFLINE — Server Unconfigured"
+                : [NSString stringWithFormat:@"● OFFLINE — Server Unreachable (%@:%u)", m_configuredHost, m_configuredPort];
+            stateBg = NSColorFromRGB(241, 245, 249);
+            stateFg = NSColorFromRGB(100, 116, 139);
+            break;
+        case ServerConnectionState::AuthError:
+            stateLabel = [NSString stringWithFormat:@"● AUTHENTICATION ERROR (%@:%u)", m_configuredHost, m_configuredPort];
+            stateBg = NSColorFromRGB(254, 226, 226);
+            stateFg = NSColorFromRGB(185, 28, 28);
+            break;
+        case ServerConnectionState::ServerError:
+            stateLabel = [NSString stringWithFormat:@"● SERVER ERROR (%@:%u)", m_configuredHost, m_configuredPort];
+            stateBg = NSColorFromRGB(254, 226, 226);
+            stateFg = NSColorFromRGB(185, 28, 28);
+            break;
+    }
+    drawPill(statusRc, stateLabel, stateBg, stateFg, [NSFont systemFontOfSize:12 weight:NSFontWeightMedium]);
 
     // Error Message Card
     if (!m_loginErrorMessage.empty()) {
@@ -3491,10 +3539,11 @@ static void setupApplicationMenu() {
 namespace kms::console::gui {
 
 int NativeDesktopApp::run(uint16_t httpPort) {
-    std::string host = "127.0.0.1";
+    std::string host = "";
     @try {
         std::string cfg = kms::console::api::KmsApiClient::instance().getServerHost();
         if (!cfg.empty()) host = cfg;
+        else if (const char* envH = std::getenv("KMS_SERVER_HOST")) host = envH;
     } @catch (...) {
     }
     return runMacOS(host, httpPort);
@@ -3507,7 +3556,7 @@ int NativeDesktopApp::runMacOS(const std::string &host, uint16_t httpPort) {
 
         setupApplicationMenu();
 
-        NSString *nsHost = host.empty() ? @"127.0.0.1"
+        NSString *nsHost = host.empty() ? @""
                                         : [NSString stringWithUTF8String:host.c_str()];
         uint16_t port = httpPort > 0 ? httpPort : 8080;
         @try {
@@ -3529,10 +3578,11 @@ int NativeDesktopApp::runMacOS(const std::string &host, uint16_t httpPort) {
 
 // Back-compat wrapper: seed host from KmsApiClient singleton.
 int NativeDesktopApp::runMacOS(uint16_t httpPort) {
-    std::string host = "127.0.0.1";
+    std::string host = "";
     @try {
         std::string cfg = kms::console::api::KmsApiClient::instance().getServerHost();
         if (!cfg.empty()) host = cfg;
+        else if (const char* envH = std::getenv("KMS_SERVER_HOST")) host = envH;
     } @catch (...) {
     }
     return runMacOS(host, httpPort);

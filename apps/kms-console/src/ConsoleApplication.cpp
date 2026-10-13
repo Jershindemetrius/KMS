@@ -29,10 +29,12 @@
 
 namespace kms::console {
 using kms::console::api::KmsApiClient;
+#ifndef KMS_TEST_NO_GUI
 #if defined(_WIN32) || defined(__APPLE__)
 using kms::console::gui::NativeDesktopApp;
 #elif defined(__linux__) || (defined(__unix__) && !defined(__APPLE__))
 using kms::console::gui::LinuxNativeApp;
+#endif
 #endif
 
 ConsoleApplication::ConsoleApplication() = default;
@@ -49,13 +51,13 @@ void ConsoleApplication::parseArguments(int argc, char* argv[]) {
             std::cout << "KMS Console - Karunya Monitoring System Client\n\n"
                       << "Usage: kms-console [options]\n\n"
                       << "Options:\n"
-                      << "  --server <host:port>    Connect to specific server (default: 127.0.0.1:8080)\n"
-                      << "  --host <host>           Server host (default: 127.0.0.1)\n"
-                      << "  --port <port>           Server port (default: 8080)\n"
+                      << "  --server <host:port>    Connect to specific KMS Central Server\n"
+                      << "  --host <host>           KMS Server hostname or IP address\n"
+                      << "  --port <port>           KMS Server port (default: 8080)\n"
                       << "  --help, -h              Show this help message\n\n"
                       << "Environment Variables:\n"
-                      << "  KMS_SERVER_HOST         Override server host\n"
-                      << "  KMS_SERVER_PORT         Override server port\n";
+                      << "  KMS_SERVER_HOST         KMS Central Server host\n"
+                      << "  KMS_SERVER_PORT         KMS Central Server port\n";
             shutdown();
             exit(0);
 
@@ -67,14 +69,14 @@ void ConsoleApplication::parseArguments(int argc, char* argv[]) {
                 try {
                     int rawPort = std::stoi(serverStr.substr(colonPos + 1));
                     if (rawPort < 1 || rawPort > 65535) {
-                        KMS_LOG_WARN("Invalid port number: " + serverStr.substr(colonPos + 1) + "; resetting to default 8080");
-                        m_config.network.serverPort = 8080;
+                        KMS_LOG_WARN("Invalid port number: " + serverStr.substr(colonPos + 1));
+                        m_config.network.serverPort = 0;
                     } else {
                         m_config.network.serverPort = static_cast<uint16_t>(rawPort);
                     }
                 } catch (...) {
-                    KMS_LOG_WARN("Invalid port number: " + serverStr.substr(colonPos + 1) + "; resetting to default 8080");
-                    m_config.network.serverPort = 8080;
+                    KMS_LOG_WARN("Invalid port number: " + serverStr.substr(colonPos + 1));
+                    m_config.network.serverPort = 0;
                 }
             } else {
                 m_config.network.serverHost = serverStr;
@@ -88,14 +90,14 @@ void ConsoleApplication::parseArguments(int argc, char* argv[]) {
             try {
                 int rawPort = std::stoi(portStr);
                 if (rawPort < 1 || rawPort > 65535) {
-                    KMS_LOG_WARN("Invalid port number '" + portStr + "'; resetting to default 8080");
-                    m_config.network.serverPort = 8080;
+                    KMS_LOG_WARN("Invalid port number '" + portStr + "'");
+                    m_config.network.serverPort = 0;
                 } else {
                     m_config.network.serverPort = static_cast<uint16_t>(rawPort);
                 }
             } catch (...) {
-                KMS_LOG_WARN("Invalid port number '" + portStr + "'; resetting to default 8080");
-                m_config.network.serverPort = 8080;
+                KMS_LOG_WARN("Invalid port number '" + portStr + "'");
+                m_config.network.serverPort = 0;
             }
         }
     }
@@ -107,40 +109,6 @@ bool ConsoleApplication::initialize() {
         m_config.network.serverHost,
         m_config.network.serverPort
     );
-
-    // 2. If endpoint is local, verify if kms-server is already running; if not, auto-launch it in background
-    if (m_config.network.serverHost == "127.0.0.1" || m_config.network.serverHost == "localhost" || m_config.network.serverHost.empty()) {
-        auto healthRes = KmsApiClient::instance().checkHealth();
-        if (!healthRes.isOk()) {
-            std::string serverExe = core::PathManager::instance().getServerExecutablePath();
-            if (std::filesystem::exists(serverExe)) {
-#ifdef _WIN32
-                std::string serverDir = std::filesystem::path(serverExe).parent_path().string();
-                std::string quotedExe = "\"" + serverExe + "\"";
-                ShellExecuteA(nullptr, "open", quotedExe.c_str(), "--headless", serverDir.c_str(), SW_HIDE);
-                KMS_LOG_INFO("Auto-launched local KMS Server daemon: " + serverExe);
-                for (int i = 0; i < 25; ++i) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                    if (KmsApiClient::instance().checkHealth().isOk()) {
-                        KMS_LOG_INFO("Local KMS Server daemon is healthy and connected.");
-                        break;
-                    }
-                }
-#else
-                std::string daemonCmd = "\"" + serverExe + "\" --headless &";
-                (void)std::system(daemonCmd.c_str());
-                KMS_LOG_INFO("Auto-launched local KMS Server daemon: " + serverExe);
-                for (int i = 0; i < 25; ++i) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                    if (KmsApiClient::instance().checkHealth().isOk()) {
-                        KMS_LOG_INFO("Local KMS Server daemon is healthy and connected.");
-                        break;
-                    }
-                }
-#endif
-            }
-        }
-    }
 
     KMS_LOG_INFO("=================================================");
     KMS_LOG_INFO("KMS CONSOLE STARTING");
@@ -192,15 +160,33 @@ int ConsoleApplication::run(int argc, char* argv[]) {
     // 2. Parse CLI arguments (overrides config file and environment)
     parseArguments(argc, argv);
 
-    // 3. Initialize console with final configuration
+    // 3. Strict validation: require explicit server configuration
+    if (m_config.network.serverHost.empty()) {
+        std::cerr << "\nERROR: KMS Console requires an explicit server endpoint configuration.\n";
+        std::cerr << "  Silent fallback to localhost/127.0.0.1 is disabled in strict role separation mode.\n";
+        std::cerr << "  Set configuration via:\n";
+        std::cerr << "    --server <host:port> or --host <host> [--port <port>]\n";
+        std::cerr << "    KMS_SERVER_HOST and KMS_SERVER_PORT environment variables\n";
+        std::cerr << "    " << core::PathManager::instance().getConsoleConfigFilePath() << "\n\n";
+        KMS_LOG_ERROR("Console startup aborted: missing explicit server configuration. Localhost fallback disabled.");
+        return 1;
+    }
+
+    if (m_config.network.serverPort == 0) {
+        std::cerr << "\nERROR: Invalid server port: 0\n";
+        KMS_LOG_ERROR("Console startup aborted: serverPort is 0");
+        return 1;
+    }
+
+    // 4. Initialize console with final configuration
     if (!initialize()) {
         KMS_LOG_ERROR("Console initialization failed");
         return 1;
     }
 
-    // 4. Launch native GUI
-    // GUI connects to server at m_config.network.serverHost:m_config.network.serverPort
-    // If server is offline, GUI displays "Server Offline" state
+    // 5. Launch native GUI
+    // GUI connects to central server at m_config.network.serverHost:m_config.network.serverPort
+    // If server is offline, GUI displays "OFFLINE" state
     if (!launchGui()) {
         KMS_LOG_ERROR("GUI launch failed");
         shutdown();

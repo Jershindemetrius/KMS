@@ -15,6 +15,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic, copy) NSString *serverHost;
 @property (nonatomic, assign) uint16_t serverPort;
+@property (nonatomic, assign) BOOL useTls;
 @property (nonatomic, copy, readonly) NSString *baseUrl;
 @property (nonatomic, copy, readonly, nullable) NSString *authToken;
 @property (nonatomic, copy, readonly, nullable) NSString *userId;

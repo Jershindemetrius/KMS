@@ -229,29 +229,13 @@ macos/MacOSPlatformFactory.cpp.s:
 	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f platform/CMakeFiles/kms_platform.dir/build.make platform/CMakeFiles/kms_platform.dir/macos/MacOSPlatformFactory.cpp.s
 .PHONY : macos/MacOSPlatformFactory.cpp.s
 
-macos/MacOSPlatformImplementations.o: macos/MacOSPlatformImplementations.cpp.o
+macos/MacOSPlatformImplementations.o: macos/MacOSPlatformImplementations.mm.o
 .PHONY : macos/MacOSPlatformImplementations.o
 
 # target to build an object file
-macos/MacOSPlatformImplementations.cpp.o:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f platform/CMakeFiles/kms_platform.dir/build.make platform/CMakeFiles/kms_platform.dir/macos/MacOSPlatformImplementations.cpp.o
-.PHONY : macos/MacOSPlatformImplementations.cpp.o
-
-macos/MacOSPlatformImplementations.i: macos/MacOSPlatformImplementations.cpp.i
-.PHONY : macos/MacOSPlatformImplementations.i
-
-# target to preprocess a source file
-macos/MacOSPlatformImplementations.cpp.i:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f platform/CMakeFiles/kms_platform.dir/build.make platform/CMakeFiles/kms_platform.dir/macos/MacOSPlatformImplementations.cpp.i
-.PHONY : macos/MacOSPlatformImplementations.cpp.i
-
-macos/MacOSPlatformImplementations.s: macos/MacOSPlatformImplementations.cpp.s
-.PHONY : macos/MacOSPlatformImplementations.s
-
-# target to generate assembly for a file
-macos/MacOSPlatformImplementations.cpp.s:
-	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f platform/CMakeFiles/kms_platform.dir/build.make platform/CMakeFiles/kms_platform.dir/macos/MacOSPlatformImplementations.cpp.s
-.PHONY : macos/MacOSPlatformImplementations.cpp.s
+macos/MacOSPlatformImplementations.mm.o:
+	cd /Users/Jivithesh/Desktop/PROJECTS/KMS/build-macos-final && $(MAKE) $(MAKESILENT) -f platform/CMakeFiles/kms_platform.dir/build.make platform/CMakeFiles/kms_platform.dir/macos/MacOSPlatformImplementations.mm.o
+.PHONY : macos/MacOSPlatformImplementations.mm.o
 
 # Help Target
 help:
@@ -273,8 +257,6 @@ help:
 	@echo "... macos/MacOSPlatformFactory.i"
 	@echo "... macos/MacOSPlatformFactory.s"
 	@echo "... macos/MacOSPlatformImplementations.o"
-	@echo "... macos/MacOSPlatformImplementations.i"
-	@echo "... macos/MacOSPlatformImplementations.s"
 .PHONY : help
 
 
