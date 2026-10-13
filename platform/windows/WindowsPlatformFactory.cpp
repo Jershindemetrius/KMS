@@ -6,6 +6,7 @@
 #include "WindowsAppRestriction.hpp"
 #include "WindowsProcessManager.hpp"
 #include "WindowsSessionManager.hpp"
+#include "WindowsCredentialStore.hpp"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -96,5 +97,10 @@ std::unique_ptr<ISessionManager> PlatformFactory::createSessionManager() {
     return std::make_unique<windows::WindowsSessionManager>();
 }
 
+std::unique_ptr<ICredentialStore> PlatformFactory::createCredentialStore() {
+    return std::make_unique<windows::WindowsCredentialStore>();
+}
+
 } // namespace kms::platform
 #endif
+

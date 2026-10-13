@@ -8,6 +8,7 @@
 #include "IProcessManager.hpp"
 #include "IPermissions.hpp"
 #include "ISessionManager.hpp"
+#include "ICredentialStore.hpp"
 #include <memory>
 
 namespace kms::platform {
@@ -33,6 +34,8 @@ public:
     [[nodiscard]] static std::unique_ptr<IProcessManager> createProcessManager();
     [[nodiscard]] static std::unique_ptr<IPermissions> createPermissions();
     [[nodiscard]] static std::unique_ptr<ISessionManager> createSessionManager();
+    [[nodiscard]] static std::unique_ptr<ICredentialStore> createCredentialStore();
 };
+
 
 } // namespace kms::platform

@@ -20,6 +20,7 @@ add_executable(kms_unit_tests
     integration/test_windows_process_restriction_session_ui.cpp
     integration/test_network_multidevice_reliability.cpp
     integration/test_windows_security_lan_verification.cpp
+    integration/test_windows_phase6_readiness.cpp
     ../apps/kms-server/http/HttpRequest.hpp
     ../apps/kms-server/http/HttpResponse.hpp
     ../apps/kms-server/http/HttpRouter.hpp

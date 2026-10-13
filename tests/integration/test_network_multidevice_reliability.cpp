@@ -207,6 +207,9 @@ static void test_07_first_time_device_registration_succeeds() {
     req.body = body.serialize();
 
     auto resp = router.route(req);
+    if (resp.statusCode != 200) {
+        std::cerr << "[DEBUG] Test 07 registration failed: status=" << resp.statusCode << " body=" << resp.body << std::endl;
+    }
     KMS_TEST_CHECK(resp.statusCode == 200, "First-time registration must return 200");
     auto respJson = core::json::Value::parse(resp.body);
     KMS_TEST_CHECK(respJson["success"].asBool() == true, "Response must report success");

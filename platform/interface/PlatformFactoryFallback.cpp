@@ -35,5 +35,10 @@ std::unique_ptr<ISessionManager> PlatformFactory::createSessionManager() {
     core::Logger::instance().error("PlatformFactory: createSessionManager() fallback called - unsupported OS platform");
     return nullptr;
 }
+std::unique_ptr<ICredentialStore> PlatformFactory::createCredentialStore() {
+    core::Logger::instance().error("PlatformFactory: createCredentialStore() fallback called - unsupported OS platform");
+    return nullptr;
+}
 
 } // namespace kms::platform
+

@@ -673,6 +673,17 @@ void AgentConnectionManager::start() {
     // One-time platform permission probe; enforcement objects are created
     // lazily by the watchdog, but surface misconfiguration early here.
     {
+        auto credStore = platform::PlatformFactory::createCredentialStore();
+        if (credStore) {
+            auto tokenRes = credStore->retrieveSecret("agent_auth_token");
+            if (tokenRes.isOk() && !tokenRes.value().empty()) {
+                std::lock_guard<std::mutex> lock(m_authMutex);
+                m_deviceAuthToken = tokenRes.value();
+                KMS_LOG_INFO("Loaded protected device authentication token from Windows DPAPI store.");
+            }
+        }
+    }
+    {
         auto perms = platform::PlatformFactory::createPermissions();
         if (!perms) {
             KMS_LOG_WARN("PlatformFactory::createPermissions() returned null - policy enforcement may be unavailable on this host");
@@ -686,6 +697,7 @@ void AgentConnectionManager::start() {
     m_loopThread = std::make_unique<std::thread>(&AgentConnectionManager::stateMachineLoop, this);
     KMS_LOG_INFO("Agent Connection Lifecycle Manager started.");
 }
+
 
 void AgentConnectionManager::stop() {
     if (!m_running) return;
@@ -802,7 +814,12 @@ void AgentConnectionManager::stateMachineLoop() {
                         if (respVal.hasKey("authToken") && respVal["authToken"].isString()) {
                             std::lock_guard<std::mutex> lock(m_authMutex);
                             m_deviceAuthToken = respVal["authToken"].asString();
+                            auto credStore = platform::PlatformFactory::createCredentialStore();
+                            if (credStore) {
+                                (void)credStore->storeSecret("agent_auth_token", m_deviceAuthToken);
+                            }
                         }
+
                         // Adopt the server's canonical device ID when the record
                         // was merged (pre-provisioned/MAC-matched with another UUID).
                         // Guarded by m_deviceIdMutex: the frame-upload thread

@@ -20,10 +20,13 @@ std::string ServerConfig::serialize() const {
     root["primaryPort"] = static_cast<int>(primaryPort);
 
     core::json::Value dbObj(core::json::Object{});
+    dbObj["storageBackend"] = database.storageBackend;
     dbObj["host"] = database.host;
     dbObj["port"] = static_cast<int>(database.port);
     dbObj["dbName"] = database.dbName;
     dbObj["user"] = database.user;
+    dbObj["connectTimeoutSeconds"] = database.connectTimeoutSeconds;
+    dbObj["sslMode"] = database.sslMode;
     // NOTE: database password is intentionally never serialized.
     // Provide it via config file "password" key (uncommitted local file only)
     // or the KMS_DB_PASSWORD environment variable.
@@ -77,19 +80,48 @@ ServerConfig ServerConfig::deserialize(std::string_view jsonStr) {
 
     if (root.hasKey("database")) {
         const auto& db = root["database"];
+        cfg.database.storageBackend = db["storageBackend"].asStringOr("postgres");
         cfg.database.host = db["host"].asStringOr("127.0.0.1");
         cfg.database.port = static_cast<uint16_t>(db["port"].asInt(5432));
         cfg.database.dbName = db["dbName"].asStringOr("kms_db");
         cfg.database.user = db["user"].asStringOr("postgres");
         cfg.database.password = db["password"].asStringOr(cfg.database.password);
         cfg.database.maxPoolSize = db["maxPoolSize"].asInt(20);
+        cfg.database.connectTimeoutSeconds = db["connectTimeoutSeconds"].asInt(5);
+        cfg.database.sslMode = db["sslMode"].asStringOr("prefer");
     }
 
+    if (const char* envBackend = std::getenv("KMS_STORAGE_BACKEND")) {
+        if (envBackend && std::strlen(envBackend) > 0) {
+            cfg.database.storageBackend = std::string(envBackend);
+        }
+    }
+    if (const char* envDbHost = std::getenv("KMS_DB_HOST")) {
+        if (envDbHost && std::strlen(envDbHost) > 0) {
+            cfg.database.host = std::string(envDbHost);
+        }
+    }
+    if (const char* envDbPort = std::getenv("KMS_DB_PORT")) {
+        if (envDbPort && std::strlen(envDbPort) > 0) {
+            try { cfg.database.port = static_cast<uint16_t>(std::stoi(envDbPort)); } catch (...) {}
+        }
+    }
+    if (const char* envDbName = std::getenv("KMS_DB_NAME")) {
+        if (envDbName && std::strlen(envDbName) > 0) {
+            cfg.database.dbName = std::string(envDbName);
+        }
+    }
+    if (const char* envDbUser = std::getenv("KMS_DB_USER")) {
+        if (envDbUser && std::strlen(envDbUser) > 0) {
+            cfg.database.user = std::string(envDbUser);
+        }
+    }
     if (const char* envDbPass = std::getenv("KMS_DB_PASSWORD")) {
         if (envDbPass && std::strlen(envDbPass) > 0) {
             cfg.database.password = std::string(envDbPass);
         }
     }
+
 
     if (root.hasKey("network")) {
         const auto& net = root["network"];
@@ -189,6 +221,36 @@ ServerConfig ServerConfig::loadFromFileOrDefault(const std::string& filePath) {
     }
 
     return cfg;
+}
+
+core::Result<void> ServerConfig::validate(bool isProduction) const {
+    if (isProduction) {
+        if (!network.enableTls) {
+            return core::Result<void>::err("Production mode requires TLS to be enabled (plaintext HTTP is forbidden)");
+        }
+        if (!fs::exists(network.tlsCertPath)) {
+            return core::Result<void>::err("Production TLS certificate file not found: " + network.tlsCertPath);
+        }
+        if (!fs::exists(network.tlsKeyPath)) {
+            return core::Result<void>::err("Production TLS private key file not found: " + network.tlsKeyPath);
+        }
+        if (database.storageBackend == "postgres" && database.sslMode == "disable") {
+            return core::Result<void>::err("Production PostgreSQL requires encrypted TLS connection (sslMode=disable forbidden)");
+        }
+        if (database.storageBackend == "json") {
+            return core::Result<void>::err("Production mode forbidden from using JSON fallback backend");
+        }
+    } else {
+        if (network.enableTls) {
+            if (!fs::exists(network.tlsCertPath)) {
+                return core::Result<void>::err("TLS certificate file not found: " + network.tlsCertPath);
+            }
+            if (!fs::exists(network.tlsKeyPath)) {
+                return core::Result<void>::err("TLS private key file not found: " + network.tlsKeyPath);
+            }
+        }
+    }
+    return core::Result<void>::ok();
 }
 
 } // namespace kms::server::config

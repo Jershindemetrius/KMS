@@ -46,6 +46,7 @@ namespace kms::tests {
     void runWindowsProcessRestrictionSessionUiTests();
     void runNetworkMultiDeviceReliabilityTests();
     void runWindowsSecurityLanVerificationTests();
+    void runWindowsPhase6ReadinessTests();
 #endif
 }
 
@@ -76,7 +77,7 @@ int main(int argc, char* argv[]) {
         "offlinedb", "secbound", "bulk", "watchdog", "scale60",
         "frames304", "reconnect", "stress-screen", "stress-res",
         "tls", "classmgmt", "hardening24", "winthread", "wininput",
-        "winproc", "winnet", "winsec"
+        "winproc", "winnet", "winsec", "winready"
     };
     if (listOnly) {
         for (const char* n : kSuiteNames) std::cout << n << "\n";
@@ -179,6 +180,9 @@ int main(int argc, char* argv[]) {
 
     // 17. Windows Security, Enrollment Hardening & Physical LAN Verification Suite (PHASE 5.1)
     if (want("winsec")) kms::tests::runWindowsSecurityLanVerificationTests();
+
+    // 18. Windows Phase 6 Readiness Suite (PostgreSQL, DPAPI, TLS, Migrations)
+    if (want("winready")) kms::tests::runWindowsPhase6ReadinessTests();
 #endif
 
     // Clean up test database file

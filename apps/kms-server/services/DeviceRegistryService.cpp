@@ -252,7 +252,9 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
             updatedDev.registeredAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         }
 
-        if (updatedDev.status == core::DeviceStatus::Approved || updatedDev.status == core::DeviceStatus::Offline ||
+        if (device.status != core::DeviceStatus::Unregistered) {
+            updatedDev.status = device.status;
+        } else if (updatedDev.status == core::DeviceStatus::Approved || updatedDev.status == core::DeviceStatus::Offline ||
             (!it->second.provisioningSecret.empty())) {
             updatedDev.status = core::DeviceStatus::Approved;
         }

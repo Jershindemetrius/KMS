@@ -205,7 +205,7 @@ DatabaseManager::~DatabaseManager() {
 core::Result<void> DatabaseManager::initialize(const std::string& dbFilePath) {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (core::PathManager::instance().isViewerMode()) {
-        KMS_LOG_INFO("KMS Database Engine operating in VIEWER mode (skipping local kms_database.json, querying Primary server via API).");
+        KMS_LOG_INFO("KMS Database Engine operating in VIEWER mode (skipping local persistence, querying Primary server via API).");
         m_initialized = true;
         m_connected = true;
         return core::Result<void>::ok();
@@ -220,14 +220,110 @@ core::Result<void> DatabaseManager::initialize(const std::string& dbFilePath) {
         m_config.filePath = resolveSafeDatabasePath("");
     }
 
+    // Explicit environment variable overrides
+    const char* envBackend = std::getenv("KMS_STORAGE_BACKEND");
+    if (envBackend && std::strlen(envBackend) > 0) {
+        m_config.storageBackend = envBackend;
+    } else if (!dbFilePath.empty() && (dbFilePath.ends_with(".json") || dbFilePath.find(".json") != std::string::npos)) {
+        m_config.storageBackend = "json";
+    }
+
+    if (const char* envHost = std::getenv("KMS_DB_HOST")) m_config.host = envHost;
+    if (const char* envPort = std::getenv("KMS_DB_PORT")) { try { m_config.port = static_cast<uint16_t>(std::stoi(envPort)); } catch(...) {} }
+    if (const char* envName = std::getenv("KMS_DB_NAME")) m_config.dbName = envName;
+    if (const char* envUser = std::getenv("KMS_DB_USER")) m_config.user = envUser;
+    if (const char* envPass = std::getenv("KMS_DB_PASSWORD")) m_config.password = envPass;
+
     if (m_initialized) {
         return core::Result<void>::ok();
     }
 
+    // 1. PostgreSQL Authoritative Storage Backend
+    if (m_config.storageBackend == "postgres") {
+        PostgresConfig pgCfg;
+        pgCfg.host = m_config.host;
+        pgCfg.port = m_config.port;
+        pgCfg.dbName = m_config.dbName;
+        pgCfg.user = m_config.user;
+        pgCfg.password = m_config.password;
+        pgCfg.connectTimeoutSeconds = m_config.connectTimeoutSeconds;
+        pgCfg.sslMode = m_config.sslMode;
+
+        m_postgresClient = std::make_unique<PostgresClient>(pgCfg);
+        auto connRes = m_postgresClient->connect();
+        if (!connRes.isOk()) {
+            KMS_LOG_ERROR("FATAL: PostgreSQL storage mode required but connection failed: " + connRes.error());
+            m_initialized = false;
+            m_connected = false;
+            return connRes;
+        }
+
+        auto migRes = m_postgresClient->runMigrations();
+        if (!migRes.isOk()) {
+            KMS_LOG_ERROR("FATAL: PostgreSQL schema migrations failed: " + migRes.error());
+            m_initialized = false;
+            m_connected = false;
+            return migRes;
+        }
+
+        // Cache initial records from PostgreSQL into memory
+        auto pgUsers = m_postgresClient->getAllUsers();
+        m_users.clear();
+        for (const auto& u : pgUsers) {
+            m_users[u.userId] = u;
+        }
+        rebuildUserIndices_locked();
+
+        auto pgClasses = m_postgresClient->getAllClasses(true);
+        m_classes.clear();
+        for (const auto& c : pgClasses) {
+            m_classes[c.classId] = c;
+        }
+
+        auto pgDevices = m_postgresClient->getAllDevices();
+        m_devices.clear();
+        for (const auto& d : pgDevices) {
+            m_devices[d.deviceId] = d;
+        }
+
+        auto pgSessions = m_postgresClient->getAllSessions();
+        m_sessions.clear();
+        for (const auto& s : pgSessions) {
+            m_sessions[s.sessionId] = s;
+        }
+
+        m_dbVersion = m_postgresClient->getDatabaseVersion();
+
+        if (m_users.empty()) {
+            const char* envAdminPass = std::getenv("KMS_ADMIN_INITIAL_PASSWORD");
+            if (envAdminPass && std::strlen(envAdminPass) > 0) {
+                core::UserRecord admin;
+                admin.userId = "admin-001";
+                admin.username = "admin@karunya.edu";
+                admin.email = "admin@karunya.edu";
+                admin.passwordHash = core::security::CryptoUtils::hashPassword(envAdminPass);
+                admin.fullName = "System Administrator";
+                admin.role = core::UserRole::Admin;
+                admin.isActive = true;
+                admin.department = "IT Infrastructure & Security";
+                admin.mustChangePassword = true;
+                (void)m_postgresClient->saveUser(admin);
+                m_users[admin.userId] = admin;
+                rebuildUserIndices_locked();
+                KMS_LOG_INFO("Database seeded initial administrator in PostgreSQL from KMS_ADMIN_INITIAL_PASSWORD");
+            }
+        }
+
+        m_initialized = true;
+        m_connected = true;
+        KMS_LOG_INFO("KMS Storage Mode: POSTGRESQL (Authoritative Persistence Engine Active: " + m_config.host + ":" + std::to_string(m_config.port) + "/" + m_config.dbName + ")");
+        return core::Result<void>::ok();
+    }
+
+    // 2. Transactional JSON Persistent Storage Engine
     auto loadRes = loadFromDisk_locked();
     if (!loadRes.isOk()) {
         std::error_code ec;
-        // If error indicates unrecoverable corruption or quarantine, fail closed immediately
         if (loadRes.error().find("Corrupted database") != std::string::npos ||
             loadRes.error().find("DATABASE_CORRUPTION") != std::string::npos) {
             KMS_LOG_ERROR("Database file exists but could not be loaded or recovered: " + loadRes.error());
@@ -249,7 +345,7 @@ core::Result<void> DatabaseManager::initialize(const std::string& dbFilePath) {
 
     m_initialized = true;
     m_connected = true;
-    KMS_LOG_INFO("KMS Database Engine initialized at: " + m_config.filePath + " (Users: " + std::to_string(m_users.size()) + ", Classes: " + std::to_string(m_classes.size()) + ", Devices: " + std::to_string(m_devices.size()) + ")");
+    KMS_LOG_INFO("KMS Storage Mode: JSON_FILE (Development Fallback: " + m_config.filePath + " Users: " + std::to_string(m_users.size()) + ", Classes: " + std::to_string(m_classes.size()) + ", Devices: " + std::to_string(m_devices.size()) + ")");
     return core::Result<void>::ok();
 }
 
@@ -260,21 +356,89 @@ core::Result<void> DatabaseManager::connect() {
 void DatabaseManager::disconnect() {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_connected) {
-        (void)saveToDisk_locked();
+        if (m_config.storageBackend == "postgres" && m_postgresClient) {
+            m_postgresClient->disconnect();
+            KMS_LOG_INFO("KMS PostgreSQL database disconnected.");
+        } else {
+            (void)saveToDisk_locked();
+            KMS_LOG_INFO("KMS Database Engine disconnected and flushed to disk.");
+        }
         m_connected = false;
-        KMS_LOG_INFO("KMS Database Engine disconnected and flushed to disk.");
     }
     m_initialized = false;
 }
 
 bool DatabaseManager::isConnected() const noexcept {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_config.storageBackend == "postgres") {
+        return m_connected && m_postgresClient && m_postgresClient->isConnected();
+    }
     return m_connected;
 }
 
 core::Result<void> DatabaseManager::runMigrations() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_config.storageBackend == "postgres" && m_postgresClient) {
+        return m_postgresClient->runMigrations();
+    }
     KMS_LOG_INFO("Executing database migrations: v1.0.0 JSON persistent storage ready.");
     return core::Result<void>::ok();
 }
+
+std::string DatabaseManager::getStorageBackend() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_config.storageBackend;
+}
+
+void DatabaseManager::setStorageBackend(const std::string& backend) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_config.storageBackend != backend) {
+        m_config.storageBackend = backend;
+        m_initialized = false;
+        m_connected = false;
+    }
+}
+
+PostgresClient* DatabaseManager::getPostgresClient() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_postgresClient.get();
+}
+
+core::Result<PostgresClient::MigrationStats> DatabaseManager::migrateJsonToPostgres(const std::string& jsonPath) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_postgresClient || !m_postgresClient->isConnected()) {
+        PostgresConfig pgCfg;
+        pgCfg.host = m_config.host;
+        pgCfg.port = m_config.port;
+        pgCfg.dbName = m_config.dbName;
+        pgCfg.user = m_config.user;
+        pgCfg.password = m_config.password;
+        pgCfg.connectTimeoutSeconds = m_config.connectTimeoutSeconds;
+        pgCfg.sslMode = m_config.sslMode;
+        m_postgresClient = std::make_unique<PostgresClient>(pgCfg);
+        auto cRes = m_postgresClient->connect();
+        if (!cRes.isOk()) {
+            return core::Result<PostgresClient::MigrationStats>::err("PostgreSQL connection failed before migration: " + cRes.error());
+        }
+    }
+    std::string path = jsonPath.empty() ? m_config.filePath : jsonPath;
+    auto res = m_postgresClient->migrateFromJson(path);
+    if (res.isOk()) {
+        auto pgUsers = m_postgresClient->getAllUsers();
+        m_users.clear();
+        for (const auto& u : pgUsers) m_users[u.userId] = u;
+        rebuildUserIndices_locked();
+        auto pgClasses = m_postgresClient->getAllClasses(true);
+        m_classes.clear();
+        for (const auto& c : pgClasses) m_classes[c.classId] = c;
+        auto pgDevices = m_postgresClient->getAllDevices();
+        m_devices.clear();
+        for (const auto& d : pgDevices) m_devices[d.deviceId] = d;
+        m_dbVersion = m_postgresClient->getDatabaseVersion();
+    }
+    return res;
+}
+
 
 void DatabaseManager::setDatabaseFilePath(const std::string& path) {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -688,9 +852,51 @@ core::Result<void> DatabaseManager::commitCandidateState_locked(
     std::map<core::DeviceId, core::DeviceInfo> devices,
     uint64_t candidateVersion) {
 
+    if (m_config.storageBackend == "postgres" && m_postgresClient) {
+        auto txRes = m_postgresClient->beginTransaction();
+        if (!txRes.isOk()) return txRes;
+
+        for (const auto& [_, u] : users) {
+            auto sRes = m_postgresClient->saveUser(u);
+            if (!sRes.isOk()) {
+                (void)m_postgresClient->rollbackTransaction();
+                return sRes;
+            }
+        }
+        for (const auto& [_, c] : classes) {
+            auto sRes = m_postgresClient->saveClass(c);
+            if (!sRes.isOk()) {
+                (void)m_postgresClient->rollbackTransaction();
+                return sRes;
+            }
+        }
+        for (const auto& [_, d] : devices) {
+            auto sRes = m_postgresClient->saveDevice(d);
+            if (!sRes.isOk()) {
+                (void)m_postgresClient->rollbackTransaction();
+                return sRes;
+            }
+        }
+        m_postgresClient->setDatabaseVersion(candidateVersion);
+
+        auto commitRes = m_postgresClient->commitTransaction();
+        if (!commitRes.isOk()) {
+            (void)m_postgresClient->rollbackTransaction();
+            return commitRes;
+        }
+
+        m_users = std::move(users);
+        m_classes = std::move(classes);
+        m_devices = std::move(devices);
+        m_dbVersion = candidateVersion;
+        rebuildUserIndices_locked();
+        return core::Result<void>::ok();
+    }
+
     std::string path = m_config.filePath;
 
     core::json::Value root(core::json::Object{});
+
 
     // Metadata
     core::json::Value meta(core::json::Object{});
@@ -1298,6 +1504,15 @@ std::optional<core::DeviceInfo> DatabaseManager::getDeviceById(const core::Devic
 
 void DatabaseManager::saveAuditEvent(const core::AuditEvent& event) {
     std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_config.storageBackend == "postgres" && m_postgresClient) {
+        m_postgresClient->saveAuditEvent(event);
+        m_auditEvents.push_back(event);
+        if (m_auditEvents.size() > 5000) {
+            m_auditEvents.erase(m_auditEvents.begin(), m_auditEvents.begin() + 1000);
+        }
+        return;
+    }
+
     m_auditEvents.push_back(event);
     if (m_auditEvents.size() > 5000) {
         m_auditEvents.erase(m_auditEvents.begin(), m_auditEvents.begin() + 1000);
@@ -1327,6 +1542,7 @@ void DatabaseManager::saveAuditEvent(const core::AuditEvent& event) {
         (void)saveToDisk_locked();
     }
 }
+
 
 std::vector<core::AuditEvent> DatabaseManager::getRecentAuditEvents(size_t limit) const {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -1367,9 +1583,18 @@ void DatabaseManager::incrementDatabaseVersion() noexcept {
 
 core::Result<void> DatabaseManager::saveSession(const core::MonitoringSession& session) {
     std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_config.storageBackend == "postgres" && m_postgresClient) {
+        auto pgRes = m_postgresClient->saveSession(session);
+        if (!pgRes.isOk()) {
+            return pgRes;
+        }
+        m_sessions[session.sessionId] = session;
+        return core::Result<void>::ok();
+    }
     m_sessions[session.sessionId] = session;
     return saveToDisk_locked();
 }
+
 
 std::vector<core::MonitoringSession> DatabaseManager::getAllSessions() const {
     std::lock_guard<std::mutex> lock(m_mutex);

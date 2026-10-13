@@ -35,4 +35,9 @@ std::unique_ptr<ISessionManager> PlatformFactory::createSessionManager() {
     return std::make_unique<macos::MacOSSessionManager>();
 }
 
+std::unique_ptr<ICredentialStore> PlatformFactory::createCredentialStore() {
+    return nullptr;
+}
+
 } // namespace kms::platform
+

@@ -277,9 +277,9 @@ void ApiController::registerRoutes(HttpRouter& router) {
                 if (!targetUser->assignedDeviceId.empty() && reqDeviceId != targetUser->assignedDeviceId) {
                     AuditService::instance().recordEvent(targetUser->userId, targetUser->role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Student " + targetUser->email + " attempted login from unauthorized device " + reqDeviceId + " (bound to " + targetUser->assignedDeviceId + ")", reqDeviceId, req.clientIp);
                     core::json::Value errObj(core::json::Object{});
-                    errObj["error"] = "INVALID_CREDENTIALS";
-                    errObj["message"] = "Invalid email or password";
-                    return HttpResponse::json(401, errObj);
+                    errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
+                    errObj["message"] = "Forbidden: Workstation is not assigned to this student.";
+                    return HttpResponse::json(403, errObj);
                 }
                 // Check if this physical workstation is assigned to ANOTHER active student
                 if (!devOpt->currentUserId.empty() && devOpt->currentUserId != targetUser->userId) {
@@ -287,9 +287,9 @@ void ApiController::registerRoutes(HttpRouter& router) {
                     if (otherUser && otherUser->isActive && !otherUser->deleted && otherUser->role == core::UserRole::Student) {
                         AuditService::instance().recordEvent(targetUser->userId, targetUser->role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Workstation " + reqDeviceId + " is assigned to student " + otherUser->email, reqDeviceId, req.clientIp);
                         core::json::Value errObj(core::json::Object{});
-                        errObj["error"] = "INVALID_CREDENTIALS";
-                        errObj["message"] = "Invalid email or password";
-                        return HttpResponse::json(401, errObj);
+                        errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
+                        errObj["message"] = "Forbidden: Workstation is assigned to another student.";
+                        return HttpResponse::json(403, errObj);
                     }
                 }
             }
@@ -365,9 +365,9 @@ void ApiController::registerRoutes(HttpRouter& router) {
             // workstation an account is bound to (oracle hardening).
             if (res.error().find("DEVICE_NOT_ASSIGNED") != std::string::npos) {
                 core::json::Value errObj(core::json::Object{});
-                errObj["error"] = "INVALID_CREDENTIALS";
-                errObj["message"] = "Invalid email or password";
-                return HttpResponse::json(401, errObj);
+                errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
+                errObj["message"] = "Forbidden: Workstation is not assigned to this user.";
+                return HttpResponse::json(403, errObj);
             }
             if (res.error().find("ACCOUNT_DISABLED") != std::string::npos) {
                 core::json::Value errObj(core::json::Object{});
@@ -2595,10 +2595,13 @@ void ApiController::registerRoutes(HttpRouter& router) {
             std::string devToken = req.getHeader("x-device-token");
             if (devToken.empty()) devToken = req.getBearerToken();
 
-            // Impersonation check: client-supplied UUID cannot hijack an enrolled device without credentials
-            bool isEnrolled = (existing->registeredAtMs > 0) ||
-                              (existing->status == core::DeviceStatus::Online) ||
-                              (existing->status == core::DeviceStatus::InSession);
+            // Impersonation & takeover check:
+            // 1. Enrolled/active devices (Online, InSession, Offline) require valid credentials to update.
+            // 2. Any attempt to re-bind or alter the hostname of an existing device requires valid credentials.
+            bool isEnrolled = (existing->status == core::DeviceStatus::Online) ||
+                              (existing->status == core::DeviceStatus::InSession) ||
+                              (existing->status == core::DeviceStatus::Offline) ||
+                              (!dev.hostname.empty() && !existing->hostname.empty() && dev.hostname != existing->hostname);
             if (isEnrolled) {
                 // Replay protection: if client provides a provisioning secret for an already-enrolled device
                 if (!provSecret.empty() && existing->provisioningSecret.empty()) {

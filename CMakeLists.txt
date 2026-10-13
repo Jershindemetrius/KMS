@@ -44,6 +44,24 @@ else()
     message(WARNING "[KMS] OpenSSL not found - vcpkg is still building. Once vcpkg finishes and populates packages/, reconfigure CMake.")
 endif()
 
+# PostgreSQL 16 Integration for Production Persistence
+set(PostgreSQL_ADDITIONAL_VERSIONS "16" "15" "14")
+find_package(PostgreSQL QUIET)
+if(NOT PostgreSQL_FOUND AND WIN32)
+    if(EXISTS "C:/Program Files/PostgreSQL/16/include/libpq-fe.h")
+        set(PostgreSQL_INCLUDE_DIRS "C:/Program Files/PostgreSQL/16/include")
+        set(PostgreSQL_LIBRARIES "C:/Program Files/PostgreSQL/16/lib/libpq.lib")
+        set(PostgreSQL_FOUND TRUE)
+    endif()
+endif()
+
+if(PostgreSQL_FOUND)
+    message(STATUS "[KMS] PostgreSQL found: ${PostgreSQL_LIBRARIES}")
+    add_compile_definitions(KMS_POSTGRES_SUPPORT=1)
+else()
+    message(STATUS "[KMS] PostgreSQL not found - build will proceed without native libpq runtime")
+endif()
+
 # Optional Qt6 search with status reporting
 find_package(Qt6 6.2 COMPONENTS Core Network Sql QUIET)
 if(Qt6_FOUND)
@@ -51,6 +69,7 @@ if(Qt6_FOUND)
 else()
     message(STATUS "[KMS] Qt6 not found in default paths - using modern C++20 fallback modules for Phase 0")
 endif()
+
 
 
 # Include Core Components

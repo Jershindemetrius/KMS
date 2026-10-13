@@ -332,8 +332,10 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
     KMS_LOG_INFO("KMS SERVER STARTING [PRIMARY MODE]");
     KMS_LOG_INFO("Authority:");
     KMS_LOG_INFO("  THIS INSTANCE");
+    KMS_LOG_INFO("Storage Backend:");
+    KMS_LOG_INFO("  " + m_config.database.storageBackend + (m_config.database.storageBackend == "postgres" ? " [PostgreSQL Authoritative]" : " [JSON Offline/Dev]"));
     KMS_LOG_INFO("Database:");
-    KMS_LOG_INFO("  " + dbPath);
+    KMS_LOG_INFO("  " + (m_config.database.storageBackend == "postgres" ? (m_config.database.host + ":" + std::to_string(m_config.database.port) + "/" + m_config.database.dbName) : dbPath));
     KMS_LOG_INFO("API:");
     KMS_LOG_INFO("  " + apiEndpoint);
     KMS_LOG_INFO("UDP Beacon 5353:");
@@ -348,12 +350,15 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
     }
 
     // 3. DatabaseManager initialization (Single Authoritative Database)
-    if (!db::DatabaseManager::instance().initialize(dbPath)) {
-        m_lastError = "KMS Database initialization failed for " + dbPath + ". See server log for details.";
+    db::DatabaseManager::instance().setStorageBackend(m_config.database.storageBackend);
+    auto initRes = db::DatabaseManager::instance().initialize(dbPath);
+    if (!initRes.isOk()) {
+        m_lastError = "KMS Database initialization failed for " + dbPath + ": " + initRes.error();
         KMS_LOG_ERROR(m_lastError);
         shutdown();
         return false;
     }
+
 
     // 4. Embedded Authoritative HTTP REST API Server
     uint16_t effectivePort = m_config.network.enableTls ? m_config.network.httpsPort : m_config.network.httpPort;
@@ -515,8 +520,10 @@ void ServerApplication::shutdown() {
     if (m_httpServer && m_httpServer->isRunning()) {
         m_httpServer->stop();
     }
+    db::DatabaseManager::instance().disconnect();
     releaseAuthorityLock();
     KMS_LOG_INFO("KMS Server shutting down gracefully.");
 }
+
 
 } // namespace kms::server

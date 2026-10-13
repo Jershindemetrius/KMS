@@ -31,6 +31,15 @@ AgentRegistrationService::AgentRegistrationService(std::string identityFilePath)
 }
 
 core::DeviceId AgentRegistrationService::loadOrCreatePermanentDeviceId() {
+    auto credStore = platform::PlatformFactory::createCredentialStore();
+    if (credStore) {
+        auto secRes = credStore->retrieveSecret("agent_permanent_device_id");
+        if (secRes.isOk() && !secRes.value().empty()) {
+            KMS_LOG_INFO("Loaded permanent KMS Device ID from secure DPAPI store: " + secRes.value());
+            return secRes.value();
+        }
+    }
+
     std::ifstream inFile(m_identityFilePath);
     if (inFile.is_open()) {
         std::stringstream buffer;
@@ -40,6 +49,9 @@ core::DeviceId AgentRegistrationService::loadOrCreatePermanentDeviceId() {
             std::string savedId = val["deviceId"].asString();
             if (!savedId.empty()) {
                 KMS_LOG_INFO("Loaded permanent KMS Device ID from vault: " + savedId);
+                if (credStore) {
+                    (void)credStore->storeSecret("agent_permanent_device_id", savedId);
+                }
                 return savedId;
             }
         }
@@ -54,9 +66,15 @@ core::DeviceId AgentRegistrationService::loadOrCreatePermanentDeviceId() {
 }
 
 void AgentRegistrationService::persistDeviceId(const std::string& identityFilePath, const std::string& deviceId) {
+    auto credStore = platform::PlatformFactory::createCredentialStore();
+    if (credStore) {
+        (void)credStore->storeSecret("agent_permanent_device_id", deviceId);
+    }
+
     core::json::Value val(core::json::Object{});
     val["deviceId"] = deviceId;
     val["created"] = true;
+
 
     try {
         if (auto p = std::filesystem::path(identityFilePath).parent_path(); !p.empty()) {

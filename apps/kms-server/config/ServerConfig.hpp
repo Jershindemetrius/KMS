@@ -1,19 +1,24 @@
 #pragma once
 
 #include "core/common/Constants.hpp"
+#include "core/common/Result.hpp"
 #include <string>
 #include <cstdint>
 
 namespace kms::server::config {
 
 struct DatabaseSettings {
+    std::string storageBackend{"postgres"}; // "postgres" or "json"
     std::string host{"127.0.0.1"};
     uint16_t port{5432};
     std::string dbName{"kms_db"};
     std::string user{"postgres"};
-    std::string password{"postgres"};
+    std::string password{""};
     int maxPoolSize{20};
+    int connectTimeoutSeconds{5};
+    std::string sslMode{"prefer"};
 };
+
 
 struct NetworkSettings {
     std::string bindAddress{"0.0.0.0"};
@@ -46,6 +51,7 @@ struct ServerConfig {
     [[nodiscard]] std::string serialize() const;
     [[nodiscard]] static ServerConfig deserialize(std::string_view jsonStr);
     [[nodiscard]] static ServerConfig loadFromFileOrDefault(const std::string& filePath = "configs/server_config.json");
+    [[nodiscard]] core::Result<void> validate(bool isProduction = false) const;
 };
 
 } // namespace kms::server::config
