@@ -57,7 +57,12 @@ void runMacOSPhase5Tests() {
     std::cout << "RUNNING MACOS PHASE 5: RELEASE HARDENING & VALIDATION" << std::endl;
     std::cout << "========================================================\n" << std::endl;
 
-    const std::string repoRoot = fs::current_path().string();
+    fs::path searchRoot = fs::current_path();
+    while (!searchRoot.empty() && !fs::exists(searchRoot / "installer" / "macos" / "build_dmg.sh")) {
+        if (searchRoot.parent_path() == searchRoot) break;
+        searchRoot = searchRoot.parent_path();
+    }
+    const std::string repoRoot = searchRoot.string();
     const std::string buildDmgScript = repoRoot + "/installer/macos/build_dmg.sh";
     std::string canonicalBuildDir = repoRoot + "/build-macos-final";
     if (!fs::exists(canonicalBuildDir + "/apps/kms-server/kms-server")) {
