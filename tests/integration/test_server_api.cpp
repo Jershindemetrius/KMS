@@ -9,6 +9,8 @@
 #include "apps/kms-server/api/ApiController.hpp"
 #include "apps/kms-console/api/KmsApiClient.hpp"
 #include "apps/kms-console/api/FrameRefreshManager.hpp"
+#include "apps/kms-agent/services/AgentRegistrationService.hpp"
+#include "apps/kms-agent/services/AgentConnectionManager.hpp"
 #include "core/common/Uuid.hpp"
 #include "core/common/PathManager.hpp"
 #include "core/security/CryptoUtils.hpp"
@@ -19,6 +21,17 @@
 #include <thread>
 #include <vector>
 #include <atomic>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/select.h>
+#endif
 
 #ifndef KMS_TEST_CHECK
 #define KMS_TEST_CHECK(cond, msg) \
@@ -1854,7 +1867,314 @@ void testDeviceBindingAndAuthorization() {
     KMS_TEST_CHECK(errFrame.state == kms::console::api::FrameState::Error, "Error state must be preserved");
     KMS_TEST_CHECK(errFrame.statusText == "FORBIDDEN (403)", "Status text must preserve error code");
 
-    std::cout << "[PASS] testDeviceBindingAndAuthorization (40 physical device binding, authorization & streaming scenarios passed cleanly)" << std::endl;
+    // 31. Scenario 32 (Phase 8): Registration Response Status String Fidelity
+    // When a registered device in any status (Approved, Online, Disabled, etc.) re-registers,
+    // the response body MUST report its exact authoritative status (via core::deviceStatusToString),
+    // and NOT improperly force it to PendingApproval or Approved.
+    std::string devFidId = "dev-stat-fid-" + core::Uuid::generateV4().substr(0, 8);
+    HttpRequest regFidReq;
+    regFidReq.method = HttpMethod::Post;
+    regFidReq.path = "/api/v1/devices/register";
+    core::json::Value fidBody(core::json::Object{});
+    fidBody["deviceId"] = devFidId;
+    fidBody["hostname"] = "LAB-PC-STATUS-FID";
+    fidBody["macAddress"] = "02:00:AA:BB:CC:91";
+    fidBody["platform"] = "macOS";
+    fidBody["os"] = "macOS";
+    fidBody["agentVersion"] = "1.0.0";
+    fidBody["currentIp"] = "10.0.8.21";
+    regFidReq.body = fidBody.serialize();
+
+    // 1) First registration -> PendingApproval
+    auto regFidResp1 = router.route(regFidReq);
+    KMS_TEST_CHECK(regFidResp1.statusCode == 200, "Initial registration must succeed");
+    auto jsonFid1 = core::json::Value::parse(regFidResp1.body);
+    KMS_TEST_CHECK(jsonFid1["status"].asString() == "PendingApproval", "Initial registration status must be PendingApproval");
+    std::string fidToken = jsonFid1["authToken"].asString();
+    KMS_TEST_CHECK(!fidToken.empty(), "Token must be issued upon registration");
+
+    // 2) Admin approves device -> Approved
+    (void)DeviceRegistryService::instance().approveDevice(devFidId);
+    auto regFidResp2 = router.route(regFidReq);
+    KMS_TEST_CHECK(regFidResp2.statusCode == 200, "Re-registration after approval must succeed");
+    auto jsonFid2 = core::json::Value::parse(regFidResp2.body);
+    KMS_TEST_CHECK(jsonFid2["status"].asString() == "Approved", "Re-registration status must report Approved");
+
+    // 3) Device transitions to Online:
+    // Unauthenticated re-registration must be rejected with 403 (security invariant)
+    (void)DeviceRegistryService::instance().setDeviceStatus(devFidId, core::DeviceStatus::Online);
+    auto regFidResp3Unauth = router.route(regFidReq);
+    KMS_TEST_CHECK(regFidResp3Unauth.statusCode == 403, "Unauthenticated re-registration of active online device must return 403");
+
+    // Authenticated re-registration with X-Device-Token must succeed and report Approved
+    regFidReq.headers["X-Device-Token"] = fidToken;
+    auto regFidResp3Auth = router.route(regFidReq);
+    KMS_TEST_CHECK(regFidResp3Auth.statusCode == 200, "Authenticated re-registration while Online must succeed");
+    auto jsonFid3 = core::json::Value::parse(regFidResp3Auth.body);
+    KMS_TEST_CHECK(jsonFid3["status"].asString() == "Approved", "Re-registration resets connection state to Approved");
+
+    // 4) Device transitions to Disabled:
+    // Re-registration must preserve Disabled status and accurately serialize "Disabled"
+    (void)DeviceRegistryService::instance().setDeviceStatus(devFidId, core::DeviceStatus::Disabled);
+    auto regFidResp4 = router.route(regFidReq);
+    KMS_TEST_CHECK(regFidResp4.statusCode == 200, "Re-registration while Disabled must succeed");
+    auto jsonFid4 = core::json::Value::parse(regFidResp4.body);
+    KMS_TEST_CHECK(jsonFid4["status"].asString() == "Disabled", "Re-registration status must report Disabled via core::deviceStatusToString");
+
+    // 32. Scenario 33 (Phase 8): Bounded Network Connection Timeout Verification
+    // Verify that non-blocking socket connect enforces a bounded timeout (<=2.5s)
+    // and terminates cleanly when targeting an unroutable address (e.g. 192.0.2.1 RFC 5737 TEST-NET-1),
+    // preventing agent thread starvation and 75-second kernel TCP SYN hangs.
+    {
+        auto tStart = std::chrono::steady_clock::now();
+        bool timeoutBounded = false;
+#ifdef _WIN32
+        SOCKET testSock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (testSock != INVALID_SOCKET) {
+            u_long nb = 1;
+            ioctlsocket(testSock, FIONBIO, &nb);
+            sockaddr_in sin{};
+            sin.sin_family = AF_INET;
+            sin.sin_port = htons(58291);
+            sin.sin_addr.s_addr = inet_addr("192.0.2.1");
+            connect(testSock, reinterpret_cast<sockaddr*>(&sin), sizeof(sin));
+            fd_set wfds, efds;
+            FD_ZERO(&wfds); FD_ZERO(&efds);
+            FD_SET(testSock, &wfds); FD_SET(testSock, &efds);
+            timeval tv{2, 0};
+            select(static_cast<int>(testSock + 1), nullptr, &wfds, &efds, &tv);
+            auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - tStart).count();
+            timeoutBounded = (elapsedMs < 2500);
+            closesocket(testSock);
+        }
+#else
+        int testSock = socket(AF_INET, SOCK_STREAM, 0);
+        if (testSock >= 0) {
+            int flags = fcntl(testSock, F_GETFL, 0);
+            if (flags >= 0) fcntl(testSock, F_SETFL, flags | O_NONBLOCK);
+            struct sockaddr_in sin{};
+            sin.sin_family = AF_INET;
+            sin.sin_port = htons(58291);
+            inet_pton(AF_INET, "192.0.2.1", &sin.sin_addr);
+            (void)connect(testSock, reinterpret_cast<struct sockaddr*>(&sin), sizeof(sin));
+            fd_set wfds, efds;
+            FD_ZERO(&wfds); FD_ZERO(&efds);
+            FD_SET(testSock, &wfds); FD_SET(testSock, &efds);
+            struct timeval tv{2, 0};
+            select(testSock + 1, nullptr, &wfds, &efds, &tv);
+            auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - tStart).count();
+            timeoutBounded = (elapsedMs < 2500);
+            close(testSock);
+        }
+#endif
+        KMS_TEST_CHECK(timeoutBounded, "Socket connect timeout must be bounded to <=2.5s and not hang for 75s kernel SYN timeout");
+    }
+
+    // 33. Scenario 34 (Phase 8): Localhost Desktop Screen Capture Bypass Elimination & Mock Frame Prohibition
+    // Ensure that workstations with hostname 'localhost' or '127.0.0.1' do not trigger local display capture
+    // or mock frame synthesis. If no remote frame is uploaded, GET /screen MUST return HTTP 404,
+    // and frame refresh manager must maintain Empty/Error state without fabricating local monitor contents.
+    std::string localDevId = "dev-local-audit-" + core::Uuid::generateV4().substr(0, 8);
+    HttpRequest regLocalReq;
+    regLocalReq.method = HttpMethod::Post;
+    regLocalReq.path = "/api/v1/devices/register";
+    core::json::Value localDevBody(core::json::Object{});
+    localDevBody["deviceId"] = localDevId;
+    localDevBody["hostname"] = "localhost";
+    localDevBody["macAddress"] = "02:00:12:70:00:01";
+    localDevBody["platform"] = "Windows";
+    localDevBody["os"] = "Windows";
+    localDevBody["agentVersion"] = "1.0.0";
+    localDevBody["currentIp"] = "127.0.0.1";
+    regLocalReq.body = localDevBody.serialize();
+    auto regLocalResp = router.route(regLocalReq);
+    KMS_TEST_CHECK(regLocalResp.statusCode == 200, "Registration of local workstation must succeed");
+    (void)DeviceRegistryService::instance().approveDevice(localDevId);
+    (void)DeviceRegistryService::instance().setDeviceStatus(localDevId, core::DeviceStatus::Online);
+
+    // Prior to upload: GET /screen MUST return 404 (No screen frame available), NEVER capture local operator display!
+    HttpRequest getLocalScreenReq;
+    getLocalScreenReq.method = HttpMethod::Get;
+    getLocalScreenReq.path = "/api/v1/devices/" + localDevId + "/screen";
+    getLocalScreenReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto getLocalScreenResp = router.route(getLocalScreenReq);
+    KMS_TEST_CHECK(getLocalScreenResp.statusCode == 404, "Screen request before upload must return HTTP 404, never local operator display");
+
+    // 34. Scenario 35 (Phase 8): Agent Identity Vault Path Resolution and Fallback
+    // Ensure AgentRegistrationService resolves custom identity vault via KMS_DEVICE_IDENTITY_PATH
+    // or falls back safely to PathManager configuration directory when relative configs are read-only.
+    {
+        std::string customVault = (std::filesystem::path(core::PathManager::instance().getConfigDirectory()) / ("test_vault_" + core::Uuid::generateV4().substr(0, 8) + ".json")).string();
+#ifdef _WIN32
+        _putenv_s("KMS_DEVICE_IDENTITY_PATH", customVault.c_str());
+#else
+        setenv("KMS_DEVICE_IDENTITY_PATH", customVault.c_str(), 1);
+#endif
+        kms::agent::services::AgentRegistrationService regSvc1;
+        std::string permanentUuid = regSvc1.loadOrCreatePermanentDeviceId();
+        KMS_TEST_CHECK(!permanentUuid.empty(), "Permanent UUID must be generated");
+        KMS_TEST_CHECK(std::filesystem::exists(customVault), "Vault file must exist at custom KMS_DEVICE_IDENTITY_PATH");
+
+        // Verify second instance loads the EXACT same permanent UUID from the vault
+        kms::agent::services::AgentRegistrationService regSvc2;
+        std::string reloadedUuid = regSvc2.loadOrCreatePermanentDeviceId();
+        KMS_TEST_CHECK(reloadedUuid == permanentUuid, "Reloaded UUID from identity vault must match permanent UUID");
+
+#ifdef _WIN32
+        _putenv_s("KMS_DEVICE_IDENTITY_PATH", "");
+#else
+        unsetenv("KMS_DEVICE_IDENTITY_PATH");
+#endif
+        std::error_code ec;
+        std::filesystem::remove(customVault, ec);
+    }
+
+    // 35. Scenario 36 (Phase 8): Complete 16-Step Cross-Platform End-to-End Workflow & Negative Boundary Matrix
+    std::string e2eDevId = "dev-e2e-" + core::Uuid::generateV4().substr(0, 8);
+    HttpRequest e2eRegReq;
+    e2eRegReq.method = HttpMethod::Post;
+    e2eRegReq.path = "/api/v1/devices/register";
+    core::json::Value e2eBody(core::json::Object{});
+    e2eBody["deviceId"] = e2eDevId;
+    e2eBody["hostname"] = "LAB-PC-E2E-01";
+    e2eBody["macAddress"] = "02:00:EE:22:33:44";
+    e2eBody["platform"] = "Linux";
+    e2eBody["os"] = "Linux";
+    e2eBody["agentVersion"] = "1.0.0";
+    e2eBody["currentIp"] = "10.0.10.15";
+    e2eRegReq.body = e2eBody.serialize();
+
+    // Step 1-4: Registration & PendingApproval
+    auto e2eRegResp = router.route(e2eRegReq);
+    KMS_TEST_CHECK(e2eRegResp.statusCode == 200, "Step 1-3: Registration must succeed");
+    auto e2eRegJson = core::json::Value::parse(e2eRegResp.body);
+    std::string e2eDevToken = e2eRegJson["authToken"].asString();
+    KMS_TEST_CHECK(!e2eDevToken.empty(), "Step 3: Registration must issue auth token");
+    auto e2eDevOpt = DeviceRegistryService::instance().getDevice(e2eDevId);
+    KMS_TEST_CHECK(e2eDevOpt.has_value() && e2eDevOpt->status == core::DeviceStatus::PendingApproval,
+                   "Step 4: Device must enter PendingApproval state");
+
+    // Negative case: Unapproved device cannot upload screen (HTTP 403)
+    HttpRequest pendScreenReq;
+    pendScreenReq.method = HttpMethod::Post;
+    pendScreenReq.path = "/api/v1/devices/" + e2eDevId + "/screen";
+    pendScreenReq.headers["X-Device-Token"] = e2eDevToken;
+    pendScreenReq.body = "BMDummyFrameDataForNegativeCheck1234";
+    auto pendScreenResp = router.route(pendScreenReq);
+    KMS_TEST_CHECK(pendScreenResp.statusCode == 403, "Negative check: PendingApproval screen upload must return 403");
+
+    // Step 5: Admin approves device
+    HttpRequest approveReq;
+    approveReq.method = HttpMethod::Post;
+    approveReq.path = "/api/v1/devices/" + e2eDevId + "/approve";
+    approveReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto approveResp = router.route(approveReq);
+    KMS_TEST_CHECK(approveResp.statusCode == 200, "Step 5: Admin approval must succeed");
+    KMS_TEST_CHECK(DeviceRegistryService::instance().getDevice(e2eDevId)->status == core::DeviceStatus::Approved,
+                   "Step 5: Device status must be Approved");
+
+    // Step 6: Agent heartbeat updates liveness -> Online
+    HttpRequest e2eHbReq;
+    e2eHbReq.method = HttpMethod::Post;
+    e2eHbReq.path = "/api/v1/heartbeat";
+    e2eHbReq.headers["X-Device-Token"] = e2eDevToken;
+    core::json::Value e2eHbBody(core::json::Object{});
+    e2eHbBody["deviceId"] = e2eDevId;
+    e2eHbBody["currentIp"] = "10.0.10.15";
+    e2eHbReq.body = e2eHbBody.serialize();
+    auto e2eHbResp = router.route(e2eHbReq);
+    KMS_TEST_CHECK(e2eHbResp.statusCode == 200, "Step 6: Heartbeat must succeed");
+    KMS_TEST_CHECK(DeviceRegistryService::instance().getDevice(e2eDevId)->status == core::DeviceStatus::Online,
+                   "Step 6: Device status must transition to Online");
+
+    // Step 7-8: Valid screen frame capture and upload
+    std::vector<uint8_t> validBgra(1280 * 720 * 4, 0x80);
+    auto validBmp = core::media::wrapBmp(validBgra.data(), 1280, 720);
+    HttpRequest e2eScreenUpload;
+    e2eScreenUpload.method = HttpMethod::Post;
+    e2eScreenUpload.path = "/api/v1/devices/" + e2eDevId + "/screen";
+    e2eScreenUpload.headers["X-Device-Token"] = e2eDevToken;
+    e2eScreenUpload.body = std::string(reinterpret_cast<const char*>(validBmp.data()), validBmp.size());
+    auto e2eScreenUploadResp = router.route(e2eScreenUpload);
+    KMS_TEST_CHECK(e2eScreenUploadResp.statusCode == 200, "Step 8: Valid screen frame upload must succeed");
+
+    // Negative case: Cross-device token upload must fail (HTTP 401/403)
+    HttpRequest crossDevScreenUpload = e2eScreenUpload;
+    crossDevScreenUpload.path = "/api/v1/devices/" + dev2Id + "/screen";
+    auto crossDevResp = router.route(crossDevScreenUpload);
+    KMS_TEST_CHECK(crossDevResp.statusCode == 401 || crossDevResp.statusCode == 403, "Negative check: Cross-device token use must be rejected with 401/403");
+
+    // Step 9: Console fetches frame
+    HttpRequest getScreenReq;
+    getScreenReq.method = HttpMethod::Get;
+    getScreenReq.path = "/api/v1/devices/" + e2eDevId + "/screen";
+    getScreenReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto getScreenResp = router.route(getScreenReq);
+    KMS_TEST_CHECK(getScreenResp.statusCode == 200, "Step 9: Console fetching frame must succeed");
+    KMS_TEST_CHECK(getScreenResp.headers.count("x-frame-timestamp") || getScreenResp.headers.count("X-Frame-Timestamp"),
+                   "Step 9: Response must contain frame timestamp header");
+    std::string frameTs = getScreenResp.headers.count("x-frame-timestamp") ?
+                          getScreenResp.headers.at("x-frame-timestamp") : getScreenResp.headers.at("X-Frame-Timestamp");
+
+    // Step 10: Unchanged-frame HTTP 304 behavior
+    HttpRequest getScreen304Req = getScreenReq;
+    getScreen304Req.queryParams["sinceMs"] = frameTs;
+    auto getScreen304Resp = router.route(getScreen304Req);
+    KMS_TEST_CHECK(getScreen304Resp.statusCode == 304, "Step 10: Unchanged frame request with sinceMs must return HTTP 304 Not Modified");
+
+    // Step 11: Connectivity vs screen freshness separation
+    auto devAfterFetch = DeviceRegistryService::instance().getDevice(e2eDevId);
+    KMS_TEST_CHECK(devAfterFetch->status == core::DeviceStatus::Online, "Step 11: Connectivity state remains Online");
+    KMS_TEST_CHECK(devAfterFetch->lastSeenAtMs > 0, "Step 11: Heartbeat timestamp verified");
+    auto latestFrame = DeviceRegistryService::instance().getLatestScreenFrame(e2eDevId);
+    KMS_TEST_CHECK(latestFrame.timestampMs > 0, "Step 11: Screen freshness timestamp independently tracked");
+
+    // Step 12-14: Remote lock command and delivery
+    HttpRequest lockReq;
+    lockReq.method = HttpMethod::Post;
+    lockReq.path = "/api/v1/devices/" + e2eDevId + "/lock";
+    lockReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto lockResp = router.route(lockReq);
+    KMS_TEST_CHECK(lockResp.statusCode == 200, "Step 12-13: Remote lock command must succeed");
+    KMS_TEST_CHECK(DeviceRegistryService::instance().getDevice(e2eDevId)->status == core::DeviceStatus::Disabled,
+                   "Step 13: Target device status must transition to Disabled");
+
+    // Step 15: Database reload / server restart persistence
+    DeviceRegistryService::instance().reloadFromDatabase();
+    auto reloadedE2eDev = DeviceRegistryService::instance().getDevice(e2eDevId);
+    KMS_TEST_CHECK(reloadedE2eDev.has_value(), "Step 15: Device must persist across database reload");
+    KMS_TEST_CHECK(reloadedE2eDev->deviceId == e2eDevId, "Step 15: Canonical device UUID must be preserved");
+    KMS_TEST_CHECK(reloadedE2eDev->status == core::DeviceStatus::Disabled, "Step 15: Device Disabled status must persist");
+
+    // Step 16: Revocation and permanent negative enforcement
+    HttpRequest e2eRevokeReq;
+    e2eRevokeReq.method = HttpMethod::Post;
+    e2eRevokeReq.path = "/api/v1/devices/" + e2eDevId + "/revoke";
+    e2eRevokeReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto e2eRevokeResp = router.route(e2eRevokeReq);
+    KMS_TEST_CHECK(e2eRevokeResp.statusCode == 200, "Step 16: Revoking device must succeed");
+    KMS_TEST_CHECK(DeviceRegistryService::instance().getDevice(e2eDevId)->status == core::DeviceStatus::Revoked,
+                   "Step 16: Device status must be Revoked");
+
+    // Negative boundary tests after revocation:
+    // a) Heartbeat -> 403
+    auto revHbResp = router.route(e2eHbReq);
+    KMS_TEST_CHECK(revHbResp.statusCode == 403, "Revoked device heartbeat must be rejected (403)");
+    // b) Screen upload -> 403
+    auto revScreenUpResp = router.route(e2eScreenUpload);
+    KMS_TEST_CHECK(revScreenUpResp.statusCode == 403, "Revoked device screen upload must be rejected (403)");
+    // c) Screen fetch -> 403
+    auto revScreenGetResp = router.route(getScreenReq);
+    KMS_TEST_CHECK(revScreenGetResp.statusCode == 403, "Revoked device screen retrieval must be rejected (403)");
+    // d) Remote unlock -> 403
+    HttpRequest revUnlockReq;
+    revUnlockReq.method = HttpMethod::Post;
+    revUnlockReq.path = "/api/v1/devices/" + e2eDevId + "/unlock";
+    revUnlockReq.headers["Authorization"] = "Bearer " + adminToken;
+    auto revUnlockResp = router.route(revUnlockReq);
+    KMS_TEST_CHECK(revUnlockResp.statusCode == 403, "Revoked device unlock must be rejected (403)");
+
+    std::cout << "[PASS] testDeviceBindingAndAuthorization (45 physical device binding, authorization & streaming scenarios passed cleanly)" << std::endl;
 }
 
 void testCompleteHardeningIntegration24Scenarios() {

@@ -3,9 +3,11 @@
 #include "core/common/Uuid.hpp"
 #include "core/common/Constants.hpp"
 #include "core/logging/Logger.hpp"
+#include "core/common/PathManager.hpp"
 #include <fstream>
 #include <sstream>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 
 #ifndef _WIN32
@@ -26,6 +28,17 @@ namespace kms::agent::services {
 
 AgentRegistrationService::AgentRegistrationService(std::string identityFilePath)
     : m_identityFilePath(std::move(identityFilePath)) {
+    if (m_identityFilePath == "configs/device_identity.json" || m_identityFilePath.empty()) {
+        const char* envPath = std::getenv("KMS_DEVICE_IDENTITY_PATH");
+        if (envPath && std::strlen(envPath) > 0) {
+            m_identityFilePath = envPath;
+        } else {
+            namespace fs = std::filesystem;
+            if (!fs::exists("configs") && !fs::exists(m_identityFilePath)) {
+                m_identityFilePath = (fs::path(core::PathManager::instance().getConfigDirectory()) / "device_identity.json").string();
+            }
+        }
+    }
     m_deviceInfo.deviceId = loadOrCreatePermanentDeviceId();
     m_deviceInfo = collectDeviceInfo();
 }

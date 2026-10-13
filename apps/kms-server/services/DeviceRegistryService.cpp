@@ -289,7 +289,9 @@ core::Result<void> DeviceRegistryService::updateHeartbeat(const core::DeviceId& 
     if (it == m_devices.end()) {
         return core::Result<void>::err("Unregistered device sending heartbeat: " + deviceId);
     }
+    int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     it->second.lastSeen = std::chrono::system_clock::now();
+    it->second.lastSeenAtMs = nowMs;
     if (!currentIp.empty()) {
         it->second.currentIpAddress = currentIp;
     }
@@ -298,7 +300,6 @@ core::Result<void> DeviceRegistryService::updateHeartbeat(const core::DeviceId& 
         it->second.status = core::DeviceStatus::Online;
         statusChanged = true;
     }
-    int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     auto& lastPersist = m_lastHeartbeatPersistedMs[deviceId];
     if (statusChanged || (nowMs - lastPersist > 15000)) {
         lastPersist = nowMs;

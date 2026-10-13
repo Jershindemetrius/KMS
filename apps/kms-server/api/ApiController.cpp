@@ -2580,7 +2580,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         resp["success"] = true;
         resp["deviceId"] = dev.deviceId;
         resp["authToken"] = dev.authToken;
-        resp["status"] = (dev.status == core::DeviceStatus::Approved) ? "Approved" : "PendingApproval";
+        resp["status"] = std::string(core::deviceStatusToString(dev.status));
         return HttpResponse::ok(resp);
     });
 
