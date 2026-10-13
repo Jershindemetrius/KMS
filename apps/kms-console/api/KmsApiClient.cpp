@@ -116,6 +116,9 @@ void KmsApiClient::setServerEndpoint(std::string host, uint16_t port) {
     }
     m_serverHost = host.empty() ? "127.0.0.1" : host;
     m_serverPort = (port == 0) ? core::constants::DEFAULT_HTTP_PORT : port;
+    if (m_serverPort == 443 || m_serverPort == 8443) {
+        m_useTls = true;
+    }
 }
 
 void KmsApiClient::setTlsEnabled(bool enabled) {

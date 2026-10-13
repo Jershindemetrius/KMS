@@ -238,12 +238,15 @@ core::Result<void> ServerConfig::validate(bool isProduction) const {
             return core::Result<void>::err("Production TLS private key file not found: " + network.tlsKeyPath);
         }
         if (database.storageBackend == "postgres") {
+            if (database.password.empty()) {
+                return core::Result<void>::err("Production PostgreSQL requires a database password via KMS_DB_PASSWORD or DPAPI secret (empty password forbidden)");
+            }
             if (database.sslMode == "disable") {
                 return core::Result<void>::err("Production PostgreSQL requires encrypted TLS connection (sslMode=disable forbidden)");
             }
             bool isRemoteHost = (database.host != "127.0.0.1" && database.host != "localhost" && database.host != "::1");
-            if (isRemoteHost && database.sslMode == "prefer") {
-                return core::Result<void>::err("Networked production PostgreSQL requires enforced TLS (sslMode=require, verify-ca, or verify-full; opportunistic 'prefer' forbidden across network)");
+            if (isRemoteHost && (database.sslMode == "prefer" || database.sslMode == "allow")) {
+                return core::Result<void>::err("Networked production PostgreSQL requires enforced TLS (sslMode=require, verify-ca, or verify-full; opportunistic '" + database.sslMode + "' forbidden across network)");
             }
         }
         if (database.storageBackend == "json") {

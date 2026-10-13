@@ -49,6 +49,7 @@ namespace kms::tests {
     void runWindowsPhase6ReadinessTests();
     void runPhase61VerificationTests();
     void runPhase7PilotVerificationTests();
+    void runPhase8DeploymentSecurityTests();
 #endif
 }
 
@@ -80,7 +81,7 @@ int main(int argc, char* argv[]) {
         "frames304", "reconnect", "stress-screen", "stress-res",
         "tls", "classmgmt", "hardening24", "winthread", "wininput",
         "winproc", "winnet", "winsec", "winready", "winverify61",
-        "winpilot7"
+        "winpilot7", "winphase8"
     };
     if (listOnly) {
         for (const char* n : kSuiteNames) std::cout << n << "\n";
@@ -195,6 +196,9 @@ int main(int argc, char* argv[]) {
 
     // 20. Windows Phase 7 Physical Laboratory Pilot Verification Suite
     if (want("winpilot7")) kms::tests::runPhase7PilotVerificationTests();
+
+    // 21. Windows Phase 8 Deployment Architecture & Security Suite
+    if (want("winphase8")) kms::tests::runPhase8DeploymentSecurityTests();
 #endif
 
     // Clean up test database file

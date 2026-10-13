@@ -246,15 +246,22 @@ NativeDesktopApp::NativeDesktopApp(HINSTANCE hInstance) : m_hInstance(hInstance)
                     inet_ntop(AF_INET, &(senderAddr.sin_addr), senderIp, INET_ADDRSTRLEN);
                     if (senderIp[0] != '\0') {
                         uint16_t port = core::constants::DEFAULT_HTTP_PORT;
+                        bool beaconTls = false;
                         try {
                             auto beaconJson = core::json::Value::parse(std::string(buf, r));
                             if (beaconJson.hasKey("port") && beaconJson["port"].isNumber()) {
                                 port = static_cast<uint16_t>(beaconJson["port"].asInt(8080));
                             }
+                            if (beaconJson.hasKey("enableTls") && beaconJson["enableTls"].isBool()) {
+                                beaconTls = beaconJson["enableTls"].asBool(false);
+                            }
                         } catch (...) {}
                         m_serverHost = std::string(senderIp) + ":" + std::to_string(port);
                         KmsApiClient::instance().setServerEndpoint(senderIp, port);
-                        KMS_LOG_INFO("NativeDesktopApp: Auto-discovered server at " + m_serverHost);
+                        if (beaconTls || port == 443 || port == 8443) {
+                            KmsApiClient::instance().setTlsEnabled(true);
+                        }
+                        KMS_LOG_INFO("NativeDesktopApp: Auto-discovered server at " + m_serverHost + (beaconTls ? " (TLS enabled)" : " (HTTP)"));
                     }
                 }
             }

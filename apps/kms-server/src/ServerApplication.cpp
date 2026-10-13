@@ -9,6 +9,7 @@
 #include "core/discovery/DiscoveryPacket.hpp"
 #include "core/networking/WinsockGuard.hpp"
 #include "core/networking/SocketCompat.hpp"
+#include "platform/interface/PlatformFactory.hpp"
 #include <iostream>
 #include <thread>
 #include <chrono>
@@ -310,6 +311,16 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
         m_config = *customConfig;
     } else {
         m_config = config::ServerConfig::loadFromFileOrDefault(core::PathManager::instance().getServerConfigFilePath());
+    }
+
+    if (m_config.database.password.empty()) {
+        auto credStore = platform::PlatformFactory::createCredentialStore();
+        if (credStore) {
+            auto secRes = credStore->retrieveSecret("kms_db_password");
+            if (secRes.isOk() && !secRes.value().empty()) {
+                m_config.database.password = secRes.value();
+            }
+        }
     }
 
     bool isProduction = false;

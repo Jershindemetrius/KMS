@@ -92,21 +92,36 @@ static void removeRegistryEntries() {
     RegDeleteKeyW(HKEY_LOCAL_MACHINE, subKey);
     // Try HKCU (Current User)
     RegDeleteKeyW(HKEY_CURRENT_USER, subKey);
+
+    // Remove Student Agent auto-start Run key if present
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", L"KarunyaMonitoringSystemAgent");
+    RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", L"KarunyaMonitoringSystemAgent");
 }
 
 // Remove Desktop and Start Menu Shortcuts
 static void removeShortcuts() {
+    const std::vector<std::wstring> shortcutNames = {
+        L"Karunya Monitoring System.lnk",
+        L"Karunya Monitoring System Console.lnk",
+        L"Karunya Monitoring System Agent.lnk",
+        L"Karunya Monitoring System Server.lnk"
+    };
+
     // 1. Desktop Shortcut
     wchar_t desktopPath[MAX_PATH] = {};
     if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desktopPath))) {
-        fs::path deskLnk = fs::path(desktopPath) / "Karunya Monitoring System.lnk";
-        try { if (fs::exists(deskLnk)) fs::remove(deskLnk); } catch (...) {}
+        for (const auto& name : shortcutNames) {
+            fs::path deskLnk = fs::path(desktopPath) / name;
+            try { if (fs::exists(deskLnk)) fs::remove(deskLnk); } catch (...) {}
+        }
     }
     // Public Desktop
     wchar_t commonDesktop[MAX_PATH] = {};
     if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_COMMON_DESKTOPDIRECTORY, nullptr, 0, commonDesktop))) {
-        fs::path deskLnk = fs::path(commonDesktop) / "Karunya Monitoring System.lnk";
-        try { if (fs::exists(deskLnk)) fs::remove(deskLnk); } catch (...) {}
+        for (const auto& name : shortcutNames) {
+            fs::path deskLnk = fs::path(commonDesktop) / name;
+            try { if (fs::exists(deskLnk)) fs::remove(deskLnk); } catch (...) {}
+        }
     }
 
     // 2. Start Menu Shortcuts
@@ -124,6 +139,8 @@ static void removeShortcuts() {
 
 // Remove Windows Firewall Rules
 static void removeFirewallRules() {
+    system("netsh advfirewall firewall delete rule name=\"KMS Server API (TCP)\" >nul 2>&1");
+    system("netsh advfirewall firewall delete rule name=\"KMS Discovery Beacon (UDP)\" >nul 2>&1");
     system("netsh advfirewall firewall delete rule name=\"KMS Lab Server HTTP/WS\" >nul 2>&1");
     system("netsh advfirewall firewall delete rule name=\"KMS Discovery UDP In\" >nul 2>&1");
     system("netsh advfirewall firewall delete rule name=\"KMS Discovery UDP Out\" >nul 2>&1");
@@ -154,6 +171,7 @@ static DWORD WINAPI performUninstallationThread(LPVOID /*param*/) {
     InvalidateRect(g_hwnd, nullptr, FALSE);
     killProcessByName(L"kms-server.exe");
     killProcessByName(L"kms-agent.exe");
+    killProcessByName(L"kms-console.exe");
     killProcessByName(L"kms-certgen.exe");
     Sleep(500);
 

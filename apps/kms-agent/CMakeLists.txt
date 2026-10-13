@@ -51,3 +51,10 @@ if(WIN32)
 endif()
 
 target_compile_features(kms-agent PRIVATE cxx_std_20)
+
+# Explicitly verify agent does NOT link to kms_database, PostgreSQL, or libpq
+# This is a build-time safety check to ensure student agent remains a pure API client
+get_target_property(AGENT_LINK_LIBS kms-agent LINK_LIBRARIES)
+if(AGENT_LINK_LIBS MATCHES "kms_database|PostgreSQL|libpq")
+    message(FATAL_ERROR "ARCHITECTURE VIOLATION: kms-agent must not link against database libraries!")
+endif()

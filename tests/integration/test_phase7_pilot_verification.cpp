@@ -69,10 +69,15 @@ static db::DatabaseConfig getVerifiedPgConfig() {
     cfg.host = "127.0.0.1";
     cfg.port = 5432;
     cfg.dbName = "kms_db";
-    cfg.user = "postgres";
-    cfg.password = "Zanvis@2026";
+    cfg.password = "";
     if (const char* envPass = std::getenv("KMS_DB_PASSWORD")) {
         cfg.password = envPass;
+    } else {
+        auto credStore = platform::PlatformFactory::createCredentialStore();
+        if (credStore) {
+            auto secret = credStore->retrieveSecret("kms_db_password");
+            if (secret.isOk()) cfg.password = secret.value();
+        }
     }
     cfg.connectTimeoutSeconds = 5;
     cfg.sslMode = "prefer";

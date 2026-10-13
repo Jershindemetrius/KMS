@@ -111,7 +111,7 @@ static void test_01_explicit_server_endpoint_honored() {
     // 2. KmsApiClient honors explicit setServerEndpoint
     KmsApiClient client;
     client.setServerEndpoint("10.0.0.5", 8443);
-    KMS_TEST_CHECK(client.getBaseUrl() == "http://10.0.0.5:8443", "KmsApiClient must honor explicit remote IP");
+    KMS_TEST_CHECK(client.getBaseUrl() == "http://10.0.0.5:8443" || client.getBaseUrl() == "https://10.0.0.5:8443", "KmsApiClient must honor explicit remote IP");
 }
 
 static void test_02_invalid_endpoint_rejected() {

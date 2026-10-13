@@ -16,7 +16,7 @@ struct DatabaseSettings {
     uint16_t port{5432};
     std::string dbName{"kms_db"};
     std::string user{"postgres"};
-    std::string password{"Zanvis@2026"};
+    std::string password{""};
     int maxPoolSize{20};
     int connectTimeoutSeconds{5};
     std::string sslMode{"prefer"};
@@ -30,6 +30,31 @@ struct DatabaseSettings {
         if (const char* envPass = std::getenv("KMS_DB_PASSWORD")) {
             if (envPass && std::strlen(envPass) > 0) {
                 password = envPass;
+            }
+        }
+        if (const char* envHost = std::getenv("KMS_DB_HOST")) {
+            if (envHost && std::strlen(envHost) > 0) {
+                host = envHost;
+            }
+        }
+        if (const char* envPort = std::getenv("KMS_DB_PORT")) {
+            if (envPort && std::strlen(envPort) > 0) {
+                try { port = static_cast<uint16_t>(std::stoi(envPort)); } catch (...) {}
+            }
+        }
+        if (const char* envName = std::getenv("KMS_DB_NAME")) {
+            if (envName && std::strlen(envName) > 0) {
+                dbName = envName;
+            }
+        }
+        if (const char* envUser = std::getenv("KMS_DB_USER")) {
+            if (envUser && std::strlen(envUser) > 0) {
+                user = envUser;
+            }
+        }
+        if (const char* envSsl = std::getenv("KMS_DB_SSLMODE")) {
+            if (envSsl && std::strlen(envSsl) > 0) {
+                sslMode = envSsl;
             }
         }
     }

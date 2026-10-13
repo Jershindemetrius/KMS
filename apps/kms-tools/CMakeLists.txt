@@ -92,6 +92,7 @@ if(WIN32)
         user32
         gdi32
         advapi32
+        ws2_32
     )
 
     set_target_properties(kms-setup PROPERTIES

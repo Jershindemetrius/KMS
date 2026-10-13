@@ -363,7 +363,7 @@ void PathManager::seedDefaultConfigIfMissing() {
                 << "    \"port\": 5432,\n"
                 << "    \"dbName\": \"kms_db\",\n"
                 << "    \"user\": \"postgres\",\n"
-                << "    \"password\": \"Zanvis@2026\",\n"
+                << "    \"password\": \"\",\n"
                 << "    \"filePath\": \"" << getDatabaseFilePath() << "\"\n"
                 << "  },\n"
                 << "  \"monitoring\": {\n"
