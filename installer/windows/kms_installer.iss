@@ -52,6 +52,9 @@ Name: "tools"; Description: "KMS Campus Security & Certificate Utilities"; Types
 ; Server Binaries & Native UI
 Source: "..\..\out\build\x64-release\apps\kms-server\kms-server.exe"; DestDir: "{app}\bin"; Components: server; Flags: ignoreversion
 
+; Faculty & Administrator Native Console
+Source: "..\..\out\build\x64-release\apps\kms-console\kms-console.exe"; DestDir: "{app}\bin"; Components: server; Flags: ignoreversion
+
 ; Workstation Agent
 Source: "..\..\out\build\x64-release\apps\kms-agent\kms-agent.exe"; DestDir: "{app}\bin"; Components: agent; Flags: ignoreversion
 
@@ -66,30 +69,32 @@ Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 ; Start Menu Shortcuts
-Name: "{autoprograms}\{#MyAppName}\{#MyAppName}"; Filename: "{app}\bin\{#MyAppExeName}"; Components: server
+Name: "{autoprograms}\{#MyAppName}\KMS Server"; Filename: "{app}\bin\{#MyAppExeName}"; Components: server
+Name: "{autoprograms}\{#MyAppName}\KMS Faculty Console"; Filename: "{app}\bin\kms-console.exe"; Components: server
 Name: "{autoprograms}\{#MyAppName}\KMS Workstation Agent"; Filename: "{app}\bin\{#MyAgentExeName}"; Components: agent
 Name: "{autoprograms}\{#MyAppName}\Uninstall KMS"; Filename: "{uninstallexe}"
 
 ; Desktop Shortcuts
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\bin\{#MyAppExeName}"; Tasks: desktopicon; Components: server
+Name: "{autodesktop}\KMS Server"; Filename: "{app}\bin\{#MyAppExeName}"; Tasks: desktopicon; Components: server
+Name: "{autodesktop}\KMS Faculty Console"; Filename: "{app}\bin\kms-console.exe"; Tasks: desktopicon; Components: server
 Name: "{autodesktop}\KMS Workstation Agent"; Filename: "{app}\bin\{#MyAgentExeName}"; Tasks: desktopiconagent; Components: agent
 
 [Tasks]
-Name: "desktopicon"; Description: "Create a Desktop shortcut for KMS Server & Native Console"; GroupDescription: "Additional Shortcuts:"; Components: server
-Name: "desktopiconagent"; Description: "Create a Desktop shortcut for KMS Workstation Agent"; GroupDescription: "Additional Shortcuts:"; Components: agent; Flags: unchecked
-Name: "firewallrules"; Description: "Configure Windows Defender Firewall rules for LAN/Wi-Fi (Ports 8080 & 8081)"; GroupDescription: "Network Configuration:"
+Name: "desktopicon"; Description: "Create Desktop shortcuts for KMS Server & Faculty Console"; GroupDescription: "Additional Shortcuts:"; Components: server
+Name: "desktopiconagent"; Description: "Create Desktop shortcut for KMS Workstation Agent"; GroupDescription: "Additional Shortcuts:"; Components: agent; Flags: unchecked
+Name: "firewallrules"; Description: "Configure Windows Defender Firewall rules for Lab LAN (Ports TCP 8080, 8443, 8444 & UDP 5353)"; GroupDescription: "Network Configuration:"
 
 [Run]
 ; Firewall Rules Configuration
-Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""KMS Lab Server HTTP/WS"" dir=in action=allow protocol=TCP localport=8080"; Flags: runhidden; Tasks: firewallrules; Components: server
-Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""KMS Discovery UDP In"" dir=in action=allow protocol=UDP localport=8081"; Flags: runhidden; Tasks: firewallrules
-Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""KMS Discovery UDP Out"" dir=out action=allow protocol=UDP localport=8081"; Flags: runhidden; Tasks: firewallrules
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""KMS Server API (TCP)"" dir=in action=allow protocol=TCP localport=8080,8443,8444"; Flags: runhidden; Tasks: firewallrules; Components: server
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""KMS Discovery Beacon (UDP)"" dir=in action=allow protocol=UDP localport=5353"; Flags: runhidden; Tasks: firewallrules
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""KMS Discovery Beacon (UDP Out)"" dir=out action=allow protocol=UDP localport=5353"; Flags: runhidden; Tasks: firewallrules
 
 ; Post-install launch option
-Filename: "{app}\bin\{#MyAppExeName}"; Description: "Launch Karunya Monitoring System now"; Flags: nowait postinstall skipifsilent; Components: server
+Filename: "{app}\bin\{#MyAppExeName}"; Description: "Launch Karunya Monitoring System Server now"; Flags: nowait postinstall skipifsilent; Components: server
 
 [UninstallRun]
 ; Remove Firewall rules on uninstallation
-Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""KMS Lab Server HTTP/WS"""; Flags: runhidden
-Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""KMS Discovery UDP In"""; Flags: runhidden
-Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""KMS Discovery UDP Out"""; Flags: runhidden
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""KMS Server API (TCP)"""; Flags: runhidden
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""KMS Discovery Beacon (UDP)"""; Flags: runhidden
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""KMS Discovery Beacon (UDP Out)"""; Flags: runhidden

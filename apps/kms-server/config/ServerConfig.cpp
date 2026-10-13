@@ -234,8 +234,14 @@ core::Result<void> ServerConfig::validate(bool isProduction) const {
         if (!fs::exists(network.tlsKeyPath)) {
             return core::Result<void>::err("Production TLS private key file not found: " + network.tlsKeyPath);
         }
-        if (database.storageBackend == "postgres" && database.sslMode == "disable") {
-            return core::Result<void>::err("Production PostgreSQL requires encrypted TLS connection (sslMode=disable forbidden)");
+        if (database.storageBackend == "postgres") {
+            if (database.sslMode == "disable") {
+                return core::Result<void>::err("Production PostgreSQL requires encrypted TLS connection (sslMode=disable forbidden)");
+            }
+            bool isRemoteHost = (database.host != "127.0.0.1" && database.host != "localhost" && database.host != "::1");
+            if (isRemoteHost && database.sslMode == "prefer") {
+                return core::Result<void>::err("Networked production PostgreSQL requires enforced TLS (sslMode=require, verify-ca, or verify-full; opportunistic 'prefer' forbidden across network)");
+            }
         }
         if (database.storageBackend == "json") {
             return core::Result<void>::err("Production mode forbidden from using JSON fallback backend");

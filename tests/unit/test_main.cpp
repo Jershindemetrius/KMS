@@ -48,6 +48,7 @@ namespace kms::tests {
     void runWindowsSecurityLanVerificationTests();
     void runWindowsPhase6ReadinessTests();
     void runPhase61VerificationTests();
+    void runPhase7PilotVerificationTests();
 #endif
 }
 
@@ -78,7 +79,8 @@ int main(int argc, char* argv[]) {
         "offlinedb", "secbound", "bulk", "watchdog", "scale60",
         "frames304", "reconnect", "stress-screen", "stress-res",
         "tls", "classmgmt", "hardening24", "winthread", "wininput",
-        "winproc", "winnet", "winsec", "winready", "winverify61"
+        "winproc", "winnet", "winsec", "winready", "winverify61",
+        "winpilot7"
     };
     if (listOnly) {
         for (const char* n : kSuiteNames) std::cout << n << "\n";
@@ -190,6 +192,9 @@ int main(int argc, char* argv[]) {
 
     // 19. Windows Phase 6.1 Independent Verification & Security Audit Suite
     if (want("winverify61")) kms::tests::runPhase61VerificationTests();
+
+    // 20. Windows Phase 7 Physical Laboratory Pilot Verification Suite
+    if (want("winpilot7")) kms::tests::runPhase7PilotVerificationTests();
 #endif
 
     // Clean up test database file

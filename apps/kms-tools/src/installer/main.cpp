@@ -362,6 +362,24 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
     }
     Sleep(100);
 
+    // Copy Runtime Dependencies (PostgreSQL Client & OpenSSL DLLs)
+    std::vector<std::wstring> runtimeDlls = {
+        L"libssl-3-x64.dll", L"libcrypto-3-x64.dll", L"libpq.dll", L"libintl-9.dll"
+    };
+    for (const auto& dll : runtimeDlls) {
+        std::wstring dllSrc = findSourceFile(dll);
+        if (dllSrc.empty()) {
+            fs::path pgBin = "C:\\Program Files\\PostgreSQL\\16\\bin";
+            if (fs::exists(pgBin / dll)) {
+                dllSrc = (pgBin / dll).wstring();
+            }
+        }
+        if (!dllSrc.empty()) {
+            copyFileSafe(dllSrc, (binDir / dll).wstring());
+        }
+    }
+    Sleep(100);
+
     // Write default database
     if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 80, 0);
     g_statusText = L"Initializing Database & Master Admin Account...";
