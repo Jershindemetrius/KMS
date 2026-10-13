@@ -198,7 +198,22 @@ void testTlsTransportFullSuite() {
 
     auto healthRecovered = client.checkHealth();
     assert(healthRecovered.isOk() && "Client reconnect over TLS after server restart failed");
-    std::cout << "[TLS TEST 8/8] PASS: TLS server restart and client reconnect recovery verified" << std::endl;
+    std::cout << "[TLS TEST 8/10] PASS: TLS server restart and client reconnect recovery verified" << std::endl;
+
+    // 7. Strict Certificate Verification Rejection (Untrusted Self-Signed Certificate)
+    kms::console::api::KmsApiClient strictClient("127.0.0.1", TLS_TEST_PORT);
+    strictClient.setTlsEnabled(true);
+    strictClient.setAllowSelfSigned(false);
+    // Without CA bundle, self-signed test certificate must be rejected
+    auto strictFail = strictClient.checkHealth();
+    assert(!strictFail.isOk() && "Strict client must reject untrusted self-signed certificate");
+    std::cout << "[TLS TEST 9/10] PASS: Strict client correctly rejected untrusted self-signed certificate" << std::endl;
+
+    // 8. Strict Verification Success with Trusted CA Path
+    strictClient.setTlsCaPath(certPath);
+    auto strictPass = strictClient.checkHealth();
+    assert(strictPass.isOk() && "Strict client with explicit CA bundle must accept verified certificate");
+    std::cout << "[TLS TEST 10/10] PASS: Strict client with CA bundle successfully verified peer certificate" << std::endl;
 
     tlsServer.stop();
     std::cout << "==================================================" << std::endl;

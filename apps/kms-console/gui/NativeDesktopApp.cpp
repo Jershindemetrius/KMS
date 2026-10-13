@@ -69,6 +69,93 @@ inline HMENU toHMenu(int id) {
     return reinterpret_cast<HMENU>(static_cast<INT_PTR>(id));
 }
 
+namespace {
+struct RemoteInputTask {
+    std::string deviceId;
+    std::string kind;
+    int x{0};
+    int y{0};
+    std::string button;
+    std::string state;
+    int vk{0};
+    int dx{0};
+    int dy{0};
+    std::string text;
+};
+
+class RemoteInputQueue {
+public:
+    static RemoteInputQueue& instance() {
+        static RemoteInputQueue s_instance;
+        return s_instance;
+    }
+
+    void enqueue(RemoteInputTask task) {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_stopping) return;
+            // Coalesce mouse moves to keep queue bounded and prevent flooding
+            if (task.kind == "move" && !m_queue.empty() && m_queue.back().kind == "move" && m_queue.back().deviceId == task.deviceId) {
+                m_queue.back() = std::move(task);
+                return;
+            }
+            // Keep queue bounded to at most 100 items (drop oldest move event if full)
+            if (m_queue.size() >= 100) {
+                if (m_queue.front().kind == "move") {
+                    m_queue.pop_front();
+                }
+            }
+            m_queue.push_back(std::move(task));
+        }
+        m_cv.notify_one();
+    }
+
+    void shutdown() {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_stopping) return;
+            m_stopping = true;
+        }
+        m_cv.notify_all();
+        if (m_worker.joinable()) {
+            m_worker.join();
+        }
+    }
+
+private:
+    RemoteInputQueue() : m_worker(&RemoteInputQueue::workerLoop, this) {}
+    ~RemoteInputQueue() { shutdown(); }
+
+    void workerLoop() {
+        while (true) {
+            RemoteInputTask task;
+            {
+                std::unique_lock<std::mutex> lock(m_mutex);
+                m_cv.wait(lock, [this]() { return m_stopping || !m_queue.empty(); });
+                if (m_stopping && m_queue.empty()) {
+                    break;
+                }
+                task = std::move(m_queue.front());
+                m_queue.pop_front();
+            }
+
+            auto& client = KmsApiClient::instance();
+            if (task.kind == "move") (void)client.sendRemoteMouseMove(task.deviceId, task.x, task.y);
+            else if (task.kind == "button") (void)client.sendRemoteMouseButton(task.deviceId, task.button, task.state, task.x, task.y);
+            else if (task.kind == "key") (void)client.sendRemoteKey(task.deviceId, task.vk, task.state);
+            else if (task.kind == "scroll") (void)client.sendRemoteScroll(task.deviceId, task.dx, task.dy, task.x, task.y);
+            else if (task.kind == "text") (void)client.sendRemoteText(task.deviceId, task.text);
+        }
+    }
+
+    std::mutex m_mutex;
+    std::condition_variable m_cv;
+    std::deque<RemoteInputTask> m_queue;
+    std::atomic<bool> m_stopping{false};
+    std::thread m_worker;
+};
+} // namespace
+
 int NativeDesktopApp::run(uint16_t httpPort) {
     if (httpPort > 0) {
         std::string curHost = KmsApiClient::instance().getServerHost();
@@ -179,6 +266,8 @@ NativeDesktopApp::NativeDesktopApp(HINSTANCE hInstance) : m_hInstance(hInstance)
 }
 
 NativeDesktopApp::~NativeDesktopApp() {
+    RemoteInputQueue::instance().shutdown();
+
     if (m_bgBrush) DeleteObject(m_bgBrush);
     if (m_cardBrush) DeleteObject(m_cardBrush);
     if (m_headerBrush) DeleteObject(m_headerBrush);
@@ -813,18 +902,18 @@ bool NativeDesktopApp::normalizeToRemote(int x, int y, int& nx, int& ny) const {
 void NativeDesktopApp::sendInputAsync(std::string deviceId, std::string kind,
                                        int x, int y, std::string button, std::string state,
                                        int vk, int dx, int dy, std::string text) {
-    // Fire-and-forget off the UI thread: KmsApiClient::request blocks up to
-    // 4s per call and must never stall the paint pump.
-    std::thread([deviceId = std::move(deviceId), kind = std::move(kind), x, y,
-                 button = std::move(button), state = std::move(state), vk, dx, dy,
-                 text = std::move(text)]() mutable {
-        auto& client = KmsApiClient::instance();
-        if (kind == "move") (void)client.sendRemoteMouseMove(deviceId, x, y);
-        else if (kind == "button") (void)client.sendRemoteMouseButton(deviceId, button, state, x, y);
-        else if (kind == "key") (void)client.sendRemoteKey(deviceId, vk, state);
-        else if (kind == "scroll") (void)client.sendRemoteScroll(deviceId, dx, dy, x, y);
-        else if (kind == "text") (void)client.sendRemoteText(deviceId, text);
-    }).detach();
+    RemoteInputTask task;
+    task.deviceId = std::move(deviceId);
+    task.kind = std::move(kind);
+    task.x = x;
+    task.y = y;
+    task.button = std::move(button);
+    task.state = std::move(state);
+    task.vk = vk;
+    task.dx = dx;
+    task.dy = dy;
+    task.text = std::move(text);
+    RemoteInputQueue::instance().enqueue(std::move(task));
 }
 
 void NativeDesktopApp::forwardTakeoverClick(int x, int y, const char* button) {

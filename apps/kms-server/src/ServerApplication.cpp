@@ -312,6 +312,20 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
         m_config = config::ServerConfig::loadFromFileOrDefault(core::PathManager::instance().getServerConfigFilePath());
     }
 
+    bool isProduction = false;
+    if (const char* envProd = std::getenv("KMS_ENV")) {
+        isProduction = (std::strcmp(envProd, "production") == 0 || std::strcmp(envProd, "prod") == 0);
+    } else if (const char* envProd2 = std::getenv("KMS_PRODUCTION")) {
+        isProduction = (std::strcmp(envProd2, "1") == 0 || std::strcmp(envProd2, "true") == 0);
+    }
+
+    auto valRes = m_config.validate(isProduction);
+    if (!valRes.isOk()) {
+        m_lastError = "KMS Server configuration validation failed: " + valRes.error();
+        KMS_LOG_ERROR(m_lastError);
+        return false;
+    }
+
     // Only default role to "primary" when empty; preserve --viewer/--role/env.
     if (m_config.role.empty()) {
         m_config.role = "primary";
@@ -440,6 +454,12 @@ int ServerApplication::run(int argc, char* argv[]) {
         std::string_view arg(argv[i]);
         if (arg == "--headless" || arg == "--no-gui") {
             headless = true;
+        } else if (arg == "--production" || arg == "--prod") {
+#ifdef _WIN32
+            _putenv("KMS_ENV=production");
+#else
+            setenv("KMS_ENV", "production", 1);
+#endif
         } else if (arg == "--viewer" || arg == "--role=viewer" || arg == "-viewer") {
             cfg.role = "viewer";
         } else if (arg == "--role" && i + 1 < argc) {
