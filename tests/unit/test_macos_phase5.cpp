@@ -1,3 +1,4 @@
+#ifdef __APPLE__
 #include <iostream>
 #include <fstream>
 #include <filesystem>
@@ -300,3 +301,9 @@ void runMacOSPhase5Tests() {
     std::cout << "ALL 12 MACOS PHASE 5 SECURITY & RELEASE TESTS PASSED CLEANLY!" << std::endl;
     std::cout << "========================================================\n" << std::endl;
 }
+#else
+#include <iostream>
+void runMacOSPhase5Tests() {
+    std::cout << "\n[INFO] Skipping macOS Phase 5 Tests on non-Apple platform." << std::endl;
+}
+#endif

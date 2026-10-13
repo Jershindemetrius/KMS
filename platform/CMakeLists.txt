@@ -42,6 +42,8 @@ elseif(UNIX)
         linux/LinuxPlatformFactory.cpp
         linux/LinuxPlatformImplementations.hpp
         linux/LinuxPlatformImplementations.cpp
+        linux/LinuxWaylandScreenCapture.hpp
+        linux/LinuxWaylandScreenCapture.cpp
     )
 else()
     list(APPEND PLATFORM_SOURCES

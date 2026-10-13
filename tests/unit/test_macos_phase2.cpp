@@ -1,3 +1,4 @@
+#ifdef __APPLE__
 #include "platform/macos/MacOSPlatformImplementations.hpp"
 #include "core/common/Types.hpp"
 #include "core/logging/Logger.hpp"
@@ -523,3 +524,9 @@ void runMacOSPhase2Tests() {
     std::cout << "ALL MACOS PHASE 2 ACCEPTANCE TESTS PASSED CLEANLY!" << std::endl;
     std::cout << "========================================================\n" << std::endl;
 }
+#else
+#include <iostream>
+void runMacOSPhase2Tests() {
+    std::cout << "\n[INFO] Skipping macOS Phase 2 Tests on non-Apple platform." << std::endl;
+}
+#endif

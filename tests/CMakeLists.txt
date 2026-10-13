@@ -99,6 +99,11 @@ elseif(APPLE)
         "-framework CoreFoundation"
         "-framework SystemConfiguration"
     )
+elseif(UNIX)
+    find_package(Threads REQUIRED)
+    target_link_libraries(kms_unit_tests PRIVATE
+        Threads::Threads
+    )
 endif()
 
 target_compile_features(kms_unit_tests PRIVATE cxx_std_20)

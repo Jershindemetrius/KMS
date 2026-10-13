@@ -1,3 +1,4 @@
+#ifdef __APPLE__
 #include "apps/kms-server/src/ServerApplication.hpp"
 #include "apps/kms-console/src/ConsoleApplication.hpp"
 #include "apps/kms-console/config/ConsoleConfig.hpp"
@@ -334,3 +335,9 @@ void runMacOSPhase3Tests() {
     std::cout << "ALL 10 MACOS PHASE 3 ROLE SEPARATION & LIFECYCLE TESTS PASSED CLEANLY!" << std::endl;
     std::cout << "========================================================\n" << std::endl;
 }
+#else
+#include <iostream>
+void runMacOSPhase3Tests() {
+    std::cout << "\n[INFO] Skipping macOS Phase 3 Tests on non-Apple platform." << std::endl;
+}
+#endif

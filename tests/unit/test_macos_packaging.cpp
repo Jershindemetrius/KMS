@@ -1,3 +1,4 @@
+#ifdef __APPLE__
 #include <iostream>
 #include <fstream>
 #include <filesystem>
@@ -309,3 +310,9 @@ void runMacOSPackagingTests() {
     std::cout << "ALL 13 MACOS PHASE 4 PACKAGING & VALIDATION TESTS PASSED CLEANLY!" << std::endl;
     std::cout << "========================================================\n" << std::endl;
 }
+#else
+#include <iostream>
+void runMacOSPackagingTests() {
+    std::cout << "\n[INFO] Skipping macOS Phase 4 Packaging Tests on non-Apple platform." << std::endl;
+}
+#endif

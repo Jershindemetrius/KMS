@@ -1,0 +1,142 @@
+name: KMS Multi-Platform Native CI Matrix
+
+on:
+  push:
+    branches: [ "main", "master", "feat/*", "fix/*" ]
+  pull_request:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-matrix:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: "Windows Native (MSVC 2022 x64)"
+            os: windows-latest
+            preset: "x64-release"
+            build_type: "Release"
+            shell: pwsh
+            targets: "kms_core kms_platform kms_database kms-server kms-console kms-agent kms-certgen kms-uninstall kms-setup kms_unit_tests"
+            test_target: "kms_unit_tests"
+
+          - name: "Linux Native (Ubuntu 24.04 GCC/X11)"
+            os: ubuntu-24.04
+            preset: "linux-release"
+            build_type: "Release"
+            shell: bash
+            targets: "kms_core kms_platform kms_database kms-server kms-console kms-agent kms-certgen kms_unit_tests"
+            test_target: "kms_unit_tests"
+
+          - name: "macOS Native (Apple Silicon / Xcode)"
+            os: macos-latest
+            preset: "macos-release"
+            build_type: "Release"
+            shell: bash
+            targets: "kms_core kms_platform kms_database kms-server kms-console kms-agent kms-certgen kms_unit_tests"
+            test_target: "kms_unit_tests"
+
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+
+    steps:
+      - name: Checkout Source Revision
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Dependencies (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          choco install ninja openssl.light -y --no-progress
+          if (Test-Path "C:\Program Files\OpenSSL") {
+            echo "OPENSSL_ROOT_DIR=C:\Program Files\OpenSSL" >> $env:GITHUB_ENV
+          } elseif (Test-Path "C:\Program Files\OpenSSL-Win64") {
+            echo "OPENSSL_ROOT_DIR=C:\Program Files\OpenSSL-Win64" >> $env:GITHUB_ENV
+          }
+
+      - name: Set up MSVC Developer Command Prompt (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install Dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build \
+            build-essential \
+            libx11-dev \
+            libxext-dev \
+            libxtst-dev \
+            libssl-dev \
+            libpipewire-0.3-dev \
+            libdbus-1-dev \
+            xvfb
+
+      - name: Install Dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install ninja openssl@3
+          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> $GITHUB_ENV
+
+      - name: Configure CMake (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          $opensslArg = ""
+          if ($env:OPENSSL_ROOT_DIR) {
+            $opensslArg = "-DOPENSSL_ROOT_DIR=`"$env:OPENSSL_ROOT_DIR`""
+          }
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DKMS_BUILD_TESTS=ON $opensslArg
+
+      - name: Configure CMake (UNIX)
+        if: runner.os != 'Windows'
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DKMS_BUILD_TESTS=ON \
+            ${OPENSSL_ROOT_DIR:+-DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR"}
+
+      - name: Build Native Project Targets
+        run: |
+          cmake --build build --config ${{ matrix.build_type }} --target ${{ matrix.targets }} -- -j 4
+
+      - name: Execute Native Unit & Integration Tests (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          Write-Host "[INFO] Executing KMS Native Test Suite on Windows..."
+          ctest --test-dir build -C ${{ matrix.build_type }} --output-on-failure --timeout 1200
+
+      - name: Execute Native Unit & Integration Tests (Linux X11 Virtual Display)
+        if: runner.os == 'Linux'
+        run: |
+          echo "[INFO] Executing KMS Native Test Suite under xvfb virtual X11 server..."
+          xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
+            ctest --test-dir build --output-on-failure --timeout 1200
+
+      - name: Execute Native Unit & Integration Tests (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          echo "[INFO] Executing KMS Native Test Suite on Darwin..."
+          ctest --test-dir build --output-on-failure --timeout 1200
+
+      - name: Upload Build and Test Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kms-ci-logs-${{ matrix.os }}
+          path: |
+            build/Testing/Temporary/LastTest.log
+            build/CMakeCache.txt
+            build/**/*.log
+          if-no-files-found: warn

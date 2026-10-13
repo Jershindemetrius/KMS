@@ -1,3 +1,4 @@
+#ifdef __APPLE__
 #include "platform/macos/MacOSPlatformImplementations.hpp"
 #include "core/logging/Logger.hpp"
 #include <iostream>
@@ -691,3 +692,9 @@ void runMacOSScreenCaptureTests() {
     std::cout << "ALL 19 MACOS SCREEN CAPTURE TESTS PASSED CLEANLY!" << std::endl;
     std::cout << "========================================================\n" << std::endl;
 }
+#else
+#include <iostream>
+void runMacOSScreenCaptureTests() {
+    std::cout << "\n[INFO] Skipping macOS Screen Capture Tests on non-Apple platform." << std::endl;
+}
+#endif
