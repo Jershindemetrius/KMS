@@ -1968,6 +1968,18 @@ void testDeviceBindingAndAuthorization() {
         }
 #endif
         KMS_TEST_CHECK(timeoutBounded, "Socket connect timeout must be bounded to <=2.5s and not hang for 75s kernel SYN timeout");
+
+        // Directly exercise AgentConnectionManager connect timeout and cancellation against unreachable IP
+        kms::agent::services::AgentConnectionManager agentConnMgr;
+        agentConnMgr.setServerEndpoint("192.0.2.1", 58291); // RFC 5737 TEST-NET-1 unroutable endpoint
+        auto cmStart = std::chrono::steady_clock::now();
+        agentConnMgr.start();
+        // Give stateMachineLoop time to attempt non-blocking connect and select() timeout
+        std::this_thread::sleep_for(std::chrono::milliseconds(2200));
+        agentConnMgr.stop();
+        auto cmElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - cmStart).count();
+        KMS_TEST_CHECK(cmElapsedMs < 4500, "AgentConnectionManager must fail connect and shut down in <4.5s without 75s kernel SYN hang");
+        KMS_TEST_CHECK(agentConnMgr.getState() == kms::agent::services::AgentConnectionState::Disconnected, "Agent state must transition to Disconnected after stop");
     }
 
     // 33. Scenario 34 (Phase 8): Localhost Desktop Screen Capture Bypass Elimination & Mock Frame Prohibition
@@ -2002,7 +2014,7 @@ void testDeviceBindingAndAuthorization() {
 
     // 34. Scenario 35 (Phase 8): Agent Identity Vault Path Resolution and Fallback
     // Ensure AgentRegistrationService resolves custom identity vault via KMS_DEVICE_IDENTITY_PATH
-    // or falls back safely to PathManager configuration directory when relative configs are read-only.
+    // or falls back safely to PathManager configuration directory when relative configs are read-only or inaccessible.
     {
         std::string customVault = (std::filesystem::path(core::PathManager::instance().getConfigDirectory()) / ("test_vault_" + core::Uuid::generateV4().substr(0, 8) + ".json")).string();
 #ifdef _WIN32
@@ -2027,6 +2039,17 @@ void testDeviceBindingAndAuthorization() {
 #endif
         std::error_code ec;
         std::filesystem::remove(customVault, ec);
+
+        // Test fallback behavior when configured path is in an inaccessible / read-only directory
+        std::string unwriteablePath = "/unwriteable_nonexistent_system_dir_9999/test_vault.json";
+        kms::agent::services::AgentRegistrationService regSvcReadOnly(unwriteablePath);
+        std::string roPermanentUuid = regSvcReadOnly.loadOrCreatePermanentDeviceId();
+        KMS_TEST_CHECK(!roPermanentUuid.empty(), "Permanent UUID must be generated even if primary configured path is inaccessible");
+
+        // A second instance with the same inaccessible path must reload the exact same UUID from fallback directory
+        kms::agent::services::AgentRegistrationService regSvcReadOnly2(unwriteablePath);
+        std::string roReloadedUuid = regSvcReadOnly2.loadOrCreatePermanentDeviceId();
+        KMS_TEST_CHECK(roReloadedUuid == roPermanentUuid, "Reloaded UUID from fallback vault must match when primary path is inaccessible");
     }
 
     // 35. Scenario 36 (Phase 8): Complete 16-Step Cross-Platform End-to-End Workflow & Negative Boundary Matrix
