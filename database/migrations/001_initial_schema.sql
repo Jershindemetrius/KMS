@@ -26,10 +26,10 @@ ON CONFLICT (role_name) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS users (
     user_id VARCHAR(64) PRIMARY KEY,
-    username VARCHAR(64) UNIQUE NOT NULL,
+    username VARCHAR(64) NOT NULL,
     password_hash VARCHAR(255) NOT NULL,
     full_name VARCHAR(128) NOT NULL,
-    email VARCHAR(128) UNIQUE,
+    email VARCHAR(128),
     role VARCHAR(32) NOT NULL REFERENCES roles(role_name),
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     registration_number VARCHAR(32),
@@ -53,6 +53,8 @@ CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
 CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
 CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
 CREATE INDEX IF NOT EXISTS idx_users_reg_no ON users(registration_number);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_active ON users (username) WHERE deleted = FALSE;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_active ON users (email) WHERE deleted = FALSE;
 
 -- 2. Academic Structure: Classes
 CREATE TABLE IF NOT EXISTS classes (

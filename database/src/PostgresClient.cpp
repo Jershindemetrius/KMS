@@ -292,14 +292,10 @@ core::Result<void> PostgresClient::runMigrations() {
     }
 
     // Check if migration 1 is already applied
-    auto check = queryParams("SELECT version FROM schema_migrations WHERE version = 1;");
-    if (check.ok && !check.rows.empty()) {
-        KMS_LOG_INFO("PostgreSQL schema migration v1 already applied.");
-        return commitTransaction();
-    }
-
-    // Execute Initial Schema DDL statements
-    std::string migrationSql = R"SQL(
+    auto check1 = queryParams("SELECT version FROM schema_migrations WHERE version = 1;");
+    if (!check1.ok || check1.rows.empty()) {
+        // Execute Initial Schema DDL statements
+        std::string migrationSql = R"SQL(
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -321,10 +317,10 @@ ON CONFLICT (role_name) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS users (
     user_id VARCHAR(64) PRIMARY KEY,
-    username VARCHAR(64) UNIQUE NOT NULL,
+    username VARCHAR(64) NOT NULL,
     password_hash VARCHAR(255) NOT NULL,
     full_name VARCHAR(128) NOT NULL,
-    email VARCHAR(128) UNIQUE,
+    email VARCHAR(128),
     role VARCHAR(32) NOT NULL REFERENCES roles(role_name),
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     registration_number VARCHAR(32),
@@ -347,6 +343,8 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
 CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
 CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_active ON users (username) WHERE deleted = FALSE;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_active ON users (email) WHERE deleted = FALSE;
 
 CREATE TABLE IF NOT EXISTS classes (
     class_id VARCHAR(64) PRIMARY KEY,
@@ -436,11 +434,38 @@ CREATE TABLE IF NOT EXISTS kms_metadata (
 INSERT INTO schema_migrations (version, name) VALUES (1, '001_initial_schema') ON CONFLICT (version) DO NOTHING;
 )SQL";
 
-    auto execRes = executeParams(migrationSql);
-    if (!execRes.isOk()) {
-        (void)rollbackTransaction();
-        KMS_LOG_ERROR("Migration failed: " + execRes.error());
-        return execRes;
+        auto execRes = executeParams(migrationSql);
+        if (!execRes.isOk()) {
+            (void)rollbackTransaction();
+            KMS_LOG_ERROR("Migration failed: " + execRes.error());
+            return execRes;
+        }
+        KMS_LOG_INFO("Successfully applied PostgreSQL schema migration v1.");
+    } else {
+        KMS_LOG_INFO("PostgreSQL schema migration v1 already applied.");
+    }
+
+    // Migration 2: Soft-delete partial unique indexes on users (username & email)
+    auto check2 = queryParams("SELECT version FROM schema_migrations WHERE version = 2;");
+    if (!check2.ok || check2.rows.empty()) {
+        std::string migration2Sql = R"SQL(
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_username_key;
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_email_key;
+DROP INDEX IF EXISTS idx_users_username_active;
+DROP INDEX IF EXISTS idx_users_email_active;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_active ON users (username) WHERE deleted = FALSE;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_active ON users (email) WHERE deleted = FALSE;
+INSERT INTO schema_migrations (version, name) VALUES (2, '002_soft_delete_unique_partial_indexes') ON CONFLICT (version) DO NOTHING;
+)SQL";
+        auto exec2Res = executeParams(migration2Sql);
+        if (!exec2Res.isOk()) {
+            (void)rollbackTransaction();
+            KMS_LOG_ERROR("Migration v2 failed: " + exec2Res.error());
+            return exec2Res;
+        }
+        KMS_LOG_INFO("Successfully applied PostgreSQL schema migration v2 (soft delete partial unique indexes).");
+    } else {
+        KMS_LOG_INFO("PostgreSQL schema migration v2 already applied.");
     }
 
     auto commitRes = commitTransaction();
@@ -449,7 +474,6 @@ INSERT INTO schema_migrations (version, name) VALUES (1, '001_initial_schema') O
         return commitRes;
     }
 
-    KMS_LOG_INFO("Successfully applied PostgreSQL schema migration v1.");
     return core::Result<void>::ok();
 }
 
@@ -1069,6 +1093,9 @@ std::optional<core::MonitoringSession> PostgresClient::getSessionById(const core
 void PostgresClient::saveAuditEvent(const core::AuditEvent& event) {
     std::string logId = event.eventId.empty() ? core::DateTime::nowIso8601() : event.eventId;
     auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(event.timestamp.time_since_epoch()).count();
+    if (ms <= 0) {
+        ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    }
     std::string sql = R"SQL(
 INSERT INTO audit_logs (
     log_id, timestamp_ms, actor_id, actor_role, target_device_id,
@@ -1076,7 +1103,15 @@ INSERT INTO audit_logs (
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9
 )
-ON CONFLICT (log_id) DO NOTHING;
+ON CONFLICT (log_id) DO UPDATE SET
+    timestamp_ms = EXCLUDED.timestamp_ms,
+    actor_id = EXCLUDED.actor_id,
+    actor_role = EXCLUDED.actor_role,
+    target_device_id = EXCLUDED.target_device_id,
+    action = EXCLUDED.action,
+    result = EXCLUDED.result,
+    details_json = EXCLUDED.details_json,
+    ip_address = EXCLUDED.ip_address;
 )SQL";
 
     std::string details = event.detailsJson.empty() ? "{}" : event.detailsJson;
