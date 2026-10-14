@@ -255,13 +255,14 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
     std::lock_guard<std::mutex> lock(m_mutex);
 
     std::string key = toLowerKey(emailOrUsername);
-    auto nowTime = std::chrono::system_clock::now();
+    auto nowTimeSys = std::chrono::system_clock::now();
+    auto nowSteady = std::chrono::steady_clock::now();
 
     // Brute-force rate limiting and lockout check
     auto itAttempt = m_loginAttempts.find(key);
     if (itAttempt != m_loginAttempts.end()) {
-        if (nowTime < itAttempt->second.lockedUntil) {
-            auto remainingSec = std::chrono::duration_cast<std::chrono::seconds>(itAttempt->second.lockedUntil - nowTime).count();
+        if (nowTimeSys < itAttempt->second.lockedUntil) {
+            auto remainingSec = std::chrono::duration_cast<std::chrono::seconds>(itAttempt->second.lockedUntil - nowTimeSys).count();
             return core::Result<ActiveSession>::err("Account temporarily locked due to too many failed login attempts. Please try again in " + std::to_string(remainingSec) + " seconds.");
         }
     }
@@ -314,7 +315,7 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
         auto& attempt = m_loginAttempts[key];
         attempt.failedAttempts++;
         if (attempt.failedAttempts >= 5) {
-            attempt.lockedUntil = nowTime + std::chrono::minutes(5);
+            attempt.lockedUntil = nowTimeSys + std::chrono::minutes(5);
             return core::Result<ActiveSession>::err("Account locked for 5 minutes due to too many failed login attempts");
         }
         return core::Result<ActiveSession>::err("Invalid email or password");
@@ -339,7 +340,7 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
         auto& attempt = m_loginAttempts[key];
         attempt.failedAttempts++;
         if (attempt.failedAttempts >= 5) {
-            attempt.lockedUntil = nowTime + std::chrono::minutes(5);
+            attempt.lockedUntil = nowTimeSys + std::chrono::minutes(5);
             return core::Result<ActiveSession>::err("Account locked for 5 minutes due to too many failed login attempts");
         }
         return core::Result<ActiveSession>::err("Invalid email or password");
@@ -348,7 +349,7 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
     // Single active session enforcement for student accounts during exam lab operations
     if (foundUser->role == core::UserRole::Student && !deviceId.empty()) {
         for (const auto& [t, existingSess] : m_activeSessions) {
-            if (existingSess.userId == foundUser->userId && nowTime < existingSess.expiresAt) {  // nowTime is already steady_clock
+            if (existingSess.userId == foundUser->userId && nowSteady < existingSess.expiresAt) {  // nowSteady is steady_clock
                 if (!existingSess.deviceId.empty() && existingSess.deviceId != deviceId) {
                     return core::Result<ActiveSession>::err("ACTIVE_SESSION_EXISTS: An active session already exists for this student on workstation " + existingSess.deviceId);
                 }
@@ -374,13 +375,13 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
     session.clientIp = clientIp;
     session.tokenExpiryMinutes = expiryMin;
     session.createdAtMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
-    session.expiresAt = nowTime + std::chrono::minutes(expiryMin);  // BUG-009: steady_clock-based expiry
+    session.expiresAt = nowSteady + std::chrono::minutes(expiryMin);  // BUG-009: steady_clock-based expiry
     session.mustChangePassword = foundUser->mustChangePassword;
 
     // Invalidate any expired sessions or older session for this user on the SAME device
     std::vector<std::string> staleTokens;
     for (const auto& [oldTok, oldSess] : m_activeSessions) {
-        if (nowTime >= oldSess.expiresAt) {
+        if (nowSteady >= oldSess.expiresAt) {
             staleTokens.push_back(oldTok);
         } else if (oldSess.userId == foundUser->userId) {
             if (!deviceId.empty() && oldSess.deviceId == deviceId) {
