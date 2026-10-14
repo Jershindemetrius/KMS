@@ -36,12 +36,19 @@ AgentApplication::~AgentApplication() {
 
 int AgentApplication::run(int argc, char* argv[]) {
     std::string cliHost;
+    std::string cliStation;
     int cliPort = -1;
     bool cliSecure = false;
     for (int i = 1; i < argc; ++i) {
         std::string_view arg(argv[i]);
         if (arg == "--tls" || arg == "--secure") {
             cliSecure = true;
+        } else if ((arg == "--station" || arg == "--hostname" || arg == "--name") && i + 1 < argc) {
+            cliStation = argv[++i];
+        } else if (arg.rfind("--station=", 0) == 0) {
+            cliStation = arg.substr(10);
+        } else if (arg.rfind("--hostname=", 0) == 0) {
+            cliStation = arg.substr(11);
         } else if ((arg == "--server" || arg == "--host") && i + 1 < argc) {
             std::string val(argv[++i]);
             size_t colon = val.find(':');
@@ -86,6 +93,14 @@ int AgentApplication::run(int argc, char* argv[]) {
 
     std::string serverHost = !cliHost.empty() ? cliHost : (envHost ? std::string(envHost) : "");
     std::string portStr = (cliPort > 0) ? std::to_string(cliPort) : (envPort ? std::string(envPort) : "");
+
+    if (cliStation.empty()) {
+        if (const char* envSt = std::getenv("KMS_STATION")) {
+            cliStation = envSt;
+        } else if (const char* envH = std::getenv("KMS_HOSTNAME")) {
+            cliStation = envH;
+        }
+    }
 
     bool isSecure = cliSecure;
     if (!isSecure) {
@@ -175,6 +190,13 @@ int AgentApplication::run(int argc, char* argv[]) {
                                         isSecure = root["useTls"].asBool();
                                     }
                                 }
+                                if (cliStation.empty()) {
+                                    if (root.hasKey("station") && root["station"].isString()) {
+                                        cliStation = root["station"].asString();
+                                    } else if (root.hasKey("hostname") && root["hostname"].isString()) {
+                                        cliStation = root["hostname"].asString();
+                                    }
+                                }
                                 if (!serverHost.empty() && !portStr.empty()) {
                                     KMS_LOG_INFO("Agent loaded server endpoint from: " + cfgPath);
                                     break;
@@ -221,6 +243,10 @@ int AgentApplication::run(int argc, char* argv[]) {
     }
 
     m_connManager = std::make_unique<services::AgentConnectionManager>();
+    if (!cliStation.empty()) {
+        m_connManager->setCustomStation(cliStation);
+        KMS_LOG_INFO("Configured student station identity: " + cliStation);
+    }
     m_connManager->setServerEndpoint(serverHost, serverPort, isSecure);
     m_connManager->start();
 

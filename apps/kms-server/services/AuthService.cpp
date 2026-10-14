@@ -348,7 +348,7 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
     // Single active session enforcement for student accounts during exam lab operations
     if (foundUser->role == core::UserRole::Student && !deviceId.empty()) {
         for (const auto& [t, existingSess] : m_activeSessions) {
-            if (existingSess.userId == foundUser->userId && nowTime < existingSess.expiresAt) {
+            if (existingSess.userId == foundUser->userId && nowTime < existingSess.expiresAt) {  // nowTime is already steady_clock
                 if (!existingSess.deviceId.empty() && existingSess.deviceId != deviceId) {
                     return core::Result<ActiveSession>::err("ACTIVE_SESSION_EXISTS: An active session already exists for this student on workstation " + existingSess.deviceId);
                 }
@@ -373,8 +373,8 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
     session.deviceId = deviceId;
     session.clientIp = clientIp;
     session.tokenExpiryMinutes = expiryMin;
-    session.createdAtMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(nowTime.time_since_epoch()).count());
-    session.expiresAt = nowTime + std::chrono::minutes(expiryMin);
+    session.createdAtMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+    session.expiresAt = nowTime + std::chrono::minutes(expiryMin);  // BUG-009: steady_clock-based expiry
     session.mustChangePassword = foundUser->mustChangePassword;
 
     // Invalidate any expired sessions or older session for this user on the SAME device
@@ -411,7 +411,7 @@ std::optional<ActiveSession> AuthService::validateToken(const std::string& token
         return std::nullopt;
     }
 
-    auto now = std::chrono::system_clock::now();
+    auto now = std::chrono::steady_clock::now();  // BUG-009: Use steady_clock
     if (now > it->second.expiresAt) {
         m_activeSessions.erase(it);
         saveSessionsLocked();
@@ -421,7 +421,7 @@ std::optional<ActiveSession> AuthService::validateToken(const std::string& token
     // Sliding window extension: extend by configured tokenExpiryMinutes,
     // capped at maximum 24 hours from initial creation
     int expiryMin = (it->second.tokenExpiryMinutes > 0) ? it->second.tokenExpiryMinutes : 60;
-    auto maxExpiry = std::chrono::system_clock::time_point(std::chrono::milliseconds(it->second.createdAtMs)) + std::chrono::hours(24);
+    auto maxExpiry = std::chrono::steady_clock::time_point(std::chrono::milliseconds(it->second.createdAtMs)) + std::chrono::hours(24);
     auto candidate = now + std::chrono::minutes(expiryMin);
     if (candidate > maxExpiry && it->second.createdAtMs > 0) {
         it->second.expiresAt = maxExpiry;
@@ -433,7 +433,7 @@ std::optional<ActiveSession> AuthService::validateToken(const std::string& token
 
 std::optional<ActiveSession> AuthService::getActiveSessionForUser(const core::UserId& userId) const {
     std::lock_guard<std::mutex> lock(m_mutex);
-    auto now = std::chrono::system_clock::now();
+    auto now = std::chrono::steady_clock::now();  // BUG-009: Use steady_clock
     for (const auto& [_, sess] : m_activeSessions) {
         if (sess.userId == userId && now < sess.expiresAt) {
             return sess;
@@ -444,7 +444,7 @@ std::optional<ActiveSession> AuthService::getActiveSessionForUser(const core::Us
 
 bool AuthService::hasActiveSessionOnDifferentDevice(const core::UserId& userId, const std::string& deviceId) const {
     std::lock_guard<std::mutex> lock(m_mutex);
-    auto now = std::chrono::system_clock::now();
+    auto now = std::chrono::steady_clock::now();  // BUG-009: Use steady_clock
     for (const auto& [_, sess] : m_activeSessions) {
         if (sess.userId == userId && now < sess.expiresAt) {
             if (!sess.deviceId.empty() && sess.deviceId != deviceId) {

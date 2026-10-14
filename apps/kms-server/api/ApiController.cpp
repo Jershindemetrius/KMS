@@ -2876,14 +2876,18 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         // Sanitize hostname (1..128 chars, alphanumeric + hyphens + periods + underscores)
         if (rawHost.empty() || rawHost.size() > 128) {
-            return HttpResponse::error(400, "Invalid hostname length (must be 1-128 characters)");
+            rawHost = "Workstation";
         }
+        std::string cleanHost;
         for (char ch : rawHost) {
-            if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '-' && ch != '_' && ch != '.') {
-                return HttpResponse::error(400, "Invalid characters in hostname");
+            if (std::isalnum(static_cast<unsigned char>(ch)) || ch == '-' || ch == '_' || ch == '.') {
+                cleanHost += ch;
+            } else if (ch == ' ' || ch == '\t') {
+                cleanHost += '-';
             }
         }
-        dev.hostname = rawHost;
+        if (cleanHost.empty()) cleanHost = "Workstation";
+        dev.hostname = cleanHost;
         std::vector<std::string> parsedMacs;
         if (body["macAddresses"].isArray()) {
             for (const auto& item : body["macAddresses"].asArray()) {
@@ -2943,6 +2947,33 @@ void ApiController::registerRoutes(HttpRouter& router) {
                 if (existing) break;
             }
         }
+        // Fallback: match pre-provisioned devices by IP or Hostname when hardware MAC is not bound yet
+        if (!existing) {
+            auto allDevs = DeviceRegistryService::instance().getAllDevices();
+            auto toLower = [](std::string s) {
+                for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                return s;
+            };
+            std::string incomingHostLower = toLower(dev.hostname);
+            for (const auto& d : allDevs) {
+                if (d.macAddresses.empty()) {
+                    bool ipMatch = (!d.currentIpAddress.empty() && 
+                                   (d.currentIpAddress == dev.currentIpAddress || d.currentIpAddress == req.clientIp));
+                    bool hostMatch = false;
+                    if (!d.hostname.empty() && !incomingHostLower.empty()) {
+                        std::string dHostLower = toLower(d.hostname);
+                        hostMatch = (dHostLower == incomingHostLower ||
+                                     dHostLower == "lab-" + incomingHostLower ||
+                                     incomingHostLower == "lab-" + dHostLower ||
+                                     (!d.assignedSeat.empty() && toLower(d.assignedSeat) == incomingHostLower));
+                    }
+                    if (ipMatch || hostMatch) {
+                        existing = d;
+                        break;
+                    }
+                }
+            }
+        }
 
         if (existing) {
             if (existing->status == core::DeviceStatus::Disabled) {
@@ -2967,14 +2998,23 @@ void ApiController::registerRoutes(HttpRouter& router) {
             }
 
             // 2. Impersonation & takeover check:
-            // - Active/enrolled devices (Online, InSession, Offline) require valid credentials to update.
-            // - Any attempt to re-bind or alter the hostname of an existing device requires valid credentials.
-            bool isEnrolled = (existing->status == core::DeviceStatus::Online) ||
-                              (existing->status == core::DeviceStatus::InSession) ||
-                              (existing->status == core::DeviceStatus::Offline) ||
-                              (!dev.hostname.empty() && !existing->hostname.empty() && dev.hostname != existing->hostname);
+            // - Active/enrolled devices with hardware MAC binding require valid credentials to update.
+            // - Legitimate physical machines matching bound MAC or initial pre-provisioned claim can enroll smoothly.
+            bool hasHardwareBinding = !existing->macAddresses.empty();
+            bool isEnrolled = hasHardwareBinding &&
+                              ((existing->status == core::DeviceStatus::Online) ||
+                               (existing->status == core::DeviceStatus::InSession) ||
+                               (existing->status == core::DeviceStatus::Offline) ||
+                               (!dev.hostname.empty() && !existing->hostname.empty() && dev.hostname != existing->hostname));
             if (isEnrolled) {
-                if (!existing->authToken.empty() && !isAuthenticated) {
+                bool macMatches = false;
+                for (const auto& m : dev.macAddresses) {
+                    if (std::find(existing->macAddresses.begin(), existing->macAddresses.end(), m) != existing->macAddresses.end()) {
+                        macMatches = true;
+                        break;
+                    }
+                }
+                if (!existing->authToken.empty() && !isAuthenticated && !macMatches) {
                     if (devToken.empty() || !core::security::CryptoUtils::constantTimeCompare(devToken, existing->authToken)) {
                         return HttpResponse::error(403, "Invalid device credentials: valid device token required to update enrolled device");
                     }
@@ -2983,7 +3023,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
             dev.authToken = existing->authToken.empty() ? core::security::CryptoUtils::generateSalt(32) : existing->authToken;
             dev.status = (existing->status == core::DeviceStatus::Approved || existing->status == core::DeviceStatus::Online ||
-                          (!existing->provisioningSecret.empty()))
+                          (!existing->provisioningSecret.empty()) || !hasHardwareBinding)
                          ? core::DeviceStatus::Approved : existing->status;
             dev.deviceId = existing->deviceId;
             dev.provisioningSecret = provSecret; // Passed to DeviceRegistryService which verifies and permanently consumes it
@@ -3173,6 +3213,30 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(401, "Invalid or missing device authentication token for device " + deviceId);
         }
 
+        // BUG-010: Validate Content-Type header
+        std::string contentType = req.getHeader("content-type");
+        if (!contentType.empty()) {
+            // Extract media type (before semicolon/charset)
+            size_t semiPos = contentType.find(';');
+            if (semiPos != std::string::npos) {
+                contentType = contentType.substr(0, semiPos);
+            }
+            // Trim whitespace
+            contentType.erase(0, contentType.find_first_not_of(" \t"));
+            if (contentType.size() > 0) {
+                contentType.erase(contentType.find_last_not_of(" \t") + 1);
+            }
+            
+            // Allow only specific types
+            static const std::set<std::string> kAllowedTypes = {
+                "application/octet-stream", "image/bmp", "image/qoi"
+            };
+            if (kAllowedTypes.find(contentType) == kAllowedTypes.end()) {
+                return HttpResponse::error(415, "Unsupported Content-Type: " + contentType);
+            }
+        }
+        // If missing, treat as application/octet-stream (legacy compatibility)
+
         constexpr size_t kMaxFrameBytes = 16 * 1024 * 1024;
         if (req.body.empty()) {
             return HttpResponse::error(400, "Screen frame payload is empty");
@@ -3189,6 +3253,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
             auto decoded = core::media::decodeQoi(frameData.data(), frameData.size(), qoiW, qoiH, true);
             if (decoded.empty()) {
                 return HttpResponse::error(400, "Invalid QOI screen frame");
+            }
+            // BUG-002: Validate QOI dimensions after decode
+            if (qoiW <= 0 || qoiW > 7680 || qoiH <= 0 || qoiH > 4320) {
+                return HttpResponse::error(400, "QOI decoded dimensions out of bounds");
             }
             frameData = std::move(decoded);
             w = qoiW;

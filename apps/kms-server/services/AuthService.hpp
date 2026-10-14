@@ -21,7 +21,7 @@ struct ActiveSession {
     std::string email;
     std::string deviceId;
     std::string clientIp;
-    std::chrono::system_clock::time_point expiresAt;
+    std::chrono::steady_clock::time_point expiresAt;  // BUG-009: Use steady_clock for immunity to clock skew
     bool mustChangePassword{false};
     int tokenExpiryMinutes{60};
     int64_t createdAtMs{0};

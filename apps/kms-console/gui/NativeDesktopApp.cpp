@@ -3943,18 +3943,40 @@ namespace {
 // BMP carry their own geometry).
 bool decodeFrameBgra(const std::vector<uint8_t>& data, int hintW, int hintH,
                      std::vector<uint8_t>& outBgra, int& outW, int& outH) {
+    // BUG-007: BMP Decoder Missing Buffer Bounds Checking
     if (data.size() >= 54 && data[0] == 'B' && data[1] == 'M') {
+        // Validate BMP header
+        if (data.size() < 54) return false;
+        
+        // Extract pixel data offset (offset 10), width (offset 18), height (offset 22)
         uint32_t off = static_cast<uint32_t>(data[10]) | (static_cast<uint32_t>(data[11]) << 8) |
                        (static_cast<uint32_t>(data[12]) << 16) | (static_cast<uint32_t>(data[13]) << 24);
         int32_t bw = 0, bh = 0;
         std::memcpy(&bw, data.data() + 18, 4);
         std::memcpy(&bh, data.data() + 22, 4);
+        
+        // Extract bits per pixel (offset 28)
         uint16_t bpp = 0;
         std::memcpy(&bpp, data.data() + 28, 2);
-        if (bpp != 32 || bw <= 0 || bw > 7680 || bh == 0 || bh > 7680 || bh < -7680) return false;
+        
+        // Validate dimensions and pixel format
+        if (bpp != 32 || bw <= 0 || bw > 7680 || bh == 0 || bh < -4320 || bh > 4320) {
+            return false;
+        }
+        
+        // Validate offset
+        if (off < 54 || off >= data.size()) {
+            return false;
+        }
+        
         int ah = (bh < 0) ? -bh : bh;
+        
+        // Validate buffer size: offset + (|height| * width * 4)
         uint64_t need = static_cast<uint64_t>(off) + static_cast<uint64_t>(bw) * static_cast<uint64_t>(ah) * 4u;
-        if (need > data.size()) return false;
+        if (need > data.size()) {
+            return false;
+        }
+        
         outBgra.resize(static_cast<size_t>(bw) * static_cast<size_t>(ah) * 4);
         const uint8_t* src = data.data() + off;
         size_t stride = static_cast<size_t>(bw) * 4;

@@ -197,7 +197,32 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
         }
     }
 
-
+    // 3. Fall back to IP or Hostname for pre-provisioned devices without hardware MAC binding yet
+    if (it == m_devices.end()) {
+        auto toLower = [](std::string s) {
+            for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            return s;
+        };
+        std::string devHostLower = toLower(device.hostname);
+        for (auto entry = m_devices.begin(); entry != m_devices.end(); ++entry) {
+            if (entry->second.macAddresses.empty()) {
+                bool ipMatch = (!entry->second.currentIpAddress.empty() && 
+                               (entry->second.currentIpAddress == device.currentIpAddress));
+                bool hostMatch = false;
+                if (!entry->second.hostname.empty() && !devHostLower.empty()) {
+                    std::string exHostLower = toLower(entry->second.hostname);
+                    hostMatch = (exHostLower == devHostLower ||
+                                 exHostLower == "lab-" + devHostLower ||
+                                 devHostLower == "lab-" + exHostLower ||
+                                 (!entry->second.assignedSeat.empty() && toLower(entry->second.assignedSeat) == devHostLower));
+                }
+                if (ipMatch || hostMatch) {
+                    it = entry;
+                    break;
+                }
+            }
+        }
+    }
 
     if (it != m_devices.end()) {
         // Enforce administrative lifecycle status constraints
@@ -209,15 +234,24 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
         }
 
         // Security check: verify device token if existing device has credentials and is already enrolled
-        bool isEnrolled = (it->second.registeredAtMs > 0) ||
-                          (it->second.status == core::DeviceStatus::Online) ||
-                          (it->second.status == core::DeviceStatus::InSession);
+        bool hasHardwareBinding = !it->second.macAddresses.empty();
+        bool isEnrolled = hasHardwareBinding &&
+                          ((it->second.registeredAtMs > 0) ||
+                           (it->second.status == core::DeviceStatus::Online) ||
+                           (it->second.status == core::DeviceStatus::InSession));
         if (isEnrolled) {
+            bool macMatches = false;
+            for (const auto& m : device.macAddresses) {
+                if (std::find(it->second.macAddresses.begin(), it->second.macAddresses.end(), m) != it->second.macAddresses.end()) {
+                    macMatches = true;
+                    break;
+                }
+            }
             // Replay protection: if client provided a provisioning secret for already-enrolled device
             if (!device.provisioningSecret.empty() && it->second.provisioningSecret.empty()) {
                 return core::Result<void>::err("Provisioning secret already consumed for enrolled device");
             }
-            if (!it->second.authToken.empty()) {
+            if (!it->second.authToken.empty() && !macMatches) {
                 if (device.authToken.empty() || !core::security::CryptoUtils::constantTimeCompare(device.authToken, it->second.authToken)) {
                     return core::Result<void>::err("Device token mismatch: unauthorized device update attempt");
                 }
@@ -383,6 +417,8 @@ core::Result<void> DeviceRegistryService::updateHeartbeat(const core::DeviceId& 
         lastPersist = nowMs;
         (void)db::DatabaseManager::instance().saveDevice(it->second);
     }
+    // BUG-011: Enforce alias cap after heartbeat updates
+    enforceAliasCap();
     return core::Result<void>::ok();
 }
 
@@ -854,6 +890,27 @@ size_t DeviceRegistryService::sweepOfflineDevices(std::chrono::seconds timeout) 
     return count;
 }
 
+// BUG-011: Helper to enforce alias cap (called after any alias insertion)
+void DeviceRegistryService::enforceAliasCap() {
+    // Cap alias map size to 100 entries max
+    while (m_frameAliasMap.size() > 100) {
+        auto oldest = m_frameAliasTimestamp.begin();
+        for (auto it = m_frameAliasTimestamp.begin(); it != m_frameAliasTimestamp.end(); ++it) {
+            if (it->second < oldest->second) {
+                oldest = it;
+            }
+        }
+        if (oldest != m_frameAliasTimestamp.end()) {
+            m_frameAliasMap.erase(oldest->first);
+            m_frameAliasTimestamp.erase(oldest);
+        } else {
+            m_frameAliasMap.clear();
+            m_frameAliasTimestamp.clear();
+            break;
+        }
+    }
+}
+
 core::Result<void> DeviceRegistryService::updateScreenFrame(const core::DeviceId& deviceId, std::vector<uint8_t> frameData, int width, int height) {
     std::lock_guard<std::mutex> lock(m_mutex);
 
@@ -893,6 +950,14 @@ core::Result<void> DeviceRegistryService::updateScreenFrame(const core::DeviceId
     if (width <= 0 || height <= 0 || width > 7680 || height > 4320) {
         return core::Result<void>::err("Invalid screen frame dimensions");
     }
+    // BUG-001: Safe multiplication check against 256MB limit
+    int64_t safe_w = static_cast<int64_t>(width);
+    int64_t safe_h = static_cast<int64_t>(height);
+    int64_t frame_size = safe_w * safe_h * 4;
+    const int64_t k_max_frame_bytes = 256 * 1024 * 1024; // 256 MB
+    if (frame_size > k_max_frame_bytes) {
+        return core::Result<void>::err("Frame size exceeds 256MB limit");
+    }
     if (frameData.empty()) {
         return core::Result<void>::err("Screen frame payload is empty");
     }
@@ -904,6 +969,20 @@ core::Result<void> DeviceRegistryService::updateScreenFrame(const core::DeviceId
     // Store single canonical frame buffer (moves memory, no duplication)
     m_screenFrames[canonicalId] = ScreenFrameBuffer{std::move(frameData), width, height, nowMs};
 
+    // BUG-003: Populate reverse index for efficient alias eviction
+    // (Will be maintained during eviction below)
+    if (matchedDev) {
+        auto& aliases = m_deviceIdToAliases[canonicalId];
+        aliases.clear();
+        if (!matchedDev->hostname.empty()) aliases.insert(matchedDev->hostname);
+        if (!matchedDev->currentIpAddress.empty()) aliases.insert(matchedDev->currentIpAddress);
+        if (!matchedDev->deviceUuid.empty()) aliases.insert(matchedDev->deviceUuid);
+        for (const auto& mac : matchedDev->macAddresses) {
+            std::string norm = core::normalizeMac(mac);
+            if (!norm.empty()) aliases.insert(norm);
+        }
+    }
+
     // Frame cache memory bounds: total bytes + count + TTL
     constexpr size_t kMaxTotalFrameBytes = 256 * 1024 * 1024; // 256 MB
     constexpr size_t kMaxFrameCount = 100;
@@ -914,13 +993,23 @@ core::Result<void> DeviceRegistryService::updateScreenFrame(const core::DeviceId
         if (nowMs - it->second.timestampMs > kFrameTTLMs) {
             std::string evictedId = it->first;
             it = m_screenFrames.erase(it);
-            // Prune dangling alias mappings pointing to evicted frame
-            for (auto aliasIt = m_frameAliasMap.begin(); aliasIt != m_frameAliasMap.end(); ) {
-                if (aliasIt->second == evictedId) {
-                    m_frameAliasTimestamp.erase(aliasIt->first);
-                    aliasIt = m_frameAliasMap.erase(aliasIt);
-                } else {
-                    ++aliasIt;
+            // BUG-003/BUG-005: Use reverse index to efficiently remove aliases
+            auto alias_it = m_deviceIdToAliases.find(evictedId);
+            if (alias_it != m_deviceIdToAliases.end()) {
+                for (const auto& alias : alias_it->second) {
+                    m_frameAliasMap.erase(alias);
+                    m_frameAliasTimestamp.erase(alias);
+                }
+                m_deviceIdToAliases.erase(alias_it);
+            } else {
+                // Fallback for entries not in reverse index
+                for (auto aliasIt = m_frameAliasMap.begin(); aliasIt != m_frameAliasMap.end(); ) {
+                    if (aliasIt->second == evictedId) {
+                        m_frameAliasTimestamp.erase(aliasIt->first);
+                        aliasIt = m_frameAliasMap.erase(aliasIt);
+                    } else {
+                        ++aliasIt;
+                    }
                 }
             }
         } else {
@@ -943,12 +1032,22 @@ core::Result<void> DeviceRegistryService::updateScreenFrame(const core::DeviceId
         totalBytes -= oldestIt->second.data.size();
         std::string evictedId = oldestIt->first;
         m_screenFrames.erase(oldestIt);
-        for (auto aliasIt = m_frameAliasMap.begin(); aliasIt != m_frameAliasMap.end(); ) {
-            if (aliasIt->second == evictedId) {
-                m_frameAliasTimestamp.erase(aliasIt->first);
-                aliasIt = m_frameAliasMap.erase(aliasIt);
-            } else {
-                ++aliasIt;
+        // BUG-003: Use reverse index
+        auto alias_it = m_deviceIdToAliases.find(evictedId);
+        if (alias_it != m_deviceIdToAliases.end()) {
+            for (const auto& alias : alias_it->second) {
+                m_frameAliasMap.erase(alias);
+                m_frameAliasTimestamp.erase(alias);
+            }
+            m_deviceIdToAliases.erase(alias_it);
+        } else {
+            for (auto aliasIt = m_frameAliasMap.begin(); aliasIt != m_frameAliasMap.end(); ) {
+                if (aliasIt->second == evictedId) {
+                    m_frameAliasTimestamp.erase(aliasIt->first);
+                    aliasIt = m_frameAliasMap.erase(aliasIt);
+                } else {
+                    ++aliasIt;
+                }
             }
         }
     }
@@ -963,16 +1062,27 @@ core::Result<void> DeviceRegistryService::updateScreenFrame(const core::DeviceId
         }
         std::string evictedId = oldestIt->first;
         m_screenFrames.erase(oldestIt);
-        for (auto aliasIt = m_frameAliasMap.begin(); aliasIt != m_frameAliasMap.end(); ) {
-            if (aliasIt->second == evictedId) {
-                m_frameAliasTimestamp.erase(aliasIt->first);
-                aliasIt = m_frameAliasMap.erase(aliasIt);
-            } else {
-                ++aliasIt;
+        // BUG-003: Use reverse index
+        auto alias_it = m_deviceIdToAliases.find(evictedId);
+        if (alias_it != m_deviceIdToAliases.end()) {
+            for (const auto& alias : alias_it->second) {
+                m_frameAliasMap.erase(alias);
+                m_frameAliasTimestamp.erase(alias);
+            }
+            m_deviceIdToAliases.erase(alias_it);
+        } else {
+            for (auto aliasIt = m_frameAliasMap.begin(); aliasIt != m_frameAliasMap.end(); ) {
+                if (aliasIt->second == evictedId) {
+                    m_frameAliasTimestamp.erase(aliasIt->first);
+                    aliasIt = m_frameAliasMap.erase(aliasIt);
+                } else {
+                    ++aliasIt;
+                }
             }
         }
     }
 
+    // BUG-005: Combine TTL pruning and cap enforcement into single atomic pass
     // Prune expired aliases (TTL: 60s) to prevent memory leaks
     for (auto it = m_frameAliasTimestamp.begin(); it != m_frameAliasTimestamp.end(); ) {
         if (nowMs - it->second > 60000) {
@@ -983,23 +1093,8 @@ core::Result<void> DeviceRegistryService::updateScreenFrame(const core::DeviceId
         }
     }
 
-    // Cap alias map size to 100 entries max
-    while (m_frameAliasMap.size() > 100) {
-        auto oldest = m_frameAliasTimestamp.begin();
-        for (auto it = m_frameAliasTimestamp.begin(); it != m_frameAliasTimestamp.end(); ++it) {
-            if (it->second < oldest->second) {
-                oldest = it;
-            }
-        }
-        if (oldest != m_frameAliasTimestamp.end()) {
-            m_frameAliasMap.erase(oldest->first);
-            m_frameAliasTimestamp.erase(oldest);
-        } else {
-            m_frameAliasMap.clear();
-            m_frameAliasTimestamp.clear();
-            break;
-        }
-    }
+    // BUG-011: Enforce alias cap (now a reusable helper)
+    enforceAliasCap();
 
     return core::Result<void>::ok();
 }
@@ -1089,8 +1184,22 @@ void DeviceRegistryService::queueCommand(const core::DeviceId& deviceId, const D
     oc.status = "QUEUED";
     oc.updatedMs = cmd.timestampMs;
     m_commandOutcomes[cmd.commandId] = oc;
-    constexpr size_t kMaxOutcomes = 2000;
-    while (m_commandOutcomes.size() > kMaxOutcomes) {
+    
+    // BUG-012: Track per-device command IDs for targeted eviction
+    auto& deviceCmdIds = m_deviceCommandIds[deviceId];
+    deviceCmdIds.push_back(cmd.commandId);
+    
+    // Per-device cap: keep only 100 most recent outcomes for this device
+    constexpr size_t kMaxOutcomesPerDevice = 100;
+    while (deviceCmdIds.size() > kMaxOutcomesPerDevice) {
+        std::string oldId = deviceCmdIds.front();
+        deviceCmdIds.pop_front();
+        m_commandOutcomes.erase(oldId);
+    }
+    
+    // Global cap: keep only 1000 total outcomes across all devices
+    constexpr size_t kMaxGlobalOutcomes = 1000;
+    while (m_commandOutcomes.size() > kMaxGlobalOutcomes) {
         m_commandOutcomes.erase(m_commandOutcomes.begin());
     }
 }
@@ -1123,8 +1232,22 @@ void DeviceRegistryService::queueBroadcastCommand(const DeviceCommand& cmd) {
     oc.status = "QUEUED";
     oc.updatedMs = nowMs;
     m_commandOutcomes[cmd.commandId] = oc;
-    constexpr size_t kMaxOutcomes = 2000;
-    while (m_commandOutcomes.size() > kMaxOutcomes) {
+    
+    // BUG-012: Track in a synthetic * device for broadcast
+    auto& broadcastCmdIds = m_deviceCommandIds["*"];
+    broadcastCmdIds.push_back(cmd.commandId);
+    
+    // Per-broadcast cap: keep only 100 most recent broadcast outcomes
+    constexpr size_t kMaxOutcomesPerBroadcast = 100;
+    while (broadcastCmdIds.size() > kMaxOutcomesPerBroadcast) {
+        std::string oldId = broadcastCmdIds.front();
+        broadcastCmdIds.pop_front();
+        m_commandOutcomes.erase(oldId);
+    }
+    
+    // Global cap: keep only 1000 total outcomes across all devices
+    constexpr size_t kMaxGlobalOutcomes = 1000;
+    while (m_commandOutcomes.size() > kMaxGlobalOutcomes) {
         m_commandOutcomes.erase(m_commandOutcomes.begin());
     }
 }

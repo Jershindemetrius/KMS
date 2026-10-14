@@ -323,6 +323,16 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
 }
 
 AgentConnectionManager::AgentConnectionManager() {
+    auto credStore = platform::PlatformFactory::createCredentialStore();
+    if (credStore) {
+        auto tokenRes = credStore->retrieveSecret("agent_auth_token");
+        if (tokenRes.isOk() && !tokenRes.value().empty()) {
+            std::lock_guard<std::mutex> lock(m_authMutex);
+            m_deviceAuthToken = tokenRes.value();
+            KMS_LOG_INFO("Loaded protected device authentication token from credential store.");
+        }
+    }
+
     auto& info = const_cast<core::DeviceInfo&>(m_registrationService.getDeviceInfo());
     m_heartbeatService = std::make_unique<AgentHeartbeatService>(info);
 
@@ -801,6 +811,18 @@ void AgentConnectionManager::frameUploadLoop() {
         int w = frame.width > 0 ? frame.width : 1280;
         int h = frame.height > 0 ? frame.height : 720;
         std::vector<uint8_t> compressed = core::media::encodeQoi(frame.buffer.data(), w, h, true);
+        
+        // BUG-006: Missing OOM error handling after QOI encoding
+        if (compressed.empty()) {
+            if (frame.buffer.size() > 100 * 1024 * 1024) {
+                KMS_LOG_ERROR("QOI encoding failed (likely OOM): frame size " + std::to_string(frame.buffer.size()) + " bytes; dropping frame");
+                continue; // Skip this frame
+            } else {
+                KMS_LOG_ERROR("QOI encoding failed: corrupt frame, skipping");
+                continue;
+            }
+        }
+        
         if (!compressed.empty()) {
             sendHttpRequest(activeServer.ipAddress, activeServer.port, path, compressed.data(), compressed.size(), "image/qoi", token, "POST", activeServer.isSecure, activeServer.hostname);
         } else {
@@ -1076,7 +1098,7 @@ void AgentConnectionManager::stateMachineLoop() {
                     activePolicy.screenMonitoringEnabled = true;
                     AgentPolicyWatchdog::instance().applyPolicy(activePolicy);
                 } else {
-                    KMS_LOG_WARN("Could not reach KMS Server at " + activeServer.ipAddress + ":" + std::to_string(activeServer.port) + ", retrying in " + std::to_string(m_backoffMs) + "ms");
+                    KMS_LOG_WARN("KMS Server registration failed [HTTP " + std::to_string(resp.statusCode) + "]: " + (resp.body.empty() ? "(empty response)" : resp.body) + ", retrying in " + std::to_string(m_backoffMs) + "ms");
                     setState(AgentConnectionState::Reconnecting);
                 }
                 break;

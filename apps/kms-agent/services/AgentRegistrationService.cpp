@@ -122,7 +122,21 @@ core::DeviceInfo AgentRegistrationService::collectDeviceInfo() {
         return m_deviceInfo;
     }
     {
-        m_deviceInfo.hostname = sysInfo->getHostname();
+        if (!m_customHostname.empty()) {
+            m_deviceInfo.hostname = m_customHostname;
+        } else {
+            m_deviceInfo.hostname = sysInfo->getHostname();
+        }
+        std::string cleanHost;
+        for (char ch : m_deviceInfo.hostname) {
+            if (std::isalnum(static_cast<unsigned char>(ch)) || ch == '-' || ch == '_' || ch == '.') {
+                cleanHost += ch;
+            } else if (ch == ' ' || ch == '\t') {
+                cleanHost += '-';
+            }
+        }
+        m_deviceInfo.hostname = cleanHost.empty() ? "Workstation" : cleanHost;
+
         m_deviceInfo.macAddresses.clear();
         for (const auto& rawMac : sysInfo->getMacAddresses()) {
             std::string norm = core::normalizeMac(rawMac);

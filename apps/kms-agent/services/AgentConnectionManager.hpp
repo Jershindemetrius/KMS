@@ -47,6 +47,7 @@ public:
     ~AgentConnectionManager();
 
     void setServerEndpoint(const std::string& host, uint16_t port, bool isSecure = false);
+    void setCustomStation(const std::string& station) { m_registrationService.setCustomHostname(station); }
     void start();
     void stop();
     void triggerReconnect();

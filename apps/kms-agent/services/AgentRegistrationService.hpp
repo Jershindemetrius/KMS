@@ -25,11 +25,14 @@ public:
 
     [[nodiscard]] const core::DeviceInfo& getDeviceInfo() const noexcept { return m_deviceInfo; }
     void setDeviceStatus(core::DeviceStatus status) { m_deviceInfo.status = status; }
+    void setCustomHostname(std::string name) { m_customHostname = std::move(name); }
+    [[nodiscard]] const std::string& getCustomHostname() const noexcept { return m_customHostname; }
 
 private:
     static void persistDeviceId(const std::string& identityFilePath, const std::string& deviceId);
 
     std::string m_identityFilePath;
+    std::string m_customHostname;
     core::DeviceInfo m_deviceInfo;
 };
 

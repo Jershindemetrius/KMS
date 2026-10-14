@@ -87,9 +87,7 @@ void Logger::log(LogLevel level, std::string_view message, std::string_view file
 
     if (m_logFileStream.is_open()) {
         m_logFileStream << formatted;
-        if (level >= LogLevel::Error) {
-            m_logFileStream.flush();
-        }
+        m_logFileStream.flush();
     }
 }
 

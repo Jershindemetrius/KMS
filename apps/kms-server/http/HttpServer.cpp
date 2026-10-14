@@ -323,8 +323,40 @@ void HttpServer::serverLoop() {
             auto finishedFlag = std::make_shared<std::atomic<bool>>(false);
             uintptr_t sockHandle = static_cast<uintptr_t>(clientSock);
 
+            // BUG-008: Check worker thread queue backpressure and perform periodic cleanup
             {
                 std::lock_guard<std::mutex> lock(m_clientMutex);
+                
+                // Periodic cleanup of finished workers (every 10 connections)
+                static std::atomic<int> connectionCount(0);
+                if (++connectionCount % 10 == 0) {
+                    // Remove finished workers from the queue
+                    for (auto it = m_clientWorkers.begin(); it != m_clientWorkers.end(); ) {
+                        if (it->thread.joinable() && it->done && *it->done) {
+                            it->thread.join();
+                            it = m_clientWorkers.erase(it);
+                        } else {
+                            ++it;
+                        }
+                    }
+                }
+                
+                // Watermark check: reject if worker queue is backing up beyond capacity
+                size_t workerCount = m_clientWorkers.size();
+                if (workerCount > static_cast<size_t>(core::constants::MAX_CONCURRENT_HTTP_CLIENTS) * 1.5) {
+                    if (m_enableTls) {
+                        KMS_LOG_WARN("Worker queue oversubscribed (" + std::to_string(workerCount) + "); closing without response");
+                        m_activeClients--;
+                        CLOSE_SOCK(clientSock);
+                        continue;
+                    }
+                    const char* overloadResp = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n";
+                    send(clientSock, overloadResp, static_cast<int>(strlen(overloadResp)), 0);
+                    m_activeClients--;
+                    CLOSE_SOCK(clientSock);
+                    continue;
+                }
+                
                 m_activeSockets.push_back(sockHandle);
                 m_clientWorkers.push_back(ClientWorker{
                     std::thread([this, sockHandle, ipStr = std::string(clientIp), finishedFlag]() {
