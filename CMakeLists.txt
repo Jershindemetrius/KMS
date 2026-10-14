@@ -35,6 +35,11 @@ endif()
 option(KMS_BUILD_TESTS "Build KMS unit and integration tests" ON)
 
 # Required OpenSSL for TLS/HTTPS transport
+if(WIN32 AND NOT OPENSSL_ROOT_DIR)
+    if(EXISTS "${CMAKE_SOURCE_DIR}/vcpkg/installed/x64-windows")
+        set(OPENSSL_ROOT_DIR "${CMAKE_SOURCE_DIR}/vcpkg/installed/x64-windows")
+    endif()
+endif()
 find_package(OpenSSL)
 if(OpenSSL_FOUND)
     include_directories(${OPENSSL_INCLUDE_DIR})
@@ -43,6 +48,7 @@ if(OpenSSL_FOUND)
 else()
     message(WARNING "[KMS] OpenSSL not found - vcpkg is still building. Once vcpkg finishes and populates packages/, reconfigure CMake.")
 endif()
+
 
 # PostgreSQL 16 Integration for Production Persistence
 set(PostgreSQL_ADDITIONAL_VERSIONS "16" "15" "14")
@@ -96,6 +102,13 @@ install(TARGETS kms-server kms-console kms-agent kms-certgen
     RUNTIME DESTINATION bin
     BUNDLE DESTINATION Applications
 )
+if(TARGET kms-uninstall)
+    install(TARGETS kms-uninstall RUNTIME DESTINATION bin)
+endif()
+if(TARGET kms-setup)
+    install(TARGETS kms-setup RUNTIME DESTINATION bin)
+endif()
+
 
 install(FILES README.md
     DESTINATION share/kms
