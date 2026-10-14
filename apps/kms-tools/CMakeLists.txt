@@ -89,10 +89,15 @@ if(WIN32)
         set(UNINSTALL_EXE_PATH "${CMAKE_BINARY_DIR}/apps/kms-tools/kms-uninstall.exe")
     endif()
 
+    set(LIBCRYPTO_DLL_PATH "${KMS_REPO_ROOT}/vcpkg/installed/x64-windows/bin/libcrypto-3-x64.dll")
+    set(LIBSSL_DLL_PATH "${KMS_REPO_ROOT}/vcpkg/installed/x64-windows/bin/libssl-3-x64.dll")
+    set(LIBPQ_DLL_PATH "C:/Program Files/PostgreSQL/16/bin/libpq.dll")
+    set(LIBINTL_DLL_PATH "C:/Program Files/PostgreSQL/16/bin/libintl-9.dll")
+
     configure_file("${RC_INPUT}" "${RC_OUTPUT}" @ONLY)
 
     set_source_files_properties(${RC_OUTPUT} PROPERTIES
-        OBJECT_DEPENDS "${SERVER_EXE_PATH};${CONSOLE_EXE_PATH};${AGENT_EXE_PATH};${CERTGEN_EXE_PATH};${UNINSTALL_EXE_PATH};${CMAKE_CURRENT_SOURCE_DIR}/src/installer/main.cpp"
+        OBJECT_DEPENDS "${SERVER_EXE_PATH};${CONSOLE_EXE_PATH};${AGENT_EXE_PATH};${CERTGEN_EXE_PATH};${UNINSTALL_EXE_PATH};${LIBCRYPTO_DLL_PATH};${LIBSSL_DLL_PATH};${CMAKE_CURRENT_SOURCE_DIR}/src/installer/main.cpp"
     )
 
     add_executable(kms-setup WIN32

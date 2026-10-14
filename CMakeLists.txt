@@ -64,6 +64,9 @@ endif()
 if(PostgreSQL_FOUND)
     message(STATUS "[KMS] PostgreSQL found: ${PostgreSQL_LIBRARIES}")
     add_compile_definitions(KMS_POSTGRES_SUPPORT=1)
+    
+    # Store PostgreSQL_LIBRARIES for later use in DLL copy logic
+    set(KMS_POSTGRES_LIBRARIES "${PostgreSQL_LIBRARIES}" CACHE INTERNAL "PostgreSQL library path for DLL extraction")
 else()
     message(STATUS "[KMS] PostgreSQL not found - build will proceed without native libpq runtime")
 endif()
@@ -96,6 +99,69 @@ if(KMS_BUILD_TESTS)
 endif()
 
 # ==========================================
+# Copy PostgreSQL Runtime DLLs (libpq + dependencies)
+# ==========================================
+# NOTE: This must come AFTER all targets (kms-server, etc.) are created
+if(PostgreSQL_FOUND AND WIN32)
+    # Determine the directory containing libpq.dll
+    # PostgreSQL_LIBRARIES resolves to the .lib file; extract the directory
+    get_filename_component(PQ_LIB_DIR "${PostgreSQL_LIBRARIES}" DIRECTORY)
+    
+    # Try lib directory first, then check bin directory
+    if(EXISTS "${PQ_LIB_DIR}/libpq.dll")
+        set(PQ_DLL_DIR "${PQ_LIB_DIR}")
+    elseif(EXISTS "${PQ_LIB_DIR}/../bin/libpq.dll")
+        set(PQ_DLL_DIR "${PQ_LIB_DIR}/../bin")
+        # Normalize the path
+        get_filename_component(PQ_DLL_DIR "${PQ_DLL_DIR}" ABSOLUTE)
+    else()
+        set(PQ_DLL_DIR "")
+        message(WARNING "[KMS] libpq.dll not found. DLL bundling will be skipped. Expected locations: ${PQ_LIB_DIR}/libpq.dll or ${PQ_LIB_DIR}/../bin/libpq.dll")
+    endif()
+    
+    if(PQ_DLL_DIR)
+        message(STATUS "[KMS] PostgreSQL DLL directory detected: ${PQ_DLL_DIR}")
+        
+        # Add post-build commands to copy DLLs to kms-server executable output directory
+        if(TARGET kms-server)
+            add_custom_command(TARGET kms-server POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E echo "[KMS] Bundling PostgreSQL runtime DLLs..."
+            )
+            add_custom_command(TARGET kms-server POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy
+                    "${PQ_DLL_DIR}/libpq.dll"
+                    "$<TARGET_FILE_DIR:kms-server>/libpq.dll"
+                VERBATIM
+                COMMENT "[KMS] Copying libpq.dll"
+            )
+            
+            # Copy OpenSSL dependencies if they exist in the same directory
+            if(EXISTS "${PQ_DLL_DIR}/libssl-3-x64.dll")
+                add_custom_command(TARGET kms-server POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy
+                        "${PQ_DLL_DIR}/libssl-3-x64.dll"
+                        "$<TARGET_FILE_DIR:kms-server>/libssl-3-x64.dll"
+                    VERBATIM
+                    COMMENT "[KMS] Copying libssl-3-x64.dll"
+                )
+            endif()
+            
+            if(EXISTS "${PQ_DLL_DIR}/libcrypto-3-x64.dll")
+                add_custom_command(TARGET kms-server POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy
+                        "${PQ_DLL_DIR}/libcrypto-3-x64.dll"
+                        "$<TARGET_FILE_DIR:kms-server>/libcrypto-3-x64.dll"
+                    VERBATIM
+                    COMMENT "[KMS] Copying libcrypto-3-x64.dll"
+                )
+            endif()
+            
+            message(STATUS "[KMS] Post-build DLL copy configured for kms-server")
+        endif()
+    endif()
+endif()
+
+# ==========================================
 # Packaging & Installation Configuration (Like VS Code)
 # ==========================================
 install(TARGETS kms-server kms-console kms-agent kms-certgen
@@ -107,6 +173,39 @@ if(TARGET kms-uninstall)
 endif()
 if(TARGET kms-setup)
     install(TARGETS kms-setup RUNTIME DESTINATION bin)
+endif()
+
+# Install PostgreSQL runtime DLLs alongside executables (for clean system deployment)
+if(PostgreSQL_FOUND AND WIN32)
+    get_filename_component(PQ_LIB_DIR "${PostgreSQL_LIBRARIES}" DIRECTORY)
+    
+    # Try lib directory first, then check bin directory
+    if(EXISTS "${PQ_LIB_DIR}/libpq.dll")
+        set(PQ_DLL_DIR "${PQ_LIB_DIR}")
+    elseif(EXISTS "${PQ_LIB_DIR}/../bin/libpq.dll")
+        set(PQ_DLL_DIR "${PQ_LIB_DIR}/../bin")
+        # Normalize the path
+        get_filename_component(PQ_DLL_DIR "${PQ_DLL_DIR}" ABSOLUTE)
+    endif()
+    
+    if(PQ_DLL_DIR AND EXISTS "${PQ_DLL_DIR}/libpq.dll")
+        install(FILES "${PQ_DLL_DIR}/libpq.dll"
+                DESTINATION bin
+                COMPONENT kms_runtime)
+        message(STATUS "[KMS] libpq.dll will be installed to bin/")
+        
+        # Also install OpenSSL dependencies if present
+        if(EXISTS "${PQ_DLL_DIR}/libssl-3-x64.dll")
+            install(FILES "${PQ_DLL_DIR}/libssl-3-x64.dll"
+                    DESTINATION bin
+                    COMPONENT kms_runtime)
+        endif()
+        if(EXISTS "${PQ_DLL_DIR}/libcrypto-3-x64.dll")
+            install(FILES "${PQ_DLL_DIR}/libcrypto-3-x64.dll"
+                    DESTINATION bin
+                    COMPONENT kms_runtime)
+        endif()
+    endif()
 endif()
 
 

@@ -172,6 +172,10 @@ static std::wstring findSourceFile(const std::wstring& relPath) {
 #define IDR_PAYLOAD_CERTGEN    103
 #define IDR_PAYLOAD_UNINSTALL  104
 #define IDR_PAYLOAD_CONSOLE    105
+#define IDR_PAYLOAD_CRYPTO     106
+#define IDR_PAYLOAD_SSL        107
+#define IDR_PAYLOAD_LIBPQ      108
+#define IDR_PAYLOAD_LIBINTL    109
 
 // Check whether PostgreSQL is accessible on localhost:5432 or installed on disk
 static bool isPostgreSqlAvailable() {
@@ -283,6 +287,40 @@ static void copyFileSafe(const std::wstring& src, const std::wstring& dst) {
     } catch (...) {}
 }
 
+static void extractCryptoLibraries(const fs::path& binDir) {
+    std::wstring cryptoDst = (binDir / "libcrypto-3-x64.dll").wstring();
+    if (!extractResourceToFile(IDR_PAYLOAD_CRYPTO, cryptoDst)) {
+        std::wstring dllSrc = findSourceFile(L"libcrypto-3-x64.dll");
+        if (!dllSrc.empty()) copyFileSafe(dllSrc, cryptoDst);
+    }
+    std::wstring sslDst = (binDir / "libssl-3-x64.dll").wstring();
+    if (!extractResourceToFile(IDR_PAYLOAD_SSL, sslDst)) {
+        std::wstring dllSrc = findSourceFile(L"libssl-3-x64.dll");
+        if (!dllSrc.empty()) copyFileSafe(dllSrc, sslDst);
+    }
+}
+
+static void extractPostgreSqlLibraries(const fs::path& binDir) {
+    std::wstring pqDst = (binDir / "libpq.dll").wstring();
+    if (!extractResourceToFile(IDR_PAYLOAD_LIBPQ, pqDst)) {
+        std::wstring dllSrc = findSourceFile(L"libpq.dll");
+        if (dllSrc.empty()) {
+            fs::path pgBin = "C:\\Program Files\\PostgreSQL\\16\\bin";
+            if (fs::exists(pgBin / "libpq.dll")) dllSrc = (pgBin / "libpq.dll").wstring();
+        }
+        if (!dllSrc.empty()) copyFileSafe(dllSrc, pqDst);
+    }
+    std::wstring intlDst = (binDir / "libintl-9.dll").wstring();
+    if (!extractResourceToFile(IDR_PAYLOAD_LIBINTL, intlDst)) {
+        std::wstring dllSrc = findSourceFile(L"libintl-9.dll");
+        if (dllSrc.empty()) {
+            fs::path pgBin = "C:\\Program Files\\PostgreSQL\\16\\bin";
+            if (fs::exists(pgBin / "libintl-9.dll")) dllSrc = (pgBin / "libintl-9.dll").wstring();
+        }
+        if (!dllSrc.empty()) copyFileSafe(dllSrc, intlDst);
+    }
+}
+
 static void writeDefaultServerConfigIfMissing(const std::wstring& cfgPath) {
     if (!fs::exists(cfgPath)) {
         try {
@@ -385,6 +423,13 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
         fs::create_directories(binDir);
     } catch (...) {}
 
+    // Terminate existing running processes before overwriting binaries
+    killProcessByName(L"kms-agent.exe");
+    killProcessByName(L"kms-console.exe");
+    if (g_installRole == InstallRole::Agent) {
+        killProcessByName(L"kms-server.exe");
+    }
+
     // Runtime OpenSSL DLLs needed by all roles
     std::vector<std::wstring> cryptoDlls = { L"libssl-3-x64.dll", L"libcrypto-3-x64.dll" };
     // PostgreSQL client DLLs needed ONLY by server role
@@ -394,10 +439,10 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
     std::wstring roleTitle;
 
     if (g_installRole == InstallRole::Console) {
-        // FACULTY CONSOLE: Interactive Monitoring Console + background Server
+        // FACULTY CONSOLE: Interactive Monitoring Console (Client Only)
         roleTitle = L"Faculty Workstation";
         if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 30, 0);
-        g_statusText = L"Extracting KMS Faculty Console & Background Server...";
+        g_statusText = L"Extracting KMS Faculty Console...";
         if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
 
         std::wstring consoleDst = (binDir / "kms-console.exe").wstring();
@@ -406,23 +451,13 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
             copyFileSafe(consoleSrc, consoleDst);
         }
         mainExeName = consoleDst;
-
-        // Also extract Server so it runs in background
-        std::wstring srvDst = (binDir / "kms-server.exe").wstring();
-        if (!extractResourceToFile(IDR_PAYLOAD_SERVER, srvDst)) {
-            std::wstring srvSrc = findSourceFile(L"kms-server.exe");
-            copyFileSafe(srvSrc, srvDst);
-        }
         Sleep(100);
 
         // Copy OpenSSL DLLs
         if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 60, 0);
         g_statusText = L"Installing secure TLS runtime libraries...";
         if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
-        for (const auto& dll : cryptoDlls) {
-            std::wstring dllSrc = findSourceFile(dll);
-            if (!dllSrc.empty()) copyFileSafe(dllSrc, (binDir / dll).wstring());
-        }
+        extractCryptoLibraries(binDir);
         Sleep(100);
 
         // Shortcuts
@@ -434,11 +469,26 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
         }
 
     } else if (g_installRole == InstallRole::Agent) {
-        // STUDENT AGENT: Background Screen Streaming Agent + Server
+        // STUDENT AGENT: Pure Background Client (No Server, No PostgreSQL required)
         roleTitle = L"Student Workstation";
         if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 30, 0);
-        g_statusText = L"Extracting KMS Student Agent & Background Server...";
+        g_statusText = L"Extracting KMS Student Agent...";
         if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+
+        // Defensive cleanup: remove any old kms-server.exe if previously installed on this machine
+        try {
+            std::error_code ec;
+            fs::remove(binDir / "kms-server.exe", ec);
+            HKEY hRun = nullptr;
+            if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &hRun) == ERROR_SUCCESS) {
+                RegDeleteValueW(hRun, L"KarunyaMonitoringSystemServer");
+                RegCloseKey(hRun);
+            }
+            if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &hRun) == ERROR_SUCCESS) {
+                RegDeleteValueW(hRun, L"KarunyaMonitoringSystemServer");
+                RegCloseKey(hRun);
+            }
+        } catch (...) {}
 
         std::wstring agentDst = (binDir / "kms-agent.exe").wstring();
         if (!extractResourceToFile(IDR_PAYLOAD_AGENT, agentDst)) {
@@ -446,23 +496,13 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
             copyFileSafe(agentSrc, agentDst);
         }
         mainExeName = agentDst;
-
-        // Also extract Server so it runs in background
-        std::wstring srvDst = (binDir / "kms-server.exe").wstring();
-        if (!extractResourceToFile(IDR_PAYLOAD_SERVER, srvDst)) {
-            std::wstring srvSrc = findSourceFile(L"kms-server.exe");
-            copyFileSafe(srvSrc, srvDst);
-        }
         Sleep(100);
 
         // Copy OpenSSL DLLs
         if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 60, 0);
         g_statusText = L"Installing secure TLS runtime libraries...";
         if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
-        for (const auto& dll : cryptoDlls) {
-            std::wstring dllSrc = findSourceFile(dll);
-            if (!dllSrc.empty()) copyFileSafe(dllSrc, (binDir / dll).wstring());
-        }
+        extractCryptoLibraries(binDir);
         Sleep(100);
 
         // Shortcuts
@@ -508,18 +548,8 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
         if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 60, 0);
         g_statusText = L"Installing Server runtime and database libraries...";
         if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
-        for (const auto& dll : cryptoDlls) {
-            std::wstring dllSrc = findSourceFile(dll);
-            if (!dllSrc.empty()) copyFileSafe(dllSrc, (binDir / dll).wstring());
-        }
-        for (const auto& dll : pgClientDlls) {
-            std::wstring dllSrc = findSourceFile(dll);
-            if (dllSrc.empty()) {
-                fs::path pgBin = "C:\\Program Files\\PostgreSQL\\16\\bin";
-                if (fs::exists(pgBin / dll)) dllSrc = (pgBin / dll).wstring();
-            }
-            if (!dllSrc.empty()) copyFileSafe(dllSrc, (binDir / dll).wstring());
-        }
+        extractCryptoLibraries(binDir);
+        extractPostgreSqlLibraries(binDir);
         Sleep(100);
 
         // Write default server config without hardcoded password
@@ -594,18 +624,8 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
         if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 60, 0);
         g_statusText = L"Installing runtime dependencies...";
         if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
-        for (const auto& dll : cryptoDlls) {
-            std::wstring dllSrc = findSourceFile(dll);
-            if (!dllSrc.empty()) copyFileSafe(dllSrc, (binDir / dll).wstring());
-        }
-        for (const auto& dll : pgClientDlls) {
-            std::wstring dllSrc = findSourceFile(dll);
-            if (dllSrc.empty()) {
-                fs::path pgBin = "C:\\Program Files\\PostgreSQL\\16\\bin";
-                if (fs::exists(pgBin / dll)) dllSrc = (pgBin / dll).wstring();
-            }
-            if (!dllSrc.empty()) copyFileSafe(dllSrc, (binDir / dll).wstring());
-        }
+        extractCryptoLibraries(binDir);
+        extractPostgreSqlLibraries(binDir);
 
         writeDefaultServerConfigIfMissing((target / "config" / "server_config.json").wstring());
 
@@ -642,17 +662,17 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
     registerUninstallInRegistry(target.wstring(), uninstDst, mainExeName, roleTitle);
 
     // Register background auto-start Run keys & launch background services
-    // kms-server always runs 24/7 in background without prompts if present
+    // kms-server only runs for Server or Full roles
     std::wstring srvExe = (binDir / "kms-server.exe").wstring();
-    if (fs::exists(srvExe)) {
+    if (fs::exists(srvExe) && (g_installRole == InstallRole::Server || g_installRole == InstallRole::Full)) {
         HKEY hRun = nullptr;
         if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &hRun) == ERROR_SUCCESS ||
             RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &hRun) == ERROR_SUCCESS) {
-            std::wstring qSrv = L"\"" + srvExe + L"\"";
+            std::wstring qSrv = L"\"" + srvExe + L"\" --headless";
             RegSetValueExW(hRun, L"KarunyaMonitoringSystemServer", 0, REG_SZ, reinterpret_cast<const BYTE*>(qSrv.c_str()), static_cast<DWORD>((qSrv.length() + 1) * sizeof(wchar_t)));
             RegCloseKey(hRun);
         }
-        ShellExecuteW(nullptr, L"open", srvExe.c_str(), nullptr, binDir.wstring().c_str(), SW_HIDE);
+        ShellExecuteW(nullptr, L"open", srvExe.c_str(), L"--headless", binDir.wstring().c_str(), SW_HIDE);
     }
 
     // kms-agent runs in background for Student workstations or Complete Platform
@@ -728,6 +748,13 @@ static void updateControlVisibility() {
         ShowWindow(g_chkDesktop, SW_HIDE);
         ShowWindow(g_chkFirewall, SW_HIDE);
         ShowWindow(g_progressBar, SW_HIDE);
+        if (g_installRole == InstallRole::Agent) {
+            SetWindowTextW(g_chkLaunch, L"Launch Karunya Monitoring System Student Agent now");
+        } else if (g_installRole == InstallRole::Server) {
+            SetWindowTextW(g_chkLaunch, L"Launch Karunya Monitoring System Server now");
+        } else {
+            SetWindowTextW(g_chkLaunch, L"Launch Karunya Monitoring System Faculty Console now");
+        }
         ShowWindow(g_chkLaunch, SW_SHOW);
         ShowWindow(g_btnCancel, SW_HIDE);
         SetWindowTextW(g_btnInstall, L"Finish");
@@ -823,8 +850,15 @@ static void onPaint(HWND hwnd) {
         SetTextColor(memDC, RGB(71, 85, 105));
         const wchar_t* compMsg1 = L"KMS background engine has been configured to run continuously in the background.";
         TextOutW(memDC, 36, 150, compMsg1, static_cast<int>(wcslen(compMsg1)));
-        const wchar_t* compMsg2 = L"To open the console, use the shortcut created on your Desktop.";
-        TextOutW(memDC, 36, 175, compMsg2, static_cast<int>(wcslen(compMsg2)));
+        std::wstring compMsg2;
+        if (g_installRole == InstallRole::Agent) {
+            compMsg2 = L"To open the Student Agent, use the shortcut created on your Desktop.";
+        } else if (g_installRole == InstallRole::Server) {
+            compMsg2 = L"To configure the Server, use the Admin Console shortcut created on your Desktop.";
+        } else {
+            compMsg2 = L"To open the console, use the shortcut created on your Desktop.";
+        }
+        TextOutW(memDC, 36, 175, compMsg2.c_str(), static_cast<int>(compMsg2.length()));
         const wchar_t* compMsg3 = L"To uninstall at any time, go to Windows Settings > Apps > Installed apps.";
         TextOutW(memDC, 36, 200, compMsg3, static_cast<int>(wcslen(compMsg3)));
     }
@@ -890,9 +924,18 @@ static LRESULT CALLBACK SetupWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             } else if (g_currentStep == Step::Complete) {
                 bool shouldLaunch = (SendMessageW(g_chkLaunch, BM_GETCHECK, 0, 0) == BST_CHECKED);
                 if (shouldLaunch) {
-                    std::wstring exe = (fs::path(g_installPath) / "bin" / "kms-console.exe").wstring();
                     std::wstring binDir = (fs::path(g_installPath) / "bin").wstring();
-                    ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, binDir.c_str(), SW_SHOWNORMAL);
+                    std::wstring targetExe;
+                    if (g_installRole == InstallRole::Agent) {
+                        targetExe = (fs::path(binDir) / "kms-agent.exe").wstring();
+                    } else if (g_installRole == InstallRole::Server) {
+                        targetExe = (fs::path(binDir) / "kms-server.exe").wstring();
+                    } else {
+                        targetExe = (fs::path(binDir) / "kms-console.exe").wstring();
+                    }
+                    if (fs::exists(targetExe)) {
+                        ShellExecuteW(nullptr, L"open", targetExe.c_str(), nullptr, binDir.c_str(), SW_SHOWNORMAL);
+                    }
                 }
                 PostQuitMessage(0);
             }
