@@ -402,7 +402,8 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
         effectivePort,
         m_config.network.enableTls,
         m_config.network.tlsCertPath,
-        m_config.network.tlsKeyPath
+        m_config.network.tlsKeyPath,
+        m_config.network.tlsCaPath
     );
     api::ApiController::registerRoutes(m_httpServer->router());
     auto startRes = m_httpServer->start();

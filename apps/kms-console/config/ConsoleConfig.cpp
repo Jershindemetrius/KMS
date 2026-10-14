@@ -28,6 +28,7 @@ ConsoleConfig ConsoleConfig::loadFromFileOrDefault(const std::string& configPath
                         cfg.network.enableTls = net["enableTls"].asBool(cfg.network.enableTls);
                         cfg.network.tlsCertPath = net["tlsCertPath"].asStringOr(cfg.network.tlsCertPath);
                         cfg.network.tlsKeyPath = net["tlsKeyPath"].asStringOr(cfg.network.tlsKeyPath);
+                        cfg.network.tlsCaPath = net["tlsCaPath"].asStringOr(cfg.network.tlsCaPath);
                     }
                     if (root.hasKey("serverHost")) {
                         cfg.network.serverHost = root["serverHost"].asStringOr(cfg.network.serverHost);
@@ -82,6 +83,12 @@ ConsoleConfig ConsoleConfig::loadFromFileOrDefault(const std::string& configPath
         if (envTls2 && std::strlen(envTls2) > 0) {
             std::string s(envTls2);
             cfg.network.enableTls = (s == "1" || s == "true" || s == "TRUE" || s == "yes");
+        }
+    }
+
+        if (const char* envCa = std::getenv("KMS_TLS_CA")) {
+        if (envCa && std::strlen(envCa) > 0) {
+            cfg.network.tlsCaPath = envCa;
         }
     }
 

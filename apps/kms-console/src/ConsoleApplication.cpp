@@ -102,11 +102,20 @@ void ConsoleApplication::parseArguments(int argc, char* argv[]) {
 }
 
 bool ConsoleApplication::initialize() {
-    // 1. Configure KmsApiClient with configured server endpoint
+    // 1. Configure KmsApiClient with configured server endpoint.
+    // Phase 10: propagate the configured TLS state to the real transport.
+    // Previously only host/port were applied, so enableTls/KMS_TLS_CA were
+    // silently dropped and the client fell back to plaintext HTTP.
     KmsApiClient::instance().setServerEndpoint(
         m_config.network.serverHost,
         m_config.network.serverPort
     );
+    if (m_config.network.enableTls) {
+        KmsApiClient::instance().setTlsEnabled(true);
+    }
+    if (!m_config.network.tlsCaPath.empty()) {
+        KmsApiClient::instance().setTlsCaPath(m_config.network.tlsCaPath);
+    }
 
     // 2. If endpoint is local, verify if kms-server is already running; if not, auto-launch it in background
     if (m_config.network.serverHost == "127.0.0.1" || m_config.network.serverHost == "localhost" || m_config.network.serverHost.empty()) {
@@ -163,13 +172,23 @@ void ConsoleApplication::shutdown() {
 }
 
 bool ConsoleApplication::launchGui() {
-    // Export endpoint via env so Mac/Linux GUI inits that read KmsApiClient/env pick up host+port.
+    // Export endpoint via env so Mac/Linux GUI inits that read KmsApiClient/env pick up host+port+TLS.
+    // Phase 10: TLS state must travel with the endpoint; otherwise the GUI
+    // layer silently reconnects over plaintext HTTP.
 #ifdef _WIN32
     _putenv(("KMS_SERVER_HOST=" + m_config.network.serverHost).c_str());
     _putenv(("KMS_SERVER_PORT=" + std::to_string(m_config.network.serverPort)).c_str());
+    _putenv(("KMS_SERVER_TLS=" + std::string(m_config.network.enableTls ? "1" : "0")).c_str());
+    if (!m_config.network.tlsCaPath.empty()) {
+        _putenv(("KMS_TLS_CA=" + m_config.network.tlsCaPath).c_str());
+    }
 #else
     setenv("KMS_SERVER_HOST", m_config.network.serverHost.c_str(), 1);
     setenv("KMS_SERVER_PORT", std::to_string(m_config.network.serverPort).c_str(), 1);
+    setenv("KMS_SERVER_TLS", m_config.network.enableTls ? "1" : "0", 1);
+    if (!m_config.network.tlsCaPath.empty()) {
+        setenv("KMS_TLS_CA", m_config.network.tlsCaPath.c_str(), 1);
+    }
 #endif
 #ifndef KMS_TEST_NO_GUI
 #if defined(_WIN32) || defined(__APPLE__)

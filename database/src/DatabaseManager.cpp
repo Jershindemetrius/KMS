@@ -238,6 +238,8 @@ core::Result<void> DatabaseManager::initialize(const std::string& dbFilePath) {
     if (const char* envName = std::getenv("KMS_DB_NAME")) m_config.dbName = envName;
     if (const char* envUser = std::getenv("KMS_DB_USER")) m_config.user = envUser;
     if (const char* envPass = std::getenv("KMS_DB_PASSWORD")) m_config.password = envPass;
+    if (const char* envSsl = std::getenv("KMS_DB_SSLMODE")) m_config.sslMode = envSsl;
+    if (const char* envCa = std::getenv("KMS_DB_SSLROOTCERT")) m_config.sslRootCert = envCa;
 
     // Retrieve database password from Windows DPAPI secret store if empty
     if (m_config.password.empty()) {
@@ -270,6 +272,7 @@ core::Result<void> DatabaseManager::initialize(const std::string& dbFilePath) {
         pgCfg.password = m_config.password;
         pgCfg.connectTimeoutSeconds = m_config.connectTimeoutSeconds;
         pgCfg.sslMode = m_config.sslMode;
+        pgCfg.sslRootCert = m_config.sslRootCert;
 
         m_postgresClient = std::make_unique<PostgresClient>(pgCfg);
         auto connRes = m_postgresClient->connect();
@@ -437,6 +440,7 @@ core::Result<PostgresClient::MigrationStats> DatabaseManager::migrateJsonToPostg
         pgCfg.password = m_config.password;
         pgCfg.connectTimeoutSeconds = m_config.connectTimeoutSeconds;
         pgCfg.sslMode = m_config.sslMode;
+        pgCfg.sslRootCert = m_config.sslRootCert;
         m_postgresClient = std::make_unique<PostgresClient>(pgCfg);
         auto cRes = m_postgresClient->connect();
         if (!cRes.isOk()) {

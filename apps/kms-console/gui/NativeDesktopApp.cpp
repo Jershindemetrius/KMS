@@ -947,7 +947,7 @@ void NativeDesktopApp::showLoginControls(bool show) {
 // ensure controls never jump vertically or cause ghosting artifacts.
 layout::Rect NativeDesktopApp::loginCardRect() const {
     int cardW = S(480);
-    int cardH = (m_authMode == AuthScreen::Setup) ? S(580) : S(450);
+    int cardH = (m_authMode == AuthScreen::Setup) ? S(590) : S(460);
     if (cardW > m_windowWidth) cardW = m_windowWidth;
     int cardX = (m_windowWidth - cardW) / 2;
     int cardY = (m_windowHeight - cardH) / 2 + S(10);
@@ -968,16 +968,16 @@ void NativeDesktopApp::onSize(int width, int height) {
         const int cardY = card.top;
 
         if (m_authMode == AuthScreen::Setup) {
-            if (m_editSetupName) MoveWindow(m_editSetupName, cardX + S(35), cardY + S(94), cardW - S(70), S(32), TRUE);
-            if (m_editSetupEmail) MoveWindow(m_editSetupEmail, cardX + S(35), cardY + S(156), cardW - S(70), S(32), TRUE);
-            if (m_editSetupPass) MoveWindow(m_editSetupPass, cardX + S(35), cardY + S(218), cardW - S(70), S(32), TRUE);
-            if (m_editSetupConfirm) MoveWindow(m_editSetupConfirm, cardX + S(35), cardY + S(280), cardW - S(70), S(32), TRUE);
-            if (m_btnSetupCreate) MoveWindow(m_btnSetupCreate, cardX + S(35), cardY + S(324), cardW - S(70), S(38), TRUE);
-            if (m_btnSetupBack) MoveWindow(m_btnSetupBack, cardX + S(35), cardY + S(368), cardW - S(70), S(30), TRUE);
+            if (m_editSetupName) MoveWindow(m_editSetupName, cardX + S(35), cardY + S(94), cardW - S(70), S(30), TRUE);
+            if (m_editSetupEmail) MoveWindow(m_editSetupEmail, cardX + S(35), cardY + S(152), cardW - S(70), S(30), TRUE);
+            if (m_editSetupPass) MoveWindow(m_editSetupPass, cardX + S(35), cardY + S(210), cardW - S(70), S(30), TRUE);
+            if (m_editSetupConfirm) MoveWindow(m_editSetupConfirm, cardX + S(35), cardY + S(268), cardW - S(70), S(30), TRUE);
+            if (m_btnSetupCreate) MoveWindow(m_btnSetupCreate, cardX + S(35), cardY + S(312), cardW - S(70), S(38), TRUE);
+            if (m_btnSetupBack) MoveWindow(m_btnSetupBack, cardX + S(35), cardY + S(356), cardW - S(70), S(28), TRUE);
         } else {
-            if (m_editEmail) MoveWindow(m_editEmail, cardX + S(35), cardY + S(100), cardW - S(70), S(34), TRUE);
-            if (m_editPassword) MoveWindow(m_editPassword, cardX + S(35), cardY + S(168), cardW - S(70), S(34), TRUE);
-            if (m_btnLogin) MoveWindow(m_btnLogin, cardX + S(35), cardY + S(214), cardW - S(70), S(40), TRUE);
+            if (m_editEmail) MoveWindow(m_editEmail, cardX + S(35), cardY + S(102), cardW - S(70), S(32), TRUE);
+            if (m_editPassword) MoveWindow(m_editPassword, cardX + S(35), cardY + S(168), cardW - S(70), S(32), TRUE);
+            if (m_btnLogin) MoveWindow(m_btnLogin, cardX + S(35), cardY + S(216), cardW - S(70), S(40), TRUE);
         }
     }
     InvalidateRect(m_hwnd, nullptr, TRUE);
@@ -1009,7 +1009,7 @@ void NativeDesktopApp::onCommand(WPARAM wParam, LPARAM /*lParam*/) {
         m_loginErrorMessage.clear();
         showLoginControls(true);
         onSize(m_windowWidth, m_windowHeight);
-        InvalidateRect(m_hwnd, nullptr, FALSE);
+        InvalidateRect(m_hwnd, nullptr, TRUE);
         return;
     }
 }
@@ -1453,14 +1453,14 @@ void NativeDesktopApp::handleLoginDone(WPARAM /*wParam*/, LPARAM lParam) {
         }
         showLoginControls(true);
         onSize(m_windowWidth, m_windowHeight);
-        InvalidateRect(m_hwnd, nullptr, FALSE);
+        InvalidateRect(m_hwnd, nullptr, TRUE);
         return;
     }
     if (!done->ok) {
         m_loginErrorMessage = mapLoginError(done->error);
         m_serverHost = KmsApiClient::instance().getServerHost() + ":" + std::to_string(KmsApiClient::instance().getServerPort());
         onSize(m_windowWidth, m_windowHeight);
-        InvalidateRect(m_hwnd, nullptr, FALSE);
+        InvalidateRect(m_hwnd, nullptr, TRUE);
         return;
     }
     applyLoginSuccess(done->auth);
@@ -1602,7 +1602,7 @@ void NativeDesktopApp::handleSetupDone(WPARAM /*wParam*/, LPARAM lParam) {
     }
     if (!done) {
         m_loginErrorMessage = "First-run setup failed (internal error).";
-        InvalidateRect(m_hwnd, nullptr, FALSE);
+        InvalidateRect(m_hwnd, nullptr, TRUE);
         return;
     }
     if (!done->ok) {
@@ -1618,7 +1618,7 @@ void NativeDesktopApp::handleSetupDone(WPARAM /*wParam*/, LPARAM lParam) {
         }
         showLoginControls(true);
         onSize(m_windowWidth, m_windowHeight);
-        InvalidateRect(m_hwnd, nullptr, FALSE);
+        InvalidateRect(m_hwnd, nullptr, TRUE);
         return;
     }
     m_authMode = AuthScreen::Login;
@@ -1632,7 +1632,7 @@ void NativeDesktopApp::handleSetupDone(WPARAM /*wParam*/, LPARAM lParam) {
     if (m_editSetupConfirm) SetWindowTextW(m_editSetupConfirm, L"");
     showLoginControls(true);
     onSize(m_windowWidth, m_windowHeight);
-    InvalidateRect(m_hwnd, nullptr, FALSE);
+    InvalidateRect(m_hwnd, nullptr, TRUE);
 }
 
 void NativeDesktopApp::probeSetupAsync() {
@@ -1658,7 +1658,7 @@ void NativeDesktopApp::handleHealthProbeDone(WPARAM /*wParam*/, LPARAM lParam) {
         m_loginErrorMessage = "First-run setup required: create the initial administrator account.";
         showLoginControls(true);
         onSize(m_windowWidth, m_windowHeight);
-        InvalidateRect(m_hwnd, nullptr, FALSE);
+        InvalidateRect(m_hwnd, nullptr, TRUE);
     }
 }
 
@@ -2371,7 +2371,7 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
         const int cardX = card.left;
         const int cardY = card.top;
         bool setupMode = (m_authMode == AuthScreen::Setup);
-        int btnY = setupMode ? (cardY + S(406)) : (cardY + S(264));
+        int btnY = setupMode ? (cardY + S(392)) : (cardY + S(266));
 
         RECT settingsBtnRc = {cardX + S(35), btnY, cardX + cardW - S(35), btnY + S(32)};
         if (x >= settingsBtnRc.left && x <= settingsBtnRc.right && y >= settingsBtnRc.top && y <= settingsBtnRc.bottom) {
@@ -2996,22 +2996,28 @@ void NativeDesktopApp::renderLoginScreen(HDC hdc, int width, int height) {
     SetTextColor(hdc, RGB(51, 65, 85));
     SelectObject(hdc, m_fontBold);
     if (setupMode) {
-        TextOutW(hdc, cardX + S(35), cardY + S(76), L"Display Name:", 13);
-        TextOutW(hdc, cardX + S(35), cardY + S(144), L"Administrator Email:", 22);
-        TextOutW(hdc, cardX + S(35), cardY + S(212), L"Password:", 9);
-        TextOutW(hdc, cardX + S(35), cardY + S(280), L"Confirm Password:", 17);
+        TextOutW(hdc, cardX + S(35), cardY + S(74), L"Display Name:", 13);
+        TextOutW(hdc, cardX + S(35), cardY + S(132), L"Administrator Email:", 22);
+        TextOutW(hdc, cardX + S(35), cardY + S(190), L"Password:", 9);
+        TextOutW(hdc, cardX + S(35), cardY + S(248), L"Confirm Password:", 17);
     } else {
-        TextOutW(hdc, cardX + S(35), cardY + S(76), L"Karunya Mail Address:", 21);
-        TextOutW(hdc, cardX + S(35), cardY + S(144), L"Account Password:", 17);
+        TextOutW(hdc, cardX + S(35), cardY + S(80), L"Karunya Mail Address:", 21);
+        TextOutW(hdc, cardX + S(35), cardY + S(146), L"Account Password:", 17);
     }
 
+    // Campus Server Connection Settings Button
+    int btnY = setupMode ? (cardY + S(392)) : (cardY + S(266));
+    RECT settingsBtnRc = {cardX + S(35), btnY, cardX + cardW - S(35), btnY + S(32)};
+    drawModernButton(hdc, settingsBtnRc, L"⚙️ Campus Server Connection Settings", RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6, RGB(203, 213, 225));
+
+    int statY = setupMode ? (cardY + S(432)) : (cardY + S(306));
     if (m_loginInProgress.load()) {
-        RECT busyRc = {cardX + S(35), cardY + (setupMode ? S(452) : S(270)), cardX + cardW - S(35), cardY + (setupMode ? S(478) : S(296))};
+        RECT busyRc = {cardX + S(35), statY, cardX + cardW - S(35), statY + S(26)};
         drawPillBadge(hdc, busyRc, L"● Working — window stays responsive...", RGB(238, 242, 255), RGB(37, 99, 235), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
     }
 
     // Status pill under the action button: five distinct connection states.
-    RECT statusRc = {cardX + S(35), cardY + (setupMode ? S(486) : S(270)), cardX + cardW - S(35), cardY + (setupMode ? S(512) : S(298))};
+    RECT statusRc = {cardX + S(35), statY, cardX + cardW - S(35), statY + S(26)};
     if (!m_loginInProgress.load()) {
         std::wstring connLine = connectionStateLine();
         bool reachable = KmsApiClient::instance().wasServerOnline();
@@ -3021,21 +3027,18 @@ void NativeDesktopApp::renderLoginScreen(HDC hdc, int width, int height) {
                       m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
     }
 
-    // Campus Server Connection Settings Button
-    RECT settingsBtnRc = {cardX + S(35), cardY + cardH - S(86), cardX + cardW - S(35), cardY + cardH - S(52)};
-    drawModernButton(hdc, settingsBtnRc, L"⚙️ Campus Server Connection Settings", RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6, RGB(203, 213, 225));
-
     // Error message card
     if (!m_loginErrorMessage.empty()) {
-        RECT errRc = {cardX + S(35), cardY + cardH - S(42), cardX + cardW - S(35), cardY + cardH - S(8)};
+        int errY = setupMode ? (cardY + S(466)) : (cardY + S(340));
+        RECT errRc = {cardX + S(35), errY, cardX + cardW - S(35), errY + S(48)};
         bool working = m_loginInProgress.load();
         drawSoftCard(hdc, errRc, 8, working ? RGB(238, 242, 255) : RGB(254, 242, 242),
                      working ? RGB(199, 210, 254) : RGB(254, 202, 202));
         SetTextColor(hdc, working ? RGB(37, 99, 235) : RGB(220, 38, 38));
         SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
         std::wstring wErr = W(m_loginErrorMessage);
-        RECT errTextRc = {cardX + S(45), cardY + cardH - S(40), cardX + cardW - S(45), cardY + cardH - S(10)};
-        DrawTextW(hdc, wErr.c_str(), -1, &errTextRc, DT_CENTER | DT_VCENTER | DT_WORDBREAK);
+        RECT errTextRc = {cardX + S(45), errY + S(4), cardX + cardW - S(45), errY + S(44)};
+        DrawTextW(hdc, wErr.c_str(), -1, &errTextRc, DT_CENTER | DT_VCENTER | DT_WORDBREAK | DT_NOPREFIX);
     }
 
     // University Quick Accounts Guidance Bar

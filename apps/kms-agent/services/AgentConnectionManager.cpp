@@ -10,6 +10,7 @@
 #include <sstream>
 #include <random>
 #include <cstdlib>
+#include <cstring>
 
 #include "core/networking/WinsockGuard.hpp"
 #include "core/networking/SocketCompat.hpp"
@@ -68,15 +69,26 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
     core::networking::WinsockGuard::ensureInitialized();
 
     bool useTls = isSecure;
+    // Upgrade-only: env flags may enable TLS, never silently downgrade an
+    // explicitly secure endpoint back to plaintext.
+    bool envTlsVal = false;
     if (const char* envTls = std::getenv("KMS_TLS_ENABLED")) {
         std::string s(envTls);
-        useTls = (s == "1" || s == "true" || s == "TRUE" || s == "yes");
+        envTlsVal = (s == "1" || s == "true" || s == "TRUE" || s == "yes");
     } else if (const char* envServerTls = std::getenv("KMS_SERVER_TLS")) {
         std::string s(envServerTls);
-        useTls = (s == "1" || s == "true" || s == "TRUE" || s == "yes");
+        envTlsVal = (s == "1" || s == "true" || s == "TRUE" || s == "yes");
     }
+    if (envTlsVal) useTls = true;
     if (port == 443 || port == 8443) {
         useTls = true;
+    }
+    if (const char* envProd = std::getenv("KMS_ENV")) {
+        bool isProd = (std::strcmp(envProd, "production") == 0 || std::strcmp(envProd, "PRODUCTION") == 0);
+        if (isProd && !useTls) {
+            KMS_LOG_ERROR("AgentConnectionManager: production mode forbids plaintext HTTP to " + host + ":" + std::to_string(port));
+            return resp;
+        }
     }
 
     addrinfo hints{};
@@ -134,7 +146,16 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
 
         bool allowInsecureDev = false;
         if (const char* envInsecure = std::getenv("KMS_ALLOW_INSECURE_DEV")) {
-            allowInsecureDev = (std::strcmp(envInsecure, "1") == 0 || std::strcmp(envInsecure, "true") == 0);
+            bool devBypass = (std::strcmp(envInsecure, "1") == 0 || std::strcmp(envInsecure, "true") == 0);
+            bool isProd = false;
+            if (const char* e = std::getenv("KMS_ENV")) {
+                isProd = (std::strcmp(e, "production") == 0 || std::strcmp(e, "PRODUCTION") == 0);
+            }
+            // Development-only bypass: ignored in production (fail closed).
+            if (devBypass && !isProd) allowInsecureDev = true;
+            if (devBypass && isProd) {
+                KMS_LOG_ERROR("AgentConnectionManager: KMS_ALLOW_INSECURE_DEV is forbidden in production; ignoring bypass");
+            }
         }
 
         const char* envCa = std::getenv("KMS_TLS_CA");

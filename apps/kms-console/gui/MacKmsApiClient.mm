@@ -30,6 +30,14 @@
     if (self) {
         _serverHost = [host copy];
         _serverPort = port;
+        // Phase 10: honor operator TLS flags and secure-port convention (upgrade-only).
+        _useTls = (port == 443 || port == 8443) ? YES : NO;
+        const char *envTls = getenv("KMS_SERVER_TLS");
+        if (!envTls) envTls = getenv("KMS_TLS_ENABLED");
+        if (envTls && (strcmp(envTls, "1") == 0 || strcmp(envTls, "true") == 0 ||
+                       strcmp(envTls, "TRUE") == 0 || strcmp(envTls, "yes") == 0)) {
+            _useTls = YES;
+        }
         _isAuthenticated = NO;
         _authToken = nil;
         _userId = nil;
@@ -48,6 +56,8 @@
 }
 
 - (void)updateServerHost:(NSString *)host port:(uint16_t)port {
+    BOOL sawHttps = ([host rangeOfString:@"https://"].location != NSNotFound);
+    BOOL sawHttp = ([host rangeOfString:@"http://"].location != NSNotFound);
     if (host && host.length > 0) {
         NSString *clean = [host stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         clean = [clean stringByReplacingOccurrencesOfString:@"http://" withString:@""];
@@ -67,6 +77,17 @@
     if (port > 0) {
         self.serverPort = port;
     }
+    // Upgrade-only scheme/port handling: explicit https:// or 443/8443 enables
+    // TLS; an http:// prefix never silently clears a previously enabled TLS flag.
+    if (sawHttps) self.useTls = YES;
+    if (self.serverPort == 443 || self.serverPort == 8443) self.useTls = YES;
+    const char *envTls = getenv("KMS_SERVER_TLS");
+    if (!envTls) envTls = getenv("KMS_TLS_ENABLED");
+    if (envTls && (strcmp(envTls, "1") == 0 || strcmp(envTls, "true") == 0 ||
+                   strcmp(envTls, "TRUE") == 0 || strcmp(envTls, "yes") == 0)) {
+        self.useTls = YES;
+    }
+    (void)sawHttp;
 }
 
 - (NSString *)baseUrl {
@@ -78,7 +99,8 @@
     if (colon.location != NSNotFound) {
         clean = [clean substringToIndex:colon.location];
     }
-    return [NSString stringWithFormat:@"http://%@:%u", clean, self.serverPort];
+    NSString *scheme = self.useTls ? @"https" : @"http";
+    return [NSString stringWithFormat:@"%@://%@:%u", scheme, clean, self.serverPort];
 }
 
 - (void)clearAuth {
@@ -103,7 +125,18 @@
     NSString *host = (customHost && customHost.length > 0) ? customHost : self.serverHost;
     uint16_t port = (customPort > 0) ? customPort : self.serverPort;
 
-    NSString *urlString = [NSString stringWithFormat:@"http://%@:%u%@", host, port, path];
+    // Phase 10: production fail-closed — never emit plaintext http:// in production.
+    const char *envProd = getenv("KMS_ENV");
+    BOOL isProd = (envProd && (strcmp(envProd, "production") == 0 || strcmp(envProd, "PRODUCTION") == 0)) ? YES : NO;
+    BOOL effectiveTls = self.useTls || (port == 443 || port == 8443) ? YES : NO;
+    if (isProd && !effectiveTls) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            completion(NO, nil, @"Production mode requires TLS (plaintext HTTP forbidden).", 0);
+        });
+        return;
+    }
+    NSString *scheme = effectiveTls ? @"https" : @"http";
+    NSString *urlString = [NSString stringWithFormat:@"%@://%@:%u%@", scheme, host, port, path];
     NSURL *url = [NSURL URLWithString:urlString];
     if (!url) {
         dispatch_async(dispatch_get_main_queue(), ^{

@@ -280,10 +280,54 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
         caPath = m_tlsCaPath;
         allowSelfSigned = m_allowSelfSigned;
     }
+    // Upgrade-only: an operator TLS flag can enable TLS, never silently downgrade it.
+    if (!useTls) {
+        if (const char* e1 = std::getenv("KMS_SERVER_TLS")) {
+            std::string s(e1);
+            if (s == "1" || s == "true" || s == "TRUE" || s == "yes") useTls = true;
+        } else if (const char* e2 = std::getenv("KMS_TLS_ENABLED")) {
+            std::string s(e2);
+            if (s == "1" || s == "true" || s == "TRUE" || s == "yes") useTls = true;
+        }
+    }
+    if (caPath.empty()) {
+        if (const char* eca = std::getenv("KMS_TLS_CA")) {
+            if (eca && std::strlen(eca) > 0) caPath = eca;
+        }
+    }
     if (!allowSelfSigned) {
         if (const char* envInsecure = std::getenv("KMS_ALLOW_INSECURE_DEV")) {
-            allowSelfSigned = (std::strcmp(envInsecure, "1") == 0 || std::strcmp(envInsecure, "true") == 0);
+            bool devBypass = (std::strcmp(envInsecure, "1") == 0 || std::strcmp(envInsecure, "true") == 0);
+            if (devBypass) {
+                // Development-only bypass: never honored in production.
+                bool isProd = false;
+                if (const char* e = std::getenv("KMS_ENV")) {
+                    isProd = (std::strcmp(e, "production") == 0 || std::strcmp(e, "PRODUCTION") == 0);
+                }
+                if (!isProd) {
+                    allowSelfSigned = true;
+                }
+            }
         }
+    }
+    // Production fail-closed: plaintext transport is never sent.
+    {
+        bool isProd = false;
+        if (const char* e = std::getenv("KMS_ENV")) {
+            isProd = (std::strcmp(e, "production") == 0 || std::strcmp(e, "PRODUCTION") == 0);
+        }
+        if (isProd && !useTls) {
+            res.statusCode = 0;
+            res.body = "Production mode requires TLS (plaintext HTTP forbidden). Set KMS_SERVER_TLS=1 / KMS_TLS_ENABLED=1 with a trusted CA.";
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                m_serverOnline = false;
+                m_lastConnectionError = res.body;
+            }
+            return res;
+        }
+        // Production ignores the dev bypass even if it slipped through.
+        if (isProd) allowSelfSigned = false;
     }
 
     std::string resolveHost = host.empty() ? "127.0.0.1" : host;

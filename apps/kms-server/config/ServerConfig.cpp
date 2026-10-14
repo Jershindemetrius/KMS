@@ -300,14 +300,12 @@ core::Result<void> ServerConfig::validate(bool isProduction) const {
             if (database.password.empty()) {
                 return core::Result<void>::err("Production PostgreSQL requires a database password via KMS_DB_PASSWORD or DPAPI secret (empty password forbidden)");
             }
-            if (database.sslMode == "disable" || database.sslMode == "allow" || database.sslMode == "prefer") {
-                bool isRemoteHost = (database.host != "127.0.0.1" && database.host != "localhost" && database.host != "::1");
-                if (isRemoteHost) {
-                    return core::Result<void>::err("Networked production PostgreSQL requires verified TLS (sslMode=verify-ca or verify-full with KMS_DB_SSLROOTCERT; opportunistic '" + database.sslMode + "' forbidden across network)");
-                }
-                if (database.sslMode == "disable") {
-                    return core::Result<void>::err("Production PostgreSQL requires encrypted TLS connection (sslMode=disable forbidden)");
-                }
+            bool isRemoteHost = (database.host != "127.0.0.1" && database.host != "localhost" && database.host != "::1");
+            if (isRemoteHost && database.sslMode != "verify-ca" && database.sslMode != "verify-full") {
+                return core::Result<void>::err("Networked production PostgreSQL requires verified TLS (sslMode=verify-ca or verify-full with KMS_DB_SSLROOTCERT; '" + database.sslMode + "' does not verify the server certificate and is forbidden across network)");
+            }
+            if (!isRemoteHost && database.sslMode == "disable") {
+                return core::Result<void>::err("Production PostgreSQL requires encrypted TLS connection (sslMode=disable forbidden)");
             }
             if ((database.sslMode == "verify-ca" || database.sslMode == "verify-full")) {
                 if (database.sslRootCert.empty()) {

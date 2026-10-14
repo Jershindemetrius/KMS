@@ -127,8 +127,20 @@ static void test_7_1_pre_deployment_and_network_tls_enforcement() {
     KMS_TEST_CHECK(!oppTlsRes.isOk(),
                    "Security defect: Remote production database allowed opportunistic sslMode='prefer' instead of enforced TLS!");
 
-    // 5. Remote networked PostgreSQL must pass when sslMode="require" or "verify-full"
+    // 5. Remote networked PostgreSQL must pass only with verified TLS
+    // (verify-ca / verify-full + trusted CA). 'require' encrypts without
+    // verifying the server certificate, so Phase 10 rejects it for remote hosts.
+    cfg.database.password = "ValidSecurePass123!";
     cfg.database.sslMode = "require";
+    auto unverifiedRes = cfg.validate(true);
+    KMS_TEST_CHECK(!unverifiedRes.isOk(),
+                   "Security defect: Remote production database allowed unverified sslMode='require' instead of verified TLS!");
+    fs::path dummyCa = fs::temp_directory_path() / "test_dummy_pilot_ca.pem";
+    {
+        std::ofstream ca(dummyCa); ca << "CA_CONTENT";
+    }
+    cfg.database.sslMode = "verify-full";
+    cfg.database.sslRootCert = dummyCa.string();
     auto enforcedTlsRes = cfg.validate(true);
     KMS_TEST_CHECK(enforcedTlsRes.isOk(),
                    ("Enforced remote database TLS failed validation: " + enforcedTlsRes.error()).c_str());
@@ -158,6 +170,7 @@ static void test_7_1_pre_deployment_and_network_tls_enforcement() {
     std::error_code ec;
     fs::remove(dummyCert, ec);
     fs::remove(dummyKey, ec);
+    fs::remove(dummyCa, ec);
 
     std::cout << "[PASS] test_7_1_pre_deployment_and_network_tls_enforcement" << std::endl;
 }

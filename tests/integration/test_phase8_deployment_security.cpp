@@ -195,14 +195,27 @@ static void test_8_2_server_production_validation_and_credential_fail_closed() {
     auto resRemoteInsecure = config.validate(true);
     KMS_TEST_CHECK(!resRemoteInsecure.isOk(), "Server must reject sslMode 'prefer' for remote database in production");
 
-    // 7. Verify valid production configuration passes validation
+    // 6b. Opportunistic 'require' (encryption without CA/hostname verification)
+    // must also fail for remote hosts in production (Phase 10).
+    config.database.sslMode = "require";
+    auto resRemoteRequire = config.validate(true);
+    KMS_TEST_CHECK(!resRemoteRequire.isOk(), "Server must reject unverified sslMode 'require' for remote database in production");
+
+    // 7. Verify valid production configuration passes validation.
+    // verify-full requires a trusted CA bundle (KMS_DB_SSLROOTCERT).
+    fs::path tempCa = fs::temp_directory_path() / "kms_test_ca.pem";
+    {
+        std::ofstream fca(tempCa); fca << "TEST CA";
+    }
     config.database.sslMode = "verify-full";
+    config.database.sslRootCert = tempCa.string();
     auto resValid = config.validate(true);
     KMS_TEST_CHECK(resValid.isOk(), "Server must pass production validation with TLS and valid PostgreSQL credentials");
 
     // Clean up temp files
     fs::remove(tempCert);
     fs::remove(tempKey);
+    fs::remove(tempCa);
 
     std::cout << "[PASS] test_8_2_server_production_validation_and_credential_fail_closed" << std::endl;
 }

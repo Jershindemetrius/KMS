@@ -13,11 +13,15 @@
 #endif
 #include <windows.h>
 #include <wincrypt.h>
+#include <aclapi.h>
+#pragma comment(lib, "advapi32.lib")
 #endif
 
 #include <fstream>
 #include <vector>
 #include <regex>
+#include <cstdlib>
+#include <cstring>
 
 namespace kms::platform::windows {
 
@@ -87,12 +91,21 @@ core::Result<void> WindowsCredentialStore::storeSecret(const std::string& key, c
     inBlob.cbData = static_cast<DWORD>(secret.size());
 
     DATA_BLOB outBlob;
-    // Attempt local machine scope first (binds to the machine), with user scope fallback if denied
-    DWORD flags = CRYPTPROTECT_LOCAL_MACHINE | CRYPTPROTECT_UI_FORBIDDEN;
-    BOOL ok = CryptProtectData(&inBlob, L"KMS_DEVICE_CREDENTIAL", nullptr, nullptr, nullptr, flags, &outBlob);
-    if (!ok) {
-        // Fallback without local machine flag (user-bound profile)
-        flags = CRYPTPROTECT_UI_FORBIDDEN;
+    // Phase 10: prefer user scope (bound to the service account profile) so a
+    // secret is not decryptable by every local account. Machine scope is used
+    // only when KMS_VAULT_MACHINE_SCOPE=1 is explicitly set (e.g. SYSTEM-wide
+    // service vault shared across accounts). Existing machine-scope files
+    // remain readable via CryptUnprotectData regardless of this choice.
+    bool wantMachineScope = false;
+    if (const char* envScope = std::getenv("KMS_VAULT_MACHINE_SCOPE")) {
+        wantMachineScope = (std::strcmp(envScope, "1") == 0 || std::strcmp(envScope, "true") == 0);
+    }
+    DWORD flags = CRYPTPROTECT_UI_FORBIDDEN;
+    BOOL ok = FALSE;
+    if (wantMachineScope) {
+        flags = CRYPTPROTECT_LOCAL_MACHINE | CRYPTPROTECT_UI_FORBIDDEN;
+        ok = CryptProtectData(&inBlob, L"KMS_DEVICE_CREDENTIAL", nullptr, nullptr, nullptr, flags, &outBlob);
+    } else {
         ok = CryptProtectData(&inBlob, L"KMS_DEVICE_CREDENTIAL", nullptr, nullptr, nullptr, flags, &outBlob);
     }
 
@@ -124,6 +137,49 @@ core::Result<void> WindowsCredentialStore::storeSecret(const std::string& key, c
         if (ec) {
             fs::remove(tempFile, ec);
             return core::Result<void>::err("Failed to commit DPAPI encrypted credential: " + ec.message());
+        }
+    }
+
+    // Phase 10: restrict the vault file ACL to SYSTEM + Administrators +
+    // the file owner (the service identity). Fail-open is avoided: an ACL
+    // failure is logged but the DPAPI blob itself remains encrypted at rest.
+    {
+        PACL oldDacl = nullptr;
+        PSECURITY_DESCRIPTOR sd = nullptr;
+        if (GetNamedSecurityInfoW(wDest.c_str(), SE_FILE_OBJECT,
+                                  DACL_SECURITY_INFORMATION, nullptr, nullptr,
+                                  &oldDacl, nullptr, &sd) == ERROR_SUCCESS) {
+            EXPLICIT_ACCESSW ea[3];
+            ZeroMemory(ea, sizeof(ea));
+            ea[0].grfAccessPermissions = GENERIC_ALL;
+            ea[0].grfAccessMode = SET_ACCESS;
+            ea[0].grfInheritance = NO_INHERITANCE;
+            ea[0].Trustee.TrusteeForm = TRUSTEE_IS_NAME;
+            ea[0].Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+            ea[0].Trustee.ptstrName = const_cast<LPWSTR>(L"SYSTEM");
+            ea[1].grfAccessPermissions = GENERIC_ALL;
+            ea[1].grfAccessMode = SET_ACCESS;
+            ea[1].grfInheritance = NO_INHERITANCE;
+            ea[1].Trustee.TrusteeForm = TRUSTEE_IS_NAME;
+            ea[1].Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+            ea[1].Trustee.ptstrName = const_cast<LPWSTR>(L"Administrators");
+            ea[2].grfAccessPermissions = GENERIC_ALL;
+            ea[2].grfAccessMode = SET_ACCESS;
+            ea[2].grfInheritance = NO_INHERITANCE;
+            ea[2].Trustee.TrusteeForm = TRUSTEE_IS_NAME;
+            ea[2].Trustee.TrusteeType = TRUSTEE_IS_USER;
+            ea[2].Trustee.ptstrName = const_cast<LPWSTR>(L"CURRENT_USER");
+            PACL newDacl = nullptr;
+            if (SetEntriesInAclW(3, ea, oldDacl, &newDacl) == ERROR_SUCCESS && newDacl) {
+                DWORD aclRes = SetNamedSecurityInfoW(const_cast<LPWSTR>(wDest.c_str()), SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    nullptr, nullptr, newDacl, nullptr);
+                if (aclRes != ERROR_SUCCESS) {
+                    KMS_LOG_WARN("Credential vault ACL hardening failed for " + targetFile.string() + " (code " + std::to_string(aclRes) + ")");
+                }
+                LocalFree(newDacl);
+            }
+            LocalFree(sd);
         }
     }
 

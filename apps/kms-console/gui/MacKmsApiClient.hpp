@@ -15,6 +15,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic, copy) NSString *serverHost;
 @property (nonatomic, assign) uint16_t serverPort;
+// Phase 10: explicit TLS state. NSURLSession validates the chain/hostname via
+// the OS trust store; this flag only selects the https:// scheme (never a bypass).
+@property (nonatomic, assign) BOOL useTls;
 @property (nonatomic, copy, readonly) NSString *baseUrl;
 @property (nonatomic, copy, readonly, nullable) NSString *authToken;
 @property (nonatomic, copy, readonly, nullable) NSString *userId;

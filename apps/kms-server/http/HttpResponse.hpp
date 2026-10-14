@@ -4,6 +4,7 @@
 #include <string_view>
 #include <map>
 #include <sstream>
+#include <cstdlib>
 #include "core/serialization/JsonSerializer.hpp"
 
 namespace kms::server::http {
@@ -17,9 +18,31 @@ struct HttpResponse {
     };
     std::string body{};
 
+    // Phase 10: CORS origin reflection is allowlisted. An empty allowlist emits
+    // no CORS headers (same-origin only). Configure KMS_CORS_ALLOWED_ORIGINS as
+    // a comma-separated list of exact origins (e.g. "https://console.kms.local").
+    // Reflecting an arbitrary Origin with Allow-Credentials:true would let any
+    // site read credentialed API responses.
     void applyCors(const std::string& requestOrigin = "") {
-        if (!requestOrigin.empty() && requestOrigin != "null") {
-            headers["Access-Control-Allow-Origin"] = requestOrigin;
+        if (requestOrigin.empty() || requestOrigin == "null") return;
+        const char* allowEnv = std::getenv("KMS_CORS_ALLOWED_ORIGINS");
+        std::string allowList = allowEnv ? std::string(allowEnv) : "";
+        bool allowed = false;
+        size_t pos = 0;
+        while (pos < allowList.size()) {
+            size_t comma = allowList.find(',', pos);
+            std::string entry = allowList.substr(pos, (comma == std::string::npos) ? std::string::npos : comma - pos);
+            size_t b = entry.find_first_not_of(" \t\r\n");
+            size_t e = entry.find_last_not_of(" \t\r\n");
+            if (b != std::string::npos) {
+                entry = entry.substr(b, e - b + 1);
+                if (entry == requestOrigin) { allowed = true; break; }
+            }
+            if (comma == std::string::npos) break;
+            pos = comma + 1;
+        }
+        if (!allowed) return;
+        headers["Access-Control-Allow-Origin"] = requestOrigin;
             headers["Access-Control-Allow-Credentials"] = "true";
             headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS";
             headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-Device-Token, X-Campus-Token";
