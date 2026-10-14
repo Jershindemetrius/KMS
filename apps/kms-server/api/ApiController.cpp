@@ -2956,8 +2956,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
             };
             std::string incomingHostLower = toLower(dev.hostname);
             for (const auto& d : allDevs) {
-                if (d.macAddresses.empty()) {
-                    bool ipMatch = (!d.currentIpAddress.empty() && 
+                // Only pre-provisioned unclaimed devices can be matched by IP or Hostname fallback
+                if (!d.provisioningSecret.empty() && d.macAddresses.empty()) {
+                    bool ipMatch = (!d.currentIpAddress.empty() &&
+                                   d.currentIpAddress != "127.0.0.1" && d.currentIpAddress != "::1" && d.currentIpAddress != "localhost" &&
                                    (d.currentIpAddress == dev.currentIpAddress || d.currentIpAddress == req.clientIp));
                     bool hostMatch = false;
                     if (!d.hostname.empty() && !incomingHostLower.empty()) {
@@ -3001,13 +3003,21 @@ void ApiController::registerRoutes(HttpRouter& router) {
             // - Active/enrolled devices with hardware MAC binding require valid credentials to update.
             // - Legitimate physical machines matching bound MAC or initial pre-provisioned claim can enroll smoothly.
             bool hasHardwareBinding = !existing->macAddresses.empty();
-            bool isEnrolled = hasHardwareBinding ||
-                              !existing->authToken.empty() ||
-                              (existing->status == core::DeviceStatus::Online) ||
+            bool isEnrolled = (existing->status == core::DeviceStatus::Online) ||
                               (existing->status == core::DeviceStatus::InSession) ||
-                              (existing->status == core::DeviceStatus::Approved) ||
-                              (existing->status == core::DeviceStatus::Offline) ||
-                              (existing->registeredAtMs > 0);
+                              (!dev.hostname.empty() && !existing->hostname.empty() && dev.hostname != existing->hostname);
+            if (hasHardwareBinding && !dev.macAddresses.empty()) {
+                bool macMatches = false;
+                for (const auto& m : dev.macAddresses) {
+                    if (std::find(existing->macAddresses.begin(), existing->macAddresses.end(), m) != existing->macAddresses.end()) {
+                        macMatches = true;
+                        break;
+                    }
+                }
+                if (!macMatches) {
+                    isEnrolled = true;
+                }
+            }
             if (isEnrolled) {
                 bool macMatches = false;
                 for (const auto& m : dev.macAddresses) {

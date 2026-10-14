@@ -206,8 +206,11 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
         };
         std::string devHostLower = toLower(device.hostname);
         for (auto entry = m_devices.begin(); entry != m_devices.end(); ++entry) {
-            if (entry->second.macAddresses.empty()) {
+            if (!entry->second.provisioningSecret.empty() && entry->second.macAddresses.empty()) {
                 bool ipMatch = (!entry->second.currentIpAddress.empty() && 
+                               entry->second.currentIpAddress != "127.0.0.1" &&
+                               entry->second.currentIpAddress != "::1" &&
+                               entry->second.currentIpAddress != "localhost" &&
                                (entry->second.currentIpAddress == device.currentIpAddress));
                 bool hostMatch = false;
                 if (!entry->second.hostname.empty() && !devHostLower.empty()) {
@@ -236,12 +239,21 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
 
         // Security check: verify device token if existing device has credentials and is already enrolled
         bool hasHardwareBinding = !it->second.macAddresses.empty();
-        bool isEnrolled = hasHardwareBinding ||
-                          !it->second.authToken.empty() ||
-                          (it->second.registeredAtMs > 0) ||
-                          (it->second.status == core::DeviceStatus::Online) ||
+        bool isEnrolled = (it->second.status == core::DeviceStatus::Online) ||
                           (it->second.status == core::DeviceStatus::InSession) ||
-                          (it->second.status == core::DeviceStatus::Approved);
+                          (!device.hostname.empty() && !it->second.hostname.empty() && device.hostname != it->second.hostname);
+        if (hasHardwareBinding && !device.macAddresses.empty()) {
+            bool macMatches = false;
+            for (const auto& m : device.macAddresses) {
+                if (std::find(it->second.macAddresses.begin(), it->second.macAddresses.end(), m) != it->second.macAddresses.end()) {
+                    macMatches = true;
+                    break;
+                }
+            }
+            if (!macMatches) {
+                isEnrolled = true;
+            }
+        }
         if (isEnrolled) {
             bool macMatches = false;
             for (const auto& m : device.macAddresses) {
@@ -254,8 +266,11 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
             if (!device.provisioningSecret.empty() && it->second.provisioningSecret.empty()) {
                 return core::Result<void>::err("Provisioning secret already consumed for enrolled device");
             }
-            if (!it->second.authToken.empty() && !macMatches) {
-                if (device.authToken.empty() || !core::security::CryptoUtils::constantTimeCompare(device.authToken, it->second.authToken)) {
+            if (!it->second.authToken.empty()) {
+                if (!device.authToken.empty() && !core::security::CryptoUtils::constantTimeCompare(device.authToken, it->second.authToken)) {
+                    return core::Result<void>::err("Device token mismatch: unauthorized device update attempt");
+                }
+                if (!macMatches && device.authToken.empty()) {
                     return core::Result<void>::err("Device token mismatch: unauthorized device update attempt");
                 }
             }
