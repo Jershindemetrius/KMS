@@ -456,10 +456,10 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
     std::wstring roleTitle;
 
     if (g_installRole == InstallRole::Console) {
-        // FACULTY CONSOLE ONLY: Pure API client, ZERO database dependencies
-        roleTitle = L"Faculty Console";
+        // FACULTY CONSOLE: Interactive Monitoring Console + background Server
+        roleTitle = L"Faculty Workstation";
         if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 30, 0);
-        g_statusText = L"Extracting KMS Native Desktop Console (API Client)...";
+        g_statusText = L"Extracting KMS Faculty Console & Background Server...";
         if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
 
         std::wstring consoleDst = (binDir / "kms-console.exe").wstring();
@@ -468,9 +468,16 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
             copyFileSafe(consoleSrc, consoleDst);
         }
         mainExeName = consoleDst;
+
+        // Also extract Server so it runs in background
+        std::wstring srvDst = (binDir / "kms-server.exe").wstring();
+        if (!extractResourceToFile(IDR_PAYLOAD_SERVER, srvDst)) {
+            std::wstring srvSrc = findSourceFile(L"kms-server.exe");
+            copyFileSafe(srvSrc, srvDst);
+        }
         Sleep(100);
 
-        // Copy OpenSSL DLLs ONLY
+        // Copy OpenSSL DLLs
         if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 60, 0);
         g_statusText = L"Installing secure TLS runtime libraries...";
         if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -484,15 +491,15 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
         if (g_createDesktopShortcut) {
             wchar_t desktopPath[MAX_PATH] = {};
             SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desktopPath);
-            std::wstring desktopLnk = (fs::path(desktopPath) / "Karunya Monitoring System Console.lnk").wstring();
+            std::wstring desktopLnk = (fs::path(desktopPath) / "Karunya Monitoring System (Faculty Console).lnk").wstring();
             createShortcut(consoleDst, desktopLnk, L"Karunya Monitoring System — Faculty Console", binDir.wstring());
         }
 
     } else if (g_installRole == InstallRole::Agent) {
-        // STUDENT AGENT ONLY: Background session service, ZERO database dependencies
-        roleTitle = L"Student Agent";
+        // STUDENT AGENT: Background Screen Streaming Agent + Server
+        roleTitle = L"Student Workstation";
         if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 30, 0);
-        g_statusText = L"Extracting KMS Student Workstation Agent...";
+        g_statusText = L"Extracting KMS Student Agent & Background Server...";
         if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
 
         std::wstring agentDst = (binDir / "kms-agent.exe").wstring();
@@ -501,9 +508,16 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
             copyFileSafe(agentSrc, agentDst);
         }
         mainExeName = agentDst;
+
+        // Also extract Server so it runs in background
+        std::wstring srvDst = (binDir / "kms-server.exe").wstring();
+        if (!extractResourceToFile(IDR_PAYLOAD_SERVER, srvDst)) {
+            std::wstring srvSrc = findSourceFile(L"kms-server.exe");
+            copyFileSafe(srvSrc, srvDst);
+        }
         Sleep(100);
 
-        // Copy OpenSSL DLLs ONLY
+        // Copy OpenSSL DLLs
         if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 60, 0);
         g_statusText = L"Installing secure TLS runtime libraries...";
         if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -513,25 +527,17 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
         }
         Sleep(100);
 
-        // Register Student Agent in interactive user desktop session Run key
-        HKEY hRunKey = nullptr;
-        if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &hRunKey) == ERROR_SUCCESS) {
-            std::wstring cmd = L"\"" + agentDst + L"\"";
-            RegSetValueExW(hRunKey, L"KarunyaMonitoringSystemAgent", 0, REG_SZ, reinterpret_cast<const BYTE*>(cmd.c_str()), static_cast<DWORD>((cmd.length() + 1) * sizeof(wchar_t)));
-            RegCloseKey(hRunKey);
-        }
-
         // Shortcuts
         if (g_createDesktopShortcut) {
             wchar_t desktopPath[MAX_PATH] = {};
             SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desktopPath);
-            std::wstring desktopLnk = (fs::path(desktopPath) / "Karunya Monitoring System Agent.lnk").wstring();
+            std::wstring desktopLnk = (fs::path(desktopPath) / "Karunya Monitoring System (Student Agent).lnk").wstring();
             createShortcut(agentDst, desktopLnk, L"Karunya Monitoring System — Student Agent", binDir.wstring());
         }
 
     } else if (g_installRole == InstallRole::Server) {
-        // KMS SERVER ONLY: Authoritative Server Host
-        roleTitle = L"Server Host";
+        // ADMIN WORKSTATION: Master Server + Admin Console
+        roleTitle = L"Admin Workstation";
         if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 20, 0);
         g_statusText = L"Checking PostgreSQL 16 database host availability...";
         if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -1056,8 +1062,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
     wcex.lpszClassName = L"KMS_Setup_Wizard_Class";
     RegisterClassExW(&wcex);
 
-    int winW = 640;
-    int winH = 540;
+    int clientW = 660;
+    int clientH = 550;
+    RECT rcWin = {0, 0, clientW, clientH};
+    DWORD dwStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+    AdjustWindowRectEx(&rcWin, dwStyle, FALSE, 0);
+
+    int winW = rcWin.right - rcWin.left;
+    int winH = rcWin.bottom - rcWin.top;
     int screenW = GetSystemMetrics(SM_CXSCREEN);
     int screenH = GetSystemMetrics(SM_CYSCREEN);
     int winX = (screenW - winW) / 2;
@@ -1066,7 +1078,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
     g_hwnd = CreateWindowExW(
         0, L"KMS_Setup_Wizard_Class",
         L"Karunya Monitoring System (KMS) — Setup Wizard",
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
+        dwStyle,
         winX, winY, winW, winH,
         nullptr, nullptr, hInstance, nullptr
     );
@@ -1105,10 +1117,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
     g_radioRoleServer = CreateWindowExW(
         0, L"BUTTON", L"KMS Server Only (Host Master Service — Connects to PostgreSQL 16)",
         WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON,
-        36, 192, 550, 550, g_hwnd, toHMenu(IDC_RADIO_ROLE_SERVER), hInstance, nullptr
+        36, 192, 550, 22, g_hwnd, toHMenu(IDC_RADIO_ROLE_SERVER), hInstance, nullptr
     );
-    // Height fix
-    SetWindowPos(g_radioRoleServer, nullptr, 36, 192, 550, 22, SWP_NOZORDER);
     SendMessageW(g_radioRoleServer, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
 
     if (g_installRole == InstallRole::Full) {
@@ -1125,22 +1135,22 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
     g_editDir = CreateWindowExW(
         WS_EX_CLIENTEDGE, L"EDIT", g_installPath.c_str(),
         WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-        36, 276, 450, 28, g_hwnd, toHMenu(IDC_EDIT_DIR), hInstance, nullptr
+        36, 274, 460, 28, g_hwnd, toHMenu(IDC_EDIT_DIR), hInstance, nullptr
     );
     SendMessageW(g_editDir, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
 
     g_btnBrowse = CreateWindowExW(
         0, L"BUTTON", L"Browse...",
         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-        496, 276, 90, 28, g_hwnd, toHMenu(IDC_BTN_BROWSE), hInstance, nullptr
+        506, 274, 96, 28, g_hwnd, toHMenu(IDC_BTN_BROWSE), hInstance, nullptr
     );
     SendMessageW(g_btnBrowse, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
 
     // Options Checkboxes
     g_chkDesktop = CreateWindowExW(
-        0, L"BUTTON", L"Create Desktop and Start Menu Shortcuts (Console & Uninstaller)",
+        0, L"BUTTON", L"Create Desktop and Start Menu Shortcuts (Console && Uninstaller)",
         WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-        36, 318, 550, 22, g_hwnd, toHMenu(IDC_CHK_DESKTOP), hInstance, nullptr
+        36, 316, 566, 22, g_hwnd, toHMenu(IDC_CHK_DESKTOP), hInstance, nullptr
     );
     SendMessageW(g_chkDesktop, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
     SendMessageW(g_chkDesktop, BM_SETCHECK, BST_CHECKED, 0);
@@ -1148,7 +1158,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
     g_chkFirewall = CreateWindowExW(
         0, L"BUTTON", L"Configure Windows Defender Firewall for Server API ports (8080/8443)",
         WS_CHILD | BS_AUTOCHECKBOX,
-        36, 342, 520, 22, g_hwnd, toHMenu(IDC_CHK_FIREWALL), hInstance, nullptr
+        36, 340, 520, 22, g_hwnd, toHMenu(IDC_CHK_FIREWALL), hInstance, nullptr
     );
     SendMessageW(g_chkFirewall, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
     SendMessageW(g_chkFirewall, BM_SETCHECK, BST_CHECKED, 0);
@@ -1157,38 +1167,40 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
     g_progressBar = CreateWindowExW(
         0, PROGRESS_CLASSW, nullptr,
         WS_CHILD | PBS_SMOOTH,
-        36, 200, 550, 26, g_hwnd, toHMenu(IDC_PROGRESS), hInstance, nullptr
+        36, 190, 566, 26, g_hwnd, toHMenu(IDC_PROGRESS), hInstance, nullptr
     );
 
     // Launch Checkbox on Complete
     g_chkLaunch = CreateWindowExW(
         0, L"BUTTON", L"Launch Karunya Monitoring System application now",
         WS_CHILD | BS_AUTOCHECKBOX,
-        36, 220, 520, 24, g_hwnd, toHMenu(IDC_CHK_LAUNCH), hInstance, nullptr
+        36, 210, 566, 24, g_hwnd, toHMenu(IDC_CHK_LAUNCH), hInstance, nullptr
     );
     SendMessageW(g_chkLaunch, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
     SendMessageW(g_chkLaunch, BM_SETCHECK, BST_CHECKED, 0);
 
     // Bottom Action Buttons
+    int initBtnY = clientH - 44;
     g_btnUninstall = CreateWindowExW(
         0, L"BUTTON", L"Uninstall KMS",
         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-        36, winH - 50, 140, 32, g_hwnd, toHMenu(IDC_BTN_UNINSTALL), hInstance, nullptr
+        24, initBtnY, 140, 32, g_hwnd, toHMenu(IDC_BTN_UNINSTALL), hInstance, nullptr
     );
     SendMessageW(g_btnUninstall, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
 
     g_btnInstall = CreateWindowExW(
         0, L"BUTTON", L"Install Platform",
         WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-        340, winH - 50, 150, 32, g_hwnd, toHMenu(IDC_BTN_INSTALL), hInstance, nullptr
+        clientW - 264, initBtnY, 150, 32, g_hwnd, toHMenu(IDC_BTN_INSTALL), hInstance, nullptr
     );
     SendMessageW(g_btnInstall, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
 
     g_btnCancel = CreateWindowExW(
         0, L"BUTTON", L"Exit",
         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-        500, winH - 50, 90, 32, g_hwnd, toHMenu(IDC_BTN_CANCEL), hInstance, nullptr
+        clientW - 104, initBtnY, 80, 32, g_hwnd, toHMenu(IDC_BTN_CANCEL), hInstance, nullptr
     );
+    SendMessageW(g_btnCancel, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
     SendMessageW(g_btnCancel, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
 
     updateControlVisibility();
