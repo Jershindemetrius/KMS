@@ -195,6 +195,10 @@ bool AuthService::hasAnyAdmin() const {
             return true;
         }
     }
+    auto dbAdmins = db::DatabaseManager::instance().getUsersByRole(core::UserRole::Admin);
+    for (const auto& u : dbAdmins) {
+        if (!u.deleted && u.isActive) return true;
+    }
     return false;
 }
 
@@ -202,6 +206,12 @@ core::Result<UserRecord> AuthService::setupInitialAdmin(const std::string& email
     std::lock_guard<std::mutex> lock(m_mutex);
     for (const auto& [_, u] : m_users) {
         if (!u.deleted && u.role == core::UserRole::Admin) {
+            return core::Result<UserRecord>::err("An administrator account already exists. First-run setup is locked.");
+        }
+    }
+    auto dbAdmins = db::DatabaseManager::instance().getUsersByRole(core::UserRole::Admin);
+    for (const auto& u : dbAdmins) {
+        if (!u.deleted && u.isActive) {
             return core::Result<UserRecord>::err("An administrator account already exists. First-run setup is locked.");
         }
     }

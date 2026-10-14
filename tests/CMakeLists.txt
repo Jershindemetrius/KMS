@@ -27,6 +27,7 @@ add_executable(kms_unit_tests
     integration/test_phase6_1_verification.cpp
     integration/test_phase7_pilot_verification.cpp
     integration/test_phase8_deployment_security.cpp
+    integration/test_phase10_security_hardening.cpp
     integration/test_phase3_database.cpp
     integration/test_phase4_auth_workflow.cpp
     integration/test_phase5_admin_workflow.cpp

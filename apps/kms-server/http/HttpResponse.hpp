@@ -43,11 +43,10 @@ struct HttpResponse {
         }
         if (!allowed) return;
         headers["Access-Control-Allow-Origin"] = requestOrigin;
-            headers["Access-Control-Allow-Credentials"] = "true";
-            headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS";
-            headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-Device-Token, X-Campus-Token";
-            headers["Vary"] = "Origin";
-        }
+        headers["Access-Control-Allow-Credentials"] = "true";
+        headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS";
+        headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-Device-Token, X-Campus-Token";
+        headers["Vary"] = "Origin";
     }
 
     static HttpResponse forOptions(const std::string& requestOrigin = "") {

@@ -63,6 +63,7 @@ namespace kms::tests {
     void runPhase61VerificationTests();
     void runPhase7PilotVerificationTests();
     void runPhase8DeploymentSecurityTests();
+    void runPhase10SecurityHardeningTests();
 #endif
 }
 
@@ -94,7 +95,7 @@ int main(int argc, char* argv[]) {
         "frames304", "reconnect", "stress-screen", "stress-res",
         "tls", "classmgmt", "hardening24", "phase3db", "phase4auth", "phase5admin", "phase6faculty", "phase7layout", "phase9remote", "winthread", "wininput",
         "winproc", "winnet", "winsec", "winready", "winverify61",
-        "winpilot7", "winphase8"
+        "winpilot7", "winphase8", "winphase10"
     };
     if (listOnly) {
         for (const char* n : kSuiteNames) std::cout << n << "\n";
@@ -251,6 +252,7 @@ int main(int argc, char* argv[]) {
         {"winverify61", []() { kms::tests::runPhase61VerificationTests(); }},
         {"winpilot7", []() { kms::tests::runPhase7PilotVerificationTests(); }},
         {"winphase8", []() { kms::tests::runPhase8DeploymentSecurityTests(); }},
+        {"winphase10", []() { kms::tests::runPhase10SecurityHardeningTests(); }},
 #endif
     };
     for (const auto& entry : allSuites) {

@@ -113,6 +113,25 @@ core::Result<void> PostgresClient::connect() {
         m_conn = nullptr;
     }
 
+    // Phase 10 defense-in-depth: in production, reject insecure database transport
+    if (const char* envProd = std::getenv("KMS_ENV")) {
+        bool isProd = (std::strcmp(envProd, "production") == 0 || std::strcmp(envProd, "PRODUCTION") == 0);
+        if (isProd) {
+            bool isRemoteHost = (m_config.host != "127.0.0.1" && m_config.host != "localhost" && m_config.host != "::1" && !m_config.host.empty());
+            if (isRemoteHost && m_config.sslMode != "verify-ca" && m_config.sslMode != "verify-full") {
+                return core::Result<void>::err("Production mode requires verified TLS for remote PostgreSQL (sslmode=verify-ca or verify-full with KMS_DB_SSLROOTCERT)");
+            }
+            if (!isRemoteHost && m_config.sslMode == "disable") {
+                return core::Result<void>::err("Production mode requires encrypted TLS connection for PostgreSQL (sslmode=disable forbidden)");
+            }
+            if (m_config.sslMode == "verify-ca" || m_config.sslMode == "verify-full") {
+                if (m_config.sslRootCert.empty() || !std::filesystem::exists(m_config.sslRootCert)) {
+                    return core::Result<void>::err("Production PostgreSQL sslmode=" + m_config.sslMode + " requires valid CA bundle at KMS_DB_SSLROOTCERT");
+                }
+            }
+        }
+    }
+
     std::ostringstream ss;
     ss << "host=" << m_config.host
        << " port=" << m_config.port

@@ -255,6 +255,12 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
     // 1b. First-run Administrator Setup (One-time, locked once admin exists)
     router.post("/api/v1/auth/setup-admin", [](const HttpRequest& req) {
+        if (!AuthService::instance().checkLoginIpRateLimit(req.clientIp)) {
+            core::json::Value errObj(core::json::Object{});
+            errObj["error"] = "RATE_LIMIT_EXCEEDED";
+            errObj["message"] = "Too many attempts from this IP. Please wait 1 minute.";
+            return HttpResponse::json(429, errObj);
+        }
         if (AuthService::instance().hasAnyAdmin()) {
             return HttpResponse::error(403, "Administrator setup has already been completed. First-run setup is locked.");
         }
