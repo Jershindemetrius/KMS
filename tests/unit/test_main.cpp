@@ -51,6 +51,7 @@ namespace kms::tests {
     void testPhase4AuthWorkflow();
     void testPhase5AdminWorkflow();
     void testPhase6FacultyMonitoring();
+    void testPhase7Layout();
 #ifdef _WIN32
     void runWindowsThreadingLifecycleTests();
     void runWindowsRemoteInputClipboardTests();
@@ -90,7 +91,7 @@ int main(int argc, char* argv[]) {
         "binding", "agent", "secneg", "crossplatform", "apipaths",
         "apicontract", "offlinedb", "secbound", "bulk", "watchdog", "scale60",
         "frames304", "reconnect", "stress-screen", "stress-res",
-        "tls", "classmgmt", "hardening24", "phase3db", "phase4auth", "phase5admin", "phase6faculty", "winthread", "wininput",
+        "tls", "classmgmt", "hardening24", "phase3db", "phase4auth", "phase5admin", "phase6faculty", "phase7layout", "winthread", "wininput",
         "winproc", "winnet", "winsec", "winready", "winverify61",
         "winpilot7", "winphase8"
     };
@@ -237,6 +238,7 @@ int main(int argc, char* argv[]) {
         {"phase4auth", []() { kms::tests::testPhase4AuthWorkflow(); }},
         {"phase5admin", []() { kms::tests::testPhase5AdminWorkflow(); }},
         {"phase6faculty", []() { kms::tests::testPhase6FacultyMonitoring(); }},
+        {"phase7layout", []() { kms::tests::testPhase7Layout(); }},
 #ifdef _WIN32
         {"winthread", []() { kms::tests::runWindowsThreadingLifecycleTests(); }},
         {"wininput", []() { kms::tests::runWindowsRemoteInputClipboardTests(); }},

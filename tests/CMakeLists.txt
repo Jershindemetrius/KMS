@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.20)
 add_executable(kms_unit_tests
     unit/test_main.cpp
     unit/test_core_types.cpp
+    unit/test_phase7_layout.cpp
     unit/test_agent_lifecycle.cpp
     unit/test_security_negative.cpp
     integration/test_load_60_pcs.cpp

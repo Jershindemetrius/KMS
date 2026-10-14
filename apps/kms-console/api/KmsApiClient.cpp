@@ -336,17 +336,21 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
                 if (rc == 0) {
                     connected = true;
                 } else if (WSAGetLastError() == WSAEWOULDBLOCK) {
-                    fd_set wfds;
+                    fd_set wfds, efds;
                     FD_ZERO(&wfds);
                     FD_SET(sock, &wfds);
+                    FD_ZERO(&efds);
+                    FD_SET(sock, &efds);
                     struct timeval ctv;
-                    ctv.tv_sec = 5;
+                    ctv.tv_sec = 3;
                     ctv.tv_usec = 0;
-                    if (select(0, nullptr, &wfds, nullptr, &ctv) > 0) {
-                        int soErr = 0;
-                        int soLen = sizeof(soErr);
-                        getsockopt(sock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&soErr), &soLen);
-                        connected = (soErr == 0);
+                    if (select(0, nullptr, &wfds, &efds, &ctv) > 0) {
+                        if (FD_ISSET(sock, &wfds)) {
+                            int soErr = 0;
+                            int soLen = sizeof(soErr);
+                            getsockopt(sock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&soErr), &soLen);
+                            connected = (soErr == 0);
+                        }
                     }
                 }
                 u_long blocking = 0;
@@ -364,17 +368,21 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
                 if (rc == 0) {
                     connected = true;
                 } else if (errno == EINPROGRESS) {
-                    fd_set wfds;
+                    fd_set wfds, efds;
                     FD_ZERO(&wfds);
                     FD_SET(sock, &wfds);
+                    FD_ZERO(&efds);
+                    FD_SET(sock, &efds);
                     struct timeval ctv;
-                    ctv.tv_sec = 5;
+                    ctv.tv_sec = 3;
                     ctv.tv_usec = 0;
-                    if (select(sock + 1, nullptr, &wfds, nullptr, &ctv) > 0) {
-                        int soErr = 0;
-                        socklen_t soLen = sizeof(soErr);
-                        getsockopt(sock, SOL_SOCKET, SO_ERROR, &soErr, &soLen);
-                        connected = (soErr == 0);
+                    if (select(sock + 1, nullptr, &wfds, &efds, &ctv) > 0) {
+                        if (FD_ISSET(sock, &wfds)) {
+                            int soErr = 0;
+                            socklen_t soLen = sizeof(soErr);
+                            getsockopt(sock, SOL_SOCKET, SO_ERROR, &soErr, &soLen);
+                            connected = (soErr == 0);
+                        }
                     }
                 }
                 fcntl(sock, F_SETFL, flags);

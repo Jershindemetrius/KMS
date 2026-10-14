@@ -34,6 +34,7 @@
 
 #include "KmsApiClient.hpp"
 #include "FrameRefreshManager.hpp"
+#include "GuiLayout.hpp"
 #include "core/media/QoiCodec.hpp"
 #include "core/security/CryptoUtils.hpp"
 #include "core/common/Uuid.hpp"
@@ -681,7 +682,7 @@ private:
             return "Account disabled by administrator.";
         if (raw.find("Invalid email or password") != std::string::npos || raw.find("INVALID_CREDENTIALS") != std::string::npos)
             return "Invalid email or password.";
-        return raw.size() > 220 ? raw.substr(0, 220) + "..." : raw;
+        return raw.size() > 220 ? kms::console::gui::layout::truncateUtf8(raw, 220) + "..." : raw;
     }
 
     static bool validEmail(const std::string& email) {
@@ -1011,13 +1012,13 @@ private:
             bool tls = KmsApiClient::instance().isTlsEnabled();
             std::string connLine = "Cfg:" + ep + " | " + (reachable ? "Reachable" : "Unreachable") +
                                    " | " + (tls ? "TLS-ON" : "TLS-OFF") + " | Auth:signed-out | Session:none";
-            drawString(cardX + 35, cardY + cardH - 48, connLine.substr(0, 62), reachable ? getColor(5, 150, 105) : getColor(220, 38, 38));
+            drawString(cardX + 35, cardY + cardH - 48, kms::console::gui::layout::truncateUtf8(connLine, 62), reachable ? getColor(5, 150, 105) : getColor(220, 38, 38));
         }
 
         // Login / setup error line (Phase 2, KMS-D-010; Phase 4 loading state).
         if (!m_loginErrorMessage.empty()) {
             bool working = m_loginInProgress.load();
-            drawString(cardX + 35, cardY + cardH - 28, m_loginErrorMessage.substr(0, 62),
+            drawString(cardX + 35, cardY + cardH - 28, kms::console::gui::layout::truncateUtf8(m_loginErrorMessage, 62),
                        working ? cBlue : getColor(220, 38, 38));
         }
 
@@ -1111,9 +1112,9 @@ private:
                                  " | " + (tls ? "TLS-ON" : "TLS-OFF") + " | " + auth + " | " + sess +
                                  " | Stations: " + std::to_string(m_stations.size());
         // Phase 5: surface armed-delete confirmations and stale snapshots.
-        if (!m_adminNotice.empty()) statusText += " | " + m_adminNotice.substr(0, 60);
+        if (!m_adminNotice.empty()) statusText += " | " + kms::console::gui::layout::truncateUtf8(m_adminNotice, 60);
         if (m_dataStale) statusText += " | Data: STALE";
-        drawString(36, m_height - 12, statusText.substr(0, 200), getColor(71, 85, 105));
+        drawString(36, m_height - 12, kms::console::gui::layout::truncateUtf8(statusText, 200), getColor(71, 85, 105));
     }
 
     void renderAdminDashboard() {

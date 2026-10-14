@@ -15,8 +15,11 @@
 #include <memory>
 #include <atomic>
 #include <cstdint>
+#include <functional>
+#include <set>
 #include "core/common/Types.hpp"
 #include "KmsApiClient.hpp"
+#include "GuiLayout.hpp"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -280,6 +283,71 @@ private:
     // Phase 2 (KMS-D-005): force logout when the client flags a dead session.
     void checkSessionExpiry();
 
+    // Phase 7: one toolbar-row formula shared by render and hit-test.
+    // Same inputs in both places => identical rects at any DPI or width.
+    std::vector<layout::Rect> toolbarRow3() const;
+    std::vector<layout::Rect> facultyGridActions() const;
+    // Phase 7: login/setup card geometry shared by onSize (child HWND
+    // placement), renderLoginScreen, and hit-testing.
+    layout::Rect loginCardRect() const;
+    std::vector<layout::Rect> toolbarButtons(const std::vector<int>& widths, int y, int h, int x0 = 20) const;
+    int S(int baseUnits) const { return m_dpi.px(baseUnits); } // scale helper
+    layout::ShellMetrics shell() const { return layout::ShellMetrics{m_dpi}; }
+    // Focus-modal geometry shared by renderFocusModal and its hit-testing.
+    // Canonical rects (close/stream/footer buttons); both sides consume them
+    // so a drawn button is always the clickable button.
+    struct FocusModalLayout {
+        int modalX{0}, modalY{0}, modalW{0}, modalH{0};
+        int streamX{0}, streamY{0}, streamW{0}, streamH{0};
+        layout::Rect closeBtn;
+        layout::Rect lockBtn, ctrlBtn, msgBtn, urlBtn, pwrBtn;
+        bool valid{false};
+    };
+    FocusModalLayout focusModalLayout(int width, int height) const;
+    // Keyboard focus (canvas): every drawn interactive element registers a
+    // {rect, fire} pair during paint; Tab/arrows move a visible focus ring,
+    // Enter/Space fires the same handler a mouse click would. No mouse-only
+    // actions on the covered surfaces. Key repeat never double-fires
+    // (suppressed in handleMessage, matching the remote-input path).
+    struct KbAction {
+        layout::Rect rect;
+        std::function<void()> fire;
+    };
+    std::vector<KbAction> m_kbActions;
+    int m_kbIndex{-1};
+    void kbAdd(const RECT& rc, std::function<void()> fire);
+    void kbAdd(const layout::Rect& rc, std::function<void()> fire);
+    // Offers the most recently drawn pager (recorded by drawListPager during
+    // this same paint). Only enabled ends are offered.
+    void kbAddPager();
+    void drawKbFocus(HDC hdc);
+    // Returns true when the key was consumed by canvas navigation.
+    bool uiKeyDown(uint32_t vk);
+    void closeFocusModal();
+    // Last pager drawn (recorded by drawListPager): lets keyboard focus
+    // offer Previous/Next without recomputing geometry.
+    struct LastPager {
+        layout::Rect prev;
+        layout::Rect next;
+        int barY{-1};
+        int* pageIdx{nullptr};
+        size_t total{0};
+        size_t pageSize{10};
+        bool visible{false};
+    };
+    LastPager m_lastPager;
+    // Decoded-frame cache: paint decodes each distinct (device,timestamp)
+    // once (UI thread only).
+    struct DecodedEntry {
+        int64_t timestampMs{0};
+        int width{0};
+        int height{0};
+        std::vector<uint8_t> bgra;
+    };
+    std::map<std::string, DecodedEntry> m_decodedFrames;
+    bool getDecodedFrame(const std::string& deviceId, int64_t timestampMs, int hintW, int hintH,
+                         const std::vector<uint8_t>& payload, DecodedEntry& out);
+
     HINSTANCE m_hInstance{nullptr};
     HWND m_hwnd{nullptr};
 
@@ -329,6 +397,14 @@ private:
     SingleFlightGuard m_setupGuard;
     SingleFlightGuard m_refreshGuard;
     SingleFlightGuard m_healthGuard;
+
+    // Phase 7: DPI + keyboard focus state. m_dpi drives every shared-layout
+    // calculation; fonts are recreated whenever it changes.
+    layout::Dpi m_dpi{96};
+    void updateDpi(bool recreateFonts);
+    void createFonts();
+    void destroyFonts();
+    // (m_kbActions/m_kbIndex declared above with the focus API.)
 
     std::string m_serverHost{"127.0.0.1:8080"};
     std::string m_authToken;

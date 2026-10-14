@@ -98,41 +98,92 @@ int AgentApplication::run(int argc, char* argv[]) {
         }
     }
 
-    // Fallback: check config file if host or port missing or TLS setting present
+#ifdef _WIN32
+    // Single-instance protection: avoid spawning duplicate background screen capture agents
+    static HANDLE s_hSingleAgentMutex = nullptr;
+    s_hSingleAgentMutex = CreateMutexW(nullptr, FALSE, L"Global\\KarunyaMonitoringSystemAgentSingleInstance");
+    if (s_hSingleAgentMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
+        KMS_LOG_INFO("KMS Agent already active on this workstation (single instance guard).");
+        return 0;
+    }
+#endif
+
+    // Fallback: check config file candidates if host or port missing or TLS setting present
     {
-        const std::string cfgPath = "configs/agent_config.json";
-        if (std::filesystem::exists(cfgPath)) {
+        std::vector<std::string> cfgCandidates = {
+            "configs/agent_config.json",
+            "agent_config.json",
+            "configs/console_config.json",
+            "console_config.json"
+        };
+        if (argc > 0 && argv[0]) {
             try {
-                std::ifstream f(cfgPath);
-                if (f.is_open()) {
-                    std::stringstream buf;
-                    buf << f.rdbuf();
-                    auto root = core::json::Value::parse(buf.str());
-                    if (root.isObject()) {
-                        if (serverHost.empty()) {
-                            if (root.hasKey("network") && root["network"].isObject() && root["network"].hasKey("serverHost")) {
-                                serverHost = root["network"]["serverHost"].asString();
-                            } else if (root.hasKey("serverHost")) {
-                                serverHost = root["serverHost"].asString();
-                            }
-                        }
-                        if (portStr.empty()) {
-                            if (root.hasKey("network") && root["network"].isObject() && root["network"].hasKey("serverPort")) {
-                                portStr = std::to_string(root["network"]["serverPort"].asInt());
-                            } else if (root.hasKey("serverPort")) {
-                                portStr = std::to_string(root["serverPort"].asInt());
-                            }
-                        }
-                        if (!isSecure) {
-                            if (root.hasKey("network") && root["network"].isObject() && root["network"].hasKey("useTls")) {
-                                isSecure = root["network"]["useTls"].asBool();
-                            } else if (root.hasKey("useTls")) {
-                                isSecure = root["useTls"].asBool();
-                            }
-                        }
-                    }
+                auto exeDir = std::filesystem::path(argv[0]).parent_path();
+                if (!exeDir.empty()) {
+                    cfgCandidates.push_back((exeDir / "agent_config.json").string());
+                    cfgCandidates.push_back((exeDir / "console_config.json").string());
+                    cfgCandidates.push_back((exeDir / "configs" / "agent_config.json").string());
+                    cfgCandidates.push_back((exeDir / "configs" / "console_config.json").string());
+                    cfgCandidates.push_back((exeDir / "config" / "agent_config.json").string());
+                    cfgCandidates.push_back((exeDir.parent_path() / "configs" / "agent_config.json").string());
+                    cfgCandidates.push_back((exeDir.parent_path() / "config" / "agent_config.json").string());
                 }
             } catch (...) {}
+        }
+#ifdef _WIN32
+        if (const char* appData = std::getenv("APPDATA")) {
+            std::filesystem::path ap(appData);
+            cfgCandidates.push_back((ap / "Karunya" / "KMS" / "config" / "agent_config.json").string());
+            cfgCandidates.push_back((ap / "Karunya" / "KMS" / "config" / "console_config.json").string());
+        }
+        if (const char* localApp = std::getenv("LOCALAPPDATA")) {
+            std::filesystem::path lap(localApp);
+            cfgCandidates.push_back((lap / "Karunya" / "KMS" / "config" / "agent_config.json").string());
+        }
+#endif
+
+        for (const auto& cfgPath : cfgCandidates) {
+            if (serverHost.empty() || portStr.empty()) {
+                if (std::filesystem::exists(cfgPath)) {
+                    try {
+                        std::ifstream f(cfgPath);
+                        if (f.is_open()) {
+                            std::stringstream buf;
+                            buf << f.rdbuf();
+                            auto root = core::json::Value::parse(buf.str());
+                            if (root.isObject()) {
+                                if (serverHost.empty()) {
+                                    if (root.hasKey("network") && root["network"].isObject() && root["network"].hasKey("serverHost")) {
+                                        serverHost = root["network"]["serverHost"].asString();
+                                    } else if (root.hasKey("serverHost")) {
+                                        serverHost = root["serverHost"].asString();
+                                    }
+                                }
+                                if (portStr.empty()) {
+                                    if (root.hasKey("network") && root["network"].isObject() && root["network"].hasKey("serverPort")) {
+                                        portStr = std::to_string(root["network"]["serverPort"].asInt());
+                                    } else if (root.hasKey("serverPort")) {
+                                        portStr = std::to_string(root["serverPort"].asInt());
+                                    }
+                                }
+                                if (!isSecure) {
+                                    if (root.hasKey("network") && root["network"].isObject() && root["network"].hasKey("useTls")) {
+                                        isSecure = root["network"]["useTls"].asBool();
+                                    } else if (root.hasKey("network") && root["network"].isObject() && root["network"].hasKey("enableTls")) {
+                                        isSecure = root["network"]["enableTls"].asBool();
+                                    } else if (root.hasKey("useTls")) {
+                                        isSecure = root["useTls"].asBool();
+                                    }
+                                }
+                                if (!serverHost.empty() && !portStr.empty()) {
+                                    KMS_LOG_INFO("Agent loaded server endpoint from: " + cfgPath);
+                                    break;
+                                }
+                            }
+                        }
+                    } catch (...) {}
+                }
+            }
         }
     }
 

@@ -28,6 +28,7 @@
 #include <sstream>
 #include <iomanip>
 #include <algorithm>
+#include <filesystem>
 #include <cstring>
 #include <fstream>
 #include <functional>
@@ -45,6 +46,16 @@
 #pragma comment(lib, "winhttp.lib")
 
 namespace kms::console::gui {
+
+// Phase 7: single UTF-8 -> UTF-16 helper for everything drawn or shown.
+// Replaces lossy W(s) byte-widening, which
+// corrupts every non-ASCII name, email, room, or server message.
+inline std::wstring W(const std::string& utf8) {
+    return layout::Utf8ToWide(utf8);
+}
+inline std::string U(const std::wstring& wide) {
+    return layout::WideToUtf8(wide);
+}
 
 static constexpr UINT_PTR TIMER_REFRESH_ID = 1001;
 static constexpr UINT_PTR TIMER_ANIMATION_ID = 1002;
@@ -186,6 +197,12 @@ int NativeDesktopApp::run(HINSTANCE hInstance, int nCmdShow) {
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0)) {
+        // Phase 7: Tab/Enter/arrow support for the native login/setup child
+        // controls (EDITs and buttons). Canvas keyboard navigation is handled
+        // separately in handleMessage so the two never conflict.
+        if (app.m_hwnd && !app.m_isAuthenticated && IsDialogMessageW(app.m_hwnd, &msg)) {
+            continue;
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
@@ -216,15 +233,9 @@ NativeDesktopApp::NativeDesktopApp(HINSTANCE hInstance) : m_hInstance(hInstance)
         m_hAppIconSmall = (HICON)LoadImageW(nullptr, L"../../assets/kms_logo.ico", IMAGE_ICON, 16, 16, LR_LOADFROMFILE);
     }
 
-    // Modern Inter Web Typography with ClearType Antialiasing
-    m_fontBrand = CreateFontW(22, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Inter");
-    m_fontHeader = CreateFontW(18, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Inter");
-    m_fontSubHeader = CreateFontW(15, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Inter");
-    m_fontRegular = CreateFontW(14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Inter");
-    m_fontBold = CreateFontW(14, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Inter");
-    m_fontSmall = CreateFontW(12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Inter");
-    m_fontSmallBold = CreateFontW(12, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Inter");
-    m_fontCode = CreateFontW(13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+    // Modern Inter Web Typography with ClearType Antialiasing.
+    // Phase 7: sizes scale with the window DPI (see updateDpi/createFonts).
+    createFonts();
 
     m_serverHost = KmsApiClient::instance().getServerHost() + ":" + std::to_string(KmsApiClient::instance().getServerPort());
 
@@ -300,6 +311,54 @@ NativeDesktopApp::~NativeDesktopApp() {
     if (m_fontSmall) DeleteObject(m_fontSmall);
     if (m_fontSmallBold) DeleteObject(m_fontSmallBold);
     if (m_fontCode) DeleteObject(m_fontCode);
+    m_fontBrand = m_fontHeader = m_fontSubHeader = m_fontRegular = m_fontBold = m_fontSmall = m_fontSmallBold = m_fontCode = nullptr;
+}
+
+// Phase 7: DPI-aware typography. Base sizes are authored at 96 DPI and
+// scaled so text stays legible (and hit-tested buttons stay matching)
+// on 125%/150%/200% displays. At 96 DPI the output is pixel-identical.
+void NativeDesktopApp::createFonts() {
+    destroyFonts();
+    auto make = [this](int basePx, int weight, DWORD pitch) {
+        return CreateFontW(S(basePx), 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                           pitch | FF_DONTCARE, (pitch & FIXED_PITCH) ? L"Consolas" : L"Inter");
+    };
+    m_fontBrand = make(22, FW_BOLD, DEFAULT_PITCH);
+    m_fontHeader = make(18, FW_BOLD, DEFAULT_PITCH);
+    m_fontSubHeader = make(15, FW_SEMIBOLD, DEFAULT_PITCH);
+    m_fontRegular = make(14, FW_NORMAL, DEFAULT_PITCH);
+    m_fontBold = make(14, FW_SEMIBOLD, DEFAULT_PITCH);
+    m_fontSmall = make(12, FW_NORMAL, DEFAULT_PITCH);
+    m_fontSmallBold = make(12, FW_SEMIBOLD, DEFAULT_PITCH);
+    m_fontCode = make(13, FW_NORMAL, FIXED_PITCH);
+}
+
+void NativeDesktopApp::destroyFonts() {
+    if (m_fontBrand) DeleteObject(m_fontBrand);
+    if (m_fontHeader) DeleteObject(m_fontHeader);
+    if (m_fontSubHeader) DeleteObject(m_fontSubHeader);
+    if (m_fontRegular) DeleteObject(m_fontRegular);
+    if (m_fontBold) DeleteObject(m_fontBold);
+    if (m_fontSmall) DeleteObject(m_fontSmall);
+    if (m_fontSmallBold) DeleteObject(m_fontSmallBold);
+    if (m_fontCode) DeleteObject(m_fontCode);
+    m_fontBrand = m_fontHeader = m_fontSubHeader = m_fontRegular = m_fontBold = m_fontSmall = m_fontSmallBold = m_fontCode = nullptr;
+}
+
+void NativeDesktopApp::updateDpi(bool recreateFonts) {
+    int dpi = 96;
+    if (m_hwnd) dpi = layout::Dpi::queryForWindow(m_hwnd);
+    if (dpi == m_dpi.dpi && m_fontRegular) return;
+    m_dpi.dpi = dpi;
+    if (recreateFonts) {
+        createFonts();
+        if (m_hwnd) {
+            // Re-seat native child controls under the new metrics.
+            onSize(m_windowWidth, m_windowHeight);
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -400,7 +459,9 @@ void NativeDesktopApp::drawModernButton(HDC hdc, const RECT& rc, const std::wstr
     SetTextColor(hdc, textColor);
     HFONT oldFont = (HFONT)SelectObject(hdc, font);
     RECT textRc = rc;
-    DrawTextW(hdc, text.c_str(), -1, &textRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    // Phase 7: overlong labels ellipsize inside the button instead of
+    // painting over neighboring controls at large DPI scales.
+    DrawTextW(hdc, text.c_str(), -1, &textRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     SelectObject(hdc, oldFont);
 }
 
@@ -411,12 +472,23 @@ void NativeDesktopApp::drawPillBadge(HDC hdc, const RECT& rc, const std::wstring
     SetTextColor(hdc, textColor);
     HFONT oldFont = (HFONT)SelectObject(hdc, font);
     RECT textRc = rc;
-    DrawTextW(hdc, text.c_str(), -1, &textRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(hdc, text.c_str(), -1, &textRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     SelectObject(hdc, oldFont);
 }
 
-void NativeDesktopApp::drawStatusDot(HDC hdc, int cx, int cy, int radius, COLORREF color) {
-    // Soft outer glow + solid core + tiny specular highlight.
+// Phase 7: bounded left-aligned cell text with ellipsis so long names and
+// emails never paint over neighboring columns or action buttons, at any
+// window size or DPI scale.
+static void drawCellText(HDC hdc, int x, int y, int maxRight, const std::wstring& text, HFONT font, COLORREF color) {
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, color);
+    HFONT oldFont = (HFONT)SelectObject(hdc, font);
+    RECT rc = {x, y, (maxRight > x + 8) ? maxRight : x + 8, y + 24};
+    DrawTextW(hdc, text.c_str(), -1, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    SelectObject(hdc, oldFont);
+}
+
+void NativeDesktopApp::drawStatusDot(HDC hdc, int cx, int cy, int radius, COLORREF color) {    // Soft outer glow + solid core + tiny specular highlight.
     HPEN glowPen = CreatePen(PS_SOLID, 1, kmsLighten(color, 120));
     HBRUSH glowBrush = CreateSolidBrush(kmsLighten(color, 120));
     HGDIOBJ op = SelectObject(hdc, glowPen), ob = SelectObject(hdc, glowBrush);
@@ -496,14 +568,27 @@ void NativeDesktopApp::drawListPager(HDC hdc, int tableY, size_t visibleCount, i
     if (pageSize == 0) pageSize = 10;
     size_t totalPages = (totalCount + pageSize - 1) / pageSize;
     if (totalPages == 0) totalPages = 1;
-    if (totalPages <= 1 || totalCount == 0) return;
+    if (totalPages <= 1 || totalCount == 0) {
+        m_lastPager = LastPager{};
+        return;
+    }
     size_t startIdx = static_cast<size_t>(pageIdx) * pageSize;
     size_t endIdx = (std::min)(startIdx + pageSize, totalCount);
     int tableH = 40 + static_cast<int>(visibleCount == 0 ? 1 : visibleCount) * rowH;
-    int pageBarY = tableY + tableH + 12;
-    outPageBarY = pageBarY;
+    // Phase 7: pager geometry from the shared model; the rects are recorded
+    // so keyboard focus offers the same Previous/Next without recomputation.
+    const layout::PagerRects pg = layout::pagerGeometry(tableY, tableH, totalCount, pageSize);
+    m_lastPager.prev = pg.prev;
+    m_lastPager.next = pg.next;
+    m_lastPager.barY = pg.barY;
+    m_lastPager.pageIdx = &pageIdx;
+    m_lastPager.total = totalCount;
+    m_lastPager.pageSize = pageSize;
+    m_lastPager.visible = pg.visible;
+    if (!pg.visible) return;
+    outPageBarY = pg.barY;
 
-    RECT prevRc = {20, pageBarY, 130, pageBarY + 32};
+    RECT prevRc = pg.prev.toWin();
     if (pageIdx > 0) {
         drawModernButton(hdc, prevRc, L"◀ Previous", RGB(238, 242, 255), RGB(37, 99, 235), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6, RGB(199, 210, 254));
     } else {
@@ -512,10 +597,10 @@ void NativeDesktopApp::drawListPager(HDC hdc, int tableY, size_t visibleCount, i
 
     std::wstring pageStr = L"Page " + std::to_wstring(pageIdx + 1) + L" of " + std::to_wstring(totalPages) +
                            L"  (" + std::to_wstring(startIdx + 1) + L"-" + std::to_wstring(endIdx) + L" of " + std::to_wstring(totalCount) + L")";
-    RECT infoRc = {140, pageBarY, 440, pageBarY + 32};
+    RECT infoRc = pg.info.toWin();
     drawPillBadge(hdc, infoRc, pageStr, RGB(248, 250, 252), RGB(71, 85, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
 
-    RECT nextRc = {450, pageBarY, 550, pageBarY + 32};
+    RECT nextRc = pg.next.toWin();
     if (pageIdx + 1 < static_cast<int>(totalPages)) {
         drawModernButton(hdc, nextRc, L"Next ▶", RGB(238, 242, 255), RGB(37, 99, 235), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6, RGB(199, 210, 254));
     } else {
@@ -587,10 +672,14 @@ bool NativeDesktopApp::initialize(int nCmdShow) {
     if (m_hAppIconBig) SendMessageW(m_hwnd, WM_SETICON, ICON_BIG, (LPARAM)m_hAppIconBig);
     if (m_hAppIconSmall) SendMessageW(m_hwnd, WM_SETICON, ICON_SMALL, (LPARAM)m_hAppIconSmall);
 
+    // Phase 7: pick up the monitor DPI before first layout so fonts and the
+    // shared geometry agree from the first paint.
+    updateDpi(true);
+
     // Create Login inputs (Email, Password, Sign-In Button)
     m_editEmail = CreateWindowExW(
         0, L"EDIT", L"",
-        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_BORDER,
+        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP,
         0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_EDIT_EMAIL)), m_hInstance, nullptr
     );
     SendMessageW(m_editEmail, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
@@ -599,7 +688,7 @@ bool NativeDesktopApp::initialize(int nCmdShow) {
 
     m_editPassword = CreateWindowExW(
         0, L"EDIT", L"",
-        WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL | WS_BORDER,
+        WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP,
         0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_EDIT_PASSWORD)), m_hInstance, nullptr
     );
     SendMessageW(m_editPassword, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
@@ -608,7 +697,7 @@ bool NativeDesktopApp::initialize(int nCmdShow) {
 
     m_btnLogin = CreateWindowExW(
         0, L"BUTTON", L"Sign In to KMS",
-        WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+        WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON | WS_TABSTOP,
         0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_LOGIN)), m_hInstance, nullptr
     );
     SendMessageW(m_btnLogin, WM_SETFONT, (WPARAM)m_fontBold, TRUE);
@@ -616,7 +705,7 @@ bool NativeDesktopApp::initialize(int nCmdShow) {
     // Phase 4: explicit first-run setup controls (hidden unless requiresSetup).
     m_editSetupName = CreateWindowExW(
         0, L"EDIT", L"",
-        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_BORDER,
+        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP,
         0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_EDIT_SETUP_NAME)), m_hInstance, nullptr
     );
     SendMessageW(m_editSetupName, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
@@ -624,7 +713,7 @@ bool NativeDesktopApp::initialize(int nCmdShow) {
 
     m_editSetupEmail = CreateWindowExW(
         0, L"EDIT", L"",
-        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_BORDER,
+        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP,
         0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_EDIT_SETUP_EMAIL)), m_hInstance, nullptr
     );
     SendMessageW(m_editSetupEmail, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
@@ -632,7 +721,7 @@ bool NativeDesktopApp::initialize(int nCmdShow) {
 
     m_editSetupPass = CreateWindowExW(
         0, L"EDIT", L"",
-        WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL | WS_BORDER,
+        WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP,
         0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_EDIT_SETUP_PASS)), m_hInstance, nullptr
     );
     SendMessageW(m_editSetupPass, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
@@ -640,7 +729,7 @@ bool NativeDesktopApp::initialize(int nCmdShow) {
 
     m_editSetupConfirm = CreateWindowExW(
         0, L"EDIT", L"",
-        WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL | WS_BORDER,
+        WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP,
         0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_EDIT_SETUP_CONFIRM)), m_hInstance, nullptr
     );
     SendMessageW(m_editSetupConfirm, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
@@ -648,14 +737,14 @@ bool NativeDesktopApp::initialize(int nCmdShow) {
 
     m_btnSetupCreate = CreateWindowExW(
         0, L"BUTTON", L"Create Administrator",
-        WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+        WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON | WS_TABSTOP,
         0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SETUP_CREATE)), m_hInstance, nullptr
     );
     SendMessageW(m_btnSetupCreate, WM_SETFONT, (WPARAM)m_fontBold, TRUE);
 
     m_btnSetupBack = CreateWindowExW(
         0, L"BUTTON", L"Back to Sign In",
-        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP,
         0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SETUP_BACK)), m_hInstance, nullptr
     );
     SendMessageW(m_btnSetupBack, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
@@ -747,10 +836,21 @@ LRESULT NativeDesktopApp::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         return 0;
     }
     case WM_KEYDOWN:
-    case WM_SYSKEYDOWN:
-        // Suppress auto-repeat (bit 30) to avoid flooding the command queue.
-        if (!(HIWORD(lParam) & KF_REPEAT)) onKeyEvent(static_cast<uint32_t>(wParam), true);
+    case WM_SYSKEYDOWN: {
+        // Suppress auto-repeat (bit 30) to avoid flooding the command queue
+        // and to prevent accidental double activation of canvas actions.
+        bool repeat = (HIWORD(lParam) & KF_REPEAT) != 0;
+        if (!repeat) {
+            // Phase 7: canvas keyboard navigation owns Tab/arrows/Enter/
+            // Space/Escape when authenticated (takeover still owns its keys,
+            // except Escape which steps down safely — see uiKeyDown).
+            if (m_isAuthenticated && uiKeyDown(static_cast<uint32_t>(wParam))) {
+                return 0;
+            }
+            onKeyEvent(static_cast<uint32_t>(wParam), true);
+        }
         return 0;
+    }
     case WM_KEYUP:
     case WM_SYSKEYUP:
         onKeyEvent(static_cast<uint32_t>(wParam), false);
@@ -768,6 +868,27 @@ LRESULT NativeDesktopApp::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
     case WM_SIZE:
         onSize(LOWORD(lParam), HIWORD(lParam));
         return 0;
+    case WM_GETMINMAXINFO: {
+        // Phase 7: enforce a minimum usable window so essential controls
+        // stay visible and layout math never goes negative.
+        auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
+        if (mmi) {
+            mmi->ptMinTrackSize.x = layout::MinWindow::minWidth(m_dpi);
+            mmi->ptMinTrackSize.y = layout::MinWindow::minHeight(m_dpi);
+        }
+        return 0;
+    }
+    case WM_DPICHANGED: {
+        // Phase 7: follow the window across monitors with different scales.
+        // lParam points to the suggested new window rect.
+        updateDpi(true);
+        if (lParam) {
+            auto* rc = reinterpret_cast<RECT*>(lParam);
+            SetWindowPos(hwnd, nullptr, rc->left, rc->top, rc->right - rc->left,
+                         rc->bottom - rc->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        return 0;
+    }
     case WM_TIMER:
         onTimer();
         return 0;
@@ -821,28 +942,43 @@ void NativeDesktopApp::showLoginControls(bool show) {
     (void)cmd;
 }
 
+// Phase 7: login/setup card geometry shared by onSize (child HWND
+// placement), renderLoginScreen, and hit-testing. Clamped so controls
+// stay inside the client area on short windows.
+layout::Rect NativeDesktopApp::loginCardRect() const {
+    int cardW = S(480);
+    int cardH = m_loginErrorMessage.empty() ? S(360) : S(434);
+    if (m_authMode == AuthScreen::Setup) cardH = m_loginErrorMessage.empty() ? S(520) : S(594);
+    if (cardW > m_windowWidth) cardW = m_windowWidth;
+    int cardX = (m_windowWidth - cardW) / 2;
+    int cardY = (m_windowHeight - cardH) / 2 + S(10);
+    if (cardY < S(4)) cardY = S(4);
+    int maxCardY = m_windowHeight - S(36) - cardH;
+    if (cardY > maxCardY) cardY = (maxCardY >= 0) ? maxCardY : 0;
+    return layout::Rect{cardX, cardY, cardX + cardW, cardY + cardH};
+}
+
 void NativeDesktopApp::onSize(int width, int height) {
     m_windowWidth = width;
     m_windowHeight = height;
 
     if (!m_isAuthenticated) {
-        int cardW = 480;
-        int cardH = m_loginErrorMessage.empty() ? 360 : 434;
-        if (m_authMode == AuthScreen::Setup) cardH = m_loginErrorMessage.empty() ? 520 : 594;
-        int cardX = (m_windowWidth - cardW) / 2;
-        int cardY = (m_windowHeight - cardH) / 2 + 10;
+        const layout::Rect card = loginCardRect();
+        const int cardW = card.width();
+        const int cardX = card.left;
+        const int cardY = card.top;
 
         if (m_authMode == AuthScreen::Setup) {
-            if (m_editSetupName) MoveWindow(m_editSetupName, cardX + 35, cardY + 100, cardW - 70, 34, TRUE);
-            if (m_editSetupEmail) MoveWindow(m_editSetupEmail, cardX + 35, cardY + 168, cardW - 70, 34, TRUE);
-            if (m_editSetupPass) MoveWindow(m_editSetupPass, cardX + 35, cardY + 236, cardW - 70, 34, TRUE);
-            if (m_editSetupConfirm) MoveWindow(m_editSetupConfirm, cardX + 35, cardY + 304, cardW - 70, 34, TRUE);
-            if (m_btnSetupCreate) MoveWindow(m_btnSetupCreate, cardX + 35, cardY + 356, cardW - 70, 42, TRUE);
-            if (m_btnSetupBack) MoveWindow(m_btnSetupBack, cardX + 35, cardY + 408, cardW - 70, 32, TRUE);
+            if (m_editSetupName) MoveWindow(m_editSetupName, cardX + S(35), cardY + S(100), cardW - S(70), S(34), TRUE);
+            if (m_editSetupEmail) MoveWindow(m_editSetupEmail, cardX + S(35), cardY + S(168), cardW - S(70), S(34), TRUE);
+            if (m_editSetupPass) MoveWindow(m_editSetupPass, cardX + S(35), cardY + S(236), cardW - S(70), S(34), TRUE);
+            if (m_editSetupConfirm) MoveWindow(m_editSetupConfirm, cardX + S(35), cardY + S(304), cardW - S(70), S(34), TRUE);
+            if (m_btnSetupCreate) MoveWindow(m_btnSetupCreate, cardX + S(35), cardY + S(356), cardW - S(70), S(42), TRUE);
+            if (m_btnSetupBack) MoveWindow(m_btnSetupBack, cardX + S(35), cardY + S(408), cardW - S(70), S(32), TRUE);
         } else {
-            if (m_editEmail) MoveWindow(m_editEmail, cardX + 35, cardY + 100, cardW - 70, 36, TRUE);
-            if (m_editPassword) MoveWindow(m_editPassword, cardX + 35, cardY + 168, cardW - 70, 36, TRUE);
-            if (m_btnLogin) MoveWindow(m_btnLogin, cardX + 35, cardY + 220, cardW - 70, 42, TRUE);
+            if (m_editEmail) MoveWindow(m_editEmail, cardX + S(35), cardY + S(100), cardW - S(70), S(36), TRUE);
+            if (m_editPassword) MoveWindow(m_editPassword, cardX + S(35), cardY + S(168), cardW - S(70), S(36), TRUE);
+            if (m_btnLogin) MoveWindow(m_btnLogin, cardX + S(35), cardY + S(220), cardW - S(70), S(42), TRUE);
         }
     }
     InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -967,8 +1103,8 @@ std::wstring NativeDesktopApp::connectionStateLine() const {
     std::string auth = authed ? ("Auth:" + m_authRoleString + "/" + m_authEmail) : "Auth: signed-out";
     std::string sess = authed ? "Session: active" : "Session: none";
     std::string line = "Cfg:" + ep + " | " + reach + " | " + sec + " | " + auth + " | " + sess;
-    if (!reachable && !lastErr.empty()) line += " (" + lastErr.substr(0, 64) + ")";
-    return std::wstring(line.begin(), line.end());
+    if (!reachable && !lastErr.empty()) line += " (" + layout::truncateUtf8(lastErr, 64) + ")";
+    return W(line);
 }
 
 // ================= Phase 5: admin list views + validation =================
@@ -1312,7 +1448,7 @@ void NativeDesktopApp::handleLoginDone(WPARAM /*wParam*/, LPARAM lParam) {
         if (m_editSetupEmail && readEditUtf8(m_editSetupEmail).empty() && m_editEmail) {
             std::string prev = readEditUtf8(m_editEmail);
             if (!prev.empty()) {
-                std::wstring w(prev.begin(), prev.end());
+                std::wstring w = W(prev);
                 SetWindowTextW(m_editSetupEmail, w.c_str());
             }
         }
@@ -1375,6 +1511,42 @@ void NativeDesktopApp::applyLoginSuccess(const AuthModel& authoritative) {
     // Role navigation loads from the authoritative role recorded above;
     // data populates asynchronously so the window never freezes.
     refreshDataAsync();
+
+    if (m_userRole == core::UserRole::Student) {
+        // Automatically start the background student screen capture agent if not already running
+        std::vector<std::string> agentCandidates = {
+            "kms-agent.exe",
+            "bin/kms-agent.exe",
+            "../kms-agent/kms-agent.exe",
+            "C:\\Program Files\\Karunya Monitoring System\\bin\\kms-agent.exe"
+        };
+        try {
+            wchar_t exePathBuf[MAX_PATH] = {};
+            GetModuleFileNameW(nullptr, exePathBuf, MAX_PATH);
+            auto exeDir = std::filesystem::path(exePathBuf).parent_path();
+            agentCandidates.push_back((exeDir / "kms-agent.exe").string());
+            agentCandidates.push_back((exeDir.parent_path() / "apps" / "kms-agent" / "kms-agent.exe").string());
+            agentCandidates.push_back((exeDir.parent_path() / "kms-agent" / "kms-agent.exe").string());
+        } catch (...) {}
+
+        std::string foundAgent;
+        for (const auto& c : agentCandidates) {
+            if (std::filesystem::exists(c)) {
+                foundAgent = c;
+                break;
+            }
+        }
+        if (!foundAgent.empty()) {
+            std::string agentDir = std::filesystem::path(foundAgent).parent_path().string();
+            std::string sHost = KmsApiClient::instance().getServerHost();
+            uint16_t sPort = KmsApiClient::instance().getServerPort();
+            std::string sParam = "--server " + sHost + ":" + std::to_string(sPort);
+            if (KmsApiClient::instance().isTlsEnabled()) sParam += " --tls";
+            ShellExecuteA(nullptr, "open", ("\"" + foundAgent + "\"").c_str(), sParam.c_str(), agentDir.c_str(), SW_HIDE);
+            KMS_LOG_INFO("Student logged in: Launched background screen capture agent " + foundAgent + " " + sParam);
+        }
+    }
+
     // Phase 2 (KMS-D-012): a forced-change flag blocks the dashboard until
     // the password is actually rotated.
     if (authoritative.mustChangePassword) {
@@ -1454,7 +1626,7 @@ void NativeDesktopApp::handleSetupDone(WPARAM /*wParam*/, LPARAM lParam) {
     m_requiresSetup = false;
     m_loginErrorMessage = "Administrator created. Please sign in.";
     if (m_editEmail && !done->email.empty()) {
-        std::wstring w(done->email.begin(), done->email.end());
+        std::wstring w = W(done->email);
         SetWindowTextW(m_editEmail, w.c_str());
     }
     if (m_editSetupPass) SetWindowTextW(m_editSetupPass, L"");
@@ -1682,6 +1854,10 @@ void NativeDesktopApp::applyLogoutCleanup(const char* /*noticeOrNull*/) {
     m_cachedHands.clear();
     m_authProfile = AuthModel{};
     m_deviceOutcomes.clear();
+    m_decodedFrames.clear();
+    m_kbActions.clear();
+    m_kbIndex = -1;
+    m_lastPager = LastPager{};
     m_activeAdminTab = AdminTab::FacultyData;
     m_activeFacultyTab = FacultyTab::LiveGrid;
     m_activeStudentTab = StudentTab::ActiveSession;
@@ -1729,7 +1905,7 @@ void NativeDesktopApp::refreshDataFromServices() {
         return;
     }
     if (!devRes.isOk()) {
-        std::wstring wErr(devRes.error().begin(), devRes.error().end());
+        std::wstring wErr = W(devRes.error());
         MessageBoxW(m_hwnd, (L"Could not refresh workstations:\n\n" + wErr + L"\n\nShowing last known data.").c_str(), L"Refresh Failed", MB_OK | MB_ICONERROR);
     } else {
         std::vector<UiStationCard> fresh;
@@ -1855,6 +2031,198 @@ void NativeDesktopApp::sendInputAsync(std::string deviceId, std::string kind,
 void NativeDesktopApp::forwardTakeoverClick(int x, int y, const char* button) {
     forwardTakeoverDown(x, y, button);
     forwardTakeoverUp(x, y, button);
+}
+
+// Phase 7: canonical focus-modal geometry. Render and hit-test share every
+// rect below (previously recomputed in both places with 1–6px drift).
+NativeDesktopApp::FocusModalLayout NativeDesktopApp::focusModalLayout(int width, int height) const {
+    FocusModalLayout L;
+    if (width <= 0 || height <= 0) return L;
+    int modalW = (width - S(60) < S(1160)) ? (width - S(60)) : S(1160);
+    int modalH = (height - S(60) < S(780)) ? (height - S(60)) : S(780);
+    if (modalW < S(320)) modalW = (width < S(320)) ? width : S(320);
+    if (modalH < S(200)) modalH = (height < S(200)) ? height : S(200);
+    int modalX = (width - modalW) / 2;
+    int modalY = (height - modalH) / 2;
+    if (modalX < 0) modalX = 0;
+    if (modalY < 0) modalY = 0;
+    L.modalX = modalX;
+    L.modalY = modalY;
+    L.modalW = modalW;
+    L.modalH = modalH;
+
+    int availW = modalW - S(40);
+    int availH = modalH - S(130);
+    int streamW = availW;
+    int streamH = availW * 9 / 16;
+    if (streamH > availH) {
+        streamH = availH;
+        streamW = availH * 16 / 9;
+    }
+    if (streamW < 0) streamW = 0;
+    if (streamH < 0) streamH = 0;
+    L.streamX = modalX + S(20) + (availW - streamW) / 2;
+    L.streamY = modalY + S(62) + (availH - streamH) / 2;
+    L.streamW = streamW;
+    L.streamH = streamH;
+
+    L.closeBtn = layout::Rect{modalX + modalW - S(46), modalY + S(12), modalX + modalW - S(14), modalY + S(42)};
+    int btnY0 = modalY + modalH - S(56);
+    int btnY1 = modalY + modalH - S(16);
+    L.lockBtn = layout::Rect{modalX + S(20), btnY0, modalX + S(180), btnY1};
+    L.ctrlBtn = layout::Rect{modalX + S(190), btnY0, modalX + S(360), btnY1};
+    L.msgBtn = layout::Rect{modalX + S(370), btnY0, modalX + S(530), btnY1};
+    L.urlBtn = layout::Rect{modalX + S(540), btnY0, modalX + S(700), btnY1};
+    L.pwrBtn = layout::Rect{modalX + S(710), btnY0, modalX + S(870), btnY1};
+    L.valid = true;
+    return L;
+}
+
+// Phase 7: canvas keyboard navigation. Actions register during paint;
+// uiKeyDown moves a visible ring and fires the same handlers as clicks.
+void NativeDesktopApp::kbAdd(const RECT& rc, std::function<void()> fire) {
+    kbAdd(layout::Rect::fromWin(rc), std::move(fire));
+}
+
+void NativeDesktopApp::kbAdd(const layout::Rect& rc, std::function<void()> fire) {
+    if (rc.isEmpty() || !fire) return;
+    KbAction a;
+    a.rect = rc;
+    a.fire = std::move(fire);
+    m_kbActions.push_back(std::move(a));
+}
+
+void NativeDesktopApp::kbAddPager() {
+    if (!m_lastPager.visible || !m_lastPager.pageIdx) return;
+    int* pIdx = m_lastPager.pageIdx;
+    const size_t total = m_lastPager.total;
+    size_t size = m_lastPager.pageSize;
+    if (size == 0) size = 10;
+    size_t pages = (total + size - 1) / size;
+    if (pages == 0) pages = 1;
+    // Only enabled ends are offered (mirrors hitPager/handleListPagerClick).
+    if (*pIdx > 0) {
+        kbAdd(m_lastPager.prev, [this, pIdx]() {
+            if (*pIdx > 0) {
+                (*pIdx)--;
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            }
+        });
+    }
+    if (*pIdx + 1 < static_cast<int>(pages)) {
+        kbAdd(m_lastPager.next, [this, pIdx, total, size]() {
+            size_t pp = (total + size - 1) / size;
+            if (*pIdx + 1 < static_cast<int>(pp)) {
+                (*pIdx)++;
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            }
+        });
+    }
+}
+
+void NativeDesktopApp::drawKbFocus(HDC hdc) {
+    if (m_kbIndex < 0 || m_kbIndex >= static_cast<int>(m_kbActions.size())) return;
+    RECT rc = m_kbActions[m_kbIndex].rect.toWin();
+    // Visible focus: dotted ring just outside the focused control.
+    rc.left -= 2;
+    rc.top -= 2;
+    rc.right += 2;
+    rc.bottom += 2;
+    DrawFocusRect(hdc, &rc);
+}
+
+bool NativeDesktopApp::uiKeyDown(uint32_t vk) {
+    if (!m_isAuthenticated) return false;
+    // Never swallow system chords (Alt+Tab, Alt+Esc, Alt+Enter...).
+    if (GetAsyncKeyState(VK_MENU) & 0x8000) return false;
+    // Takeover owns every key except Escape (release first, close second).
+    if (m_isRemoteControlActive && m_focusModalActive) {
+        if (vk == VK_ESCAPE) {
+            if (m_takeoverLeftDown || m_takeoverRightDown || m_takeoverMiddleDown || m_isRemoteControlActive) {
+                // Mirror the Release-Takeover button: drop held buttons.
+                if (m_focusStationIndex >= 0 && m_focusStationIndex < static_cast<int>(m_stations.size())) {
+                    const auto& st = m_stations[m_focusStationIndex];
+                    if (!st.deviceId.empty()) {
+                        if (m_takeoverLeftDown) sendInputAsync(st.deviceId, "button", 5000, 5000, "left", "up", 0, 0, 0, "");
+                        if (m_takeoverRightDown) sendInputAsync(st.deviceId, "button", 5000, 5000, "right", "up", 0, 0, 0, "");
+                        if (m_takeoverMiddleDown) sendInputAsync(st.deviceId, "button", 5000, 5000, "middle", "up", 0, 0, 0, "");
+                    }
+                }
+                m_takeoverLeftDown = m_takeoverRightDown = m_takeoverMiddleDown = false;
+                m_isRemoteControlActive = false;
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+                return true;
+            }
+        }
+        return false; // remote path owns the rest (see onKeyEvent)
+    }
+    if (vk == VK_ESCAPE) {
+        if (m_focusModalActive) {
+            closeFocusModal();
+            return true;
+        }
+        m_kbIndex = -1;
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return true;
+    }
+    if (m_kbActions.empty()) return false;
+    if (m_kbIndex < 0 || m_kbIndex >= static_cast<int>(m_kbActions.size())) m_kbIndex = -1;
+    if (vk == VK_TAB) {
+        bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+        m_kbIndex = shift ? layout::focusPrev(m_kbIndex, static_cast<int>(m_kbActions.size()))
+                          : layout::focusNext(m_kbIndex, static_cast<int>(m_kbActions.size()));
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return true;
+    }
+    if (vk == VK_LEFT || vk == VK_RIGHT || vk == VK_UP || vk == VK_DOWN) {
+        if (m_kbIndex < 0) {
+            m_kbIndex = 0;
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return true;
+        }
+        std::vector<layout::FocusItem> items;
+        items.reserve(m_kbActions.size());
+        for (size_t i = 0; i < m_kbActions.size(); ++i) {
+            layout::FocusItem fi;
+            fi.id = static_cast<int>(i);
+            fi.rect = m_kbActions[i].rect;
+            items.push_back(fi);
+        }
+        int dir = (vk == VK_LEFT) ? 0 : (vk == VK_RIGHT) ? 1 : (vk == VK_UP) ? 2 : 3;
+        int next = layout::focusSpatial(items, m_kbIndex, dir);
+        if (next >= 0) {
+            m_kbIndex = next;
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
+        return true;
+    }
+    if (vk == VK_RETURN || vk == VK_SPACE) {
+        if (m_kbIndex >= 0 && m_kbIndex < static_cast<int>(m_kbActions.size())) {
+            auto fire = m_kbActions[m_kbIndex].fire;
+            if (fire) fire();
+        } else if (!m_kbActions.empty()) {
+            m_kbIndex = 0;
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
+        return true;
+    }
+    return false;
+}
+
+void NativeDesktopApp::closeFocusModal() {    if (m_isRemoteControlActive && m_focusStationIndex >= 0 &&
+        m_focusStationIndex < static_cast<int>(m_stations.size())) {
+        const auto& st = m_stations[m_focusStationIndex];
+        if (!st.deviceId.empty()) {
+            if (m_takeoverLeftDown) sendInputAsync(st.deviceId, "button", 5000, 5000, "left", "up", 0, 0, 0, "");
+            if (m_takeoverRightDown) sendInputAsync(st.deviceId, "button", 5000, 5000, "right", "up", 0, 0, 0, "");
+            if (m_takeoverMiddleDown) sendInputAsync(st.deviceId, "button", 5000, 5000, "middle", "up", 0, 0, 0, "");
+        }
+    }
+    m_takeoverLeftDown = m_takeoverRightDown = m_takeoverMiddleDown = false;
+    m_focusModalActive = false;
+    m_isRemoteControlActive = false;
+    api::FrameRefreshManager::instance().clearFocusedDevice();
+    InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
 void NativeDesktopApp::forwardTakeoverDown(int x, int y, const char* button) {
@@ -1998,13 +2366,14 @@ void NativeDesktopApp::onMButtonUp(int x, int y) {
 
 void NativeDesktopApp::onLButtonDown(int x, int y) {
     if (!m_isAuthenticated) {
-        int cardW = 480;
-        int cardH = m_loginErrorMessage.empty() ? 360 : 434;
-        if (m_authMode == AuthScreen::Setup) cardH = m_loginErrorMessage.empty() ? 520 : 594;
-        int cardX = (m_windowWidth - cardW) / 2;
-        int cardY = (m_windowHeight - cardH) / 2 + 10;
+        // Phase 7: shared card geometry (same rect the renderer draws).
+        const layout::Rect card = loginCardRect();
+        const int cardW = card.width();
+        const int cardX = card.left;
+        const int cardY = card.top;
+        const int cardH = card.height();
 
-        RECT settingsBtnRc = {cardX + 35, cardY + cardH - 86, cardX + cardW - 35, cardY + cardH - 52};
+        RECT settingsBtnRc = {cardX + S(35), cardY + cardH - S(86), cardX + cardW - S(35), cardY + cardH - S(52)};
         if (x >= settingsBtnRc.left && x <= settingsBtnRc.right && y >= settingsBtnRc.top && y <= settingsBtnRc.bottom) {
             promptServerSettingsModal();
             return;
@@ -2012,48 +2381,27 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
         return;
     }
 
-    // Top Right Logout button: x in [m_windowWidth - 120, m_windowWidth - 20], y in [12, 42]
-    if (x >= m_windowWidth - 120 && x <= m_windowWidth - 20 && y >= 12 && y <= 42) {
+    // Top Right Logout button (same shared rect as renderTopNav draws).
+    if (shell().logoutRect(m_windowWidth).contains(x, y)) {
         performLogout();
         return;
     }
 
-    // Modal click handling
+    // Modal click handling (Phase 7: same shared rects the renderer draws).
     if (m_focusModalActive) {
-        int modalW = (m_windowWidth - 60 < 1160) ? (m_windowWidth - 60) : 1160;
-        int modalH = (m_windowHeight - 60 < 780) ? (m_windowHeight - 60) : 780;
-        int modalX = (m_windowWidth - modalW) / 2;
-        int modalY = (m_windowHeight - modalH) / 2;
+        const FocusModalLayout L = focusModalLayout(m_windowWidth, m_windowHeight);
+        if (!L.valid) return;
 
-        // Close button "✕"
-        if (x >= modalX + modalW - 40 && x <= modalX + modalW - 10 && y >= modalY + 10 && y <= modalY + 40) {
-            if (m_isRemoteControlActive && m_focusStationIndex >= 0 &&
-                m_focusStationIndex < static_cast<int>(m_stations.size())) {
-                const auto& st = m_stations[m_focusStationIndex];
-                if (!st.deviceId.empty()) {
-                    if (m_takeoverLeftDown) sendInputAsync(st.deviceId, "button", 5000, 5000, "left", "up", 0, 0, 0, "");
-                    if (m_takeoverRightDown) sendInputAsync(st.deviceId, "button", 5000, 5000, "right", "up", 0, 0, 0, "");
-                    if (m_takeoverMiddleDown) sendInputAsync(st.deviceId, "button", 5000, 5000, "middle", "up", 0, 0, 0, "");
-                }
-            }
-            m_takeoverLeftDown = m_takeoverRightDown = m_takeoverMiddleDown = false;
-            m_focusModalActive = false;
-            m_isRemoteControlActive = false;
-            api::FrameRefreshManager::instance().clearFocusedDevice();
-            InvalidateRect(m_hwnd, nullptr, FALSE);
+        // Close button "✕" (shared rect with the renderer).
+        if (L.closeBtn.contains(x, y)) {
+            closeFocusModal();
             return;
         }
 
-        int availW = modalW - 40;
-        int availH = modalH - 130;
-        int streamW = availW;
-        int streamH = availW * 9 / 16;
-        if (streamH > availH) {
-            streamH = availH;
-            streamW = availH * 16 / 9;
-        }
-        int streamX = modalX + 20 + (availW - streamW) / 2;
-        int streamY = modalY + 62 + (availH - streamH) / 2;
+        int streamW = L.streamW;
+        int streamH = L.streamH;
+        int streamX = L.streamX;
+        int streamY = L.streamY;
 
         // Interactive Takeover: forward stream press to the remote agent via
         // POST /api/v1/devices/:id/input (normalized 0..10000). Press starts a
@@ -2063,8 +2411,8 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
             return;
         }
 
-        // Button 1: Lock / Unlock Workstation
-        if (x >= modalX + 20 && x <= modalX + 180 && y >= modalY + modalH - 55 && y <= modalY + modalH - 15) {
+        // Button 1: Lock / Unlock Workstation (shared rects).
+        if (L.lockBtn.contains(x, y)) {
             if (m_focusStationIndex >= 0 && m_focusStationIndex < (int)m_stations.size()) {
                 if (m_stations[m_focusStationIndex].isLocked) {
                     promptVeyonUnlockSingle(m_focusStationIndex);
@@ -2076,25 +2424,25 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
         }
 
         // Button 2: Interactive Remote Takeover & Control
-        if (x >= modalX + 190 && x <= modalX + 360 && y >= modalY + modalH - 55 && y <= modalY + modalH - 15) {
+        if (L.ctrlBtn.contains(x, y)) {
             promptVeyonRemoteControl(m_focusStationIndex);
             return;
         }
 
         // Button 3: Send Instant Message
-        if (x >= modalX + 370 && x <= modalX + 530 && y >= modalY + modalH - 55 && y <= modalY + modalH - 15) {
+        if (L.msgBtn.contains(x, y)) {
             promptVeyonSendMessage(m_focusStationIndex);
             return;
         }
 
         // Button 4: Launch URL / Website
-        if (x >= modalX + 540 && x <= modalX + 700 && y >= modalY + modalH - 55 && y <= modalY + modalH - 15) {
+        if (L.urlBtn.contains(x, y)) {
             promptVeyonOpenUrl(m_focusStationIndex);
             return;
         }
 
         // Button 5: Power Management (Reboot Station)
-        if (x >= modalX + 710 && x <= modalX + 870 && y >= modalY + modalH - 55 && y <= modalY + modalH - 15) {
+        if (L.pwrBtn.contains(x, y)) {
             promptVeyonPowerAction(m_focusStationIndex);
             return;
         }
@@ -2102,11 +2450,11 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
         return; // Absorb click inside modal
     }
 
-    // Tab Navigation Bar Handling (y in [54, 102])
-    if (y >= 54 && y <= 102) {
+    // Tab Navigation Bar Handling (Phase 7: same shared rects the renderer
+    // draws — tabIndexAt is the exact twin of tabRect).
+    if (shell().tabBarRect(m_windowWidth).contains(x, y)) {
         if (m_userRole == core::UserRole::Admin) {
-            int tabW = 165;
-            int tabIdx = (x - 20) / tabW;
+            int tabIdx = shell().tabIndexAt(x, 6, false);
             if (tabIdx >= 0 && tabIdx <= 5) {
                 // Phase 2 (KMS-D-003): reset pager when switching lists.
                 m_facultyPageIndex = m_studentPageIndex = m_classPageIndex = 0;
@@ -2116,8 +2464,7 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
                 return;
             }
         } else if (m_userRole == core::UserRole::Faculty) {
-            int tabW = 165;
-            int tabIdx = (x - 20) / tabW;
+            int tabIdx = shell().tabIndexAt(x, 6, false);
             if (tabIdx >= 0 && tabIdx <= 5) {
                 m_facultyStudentsPageIndex = m_handRaisePageIndex = 0;
                 m_activeFacultyTab = static_cast<FacultyTab>(tabIdx);
@@ -2125,8 +2472,7 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
                 return;
             }
         } else if (m_userRole == core::UserRole::Student) {
-            int tabW = 185;
-            int tabIdx = (x - 20) / tabW;
+            int tabIdx = shell().tabIndexAt(x, 4, true);
             if (tabIdx >= 0 && tabIdx <= 3) {
                 m_activeStudentTab = static_cast<StudentTab>(tabIdx);
                 InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -2138,15 +2484,17 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
     // Role-specific action buttons
     if (m_userRole == core::UserRole::Admin) {
         if (m_activeAdminTab == AdminTab::FacultyData) {
-            if (x >= 20 && x <= 180 && y >= 115 && y <= 150) {
+            // Phase 7: hit-test twins of the drawn toolbarRow3() buttons.
+            const std::vector<layout::Rect> bar = toolbarRow3();
+            if (bar[0].contains(x, y)) {
                 promptAddFacultyModal();
                 return;
             }
-            if (x >= 190 && x <= 390 && y >= 115 && y <= 150) {
+            if (bar[1].contains(x, y)) {
                 promptBulkImportFacultyModal();
                 return;
             }
-            if (x >= 400 && x <= 570 && y >= 115 && y <= 150) {
+            if (bar[2].contains(x, y)) {
                 promptFacultyListView();
                 return;
             }
@@ -2181,15 +2529,16 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
                 return;
             }
         } else if (m_activeAdminTab == AdminTab::StudentData) {
-            if (x >= 20 && x <= 180 && y >= 115 && y <= 150) {
+            const std::vector<layout::Rect> bar = toolbarRow3();
+            if (bar[0].contains(x, y)) {
                 promptAddStudentModal();
                 return;
             }
-            if (x >= 190 && x <= 390 && y >= 115 && y <= 150) {
+            if (bar[1].contains(x, y)) {
                 promptBulkImportStudentModal();
                 return;
             }
-            if (x >= 400 && x <= 570 && y >= 115 && y <= 150) {
+            if (bar[2].contains(x, y)) {
                 promptStudentListView();
                 return;
             }
@@ -2220,19 +2569,21 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
                 return;
             }
         } else if (m_activeAdminTab == AdminTab::Classes) {
-            if (x >= 20 && x <= 170 && y >= 115 && y <= 150) {
+            // Phase 7: hit-test twins of the drawn toolbarButtons row.
+            const std::vector<layout::Rect> bar = toolbarButtons({150, 160, 170, 170}, 115, 35);
+            if (bar[0].contains(x, y)) {
                 promptCreateClassModal();
                 return;
             }
-            if (x >= 180 && x <= 340 && y >= 115 && y <= 150) {
+            if (bar[1].contains(x, y)) {
                 promptAssignFacultyModal();
                 return;
             }
-            if (x >= 350 && x <= 520 && y >= 115 && y <= 150) {
+            if (bar[2].contains(x, y)) {
                 promptAssignStudentModal();
                 return;
             }
-            if (x >= 530 && x <= 700 && y >= 115 && y <= 150) {
+            if (bar[3].contains(x, y)) {
                 promptClassListView();
                 return;
             }
@@ -2267,20 +2618,22 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
                 return;
             }
         } else if (m_activeAdminTab == AdminTab::DeviceRegistry) {
-            if (x >= 240 && x <= 390 && y >= 115 && y <= 145) {
+            // Phase 7: hit-test twins of the drawn toolbarButtons row.
+            const std::vector<layout::Rect> dbar = toolbarButtons({150, 130, 160, 150}, 115, 30, 240);
+            if (dbar[0].contains(x, y)) {
                 promptRegisterDeviceModal();
                 return;
             }
-            if (x >= 400 && x <= 530 && y >= 115 && y <= 145) {
+            if (dbar[1].contains(x, y)) {
                 refreshDataAsync();
                 InvalidateRect(m_hwnd, nullptr, FALSE);
                 return;
             }
-            if (x >= 540 && x <= 700 && y >= 115 && y <= 145) {
+            if (dbar[2].contains(x, y)) {
                 promptClearTestDevicesModal();
                 return;
             }
-            if (x >= 710 && x <= 860 && y >= 115 && y <= 145) {
+            if (dbar[3].contains(x, y)) {
                 promptDeviceListView();
                 return;
             }
@@ -2315,28 +2668,29 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
                 rowY += 36;
             }
 
-            // Pagination button clicks
-            if (totalPages > 1) {
+            // Pagination button clicks (Phase 7: shared pagerGeometry twin
+            // of the renderer — same barY and button rects).
+            {
                 int tableH = 40 + static_cast<int>(visibleCount == 0 ? 1 : visibleCount) * 36;
-                int pageBarY = 158 + tableH + 12;
-                if (y >= pageBarY && y <= pageBarY + 32) {
-                    if (x >= 20 && x <= 130 && m_devicePageIndex > 0) {
-                        m_devicePageIndex--;
-                        InvalidateRect(m_hwnd, nullptr, FALSE);
-                        return;
-                    }
-                    if (x >= 450 && x <= 550 && m_devicePageIndex + 1 < static_cast<int>(totalPages)) {
-                        m_devicePageIndex++;
-                        InvalidateRect(m_hwnd, nullptr, FALSE);
-                        return;
-                    }
+                const layout::PagerRects pg = layout::pagerGeometry(158, tableH, totalCount, pageSize);
+                int hit = layout::hitPager(pg, m_devicePageIndex, totalCount, pageSize, x, y);
+                if (hit == 0) {
+                    m_devicePageIndex--;
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                    return;
+                }
+                if (hit == 1) {
+                    m_devicePageIndex++;
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                    return;
                 }
             }
         } else if (m_activeAdminTab == AdminTab::AuditLogs) {
             // Phase 2 (KMS-D-003): audit pager clicks (rows are display-only).
             // Phase 4: cached (no network on the click path).
             // Phase 5: same filtered view as the render path.
-            if (x >= 20 && x <= 190 && y >= 115 && y <= 150) {
+            // Phase 7: hit-test twin of the drawn audit search button.
+            if (toolbarButtons({170}, 115, 35)[0].contains(x, y)) {
                 promptAuditListView();
                 return;
             }
@@ -2362,16 +2716,20 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
         }
     } else if (m_userRole == core::UserRole::Faculty) {
         if (m_activeFacultyTab == FacultyTab::LiveGrid) {
-            if (x >= 20 && x <= 150 && y >= 112 && y <= 145) promptVeyonLockAll();
-            else if (x >= 160 && x <= 290 && y >= 112 && y <= 145) promptVeyonUnlockAll();
-            else if (x >= 300 && x <= 430 && y >= 112 && y <= 145) promptBroadcastModal();
-            else if (x >= 440 && x <= 580 && y >= 112 && y <= 145) promptVeyonEnforceRules();
-            else if (x >= 590 && x <= 730 && y >= 112 && y <= 145) promptVeyonSendMessage(-1);
-            else if (x >= 740 && x <= 870 && y >= 112 && y <= 145) promptVeyonOpenUrl(-1);
-            else if (x >= 880 && x <= 1010 && y >= 112 && y <= 145) promptVeyonPowerAction(-1);
-            else if (x >= 20 && x <= 330 && y >= 150 && y <= 180) { promptFacultyGridClass(); return; }
-            else if (x >= 340 && x <= 650 && y >= 150 && y <= 180) { promptFacultyGridSession(); return; }
-            else if (x >= 660 && x <= 870 && y >= 150 && y <= 180) {
+            // Phase 7: action row twins of the drawn facultyGridActions().
+            const std::vector<layout::Rect> gact = facultyGridActions();
+            if (gact[0].contains(x, y)) promptVeyonLockAll();
+            else if (gact[1].contains(x, y)) promptVeyonUnlockAll();
+            else if (gact[2].contains(x, y)) promptBroadcastModal();
+            else if (gact[3].contains(x, y)) promptVeyonEnforceRules();
+            else if (gact[4].contains(x, y)) promptVeyonSendMessage(-1);
+            else if (gact[5].contains(x, y)) promptVeyonOpenUrl(-1);
+            else if (gact[6].contains(x, y)) promptVeyonPowerAction(-1);
+            // Phase 7: scope-row twins of the drawn toolbarButtons row.
+            const std::vector<layout::Rect> grow = toolbarButtons({310, 310, 210}, 150, 30);
+            if (grow[0].contains(x, y)) { promptFacultyGridClass(); return; }
+            else if (grow[1].contains(x, y)) { promptFacultyGridSession(); return; }
+            else if (grow[2].contains(x, y)) {
                 // Phase 6: status filter cycles All -> Online -> Attention.
                 m_facultyGridFilter = (m_facultyGridFilter + 1) % 3;
                 m_gridPageIndex = 0;
@@ -2417,8 +2775,10 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
                 }
             }
         } else if (m_activeFacultyTab == FacultyTab::ClassSectionTiming) {
-            if (x >= 20 && x <= 240 && y >= 115 && y <= 150) promptConfigureSectionTimingModal();
-            else if (x >= 250 && x <= 430 && y >= 115 && y <= 150) promptStartSession();
+            // Phase 7: hit-test twins of the drawn toolbarButtons row.
+            const std::vector<layout::Rect> sbar = toolbarButtons({220, 180}, 115, 35);
+            if (sbar[0].contains(x, y)) promptConfigureSectionTimingModal();
+            else if (sbar[1].contains(x, y)) promptStartSession();
         } else if (m_activeFacultyTab == FacultyTab::StudentManagement) {
             if (x >= 20 && x <= 180 && y >= 115 && y <= 150) promptAddStudentModal();
             else if (x >= 190 && x <= 390 && y >= 115 && y <= 150) promptBulkImportStudentModal();
@@ -2474,7 +2834,7 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
                 if (x >= 1050 && x <= 1180 && y >= rowY + 6 && y <= rowY + 34) {
                     auto res = KmsApiClient::instance().lowerHandRaise(h.userId);
                     if (!res.isOk()) {
-                        std::wstring wErr(res.error().begin(), res.error().end());
+                        std::wstring wErr = W(res.error());
                         MessageBoxW(m_hwnd, (L"Could not resolve hand request:\n\n" + wErr).c_str(), L"Error", MB_OK | MB_ICONERROR);
                     }
                     InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -2525,6 +2885,13 @@ void NativeDesktopApp::onPaint(HWND hwnd) {
     if (!m_isAuthenticated) {
         renderLoginScreen(memDC, m_windowWidth, m_windowHeight);
     } else {
+        // Phase 7: rebuild the keyboard-action map every paint so it always
+        // matches exactly what was drawn (same rects, same handlers).
+        // The recorded pager is reset too — each paint re-records only the
+        // pager it actually draws, so a previous tab's pager can never leak
+        // keyboard actions into the current screen.
+        m_kbActions.clear();
+        m_lastPager = LastPager{};
         renderTopNav(memDC, m_windowWidth);
 
         if (m_userRole == core::UserRole::Admin) {
@@ -2540,6 +2907,12 @@ void NativeDesktopApp::onPaint(HWND hwnd) {
         }
 
         renderStatusBar(memDC, m_windowWidth, m_windowHeight);
+
+        // Visible keyboard focus ring (drawn last so it stays on top).
+        if (m_kbIndex >= static_cast<int>(m_kbActions.size())) {
+            m_kbIndex = m_kbActions.empty() ? -1 : 0;
+        }
+        drawKbFocus(memDC);
     }
 
     BitBlt(hdc, 0, 0, m_windowWidth, m_windowHeight, memDC, 0, 0, SRCCOPY);
@@ -2552,14 +2925,14 @@ void NativeDesktopApp::onPaint(HWND hwnd) {
 }
 
 void NativeDesktopApp::renderLoginScreen(HDC hdc, int width, int height) {
-    // 1. Top Brand Banner (Pure White #ffffff)
-    RECT bannerRc = {0, 0, width, 120};
+    // 1. Top Brand Banner (Pure White #ffffff) — Phase 7: scaled chrome.
+    RECT bannerRc = {0, 0, width, S(120)};
     FillRect(hdc, &bannerRc, m_toolbarBrush);
 
     HPEN bannerDivPen = CreatePen(PS_SOLID, 1, RGB(226, 232, 240));
     HGDIOBJ oldBannerPen = SelectObject(hdc, bannerDivPen);
-    MoveToEx(hdc, 0, 120, nullptr);
-    LineTo(hdc, width, 120);
+    MoveToEx(hdc, 0, S(120), nullptr);
+    LineTo(hdc, width, S(120));
     SelectObject(hdc, oldBannerPen);
     DeleteObject(bannerDivPen);
 
@@ -2567,79 +2940,78 @@ void NativeDesktopApp::renderLoginScreen(HDC hdc, int width, int height) {
 
     // Draw Karunya Logo Icon (64x64)
     if (m_hAppIconBig) {
-        DrawIconEx(hdc, 40, 28, m_hAppIconBig, 64, 64, 0, NULL, DI_NORMAL);
+        DrawIconEx(hdc, S(40), S(28), m_hAppIconBig, S(64), S(64), 0, NULL, DI_NORMAL);
     }
 
     // University Badge Pill
-    RECT uniBadgeRc = {120, 20, 500, 42};
+    RECT uniBadgeRc = {S(120), S(20), S(500), S(42)};
     drawPillBadge(hdc, uniBadgeRc, L"🏛️ KARUNYA INSTITUTE OF TECHNOLOGY & SCIENCES", RGB(238, 242, 255), RGB(37, 99, 235), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 11);
 
     // Brand Title
     SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontBrand);
-    RECT titleRc = {120, 48, width - 40, 84};
+    RECT titleRc = {S(120), S(48), width - S(40), S(84)};
     DrawTextW(hdc, L"KARUNYA MONITORING SYSTEM (KMS)", -1, &titleRc, DT_LEFT | DT_SINGLELINE);
 
     // Subtitle
     SelectObject(hdc, m_fontRegular);
     SetTextColor(hdc, RGB(100, 116, 139));
-    RECT subRc = {120, 84, width - 40, 112};
+    RECT subRc = {S(120), S(84), width - S(40), S(112)};
     DrawTextW(hdc, L"Department of Computer Science & Engineering — Enterprise Laboratory Platform", -1, &subRc, DT_LEFT | DT_SINGLELINE);
 
     // 2. Centered Floating SaaS Login/Setup Card on Clean White Canvas
-    // Phase 4: explicit first-run setup screen (never an invisible side effect
-    // of ordinary login). Connection pill shows five distinct states from
-    // cached client state only — paint never performs network I/O.
-    int cardW = 480;
-    int cardH = m_loginErrorMessage.empty() ? 360 : 434;
+    // Phase 7: geometry from loginCardRect() (shared with onSize/hit-test,
+    // clamped on short windows); inner offsets scale with DPI via S().
     bool setupMode = (m_authMode == AuthScreen::Setup);
-    if (setupMode) cardH = m_loginErrorMessage.empty() ? 520 : 594;
-    int cardX = (width - cardW) / 2;
-    int cardY = (height - cardH) / 2 + 10;
+    const layout::Rect card = loginCardRect();
+    const int cardW = card.width();
+    const int cardX = card.left;
+    const int cardY = card.top;
+    const int cardH = card.height();
 
-    RECT cardRc = {cardX, cardY, cardX + cardW, cardY + cardH};
+    RECT cardRc = card.toWin();
     drawSoftCard(hdc, cardRc, 16, RGB(255, 255, 255), RGB(226, 232, 240));
 
     // Lock Badge & Header
-    RECT lockBadgeRc = {cardX + 35, cardY + 20, cardX + 75, cardY + 56};
+    RECT lockBadgeRc = {cardX + S(35), cardY + S(20), cardX + S(75), cardY + S(56)};
     drawPillBadge(hdc, lockBadgeRc, L"🔒", RGB(238, 242, 255), RGB(37, 99, 235), m_fontHeader, 8);
 
     SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontHeader);
     if (setupMode) {
-        TextOutW(hdc, cardX + 85, cardY + 18, L"First-Run Setup", 15);
+        TextOutW(hdc, cardX + S(85), cardY + S(18), L"First-Run Setup", 15);
     } else {
-        TextOutW(hdc, cardX + 85, cardY + 18, L"Sign In to Workspace", 20);
+        TextOutW(hdc, cardX + S(85), cardY + S(18), L"Sign In to Workspace", 20);
     }
 
     SelectObject(hdc, m_fontSmall);
     SetTextColor(hdc, RGB(100, 116, 139));
     if (setupMode) {
-        TextOutW(hdc, cardX + 85, cardY + 40, L"Create the initial administrator", 32);
+        TextOutW(hdc, cardX + S(85), cardY + S(40), L"Create the initial administrator", 32);
     } else {
-        TextOutW(hdc, cardX + 85, cardY + 40, L"Karunya Campus Multi-System Platform", 36);
+        TextOutW(hdc, cardX + S(85), cardY + S(40), L"Karunya Campus Multi-System Platform", 36);
     }
 
     // Form Field Labels (child EDIT controls are positioned in onSize)
     SetTextColor(hdc, RGB(51, 65, 85));
     SelectObject(hdc, m_fontBold);
     if (setupMode) {
-        TextOutW(hdc, cardX + 35, cardY + 76, L"Display Name:", 13);
-        TextOutW(hdc, cardX + 35, cardY + 144, L"Administrator Email:", 22);
-        TextOutW(hdc, cardX + 35, cardY + 212, L"Password:", 9);
-        TextOutW(hdc, cardX + 35, cardY + 280, L"Confirm Password:", 17);
+        TextOutW(hdc, cardX + S(35), cardY + S(76), L"Display Name:", 13);
+        TextOutW(hdc, cardX + S(35), cardY + S(144), L"Administrator Email:", 22);
+        TextOutW(hdc, cardX + S(35), cardY + S(212), L"Password:", 9);
+        TextOutW(hdc, cardX + S(35), cardY + S(280), L"Confirm Password:", 17);
     } else {
-        TextOutW(hdc, cardX + 35, cardY + 76, L"Karunya Mail Address:", 21);
-        TextOutW(hdc, cardX + 35, cardY + 144, L"Account Password:", 17);
+        TextOutW(hdc, cardX + S(35), cardY + S(76), L"Karunya Mail Address:", 21);
+        TextOutW(hdc, cardX + S(35), cardY + S(144), L"Account Password:", 17);
     }
 
     if (m_loginInProgress.load()) {
-        RECT busyRc = {cardX + 35, cardY + (setupMode ? 452 : 270), cardX + cardW - 35, cardY + (setupMode ? 478 : 296)};
+        RECT busyRc = {cardX + S(35), cardY + (setupMode ? S(452) : S(270)), cardX + cardW - S(35), cardY + (setupMode ? S(478) : S(296))};
         drawPillBadge(hdc, busyRc, L"● Working — window stays responsive...", RGB(238, 242, 255), RGB(37, 99, 235), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
     }
 
     // Status pill under the action button: five distinct connection states.
-    RECT statusRc = {cardX + 35, cardY + (setupMode ? 486 : 270), cardX + cardW - 35, cardY + (setupMode ? 512 : 298)};
+    RECT statusRc = {cardX + S(35), cardY + (setupMode ? S(486) : S(270)), cardX + cardW - S(35), cardY + (setupMode ? S(512) : S(298))};
     if (!m_loginInProgress.load()) {
         std::wstring connLine = connectionStateLine();
         bool reachable = KmsApiClient::instance().wasServerOnline();
@@ -2650,38 +3022,44 @@ void NativeDesktopApp::renderLoginScreen(HDC hdc, int width, int height) {
     }
 
     // Campus Server Connection Settings Button
-    RECT settingsBtnRc = {cardX + 35, cardY + cardH - 86, cardX + cardW - 35, cardY + cardH - 52};
+    RECT settingsBtnRc = {cardX + S(35), cardY + cardH - S(86), cardX + cardW - S(35), cardY + cardH - S(52)};
     drawModernButton(hdc, settingsBtnRc, L"⚙️ Campus Server Connection Settings", RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6, RGB(203, 213, 225));
 
     // Error message card
     if (!m_loginErrorMessage.empty()) {
-        RECT errRc = {cardX + 35, cardY + cardH - 42, cardX + cardW - 35, cardY + cardH - 8};
+        RECT errRc = {cardX + S(35), cardY + cardH - S(42), cardX + cardW - S(35), cardY + cardH - S(8)};
         bool working = m_loginInProgress.load();
         drawSoftCard(hdc, errRc, 8, working ? RGB(238, 242, 255) : RGB(254, 242, 242),
                      working ? RGB(199, 210, 254) : RGB(254, 202, 202));
         SetTextColor(hdc, working ? RGB(37, 99, 235) : RGB(220, 38, 38));
         SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
-        std::wstring wErr(m_loginErrorMessage.begin(), m_loginErrorMessage.end());
-        RECT errTextRc = {cardX + 45, cardY + cardH - 40, cardX + cardW - 45, cardY + cardH - 10};
+        std::wstring wErr = W(m_loginErrorMessage);
+        RECT errTextRc = {cardX + S(45), cardY + cardH - S(40), cardX + cardW - S(45), cardY + cardH - S(10)};
         DrawTextW(hdc, wErr.c_str(), -1, &errTextRc, DT_CENTER | DT_VCENTER | DT_WORDBREAK);
     }
 
     // University Quick Accounts Guidance Bar
     SetTextColor(hdc, RGB(148, 163, 184));
     SelectObject(hdc, m_fontSmall);
-    RECT hintRc = {20, height - 32, width - 20, height - 8};
+    RECT hintRc = {S(20), height - S(32), width - S(20), height - S(8)};
     DrawTextW(hdc, L"Karunya Monitoring System  •  Authoritative Campus Client  •  Single Server Architecture", -1, &hintRc, DT_CENTER | DT_SINGLELINE);
 }
 
 void NativeDesktopApp::renderTopNav(HDC hdc, int width) {
+    // Phase 7: shell chrome from the shared layout model (S() scales with
+    // DPI; identical pixels at 96 DPI). Hit-testing uses the same helpers.
+    const layout::ShellMetrics sh = shell();
+    const int hdrH = sh.headerH();
+    const int barB = hdrH + sh.tabBarH();
+
     // 1. Top Navbar (Pure White #ffffff)
-    RECT topRc = {0, 0, width, 54};
+    RECT topRc = sh.headerRect(width).toWin();
     FillRect(hdc, &topRc, m_toolbarBrush);
 
     HPEN navDivPen = CreatePen(PS_SOLID, 1, RGB(226, 232, 240));
     HGDIOBJ oldNavPen = SelectObject(hdc, navDivPen);
-    MoveToEx(hdc, 0, 53, nullptr);
-    LineTo(hdc, width, 53);
+    MoveToEx(hdc, 0, hdrH - 1, nullptr);
+    LineTo(hdc, width, hdrH - 1);
     SelectObject(hdc, oldNavPen);
     DeleteObject(navDivPen);
 
@@ -2690,19 +3068,20 @@ void NativeDesktopApp::renderTopNav(HDC hdc, int width) {
     // Draw Karunya Logo Icon (36x36)
     if (m_hAppIconBig || m_hAppIconSmall) {
         HICON iconToDraw = m_hAppIconBig ? m_hAppIconBig : m_hAppIconSmall;
-        DrawIconEx(hdc, 20, 9, iconToDraw, 36, 36, 0, NULL, DI_NORMAL);
+        int logoS = S(36);
+        DrawIconEx(hdc, S(20), (hdrH - logoS) / 2, iconToDraw, logoS, logoS, 0, NULL, DI_NORMAL);
     } else {
-        RECT logoRc = {20, 11, 74, 43};
+        RECT logoRc = {S(20), S(11), S(74), S(43)};
         drawModernButton(hdc, logoRc, L"KMS", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
     }
 
     // Title & Brand
     SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontSubHeader ? m_fontSubHeader : m_fontBold);
-    TextOutW(hdc, 66, 16, L"Karunya Monitoring System", 25);
+    TextOutW(hdc, S(66), S(16), L"Karunya Monitoring System", 25);
 
     // Active Role Pill
-    RECT roleRc = {300, 13, 470, 41};
+    RECT roleRc = {S(300), S(13), S(470), S(41)};
     if (m_userRole == core::UserRole::Admin) {
         drawPillBadge(hdc, roleRc, L"● ADMIN CONSOLE", RGB(254, 243, 199), RGB(146, 64, 14), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 14);
     } else if (m_userRole == core::UserRole::Faculty) {
@@ -2712,28 +3091,30 @@ void NativeDesktopApp::renderTopNav(HDC hdc, int width) {
     }
 
     // User Profile Chip (Dark slate text on clean pill)
-    std::wstring wUser = L"👤 " + std::wstring(m_authFullName.begin(), m_authFullName.end()) + L" (" + std::wstring(m_authEmail.begin(), m_authEmail.end()) + L")";
+    std::wstring wUser = L"👤 " + W(m_authFullName) + L" (" + W(m_authEmail) + L")";
     SelectObject(hdc, m_fontRegular);
     SetTextColor(hdc, RGB(51, 65, 85));
-    TextOutW(hdc, 485, 17, wUser.c_str(), static_cast<int>(wUser.size()));
+    TextOutW(hdc, S(485), S(17), wUser.c_str(), static_cast<int>(wUser.size()));
 
     // Sign Out Pill Button
-    RECT btnLogoutRc = {width - 120, 10, width - 20, 44};
+    RECT btnLogoutRc = sh.logoutRect(width).toWin();
     drawModernButton(hdc, btnLogoutRc, L"Sign Out ↪", RGB(239, 68, 68), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(btnLogoutRc, [this]() { performLogout(); });
 
     // 2. Subnav Tab Bar (Pure White)
-    RECT tabNavRc = {0, 54, width, 102};
+    RECT tabNavRc = sh.tabBarRect(width).toWin();
     FillRect(hdc, &tabNavRc, m_toolbarBrush);
 
     HPEN divPen = CreatePen(PS_SOLID, 1, RGB(226, 232, 240));
     HGDIOBJ oldPen = SelectObject(hdc, divPen);
-    MoveToEx(hdc, 0, 102, nullptr);
-    LineTo(hdc, width, 102);
+    MoveToEx(hdc, 0, barB, nullptr);
+    LineTo(hdc, width, barB);
     SelectObject(hdc, oldPen);
     DeleteObject(divPen);
 
     std::vector<std::wstring> tabs;
     int currentTabIdx = 0;
+    bool isStudent = (m_userRole == core::UserRole::Student);
 
     if (m_userRole == core::UserRole::Admin) {
         tabs = {L"👥 Faculty Directory", L"🎓 Student Roster", L"🏫 Classes & Labs", L"💻 Lab Workstations", L"🛡️ Audit Logs", L"👤 Admin Profile"};
@@ -2741,19 +3122,34 @@ void NativeDesktopApp::renderTopNav(HDC hdc, int width) {
     } else if (m_userRole == core::UserRole::Faculty) {
         tabs = {L"🖥️ Live Workstations", L"⏱️ Section & Timing", L"👥 Students", L"🎮 Remote Controls", L"✋ Hand-Raises", L"👤 Faculty Profile"};
         currentTabIdx = static_cast<int>(m_activeFacultyTab);
-    } else if (m_userRole == core::UserRole::Student) {
+    } else if (isStudent) {
         tabs = {L"📚 Active Lab Session", L"⚡ Security Policies", L"💻 Workstation Telemetry", L"👤 Student Profile"};
         currentTabIdx = static_cast<int>(m_activeStudentTab);
     }
 
-    int tabW = (m_userRole == core::UserRole::Student) ? 185 : 165;
     for (size_t i = 0; i < tabs.size(); ++i) {
-        RECT tabRc = {20 + static_cast<int>(i) * tabW, 60, 20 + static_cast<int>(i + 1) * tabW - 10, 96};
+        RECT tabRc = sh.tabRect(static_cast<int>(i), isStudent).toWin();
+        const int tabNo = static_cast<int>(i);
+        const core::UserRole tabRole = m_userRole;
+        kbAdd(tabRc, [this, tabNo, tabRole]() {
+            // Same transitions as the mouse tab clicks (incl. pager resets).
+            if (tabRole == core::UserRole::Admin) {
+                m_facultyPageIndex = m_studentPageIndex = m_classPageIndex = 0;
+                m_auditPageIndex = m_devicePageIndex = 0;
+                m_activeAdminTab = static_cast<AdminTab>(tabNo);
+            } else if (tabRole == core::UserRole::Faculty) {
+                m_facultyStudentsPageIndex = m_handRaisePageIndex = 0;
+                m_activeFacultyTab = static_cast<FacultyTab>(tabNo);
+            } else {
+                m_activeStudentTab = static_cast<StudentTab>(tabNo);
+            }
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+        });
         if (static_cast<int>(i) == currentTabIdx) {
             drawModernButton(hdc, tabRc, tabs[i], RGB(238, 242, 255), RGB(37, 99, 235), m_fontBold, 8, RGB(199, 210, 254));
 
             // Bottom accent pill
-            RECT actLine = {tabRc.left + 14, 100, tabRc.right - 14, 102};
+            RECT actLine = {tabRc.left + S(14), barB - S(2), tabRc.right - S(14), barB};
             HBRUSH actBrush = CreateSolidBrush(RGB(37, 99, 235));
             FillRect(hdc, &actLine, actBrush);
             DeleteObject(actBrush);
@@ -2764,13 +3160,15 @@ void NativeDesktopApp::renderTopNav(HDC hdc, int width) {
 }
 
 void NativeDesktopApp::renderStatusBar(HDC hdc, int width, int height) {
-    RECT statusRc = {0, height - 32, width, height};
+    // Phase 7: shell metrics (DPI-scaled; identical at 96 DPI).
+    const layout::Rect bar = shell().statusRect(width, height);
+    RECT statusRc = bar.toWin();
     FillRect(hdc, &statusRc, m_cardBrush);
 
     HPEN divPen = CreatePen(PS_SOLID, 1, RGB(226, 232, 240));
     HGDIOBJ oldPen = SelectObject(hdc, divPen);
-    MoveToEx(hdc, 0, height - 32, nullptr);
-    LineTo(hdc, width, height - 32);
+    MoveToEx(hdc, 0, bar.top, nullptr);
+    LineTo(hdc, width, bar.top);
     SelectObject(hdc, oldPen);
     DeleteObject(divPen);
 
@@ -2781,13 +3179,13 @@ void NativeDesktopApp::renderStatusBar(HDC hdc, int width, int height) {
     bool reachable = KmsApiClient::instance().wasServerOnline();
     bool tls = KmsApiClient::instance().isTlsEnabled();
     std::string lastErr = KmsApiClient::instance().getLastConnectionError();
-    drawStatusDot(hdc, 24, height - 16, 4, reachable ? RGB(16, 185, 129) : RGB(239, 68, 68));
+    drawStatusDot(hdc, S(24), bar.top + S(16), S(4), reachable ? RGB(16, 185, 129) : RGB(239, 68, 68));
 
     SetTextColor(hdc, RGB(71, 85, 105));
     SelectObject(hdc, m_fontSmall);
 
     std::string ep = KmsApiClient::instance().getServerHost() + ":" + std::to_string(KmsApiClient::instance().getServerPort());
-    std::wstring wEp(ep.begin(), ep.end());
+    std::wstring wEp = W(ep);
     std::wstring wReach = reachable ? L"Reachable" : L"Unreachable";
     std::wstring wSec = tls ? L"TLS-ON verified" : L"TLS-OFF plain HTTP";
     if (!reachable && (lastErr.find("TLS") != std::string::npos || lastErr.find("certificate") != std::string::npos))
@@ -2795,7 +3193,7 @@ void NativeDesktopApp::renderStatusBar(HDC hdc, int width, int height) {
     std::wstring wAuth;
     if (m_isAuthenticated) {
         std::string a = "Auth:" + m_authRoleString + "/" + m_authEmail;
-        wAuth = std::wstring(a.begin(), a.end());
+        wAuth = W(a);
     } else {
         wAuth = L"Auth: signed-out";
     }
@@ -2806,15 +3204,15 @@ void NativeDesktopApp::renderStatusBar(HDC hdc, int width, int height) {
     // failure, but the operator must be able to tell.
     if (m_dataStale) {
         std::string why = m_staleReason.size() > 40 ? m_staleReason.substr(0, 40) : m_staleReason;
-        statusText += L"  |  Data: STALE (" + std::wstring(why.begin(), why.end()) + L")";
+        statusText += L"  |  Data: STALE (" + W(why) + L")";
     } else {
         statusText += L"  |  Data: fresh";
     }
     if (!reachable && !lastErr.empty()) {
         std::string shortErr = lastErr.substr(0, 48);
-        statusText += L"  (" + std::wstring(shortErr.begin(), shortErr.end()) + L")";
+        statusText += L"  (" + W(shortErr) + L")";
     }
-    TextOutW(hdc, 36, height - 24, statusText.c_str(), static_cast<int>(statusText.size()));
+    TextOutW(hdc, S(36), bar.top + S(8), statusText.c_str(), static_cast<int>(statusText.size()));
 }
 
 // ==========================================
@@ -2844,16 +3242,40 @@ void NativeDesktopApp::renderAdminDashboard(HDC hdc, int width, int height) {
     }
 }
 
+// Phase 7: one toolbar-row formula shared by render and hit-test.
+std::vector<layout::Rect> NativeDesktopApp::toolbarRow3() const {
+    // Faculty/Student tabs: Add(160) + Import(200) + Search(170), gap 10.
+    // At 96 DPI: {20,115,180,150},{190,115,390,150},{400,115,570,150}.
+    return layout::buttonRow(S(20), S(115), S(35), {S(160), S(200), S(170)}, S(10));
+}
+
+std::vector<layout::Rect> NativeDesktopApp::facultyGridActions() const {
+    // Faculty LiveGrid row 1: 7 actions. At 96 DPI the legacy rects.
+    return layout::buttonRow(S(20), S(112), S(33),
+                             {S(130), S(130), S(130), S(140), S(140), S(130), S(130)}, S(10));
+}
+
+std::vector<layout::Rect> NativeDesktopApp::toolbarButtons(const std::vector<int>& widths, int y, int h, int x0) const {
+    std::vector<int> sw;
+    sw.reserve(widths.size());
+    for (int w : widths) sw.push_back(S(w));
+    return layout::buttonRow(S(x0), S(y), S(h), sw, S(10));
+}
+
 void NativeDesktopApp::renderAdminFacultyTab(HDC hdc, int width, int /*height*/) {
-    // Action Buttons
-    RECT btnAddRc = {20, 115, 180, 150};
+    // Action Buttons (Phase 7: shared row — hit-test uses toolbarRow3()).
+    const std::vector<layout::Rect> bar = toolbarRow3();
+    RECT btnAddRc = bar[0].toWin();
     drawModernButton(hdc, btnAddRc, L"+ Add Faculty", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(bar[0], [this]() { promptAddFacultyModal(); });
 
-    RECT btnCsvRc = {190, 115, 390, 150};
+    RECT btnCsvRc = bar[1].toWin();
     drawModernButton(hdc, btnCsvRc, L"📁 Bulk Import Faculty (CSV)", RGB(5, 150, 105), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(bar[1], [this]() { promptBulkImportFacultyModal(); });
 
-    RECT btnFindRc = {400, 115, 570, 150};
+    RECT btnFindRc = bar[2].toWin();
     drawModernButton(hdc, btnFindRc, L"🔍 Search & Sort", RGB(241, 245, 249), RGB(51, 65, 85), m_fontBold, 8, RGB(203, 213, 225));
+    kbAdd(bar[2], [this]() { promptFacultyListView(); });
 
     // Phase 4: paint from the cached snapshot refreshed by refreshDataAsync —
     // render paths must never block on network I/O.
@@ -2915,15 +3337,17 @@ void NativeDesktopApp::renderAdminFacultyTab(HDC hdc, int width, int /*height*/)
 
             SetTextColor(hdc, RGB(15, 23, 42));
             SelectObject(hdc, m_fontRegular);
-            std::wstring wEmail(f.email.begin(), f.email.end());
-            std::wstring wCoord(f.fullName.begin(), f.fullName.end());
-            std::wstring wDept(f.department.begin(), f.department.end());
-            std::wstring wClass = f.assignedClassName.empty() ? L"Unassigned" : std::wstring(f.assignedClassName.begin(), f.assignedClassName.end());
+            std::wstring wEmail = W(f.email);
+            std::wstring wCoord = W(f.fullName);
+            std::wstring wDept = W(f.department);
+            std::wstring wClass = f.assignedClassName.empty() ? L"Unassigned" : W(f.assignedClassName);
 
-            TextOutW(hdc, 35, rowY + 8, wEmail.c_str(), static_cast<int>(wEmail.size()));
-            TextOutW(hdc, 250, rowY + 8, wCoord.c_str(), static_cast<int>(wCoord.size()));
-            TextOutW(hdc, 490, rowY + 8, wDept.c_str(), static_cast<int>(wDept.size()));
-            TextOutW(hdc, 700, rowY + 8, wClass.c_str(), static_cast<int>(wClass.size()));
+            // Phase 7: ellipsis-bounded cells — long names/emails clip with
+            // "…" instead of painting over the status pill and buttons.
+            drawCellText(hdc, 35, rowY + 8, 245, wEmail, m_fontRegular, RGB(15, 23, 42));
+            drawCellText(hdc, 250, rowY + 8, 485, wCoord, m_fontRegular, RGB(15, 23, 42));
+            drawCellText(hdc, 490, rowY + 8, 695, wDept, m_fontRegular, RGB(15, 23, 42));
+            drawCellText(hdc, 700, rowY + 8, width - 315, wClass, m_fontRegular, RGB(15, 23, 42));
 
             RECT statusPillRc = {width - 310, rowY + 6, width - 215, rowY + 28};
             // Phase 5: real activation state (was hard-coded "Active").
@@ -2933,12 +3357,21 @@ void NativeDesktopApp::renderAdminFacultyTab(HDC hdc, int width, int /*height*/)
                 drawPillBadge(hdc, statusPillRc, L"● Inactive", RGB(254, 242, 242), RGB(220, 38, 38), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 10);
             }
 
-            // Action Buttons: Edit & Delete
+            // Action Buttons: Edit & Delete (recorded for keyboard focus
+            // with the same stable userIds the mouse path resolves).
             RECT btnEditRc = {width - 200, rowY + 5, width - 115, rowY + 31};
             drawModernButton(hdc, btnEditRc, L"✏️ Edit", RGB(238, 242, 255), RGB(37, 99, 235), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
+            {
+                std::string uid = f.userId;
+                kbAdd(btnEditRc, [this, uid]() { promptEditFacultyModal(uid); });
+            }
 
             RECT btnDelRc = {width - 105, rowY + 5, width - 25, rowY + 31};
             drawModernButton(hdc, btnDelRc, L"🗑️ Delete", RGB(254, 242, 242), RGB(220, 38, 38), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
+            {
+                std::string uid = f.userId;
+                kbAdd(btnDelRc, [this, uid]() { promptDeleteFacultyModal(uid); });
+            }
 
             rowY += 36;
         }
@@ -2946,17 +3379,22 @@ void NativeDesktopApp::renderAdminFacultyTab(HDC hdc, int width, int /*height*/)
 
     int facultyPageBarY = -1;
     drawListPager(hdc, tableY, visibleCount, 36, m_facultyPageIndex, faculties.size(), pageSize, facultyPageBarY);
+    kbAddPager();
 }
 
 void NativeDesktopApp::renderAdminStudentTab(HDC hdc, int width, int /*height*/) {
-    RECT btnAddRc = {20, 115, 180, 150};
+    const std::vector<layout::Rect> bar = toolbarRow3();
+    RECT btnAddRc = bar[0].toWin();
     drawModernButton(hdc, btnAddRc, L"+ Add Student", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(bar[0], [this]() { promptAddStudentModal(); });
 
-    RECT btnCsvRc = {190, 115, 390, 150};
+    RECT btnCsvRc = bar[1].toWin();
     drawModernButton(hdc, btnCsvRc, L"📁 Bulk Import Student (CSV)", RGB(5, 150, 105), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(bar[1], [this]() { promptBulkImportStudentModal(); });
 
-    RECT btnFindRc = {400, 115, 570, 150};
+    RECT btnFindRc = bar[2].toWin();
     drawModernButton(hdc, btnFindRc, L"🔍 Search & Sort", RGB(241, 245, 249), RGB(51, 65, 85), m_fontBold, 8, RGB(203, 213, 225));
+    kbAdd(bar[2], [this]() { promptStudentListView(); });
 
     // Phase 4: paint from cache (see renderAdminFacultyTab).
     // Phase 5: search/filter/sort applied.
@@ -3013,19 +3451,17 @@ void NativeDesktopApp::renderAdminStudentTab(HDC hdc, int width, int /*height*/)
 
             SetTextColor(hdc, RGB(15, 23, 42));
             SelectObject(hdc, m_fontRegular);
-            std::wstring wEmail(s.email.begin(), s.email.end());
-            std::wstring wReg(s.registrationNumber.begin(), s.registrationNumber.end());
-            std::wstring wClass = s.assignedClassName.empty() ? L"Unassigned" : std::wstring(s.assignedClassName.begin(), s.assignedClassName.end());
-            std::wstring wMac = s.macAddress.empty() ? L"-" : std::wstring(s.macAddress.begin(), s.macAddress.end());
-            std::wstring wIp = s.ipOrHostname.empty() ? L"-" : std::wstring(s.ipOrHostname.begin(), s.ipOrHostname.end());
+            std::wstring wEmail = W(s.email);
+            std::wstring wReg = W(s.registrationNumber);
+            std::wstring wClass = s.assignedClassName.empty() ? L"Unassigned" : W(s.assignedClassName);
+            std::wstring wMac = s.macAddress.empty() ? L"-" : W(s.macAddress);
+            std::wstring wIp = s.ipOrHostname.empty() ? L"-" : W(s.ipOrHostname);
 
-            TextOutW(hdc, 35, rowY + 8, wEmail.c_str(), static_cast<int>(wEmail.size()));
-            TextOutW(hdc, 230, rowY + 8, wReg.c_str(), static_cast<int>(wReg.size()));
-            TextOutW(hdc, 380, rowY + 8, wClass.c_str(), static_cast<int>(wClass.size()));
-
-            SelectObject(hdc, m_fontCode);
-            TextOutW(hdc, 580, rowY + 8, wMac.c_str(), static_cast<int>(wMac.size()));
-            TextOutW(hdc, 770, rowY + 8, wIp.c_str(), static_cast<int>(wIp.size()));
+            drawCellText(hdc, 35, rowY + 8, 225, wEmail, m_fontRegular, RGB(15, 23, 42));
+            drawCellText(hdc, 230, rowY + 8, 375, wReg, m_fontRegular, RGB(15, 23, 42));
+            drawCellText(hdc, 380, rowY + 8, 575, wClass, m_fontRegular, RGB(15, 23, 42));
+            drawCellText(hdc, 580, rowY + 8, 765, wMac, m_fontCode, RGB(15, 23, 42));
+            drawCellText(hdc, 770, rowY + 8, width - 315, wIp, m_fontCode, RGB(15, 23, 42));
 
             RECT statusPillRc = {width - 310, rowY + 6, width - 215, rowY + 28};
             // Phase 5: real activation state (was hard-coded "Enrolled").
@@ -3035,12 +3471,20 @@ void NativeDesktopApp::renderAdminStudentTab(HDC hdc, int width, int /*height*/)
                 drawPillBadge(hdc, statusPillRc, L"● Inactive", RGB(254, 242, 242), RGB(220, 38, 38), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 10);
             }
 
-            // Action Buttons: Edit & Delete
+            // Action Buttons: Edit & Delete (keyboard twins capture stable ids).
             RECT btnEditRc = {width - 200, rowY + 5, width - 115, rowY + 31};
             drawModernButton(hdc, btnEditRc, L"✏️ Edit", RGB(238, 242, 255), RGB(37, 99, 235), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
+            {
+                std::string uid = s.userId;
+                kbAdd(btnEditRc, [this, uid]() { promptEditStudentModal(uid); });
+            }
 
             RECT btnDelRc = {width - 105, rowY + 5, width - 25, rowY + 31};
             drawModernButton(hdc, btnDelRc, L"🗑️ Delete", RGB(254, 242, 242), RGB(220, 38, 38), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
+            {
+                std::string uid = s.userId;
+                kbAdd(btnDelRc, [this, uid]() { promptDeleteStudentModal(uid); });
+            }
 
             rowY += 36;
         }
@@ -3048,20 +3492,27 @@ void NativeDesktopApp::renderAdminStudentTab(HDC hdc, int width, int /*height*/)
 
     int studentPageBarY = -1;
     drawListPager(hdc, tableY, studentVisible, 36, m_studentPageIndex, students.size(), studentPageSize, studentPageBarY);
+    kbAddPager();
 }
 
 void NativeDesktopApp::renderAdminClassesTab(HDC hdc, int width, int /*height*/) {
-    RECT btnCreateRc = {20, 115, 170, 150};
+    // Phase 7: shared row — hit-test uses toolbarButtons({150,160,170,170}).
+    const std::vector<layout::Rect> bar = toolbarButtons({150, 160, 170, 170}, 115, 35);
+    RECT btnCreateRc = bar[0].toWin();
     drawModernButton(hdc, btnCreateRc, L"+ Create Class", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(bar[0], [this]() { promptCreateClassModal(); });
 
-    RECT btnAssignFacultyRc = {180, 115, 340, 150};
+    RECT btnAssignFacultyRc = bar[1].toWin();
     drawModernButton(hdc, btnAssignFacultyRc, L"🔗 Assign Faculty", RGB(124, 58, 237), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(bar[1], [this]() { promptAssignFacultyModal(); });
 
-    RECT btnAssignStudentRc = {350, 115, 520, 150};
+    RECT btnAssignStudentRc = bar[2].toWin();
     drawModernButton(hdc, btnAssignStudentRc, L"👥 Assign Students", RGB(217, 119, 6), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(bar[2], [this]() { promptAssignStudentModal(); });
 
-    RECT btnFindRc = {530, 115, 700, 150};
+    RECT btnFindRc = bar[3].toWin();
     drawModernButton(hdc, btnFindRc, L"🔍 Search & Sort", RGB(241, 245, 249), RGB(51, 65, 85), m_fontBold, 8, RGB(203, 213, 225));
+    kbAdd(bar[3], [this]() { promptClassListView(); });
 
     // Phase 4: paint from cache (see renderAdminFacultyTab).
     // Phase 5: search/sort applied.
@@ -3117,33 +3568,46 @@ void NativeDesktopApp::renderAdminClassesTab(HDC hdc, int width, int /*height*/)
 
             SetTextColor(hdc, RGB(15, 23, 42));
             SelectObject(hdc, m_fontBold);
-            std::wstring wCode(c.courseCode.begin(), c.courseCode.end());
-            TextOutW(hdc, 35, rowY + 10, wCode.c_str(), static_cast<int>(wCode.size()));
+            std::wstring wCode = W(c.courseCode);
+            drawCellText(hdc, 35, rowY + 10, 145, wCode, m_fontBold, RGB(15, 23, 42));
 
             SelectObject(hdc, m_fontRegular);
-            std::wstring wName(c.courseName.begin(), c.courseName.end());
-            std::wstring wSec(c.section.begin(), c.section.end());
-            std::wstring wFaculty = c.assignedFacultyName.empty() ? (c.assignedFacultyEmail.empty() ? L"Unassigned" : std::wstring(c.assignedFacultyEmail.begin(), c.assignedFacultyEmail.end())) : (std::wstring(c.assignedFacultyName.begin(), c.assignedFacultyName.end()) + L" (" + std::wstring(c.assignedFacultyEmail.begin(), c.assignedFacultyEmail.end()) + L")");
-            std::wstring wSchedule = std::wstring(c.labRoom.begin(), c.labRoom.end()) + L" (" + std::wstring(c.scheduleTiming.begin(), c.scheduleTiming.end()) + L")";
+            std::wstring wName = W(c.courseName);
+            std::wstring wSec = W(c.section);
+            std::wstring wFaculty = c.assignedFacultyName.empty() ? (c.assignedFacultyEmail.empty() ? L"Unassigned" : W(c.assignedFacultyEmail)) : (W(c.assignedFacultyName) + L" (" + W(c.assignedFacultyEmail) + L")");
+            std::wstring wSchedule = W(c.labRoom) + L" (" + W(c.scheduleTiming) + L")";
 
-            TextOutW(hdc, 150, rowY + 10, wName.c_str(), static_cast<int>(wName.size()));
-            TextOutW(hdc, 410, rowY + 10, wSec.c_str(), static_cast<int>(wSec.size()));
-            TextOutW(hdc, 520, rowY + 10, wFaculty.c_str(), static_cast<int>(wFaculty.size()));
-            TextOutW(hdc, 720, rowY + 10, wSchedule.c_str(), static_cast<int>(wSchedule.size()));
+            drawCellText(hdc, 150, rowY + 10, 405, wName, m_fontRegular, RGB(15, 23, 42));
+            drawCellText(hdc, 410, rowY + 10, 515, wSec, m_fontRegular, RGB(15, 23, 42));
+            drawCellText(hdc, 520, rowY + 10, 715, wFaculty, m_fontRegular, RGB(15, 23, 42));
+            drawCellText(hdc, 720, rowY + 10, width - 375, wSchedule, m_fontRegular, RGB(15, 23, 42));
 
             std::wstring wCount = std::to_wstring(c.enrolledStudentIds.size()) + L" Students";
             RECT enrolledPillRc = {width - 370, rowY + 8, width - 275, rowY + 32};
             drawPillBadge(hdc, enrolledPillRc, wCount, RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
 
-            // Action Buttons: Roster, Edit & Delete
+            // Action Buttons: Roster, Edit & Delete (keyboard twins capture
+            // the same stable classIds as the mouse path).
             RECT btnRosterRc = {width - 260, rowY + 7, width - 175, rowY + 33};
             drawModernButton(hdc, btnRosterRc, L"👥 Roster", RGB(236, 253, 245), RGB(5, 150, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
+            {
+                std::string cid = c.classId;
+                kbAdd(btnRosterRc, [this, cid]() { promptManageClassRosterModal(cid); });
+            }
 
             RECT btnEditRc = {width - 170, rowY + 7, width - 95, rowY + 33};
             drawModernButton(hdc, btnEditRc, L"✏️ Edit", RGB(238, 242, 255), RGB(37, 99, 235), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
+            {
+                std::string cid = c.classId;
+                kbAdd(btnEditRc, [this, cid]() { promptEditClassModal(cid); });
+            }
 
             RECT btnDelRc = {width - 90, rowY + 7, width - 20, rowY + 33};
             drawModernButton(hdc, btnDelRc, L"🗑️ Del", RGB(254, 242, 242), RGB(220, 38, 38), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
+            {
+                std::string cid = c.classId;
+                kbAdd(btnDelRc, [this, cid]() { promptDeleteClassModal(cid); });
+            }
 
             rowY += 40;
         }
@@ -3151,6 +3615,7 @@ void NativeDesktopApp::renderAdminClassesTab(HDC hdc, int width, int /*height*/)
 
     int classPageBarY = -1;
     drawListPager(hdc, tableY, classVisible, 40, m_classPageIndex, classes.size(), classPageSize, classPageBarY);
+    kbAddPager();
 }
 
 void NativeDesktopApp::renderAdminDevicesTab(HDC hdc, int width, int /*height*/) {
@@ -3175,17 +3640,23 @@ void NativeDesktopApp::renderAdminDevicesTab(HDC hdc, int width, int /*height*/)
     RECT p1 = {20, 115, 230, 145};
     drawPillBadge(hdc, p1, devStatText, RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
 
-    RECT btnAddDevRc = {240, 115, 390, 145};
+    // Phase 7: shared row — hit-test uses toolbarButtons({150,130,160,150},115,30,240).
+    const std::vector<layout::Rect> dbar = toolbarButtons({150, 130, 160, 150}, 115, 30, 240);
+    RECT btnAddDevRc = dbar[0].toWin();
     drawModernButton(hdc, btnAddDevRc, L"+ Register Station", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(dbar[0], [this]() { promptRegisterDeviceModal(); });
 
-    RECT btnRefRc = {400, 115, 530, 145};
+    RECT btnRefRc = dbar[1].toWin();
     drawModernButton(hdc, btnRefRc, L"🔄 Refresh Status", RGB(241, 245, 249), RGB(71, 85, 105), m_fontBold, 8, RGB(203, 213, 225));
+    kbAdd(dbar[1], [this]() { refreshDataAsync(); InvalidateRect(m_hwnd, nullptr, FALSE); });
 
-    RECT btnClearTestRc = {540, 115, 700, 145};
+    RECT btnClearTestRc = dbar[2].toWin();
     drawModernButton(hdc, btnClearTestRc, L"🧹 Clear Test Stations", RGB(254, 243, 199), RGB(180, 83, 9), m_fontBold, 8, RGB(253, 230, 138));
+    kbAdd(dbar[2], [this]() { promptClearTestDevicesModal(); });
 
-    RECT btnDevFindRc = {710, 115, 860, 145};
+    RECT btnDevFindRc = dbar[3].toWin();
     drawModernButton(hdc, btnDevFindRc, L"🔍 Search & Sort", RGB(241, 245, 249), RGB(51, 65, 85), m_fontBold, 8, RGB(203, 213, 225));
+    kbAdd(dbar[3], [this]() { promptDeviceListView(); });
 
     int tableY = 158;
     int tableH = 40 + static_cast<int>(visibleCount == 0 ? 1 : visibleCount) * 36;
@@ -3228,20 +3699,20 @@ void NativeDesktopApp::renderAdminDevicesTab(HDC hdc, int width, int /*height*/)
 
             SetTextColor(hdc, RGB(15, 23, 42));
             SelectObject(hdc, m_fontBold);
-            std::wstring wHost(st.hostname.begin(), st.hostname.end());
-            TextOutW(hdc, 35, rowY + 8, wHost.c_str(), static_cast<int>(wHost.size()));
+            std::wstring wHost = W(st.hostname);
+            drawCellText(hdc, 35, rowY + 8, 225, wHost, m_fontBold, RGB(15, 23, 42));
 
             SelectObject(hdc, m_fontCode);
-            std::wstring wIp(st.ipAddress.begin(), st.ipAddress.end());
-            std::wstring wMac(st.macAddress.begin(), st.macAddress.end());
-            TextOutW(hdc, 230, rowY + 8, wIp.c_str(), static_cast<int>(wIp.size()));
-            TextOutW(hdc, 390, rowY + 8, wMac.c_str(), static_cast<int>(wMac.size()));
+            std::wstring wIp = W(st.ipAddress);
+            std::wstring wMac = W(st.macAddress);
+            drawCellText(hdc, 230, rowY + 8, 385, wIp, m_fontCode, RGB(15, 23, 42));
+            drawCellText(hdc, 390, rowY + 8, 575, wMac, m_fontCode, RGB(15, 23, 42));
 
             SelectObject(hdc, m_fontRegular);
-            std::wstring wStud(st.studentReg.begin(), st.studentReg.end());
-            std::wstring wOs(st.osInfo.begin(), st.osInfo.end());
-            TextOutW(hdc, 580, rowY + 8, wStud.c_str(), static_cast<int>(wStud.size()));
-            TextOutW(hdc, 780, rowY + 8, wOs.c_str(), static_cast<int>(wOs.size()));
+            std::wstring wStud = W(st.studentReg);
+            std::wstring wOs = W(st.osInfo);
+            drawCellText(hdc, 580, rowY + 8, 775, wStud, m_fontRegular, RGB(15, 23, 42));
+            drawCellText(hdc, 780, rowY + 8, width - 315, wOs, m_fontRegular, RGB(15, 23, 42));
 
             RECT statusPillRc = {width - 310, rowY + 6, width - 215, rowY + 28};
             if (st.isOnline) {
@@ -3250,46 +3721,41 @@ void NativeDesktopApp::renderAdminDevicesTab(HDC hdc, int width, int /*height*/)
                 drawPillBadge(hdc, statusPillRc, L"● Offline", RGB(254, 242, 242), RGB(220, 38, 38), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 10);
             }
 
-            // Action Buttons: Edit & Delete
+            // Action Buttons: Edit & Delete (keyboard twins use deviceIds).
             RECT btnEditRc = {width - 200, rowY + 5, width - 115, rowY + 31};
             drawModernButton(hdc, btnEditRc, L"✏️ Edit", RGB(238, 242, 255), RGB(37, 99, 235), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
+            {
+                std::string did = st.deviceId;
+                kbAdd(btnEditRc, [this, did]() { promptEditDeviceModal(did); });
+            }
 
             RECT btnDelRc = {width - 105, rowY + 5, width - 25, rowY + 31};
             drawModernButton(hdc, btnDelRc, L"🗑️ Delete", RGB(254, 242, 242), RGB(220, 38, 38), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
+            {
+                std::string did = st.deviceId;
+                kbAdd(btnDelRc, [this, did]() { promptDeleteDeviceModal(did); });
+            }
 
             rowY += 36;
         }
     }
 
-    // Pagination Controls (placed below the table card)
-    if (totalPages > 1) {
-        int pageBarY = tableY + tableH + 12;
-
-        RECT prevRc = {20, pageBarY, 130, pageBarY + 32};
-        if (m_devicePageIndex > 0) {
-            drawModernButton(hdc, prevRc, L"◀ Previous", RGB(238, 242, 255), RGB(37, 99, 235), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6, RGB(199, 210, 254));
-        } else {
-            drawModernButton(hdc, prevRc, L"◀ Previous", RGB(241, 245, 249), RGB(148, 163, 184), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
-        }
-
-        std::wstring pageStr = L"Page " + std::to_wstring(m_devicePageIndex + 1) + L" of " + std::to_wstring(totalPages) +
-                               L"  (" + std::to_wstring(startIdx + 1) + L"-" + std::to_wstring(endIdx) + L" of " + std::to_wstring(totalCount) + L")";
-        RECT infoRc = {140, pageBarY, 440, pageBarY + 32};
-        drawPillBadge(hdc, infoRc, pageStr, RGB(248, 250, 252), RGB(71, 85, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
-
-        RECT nextRc = {450, pageBarY, 550, pageBarY + 32};
-        if (m_devicePageIndex + 1 < static_cast<int>(totalPages)) {
-            drawModernButton(hdc, nextRc, L"Next ▶", RGB(238, 242, 255), RGB(37, 99, 235), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6, RGB(199, 210, 254));
-        } else {
-            drawModernButton(hdc, nextRc, L"Next ▶", RGB(241, 245, 249), RGB(148, 163, 184), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
-        }
+    // Pagination Controls (placed below the table card).
+    // Phase 7: drawn by the shared pager (records LastPager for keyboard
+    // focus); the hit-test below consumes the identical shared geometry.
+    {
+        int devPageBarY = -1;
+        drawListPager(hdc, tableY, visibleCount, 36, m_devicePageIndex, totalCount, pageSize, devPageBarY);
+        kbAddPager();
     }
 }
 
 void NativeDesktopApp::renderAdminAuditTab(HDC hdc, int width, int /*height*/) {
     // Phase 5: search/order view + explicit Search button (table starts at 158).
-    RECT btnAuditFindRc = {20, 115, 190, 150};
+    // Phase 7: shared rect — hit-test uses toolbarButtons({170},115,35)[0].
+    RECT btnAuditFindRc = toolbarButtons({170}, 115, 35)[0].toWin();
     drawModernButton(hdc, btnAuditFindRc, L"🔍 Search & Order", RGB(241, 245, 249), RGB(51, 65, 85), m_fontBold, 8, RGB(203, 213, 225));
+    kbAdd(btnAuditFindRc, [this]() { promptAuditListView(); });
 
     std::wstring auditStat = L"Events: " + std::to_wstring(filteredAudits(m_auditView).size());
     if (!m_auditView.search.empty()) auditStat += L" (filtered)";
@@ -3342,18 +3808,18 @@ void NativeDesktopApp::renderAdminAuditTab(HDC hdc, int width, int /*height*/) {
 
         SetTextColor(hdc, RGB(15, 23, 42));
         SelectObject(hdc, m_fontCode);
-        std::wstring wTime(ev.timestamp.begin(), ev.timestamp.end());
-        TextOutW(hdc, 35, rowY + 8, wTime.c_str(), static_cast<int>(wTime.size()));
+        std::wstring wTime = W(ev.timestamp);
+        drawCellText(hdc, 35, rowY + 8, 215, wTime, m_fontCode, RGB(15, 23, 42));
 
         SelectObject(hdc, m_fontBold);
-        std::wstring wType(ev.action.begin(), ev.action.end());
-        TextOutW(hdc, 220, rowY + 8, wType.c_str(), static_cast<int>(wType.size()));
+        std::wstring wType = W(ev.action);
+        drawCellText(hdc, 220, rowY + 8, 415, wType, m_fontBold, RGB(15, 23, 42));
 
         SelectObject(hdc, m_fontRegular);
-        std::wstring wUser(ev.userId.begin(), ev.userId.end());
-        std::wstring wDetails(ev.details.begin(), ev.details.end());
-        TextOutW(hdc, 420, rowY + 8, wUser.c_str(), static_cast<int>(wUser.size()));
-        TextOutW(hdc, 680, rowY + 8, wDetails.c_str(), static_cast<int>(wDetails.size()));
+        std::wstring wUser = W(ev.userId);
+        std::wstring wDetails = W(ev.details);
+        drawCellText(hdc, 420, rowY + 8, 675, wUser, m_fontRegular, RGB(15, 23, 42));
+        drawCellText(hdc, 680, rowY + 8, 1075, wDetails, m_fontRegular, RGB(15, 23, 42));
 
         RECT outcomePillRc = {1080, rowY + 6, 1170, rowY + 28};
         if (ev.status == "SUCCESS") {
@@ -3367,6 +3833,7 @@ void NativeDesktopApp::renderAdminAuditTab(HDC hdc, int width, int /*height*/) {
 
     int auditPageBarY = -1;
     drawListPager(hdc, tableY, auditVisible, 36, m_auditPageIndex, events.size(), auditPageSize, auditPageBarY);
+    kbAddPager();
 }
 
 void NativeDesktopApp::renderAdminProfileTab(HDC hdc, int width, int /*height*/) {
@@ -3389,7 +3856,7 @@ void NativeDesktopApp::renderAdminProfileTab(HDC hdc, int width, int /*height*/)
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontHeader);
-    std::wstring wName = m_authFullName.empty() ? L"Master Administrator" : std::wstring(m_authFullName.begin(), m_authFullName.end());
+    std::wstring wName = m_authFullName.empty() ? L"Master Administrator" : W(m_authFullName);
     TextOutW(hdc, cardX + 110, cardY + 42, wName.c_str(), static_cast<int>(wName.size()));
 
     RECT roleTagRc = {cardX + 110, cardY + 68, cardX + 310, cardY + 92};
@@ -3404,7 +3871,7 @@ void NativeDesktopApp::renderAdminProfileTab(HDC hdc, int width, int /*height*/)
     TextOutW(hdc, sub1.left + 14, sub1.top + 10, L"KARUNYA MAIL ADDRESS", 21);
     SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontBold);
-    std::wstring wMail(m_authEmail.begin(), m_authEmail.end());
+    std::wstring wMail = W(m_authEmail);
     TextOutW(hdc, sub1.left + 14, sub1.top + 32, wMail.c_str(), static_cast<int>(wMail.size()));
 
     RECT sub2 = {cardX + (cardW / 2) + 10, gridY, cardX + cardW - 24, gridY + 64};
@@ -3437,6 +3904,7 @@ void NativeDesktopApp::renderAdminProfileTab(HDC hdc, int width, int /*height*/)
     // Change Password Button
     RECT btnPassRc = {cardX + 24, cardY + cardH - 58, cardX + 224, cardY + cardH - 18};
     drawModernButton(hdc, btnPassRc, L"🔑 Change Password", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(btnPassRc, [this]() { promptChangePasswordModal(); });
 }
 
 // ==========================================
@@ -3601,27 +4069,63 @@ TileVisual classifyTile(const UiStationCard& st, const api::FrameRefreshManager:
 }
 } // namespace
 
+// Phase 7: paint decodes each distinct (device, timestamp) payload once.
+// UI thread only; keyed by server timestamp so refreshed frames naturally
+// replace older entries. Bounded eviction at 40 entries.
+bool NativeDesktopApp::getDecodedFrame(const std::string& deviceId, int64_t timestampMs, int hintW, int hintH,
+                                       const std::vector<uint8_t>& payload, DecodedEntry& out) {
+    if (deviceId.empty() || payload.empty()) return false;
+    auto it = m_decodedFrames.find(deviceId);
+    if (it != m_decodedFrames.end() && it->second.timestampMs == timestampMs && !it->second.bgra.empty()) {
+        out = it->second;
+        return true;
+    }
+    DecodedEntry fresh;
+    fresh.timestampMs = timestampMs;
+    if (!decodeFrameBgra(payload, hintW, hintH, fresh.bgra, fresh.width, fresh.height)) return false;
+    if (m_decodedFrames.size() >= 40) {
+        // Evict the stalest entry (lowest timestamp).
+        auto oldest = m_decodedFrames.begin();
+        for (auto jt = m_decodedFrames.begin(); jt != m_decodedFrames.end(); ++jt) {
+            if (jt->second.timestampMs < oldest->second.timestampMs) oldest = jt;
+        }
+        m_decodedFrames.erase(oldest);
+    }
+    m_decodedFrames[deviceId] = fresh;
+    out = fresh;
+    return true;
+}
+
 void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
-    RECT btnLockAllRc = {20, 112, 150, 145};
+    // Phase 7: action row from the shared builder (hit-test twins below).
+    const std::vector<layout::Rect> actions = facultyGridActions();
+    RECT btnLockAllRc = actions[0].toWin();
     drawModernButton(hdc, btnLockAllRc, L"🔒 Lock All", RGB(239, 68, 68), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(actions[0], [this]() { promptVeyonLockAll(); });
 
-    RECT btnUnlockAllRc = {160, 112, 290, 145};
+    RECT btnUnlockAllRc = actions[1].toWin();
     drawModernButton(hdc, btnUnlockAllRc, L"🔓 Unlock All", RGB(16, 185, 129), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(actions[1], [this]() { promptVeyonUnlockAll(); });
 
-    RECT btnBrdRc = {300, 112, 430, 145};
+    RECT btnBrdRc = actions[2].toWin();
     drawModernButton(hdc, btnBrdRc, L"📢 Broadcast", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(actions[2], [this]() { promptBroadcastModal(); });
 
-    RECT btnEnforceRc = {440, 112, 580, 145};
+    RECT btnEnforceRc = actions[3].toWin();
     drawModernButton(hdc, btnEnforceRc, L"⚡ Enforce Rules", RGB(124, 58, 237), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(actions[3], [this]() { promptVeyonEnforceRules(); });
 
-    RECT btnMsgRc = {590, 112, 730, 145};
+    RECT btnMsgRc = actions[4].toWin();
     drawModernButton(hdc, btnMsgRc, L"💬 Announcement", RGB(13, 148, 136), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(actions[4], [this]() { promptVeyonSendMessage(-1); });
 
-    RECT btnUrlRc = {740, 112, 870, 145};
+    RECT btnUrlRc = actions[5].toWin();
     drawModernButton(hdc, btnUrlRc, L"🌐 Remote URL", RGB(79, 70, 229), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(actions[5], [this]() { promptVeyonOpenUrl(-1); });
 
-    RECT btnPwrRc = {880, 112, 1010, 145};
+    RECT btnPwrRc = actions[6].toWin();
     drawModernButton(hdc, btnPwrRc, L"⚡ Reboot Lab", RGB(217, 119, 6), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(actions[6], [this]() { promptVeyonPowerAction(-1); });
 
     // Phase 6: scope toolbar (row 2) — class + session pickers and a status
     // filter. Only the selected class/session's authorized devices are shown.
@@ -3641,18 +4145,27 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
             }
         }
     }
-    RECT btnGridClassRc = {20, 150, 330, 180};
-    std::wstring wGridClass = L"Class: " + std::wstring(classLabel.begin(), classLabel.end());
+    // Phase 7: scope row from the shared builder (hit-test twins above).
+    const std::vector<layout::Rect> grow = toolbarButtons({310, 310, 210}, 150, 30);
+    RECT btnGridClassRc = grow[0].toWin();
+    std::wstring wGridClass = L"Class: " + W(classLabel);
     drawModernButton(hdc, btnGridClassRc, wGridClass, RGB(255, 255, 255), RGB(37, 99, 235), m_fontBold, 8, RGB(199, 210, 254));
+    kbAdd(grow[0], [this]() { promptFacultyGridClass(); });
 
-    RECT btnGridSessRc = {340, 150, 650, 180};
-    std::wstring wGridSess = L"Session: " + std::wstring(sessionLabel.begin(), sessionLabel.end());
+    RECT btnGridSessRc = grow[1].toWin();
+    std::wstring wGridSess = L"Session: " + W(sessionLabel);
     drawModernButton(hdc, btnGridSessRc, wGridSess, RGB(255, 255, 255), RGB(37, 99, 235), m_fontBold, 8, RGB(199, 210, 254));
+    kbAdd(grow[1], [this]() { promptFacultyGridSession(); });
 
-    RECT btnGridFilterRc = {660, 150, 870, 180};
+    RECT btnGridFilterRc = grow[2].toWin();
     const wchar_t* gridFilterNames[3] = {L"Filter: All", L"Filter: Online", L"Filter: Attention"};
     drawModernButton(hdc, btnGridFilterRc, gridFilterNames[m_facultyGridFilter < 0 || m_facultyGridFilter > 2 ? 0 : m_facultyGridFilter],
                      RGB(241, 245, 249), RGB(51, 65, 85), m_fontBold, 8, RGB(203, 213, 225));
+    kbAdd(grow[2], [this]() {
+        m_facultyGridFilter = (m_facultyGridFilter + 1) % 3;
+        m_gridPageIndex = 0;
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    });
 
     size_t scopedTotal = 0;
     std::vector<size_t> scopedAll = facultyGridIndices(scopedTotal);
@@ -3671,7 +4184,7 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, RGB(146, 64, 14));
         SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
-        std::wstring wNotice(m_facultyGridNotice.begin(), m_facultyGridNotice.end());
+        std::wstring wNotice = W(m_facultyGridNotice);
         DrawTextW(hdc, wNotice.c_str(), -1, &noticeRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         gridTop = 218;
     }
@@ -3743,6 +4256,17 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
         st.btnFocusRect = st.cardRect; // Entire card is clickable to open the focused view
         st.btnLockRect = RECT{x + tileW - 118, y + tileH - 23, x + tileW - 62, y + tileH - 3};
         st.btnMsgRect = RECT{x + tileW - 58, y + tileH - 23, x + tileW - 4, y + tileH - 3};
+        {
+            // Phase 7: keyboard twin of the card click (stable source index).
+            const int stationIdx = static_cast<int>(idx);
+            kbAdd(st.cardRect, [this, stationIdx]() {
+                if (stationIdx < 0 || stationIdx >= static_cast<int>(m_stations.size())) return;
+                m_focusModalActive = true;
+                m_focusStationIndex = stationIdx;
+                api::FrameRefreshManager::instance().setFocusedDevice(m_stations[stationIdx].deviceId);
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            });
+        }
 
         COLORREF cardBorder = st.isLocked ? RGB(239, 68, 68) : (st.handRaised ? RGB(245, 158, 11) : RGB(203, 213, 225));
         drawSoftCard(hdc, st.cardRect, 6, RGB(15, 23, 42), cardBorder);
@@ -3758,14 +4282,21 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
         TileVisual vis = classifyTile(st, fs);
 
         bool havePixels = false;
-        std::vector<uint8_t> bgra;
         int pxW = 0, pxH = 0;
+        const uint8_t* pxData = nullptr;
+        DecodedEntry decoded;
         if (vis.showFrame && !st.deviceId.empty()) {
             auto cachedOpt = api::FrameRefreshManager::instance().getCachedFrame(st.deviceId);
             if (cachedOpt && !cachedOpt->data.empty()) {
                 int hintW = cachedOpt->width > 0 ? cachedOpt->width : 0;
                 int hintH = cachedOpt->height > 0 ? cachedOpt->height : 0;
-                havePixels = decodeFrameBgra(cachedOpt->data, hintW, hintH, bgra, pxW, pxH);
+                // Phase 7: decode once per distinct frame (not once per paint).
+                if (getDecodedFrame(st.deviceId, cachedOpt->timestampMs, hintW, hintH, cachedOpt->data, decoded)) {
+                    havePixels = true;
+                    pxW = decoded.width;
+                    pxH = decoded.height;
+                    pxData = decoded.bgra.data();
+                }
             }
         }
 
@@ -3781,7 +4312,7 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
             SetStretchBltMode(hdc, HALFTONE);
             SetBrushOrgEx(hdc, 0, 0, nullptr);
             StretchDIBits(hdc, thumbRc.left, thumbRc.top, thumbRc.right - thumbRc.left, thumbRc.bottom - thumbRc.top,
-                          0, 0, pxW, pxH, bgra.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
+                          0, 0, pxW, pxH, pxData, &bmi, DIB_RGB_COLORS, SRCCOPY);
         } else {
             // No frame to show: dark well with the honest state — never a
             // placeholder passed off as a live screenshot.
@@ -3811,7 +4342,7 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
         SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
 
         std::string displayName = !st.studentName.empty() ? st.studentName : (!st.studentReg.empty() && st.studentReg != "-" ? st.studentReg : st.hostname);
-        std::wstring wName(displayName.begin(), displayName.end());
+        std::wstring wName = W(displayName);
         if (st.isLocked) wName = L"[!] " + wName;
         if (st.handRaised) wName = L"[hand] " + wName;
         RECT nameRc = {x + 4, y + tileH - labelH, x + tileW - 124, y + tileH - labelH + 22};
@@ -3830,7 +4361,7 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
             auto oit = m_deviceOutcomes.find(st.deviceId);
             if (oit != m_deviceOutcomes.end() && (gridNowMs - oit->second.atMs) < 60000) {
                 line2 = (oit->second.ok ? L"OK: " : L"Failed: ") +
-                        std::wstring(oit->second.text.begin(), oit->second.text.end());
+                        W(oit->second.text);
                 line2Color = oit->second.ok ? RGB(110, 231, 183) : RGB(252, 165, 165);
             }
             SetTextColor(hdc, line2Color);
@@ -3846,6 +4377,7 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
         drawListPager(hdc, startY, rowsShown, tileH + gap,
                       m_gridPageIndex, scopedTotal, pageSize, pagerOutY);
         if (pagerOutY >= 0) m_gridPageBarY = pagerOutY;
+        kbAddPager();
     }
 }
 
@@ -3862,11 +4394,15 @@ static const ClassModel* pickOwnClass(const std::vector<ClassModel>& classes, co
 }
 
 void NativeDesktopApp::renderFacultySectionTimingTab(HDC hdc, int width, int /*height*/) {
-    RECT btnCfgRc = {20, 115, 240, 150};
+    // Phase 7: shared row — hit-test uses toolbarButtons({220,180},115,35).
+    const std::vector<layout::Rect> sbar = toolbarButtons({220, 180}, 115, 35);
+    RECT btnCfgRc = sbar[0].toWin();
     drawModernButton(hdc, btnCfgRc, L"⚙ Configure Section & Timing", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(sbar[0], [this]() { promptConfigureSectionTimingModal(); });
 
-    RECT btnStartRc = {250, 115, 430, 150};
+    RECT btnStartRc = sbar[1].toWin();
     drawModernButton(hdc, btnStartRc, L"▶ Start Active Session", RGB(16, 185, 129), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(sbar[1], [this]() { promptStartSession(); });
 
     int cardW = width - 40;
     int cardH = 290;
@@ -3908,9 +4444,9 @@ void NativeDesktopApp::renderFacultySectionTimingTab(HDC hdc, int width, int /*h
 
         SetTextColor(hdc, RGB(15, 23, 42));
         SelectObject(hdc, m_fontBold);
-        std::wstring wCourse = std::wstring(c.courseCode.begin(), c.courseCode.end()) + L" — " + std::wstring(c.courseName.begin(), c.courseName.end());
-        std::wstring wSec = std::wstring(c.section.begin(), c.section.end());
-        std::wstring wFac = c.assignedFacultyEmail.empty() ? L"Unassigned" : std::wstring(c.assignedFacultyEmail.begin(), c.assignedFacultyEmail.end());
+        std::wstring wCourse = W(c.courseCode) + L" — " + W(c.courseName);
+        std::wstring wSec = W(c.section);
+        std::wstring wFac = c.assignedFacultyEmail.empty() ? L"Unassigned" : W(c.assignedFacultyEmail);
         TextOutW(hdc, sub1.left + 16, sub1.top + 38, wCourse.c_str(), static_cast<int>(wCourse.size()));
         TextOutW(hdc, sub1.left + 16, sub1.top + 98, wSec.c_str(), static_cast<int>(wSec.size()));
         TextOutW(hdc, sub1.left + 16, sub1.top + 158, wFac.c_str(), static_cast<int>(wFac.size()));
@@ -3924,8 +4460,8 @@ void NativeDesktopApp::renderFacultySectionTimingTab(HDC hdc, int width, int /*h
 
         SetTextColor(hdc, RGB(15, 23, 42));
         SelectObject(hdc, m_fontBold);
-        std::wstring wRoom(c.labRoom.begin(), c.labRoom.end());
-        std::wstring wTiming(c.scheduleTiming.begin(), c.scheduleTiming.end());
+        std::wstring wRoom = W(c.labRoom);
+        std::wstring wTiming = W(c.scheduleTiming);
         std::wstring wEnrolled = std::to_wstring(c.enrolledStudentIds.size()) + L" Students Enrolled";
         TextOutW(hdc, sub2.left + 16, sub2.top + 38, wRoom.c_str(), static_cast<int>(wRoom.size()));
         TextOutW(hdc, sub2.left + 16, sub2.top + 98, wTiming.c_str(), static_cast<int>(wTiming.size()));
@@ -4004,16 +4540,16 @@ void NativeDesktopApp::renderFacultyStudentsTab(HDC hdc, int width, int height) 
 
             SetTextColor(hdc, RGB(15, 23, 42));
             SelectObject(hdc, m_fontRegular);
-            std::wstring wEmail(st.email.begin(), st.email.end());
-            std::wstring wReg(st.registrationNumber.begin(), st.registrationNumber.end());
-            std::wstring wClass(rows[facStuStart + i].classLabel.begin(), rows[facStuStart + i].classLabel.end());
-            std::wstring wMac(st.macAddress.begin(), st.macAddress.end());
-            std::wstring wIp(st.ipOrHostname.begin(), st.ipOrHostname.end());
-            TextOutW(hdc, 35, rowY + 8, wEmail.c_str(), static_cast<int>(wEmail.size()));
-            TextOutW(hdc, 230, rowY + 8, wReg.c_str(), static_cast<int>(wReg.size()));
-            TextOutW(hdc, 380, rowY + 8, wClass.c_str(), static_cast<int>(wClass.size()));
-            TextOutW(hdc, 580, rowY + 8, wMac.c_str(), static_cast<int>(wMac.size()));
-            TextOutW(hdc, 770, rowY + 8, wIp.c_str(), static_cast<int>(wIp.size()));
+            std::wstring wEmail = W(st.email);
+            std::wstring wReg = W(st.registrationNumber);
+            std::wstring wClass = W(rows[facStuStart + i].classLabel);
+            std::wstring wMac = W(st.macAddress);
+            std::wstring wIp = W(st.ipOrHostname);
+            drawCellText(hdc, 35, rowY + 8, 225, wEmail, m_fontRegular, RGB(15, 23, 42));
+            drawCellText(hdc, 230, rowY + 8, 375, wReg, m_fontRegular, RGB(15, 23, 42));
+            drawCellText(hdc, 380, rowY + 8, 575, wClass, m_fontRegular, RGB(15, 23, 42));
+            drawCellText(hdc, 580, rowY + 8, 765, wMac, m_fontRegular, RGB(15, 23, 42));
+            drawCellText(hdc, 770, rowY + 8, width - 315, wIp, m_fontRegular, RGB(15, 23, 42));
 
             RECT statusPillRc = {width - 310, rowY + 6, width - 215, rowY + 28};
             if (st.isActive) {
@@ -4027,6 +4563,7 @@ void NativeDesktopApp::renderFacultyStudentsTab(HDC hdc, int width, int height) 
 
     int facStuPageBarY = -1;
     drawListPager(hdc, tableY, facStuVisible, 36, m_facultyStudentsPageIndex, rows.size(), facStuPageSize, facStuPageBarY);
+    kbAddPager();
 }
 
 void NativeDesktopApp::renderFacultyControlsTab(HDC hdc, int width, int /*height*/) {
@@ -4047,26 +4584,32 @@ void NativeDesktopApp::renderFacultyControlsTab(HDC hdc, int width, int /*height
     SelectObject(hdc, m_fontRegular);
     TextOutW(hdc, cardX + 30, cardY + 54, L"Execute global classroom restrictions, remote screen takeovers, and announcements", 81);
 
-    // 2-Row Control Action Buttons
+    // 2-Row Control Action Buttons (Phase 7: keyboard twins fire the same).
     // Row 1
     RECT btnLockRc = {cardX + 30, cardY + 100, cardX + 230, cardY + 144};
     drawModernButton(hdc, btnLockRc, L"🔒 Lock All Screens", RGB(239, 68, 68), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(btnLockRc, [this]() { promptVeyonLockAll(); });
 
     RECT btnUnlockRc = {cardX + 250, cardY + 100, cardX + 450, cardY + 144};
     drawModernButton(hdc, btnUnlockRc, L"🔓 Unlock All", RGB(16, 185, 129), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(btnUnlockRc, [this]() { promptVeyonUnlockAll(); });
 
     RECT btnEnforceRc = {cardX + 470, cardY + 100, cardX + 680, cardY + 144};
     drawModernButton(hdc, btnEnforceRc, L"⚡ Enforce Lab Rules", RGB(124, 58, 237), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(btnEnforceRc, [this]() { promptVeyonEnforceRules(); });
 
     // Row 2
     RECT btnMsgRc = {cardX + 30, cardY + 160, cardX + 230, cardY + 204};
     drawModernButton(hdc, btnMsgRc, L"💬 Send Announcement", RGB(13, 148, 136), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(btnMsgRc, [this]() { promptVeyonSendMessage(-1); });
 
     RECT btnUrlRc = {cardX + 250, cardY + 160, cardX + 450, cardY + 204};
     drawModernButton(hdc, btnUrlRc, L"🌐 Remote Launch URL", RGB(79, 70, 229), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(btnUrlRc, [this]() { promptVeyonOpenUrl(-1); });
 
     RECT btnPwrRc = {cardX + 470, cardY + 160, cardX + 680, cardY + 204};
     drawModernButton(hdc, btnPwrRc, L"⚡ Reboot Lab PCs", RGB(217, 119, 6), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(btnPwrRc, [this]() { promptVeyonPowerAction(-1); });
 
     // Policy Checklist Summary
     RECT infoRc = {cardX + 30, cardY + 225, cardX + cardW - 30, cardY + 360};
@@ -4121,18 +4664,30 @@ void NativeDesktopApp::renderFacultyHandRaisesTab(HDC hdc, int width, int /*heig
 
             SetTextColor(hdc, RGB(15, 23, 42));
             SelectObject(hdc, m_fontBold);
-            std::wstring wStud = std::wstring(h.fullName.begin(), h.fullName.end()) + L" (" + std::wstring(h.registrationNumber.begin(), h.registrationNumber.end()) + L")";
-            TextOutW(hdc, 35, rowY + 10, wStud.c_str(), static_cast<int>(wStud.size()));
+            std::wstring wStud = W(h.fullName) + L" (" + W(h.registrationNumber) + L")";
+            drawCellText(hdc, 35, rowY + 10, 345, wStud, m_fontBold, RGB(15, 23, 42));
 
             SelectObject(hdc, m_fontRegular);
-            std::wstring wClass(h.className.begin(), h.className.end());
-            TextOutW(hdc, 350, rowY + 10, wClass.c_str(), static_cast<int>(wClass.size()));
+            std::wstring wClass = W(h.className);
+            drawCellText(hdc, 350, rowY + 10, 645, wClass, m_fontRegular, RGB(15, 23, 42));
             int64_t ageMin = (h.raisedAtMs > 0 && nowMs > h.raisedAtMs) ? ((nowMs - h.raisedAtMs) / 60000) : 0;
             std::wstring wAge = (ageMin <= 0) ? L"Just now" : (std::to_wstring(ageMin) + L" min ago");
-            TextOutW(hdc, 650, rowY + 10, wAge.c_str(), static_cast<int>(wAge.size()));
+            drawCellText(hdc, 650, rowY + 10, 1045, wAge, m_fontRegular, RGB(15, 23, 42));
 
             RECT assistRc = {1050, rowY + 6, 1180, rowY + 34};
             drawModernButton(hdc, assistRc, L"✋ Assist", RGB(37, 99, 235), RGB(255, 255, 255), m_fontSmallBold ? m_fontSmallBold : m_fontBold, 6);
+            {
+                // Phase 7: keyboard twin (stable userId, same lowerHandRaise call).
+                std::string uid = h.userId;
+                kbAdd(assistRc, [this, uid]() {
+                    auto res = KmsApiClient::instance().lowerHandRaise(uid);
+                    if (!res.isOk()) {
+                        std::wstring wErr = W(res.error());
+                        MessageBoxW(m_hwnd, (L"Could not resolve hand request:\n\n" + wErr).c_str(), L"Error", MB_OK | MB_ICONERROR);
+                    }
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                });
+            }
 
             rowY += 40;
         }
@@ -4147,6 +4702,7 @@ void NativeDesktopApp::renderFacultyHandRaisesTab(HDC hdc, int width, int /*heig
 
     int handPageBarY = -1;
     drawListPager(hdc, tableY, handVisible, 40, m_handRaisePageIndex, hands.size(), handPageSize, handPageBarY);
+    kbAddPager();
 }
 
 void NativeDesktopApp::renderFacultyProfileTab(HDC hdc, int width, int /*height*/) {
@@ -4169,7 +4725,7 @@ void NativeDesktopApp::renderFacultyProfileTab(HDC hdc, int width, int /*height*
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontHeader);
-    std::wstring wName = m_authFullName.empty() ? L"Faculty Member" : std::wstring(m_authFullName.begin(), m_authFullName.end());
+    std::wstring wName = m_authFullName.empty() ? L"Faculty Member" : W(m_authFullName);
     TextOutW(hdc, cardX + 110, cardY + 42, wName.c_str(), static_cast<int>(wName.size()));
 
     RECT roleTagRc = {cardX + 110, cardY + 68, cardX + 310, cardY + 92};
@@ -4184,7 +4740,7 @@ void NativeDesktopApp::renderFacultyProfileTab(HDC hdc, int width, int /*height*
     TextOutW(hdc, sub1.left + 14, sub1.top + 10, L"KARUNYA MAIL ADDRESS", 21);
     SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontBold);
-    std::wstring wMail(m_authEmail.begin(), m_authEmail.end());
+    std::wstring wMail = W(m_authEmail);
     TextOutW(hdc, sub1.left + 14, sub1.top + 32, wMail.c_str(), static_cast<int>(wMail.size()));
 
     RECT sub2 = {cardX + (cardW / 2) + 10, gridY, cardX + cardW - 24, gridY + 64};
@@ -4196,7 +4752,7 @@ void NativeDesktopApp::renderFacultyProfileTab(HDC hdc, int width, int /*height*
     SelectObject(hdc, m_fontBold);
     // Phase 6: department from the worker-refreshed authoritative profile.
     std::string deptStr = m_authProfile.department.empty() ? "-" : m_authProfile.department;
-    std::wstring wDept(deptStr.begin(), deptStr.end());
+    std::wstring wDept = W(deptStr);
     TextOutW(hdc, sub2.left + 14, sub2.top + 32, wDept.c_str(), static_cast<int>(wDept.size()));
 
     RECT sub3 = {cardX + 24, gridY + 76, cardX + (cardW / 2) - 10, gridY + 140};
@@ -4211,7 +4767,7 @@ void NativeDesktopApp::renderFacultyProfileTab(HDC hdc, int width, int /*height*
         // Phase 6: cached classes (no paint-path fetch).
         const ClassModel* profOwn = pickOwnClass(m_cachedClasses, m_authEmail);
         if (profOwn != nullptr) {
-            wSection = std::wstring(profOwn->courseCode.begin(), profOwn->courseCode.end()) + L" — " + std::wstring(profOwn->section.begin(), profOwn->section.end());
+            wSection = W(profOwn->courseCode) + L" — " + W(profOwn->section);
         } else {
             wSection = L"No assigned class";
         }
@@ -4230,13 +4786,16 @@ void NativeDesktopApp::renderFacultyProfileTab(HDC hdc, int width, int /*height*
     // Change Password Button
     RECT btnPassRc = {cardX + 24, cardY + cardH - 58, cardX + 224, cardY + cardH - 18};
     drawModernButton(hdc, btnPassRc, L"🔑 Change Password", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(btnPassRc, [this]() { promptChangePasswordModal(); });
 }
 
 void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
-    int modalW = (width - 60 < 1160) ? (width - 60) : 1160;
-    int modalH = (height - 60 < 780) ? (height - 60) : 780;
-    int modalX = (width - modalW) / 2;
-    int modalY = (height - modalH) / 2;
+    // Phase 7: single geometry source shared with hit-testing (fixes the
+    // historical 1–6px drift between drawn and clickable rects).
+    const FocusModalLayout L = focusModalLayout(width, height);
+    if (!L.valid) return;
+    const int modalW = L.modalW, modalH = L.modalH, modalX = L.modalX, modalY = L.modalY;
+    const int streamW = L.streamW, streamH = L.streamH, streamX = L.streamX, streamY = L.streamY;
 
     // Translucent Backdrop
     RECT backdropRc = {0, 0, width, height};
@@ -4258,7 +4817,7 @@ void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
     std::string stationName = (m_focusStationIndex >= 0 && m_focusStationIndex < (int)m_stations.size())
                                   ? m_stations[m_focusStationIndex].hostname + " (" + m_stations[m_focusStationIndex].studentName + ")"
                                   : "WORKSTATION";
-    std::wstring wTitle = L"Student Screen Stream — " + std::wstring(stationName.begin(), stationName.end());
+    std::wstring wTitle = L"Student Screen Stream — " + W(stationName);
     TextOutW(hdc, modalX + 24, modalY + 16, wTitle.c_str(), static_cast<int>(wTitle.size()));
 
     bool isStLocked = (m_focusStationIndex >= 0 && m_focusStationIndex < (int)m_stations.size())
@@ -4299,28 +4858,18 @@ void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
             SetTextColor(hdc, oit->second.ok ? RGB(5, 150, 105) : RGB(220, 38, 38));
             SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
             std::wstring wOut = (oit->second.ok ? L"Last command: " : L"Last command failed: ") +
-                                std::wstring(oit->second.text.begin(), oit->second.text.end());
+                                W(oit->second.text);
             RECT outRc = {modalX + 24, modalY + 36, modalX + modalW - 340, modalY + 52};
             DrawTextW(hdc, wOut.c_str(), -1, &outRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
     }
 
-    // Close Button "✕"
-    RECT closeRc = {modalX + modalW - 46, modalY + 12, modalX + modalW - 14, modalY + 42};
+    // Close Button "✕" (shared rect — identical in hit-testing).
+    RECT closeRc = L.closeBtn.toWin();
     drawModernButton(hdc, closeRc, L"✕", RGB(241, 245, 249), RGB(71, 85, 105), m_fontBold, 8, RGB(203, 213, 225));
 
-    int availW = modalW - 40;
-    int availH = modalH - 130;
-
-    int streamW = availW;
-    int streamH = availW * 9 / 16;
-    if (streamH > availH) {
-        streamH = availH;
-        streamW = availH * 16 / 9;
-    }
-
-    int streamX = modalX + 20 + (availW - streamW) / 2;
-    int streamY = modalY + 62 + (availH - streamH) / 2;
+    // (streamW/streamH/streamX/streamY come from focusModalLayout above; the
+    // 16:9 letterbox math lives in exactly one place now.)
 
     RECT viewBounds = {modalX + 20, modalY + 62, modalX + modalW - 20, modalY + modalH - 68};
     drawSoftCard(hdc, viewBounds, 12, RGB(15, 23, 42), RGB(30, 41, 59));
@@ -4336,15 +4885,22 @@ void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
         auto focusFsNow = api::FrameRefreshManager::instance().frameStatus(focusDevId);
         focusVis = classifyTile(m_stations[m_focusStationIndex], focusFsNow);
     }
-    std::vector<uint8_t> focusBgra;
     int focusW = 0, focusH = 0;
+    const uint8_t* focusPx = nullptr;
+    DecodedEntry focusDecoded;
     bool focusHasPixels = false;
     if (focusVis.showFrame && !focusDevId.empty()) {
         auto cachedOpt = api::FrameRefreshManager::instance().getCachedFrame(focusDevId);
         if (cachedOpt && !cachedOpt->data.empty()) {
             int hintW = cachedOpt->width > 0 ? cachedOpt->width : 0;
             int hintH = cachedOpt->height > 0 ? cachedOpt->height : 0;
-            focusHasPixels = decodeFrameBgra(cachedOpt->data, hintW, hintH, focusBgra, focusW, focusH);
+            // Phase 7: decode once per distinct frame (not once per paint).
+            if (getDecodedFrame(focusDevId, cachedOpt->timestampMs, hintW, hintH, cachedOpt->data, focusDecoded)) {
+                focusHasPixels = true;
+                focusW = focusDecoded.width;
+                focusH = focusDecoded.height;
+                focusPx = focusDecoded.bgra.data();
+            }
         }
     }
 
@@ -4362,7 +4918,7 @@ void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
         SetBrushOrgEx(hdc, 0, 0, nullptr);
         StretchDIBits(hdc, streamX, streamY, streamW, streamH,
                       0, 0, focusW, focusH,
-                      focusBgra.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
+                      focusPx, &bmi, DIB_RGB_COLORS, SRCCOPY);
         rendered = true;
     }
 
@@ -4422,21 +4978,45 @@ void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
         DrawTextW(hdc, L"All user inputs and desktop interaction are secured. Remote policy enforced.", -1, &lockSubRc, DT_CENTER | DT_SINGLELINE);
     }
 
-    // Bottom Action Buttons (Radius 8)
-    RECT btnLockRc = {modalX + 20, modalY + modalH - 56, modalX + 180, modalY + modalH - 16};
+    // Bottom Action Buttons (Radius 8) — shared rects, identical in hit-testing.
+    // Phase 7: keyboard twins capture the focused station index.
+    const int fIdx = m_focusStationIndex;
+    RECT btnLockRc = L.lockBtn.toWin();
     drawModernButton(hdc, btnLockRc, isStLocked ? L"🔓 Unlock Station" : L"🔒 Lock Workstation", isStLocked ? RGB(16, 185, 129) : RGB(239, 68, 68), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(L.lockBtn, [this, fIdx, isStLocked]() {
+        if (fIdx < 0 || fIdx >= static_cast<int>(m_stations.size())) return;
+        if (isStLocked) promptVeyonUnlockSingle(fIdx);
+        else promptVeyonLockSingle(fIdx);
+    });
 
-    RECT btnCtrlRc = {modalX + 190, modalY + modalH - 56, modalX + 360, modalY + modalH - 16};
+    RECT btnCtrlRc = L.ctrlBtn.toWin();
     drawModernButton(hdc, btnCtrlRc, m_isRemoteControlActive ? L"🛑 Release Takeover" : L"🎮 Remote Takeover", m_isRemoteControlActive ? RGB(217, 119, 6) : RGB(79, 70, 229), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(L.ctrlBtn, [this, fIdx]() {
+        if (fIdx < 0 || fIdx >= static_cast<int>(m_stations.size())) return;
+        promptVeyonRemoteControl(fIdx);
+    });
 
-    RECT btnMsgRc = {modalX + 370, modalY + modalH - 56, modalX + 530, modalY + modalH - 16};
+    RECT btnMsgRc = L.msgBtn.toWin();
     drawModernButton(hdc, btnMsgRc, L"💬 Send Message", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(L.msgBtn, [this, fIdx]() {
+        if (fIdx < 0 || fIdx >= static_cast<int>(m_stations.size())) return;
+        promptVeyonSendMessage(fIdx);
+    });
 
-    RECT btnUrlRc = {modalX + 540, modalY + modalH - 56, modalX + 700, modalY + modalH - 16};
+    RECT btnUrlRc = L.urlBtn.toWin();
     drawModernButton(hdc, btnUrlRc, L"🌐 Launch URL", RGB(13, 148, 136), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(L.urlBtn, [this, fIdx]() {
+        if (fIdx < 0 || fIdx >= static_cast<int>(m_stations.size())) return;
+        promptVeyonOpenUrl(fIdx);
+    });
 
-    RECT btnPwrRc = {modalX + 710, modalY + modalH - 56, modalX + 870, modalY + modalH - 16};
+    RECT btnPwrRc = L.pwrBtn.toWin();
     drawModernButton(hdc, btnPwrRc, L"⚡ Reboot PC", RGB(217, 119, 6), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(L.pwrBtn, [this, fIdx]() {
+        if (fIdx < 0 || fIdx >= static_cast<int>(m_stations.size())) return;
+        promptVeyonPowerAction(fIdx);
+    });
+    kbAdd(L.closeBtn, [this]() { closeFocusModal(); });
 }
 
 // ==========================================
@@ -4478,8 +5058,8 @@ void NativeDesktopApp::renderStudentSessionTab(HDC hdc, int width, int /*height*
     RECT activeBadgeRc = {cardX + cardW - 260, cardY + 22, cardX + cardW - 30, cardY + 48};
     drawPillBadge(hdc, activeBadgeRc, L"● LIVE SESSION MONITORED", RGB(236, 253, 245), RGB(5, 150, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 12);
 
-    auto classesRes = KmsApiClient::instance().getAllClasses();
-    auto classes = classesRes.valueOr({});
+    // Phase 7: cached classes (paint performs zero network I/O).
+    const std::vector<ClassModel>& classes = m_cachedClasses;
     if (classes.empty()) {
         SetTextColor(hdc, RGB(100, 116, 139));
         SelectObject(hdc, m_fontRegular);
@@ -4505,9 +5085,9 @@ void NativeDesktopApp::renderStudentSessionTab(HDC hdc, int width, int /*height*
 
         SetTextColor(hdc, RGB(15, 23, 42));
         SelectObject(hdc, m_fontBold);
-        std::wstring wCourse = std::wstring(c.courseCode.begin(), c.courseCode.end()) + L" — " + std::wstring(c.courseName.begin(), c.courseName.end());
-        std::wstring wSec = std::wstring(c.section.begin(), c.section.end());
-        std::wstring wFac = c.assignedFacultyEmail.empty() ? L"Assigned Faculty" : std::wstring(c.assignedFacultyEmail.begin(), c.assignedFacultyEmail.end());
+        std::wstring wCourse = W(c.courseCode) + L" — " + W(c.courseName);
+        std::wstring wSec = W(c.section);
+        std::wstring wFac = c.assignedFacultyEmail.empty() ? L"Assigned Faculty" : W(c.assignedFacultyEmail);
         TextOutW(hdc, sub1.left + 16, sub1.top + 34, wCourse.c_str(), static_cast<int>(wCourse.size()));
         TextOutW(hdc, sub1.left + 16, sub1.top + 90, wSec.c_str(), static_cast<int>(wSec.size()));
         TextOutW(hdc, sub1.left + 16, sub1.top + 146, wFac.c_str(), static_cast<int>(wFac.size()));
@@ -4521,20 +5101,21 @@ void NativeDesktopApp::renderStudentSessionTab(HDC hdc, int width, int /*height*
 
         SetTextColor(hdc, RGB(15, 23, 42));
         SelectObject(hdc, m_fontBold);
-        std::wstring wRoom(c.labRoom.begin(), c.labRoom.end());
-        std::wstring wTiming(c.scheduleTiming.begin(), c.scheduleTiming.end());
+        std::wstring wRoom = W(c.labRoom);
+        std::wstring wTiming = W(c.scheduleTiming);
         TextOutW(hdc, sub2.left + 16, sub2.top + 34, wRoom.c_str(), static_cast<int>(wRoom.size()));
         TextOutW(hdc, sub2.left + 16, sub2.top + 90, wTiming.c_str(), static_cast<int>(wTiming.size()));
         TextOutW(hdc, sub2.left + 16, sub2.top + 146, L"Active (Alt+Tab & Clipboard Locked)", 36);
     }
 
-    // Interactive Raise Hand Button
+    // Interactive Raise Hand Button (Phase 7: keyboard twin).
     RECT btnHandRc = {cardX + 30, cardY + 270, cardX + 330, cardY + 315};
     if (m_studentHandRaised) {
         drawModernButton(hdc, btnHandRc, L"✋ Hand Raised (Faculty Notified)", RGB(217, 119, 6), RGB(255, 255, 255), m_fontBold, 8);
     } else {
         drawModernButton(hdc, btnHandRc, L"✋ Raise Hand / Ask Help", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
     }
+    kbAdd(btnHandRc, [this]() { toggleStudentHandRaise(); });
 }
 
 void NativeDesktopApp::renderStudentRulesTab(HDC hdc, int width, int /*height*/) {
@@ -4591,7 +5172,7 @@ void NativeDesktopApp::renderStudentRulesTab(HDC hdc, int width, int /*height*/)
         : (monitored ? L"• Screen Monitoring: ACTIVE — your screen is visible to the invigilator"
                      : L"• Screen Monitoring: PAUSED by session policy");
     TextOutW(hdc, cardX + 30, cardY + 285, monStatus.c_str(), static_cast<int>(monStatus.size()));
-    std::wstring sessStatus = hasSession ? (L"• Active Session: " + std::wstring(m_studentSession.title.begin(), m_studentSession.title.end()))
+    std::wstring sessStatus = hasSession ? (L"• Active Session: " + W(m_studentSession.title))
                                          : L"• Active Session: none — sign in during a scheduled exam";
     TextOutW(hdc, cardX + 30, cardY + 310, sessStatus.c_str(), static_cast<int>(sessStatus.size()));
 }
@@ -4610,25 +5191,27 @@ void NativeDesktopApp::renderStudentTelemetryTab(HDC hdc, int width, int /*heigh
     SelectObject(hdc, m_fontHeader);
     TextOutW(hdc, cardX + 30, cardY + 24, L"Local Workstation Telemetry & Network Identity", 46);
 
-    auto studentOpt = KmsApiClient::instance().getMe();
-    std::string regNo = studentOpt.isOk() ? studentOpt.value().registrationNumber : "-";
-    std::string mac = studentOpt.isOk() && !studentOpt.value().macAddress.empty() ? studentOpt.value().macAddress : "-";
-    std::string ip = studentOpt.isOk() && !studentOpt.value().ipOrHostname.empty() ? studentOpt.value().ipOrHostname : "-";
-    std::string assignedClass = studentOpt.isOk() && !studentOpt.value().assignedClassName.empty() ? studentOpt.value().assignedClassName : "-";
+    // Phase 7: authoritative profile snapshot (worker-refreshed); paint
+    // performs zero network I/O.
+    const AuthModel& prof = m_authProfile;
+    std::string regNo = prof.registrationNumber.empty() ? "-" : prof.registrationNumber;
+    std::string mac = prof.macAddress.empty() ? "-" : prof.macAddress;
+    std::string ip = prof.ipOrHostname.empty() ? "-" : prof.ipOrHostname;
+    std::string assignedClass = prof.assignedClassName.empty() ? "-" : prof.assignedClassName;
 
     // 4 Metric Stat Cards
     int statW = (cardW - 80) / 2;
     RECT st1 = {cardX + 30, cardY + 70, cardX + 30 + statW, cardY + 175};
-    drawMetricStatCard(hdc, st1, L"WORKSTATION IP / HOSTNAME", std::wstring(ip.begin(), ip.end()), L"Ethernet Interface 1", RGB(37, 99, 235), L"💻");
+    drawMetricStatCard(hdc, st1, L"WORKSTATION IP / HOSTNAME", W(ip), L"Ethernet Interface 1", RGB(37, 99, 235), L"💻");
 
     RECT st2 = {cardX + 50 + statW, cardY + 70, cardX + cardW - 30, cardY + 175};
-    drawMetricStatCard(hdc, st2, L"PHYSICAL MAC ADDRESS", std::wstring(mac.begin(), mac.end()), L"Hardware Bound Identity", RGB(124, 58, 237), L"🔒");
+    drawMetricStatCard(hdc, st2, L"PHYSICAL MAC ADDRESS", W(mac), L"Hardware Bound Identity", RGB(124, 58, 237), L"🔒");
 
     RECT st3 = {cardX + 30, cardY + 190, cardX + 30 + statW, cardY + 295};
-    drawMetricStatCard(hdc, st3, L"STUDENT REGISTER NUMBER", std::wstring(regNo.begin(), regNo.end()), L"University Student Database", RGB(5, 150, 105), L"🎓");
+    drawMetricStatCard(hdc, st3, L"STUDENT REGISTER NUMBER", W(regNo), L"University Student Database", RGB(5, 150, 105), L"🎓");
 
     RECT st4 = {cardX + 50 + statW, cardY + 190, cardX + cardW - 30, cardY + 295};
-    drawMetricStatCard(hdc, st4, L"ASSIGNED LAB CLASS", std::wstring(assignedClass.begin(), assignedClass.end()), L"Class Enrollment", RGB(16, 185, 129), L"\u25CB");
+    drawMetricStatCard(hdc, st4, L"ASSIGNED LAB CLASS", W(assignedClass), L"Class Enrollment", RGB(16, 185, 129), L"\u25CB");
 
     // Phase 2 (KMS-D-017): live enforcement state instead of a static caption.
     std::wstring liveLine = m_studentSession.active
@@ -4657,16 +5240,18 @@ void NativeDesktopApp::renderStudentProfileTab(HDC hdc, int width, int /*height*
     RECT avRc = {cardX + 40, cardY + 36, cardX + 96, cardY + 92};
     drawModernButton(hdc, avRc, L"ST", RGB(5, 150, 105), RGB(255, 255, 255), m_fontHeader, 28);
 
-    auto studentOpt = KmsApiClient::instance().getMe();
-    std::string regNo = studentOpt.isOk() ? studentOpt.value().registrationNumber : "-";
-    std::string mac = studentOpt.isOk() && !studentOpt.value().macAddress.empty() ? studentOpt.value().macAddress : "-";
-    std::string ip = studentOpt.isOk() && !studentOpt.value().ipOrHostname.empty() ? studentOpt.value().ipOrHostname : "-";
-    std::string assignedClass = studentOpt.isOk() && !studentOpt.value().assignedClassName.empty() ? studentOpt.value().assignedClassName : "Unassigned";
+    // Phase 7: authoritative profile snapshot (worker-refreshed); paint
+    // performs zero network I/O.
+    const AuthModel& prof = m_authProfile;
+    std::string regNo = prof.registrationNumber.empty() ? "-" : prof.registrationNumber;
+    std::string mac = prof.macAddress.empty() ? "-" : prof.macAddress;
+    std::string ip = prof.ipOrHostname.empty() ? "-" : prof.ipOrHostname;
+    std::string assignedClass = prof.assignedClassName.empty() ? "Unassigned" : prof.assignedClassName;
 
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontHeader);
-    std::wstring wName = m_authFullName.empty() ? L"Enrolled Student" : std::wstring(m_authFullName.begin(), m_authFullName.end());
+    std::wstring wName = m_authFullName.empty() ? L"Enrolled Student" : W(m_authFullName);
     TextOutW(hdc, cardX + 110, cardY + 42, wName.c_str(), static_cast<int>(wName.size()));
 
     RECT roleTagRc = {cardX + 110, cardY + 68, cardX + 290, cardY + 92};
@@ -4681,7 +5266,7 @@ void NativeDesktopApp::renderStudentProfileTab(HDC hdc, int width, int /*height*
     TextOutW(hdc, sub1.left + 14, sub1.top + 10, L"KARUNYA MAIL ADDRESS", 21);
     SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontBold);
-    std::wstring wMail(m_authEmail.begin(), m_authEmail.end());
+    std::wstring wMail = W(m_authEmail);
     TextOutW(hdc, sub1.left + 14, sub1.top + 32, wMail.c_str(), static_cast<int>(wMail.size()));
 
     RECT sub2 = {cardX + (cardW / 2) + 10, gridY, cardX + cardW - 24, gridY + 64};
@@ -4691,7 +5276,7 @@ void NativeDesktopApp::renderStudentProfileTab(HDC hdc, int width, int /*height*
     TextOutW(hdc, sub2.left + 14, sub2.top + 10, L"STUDENT REGISTER NUMBER", 23);
     SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontBold);
-    std::wstring wReg(regNo.begin(), regNo.end());
+    std::wstring wReg = W(regNo);
     TextOutW(hdc, sub2.left + 14, sub2.top + 32, wReg.c_str(), static_cast<int>(wReg.size()));
 
     RECT sub3 = {cardX + 24, gridY + 76, cardX + (cardW / 2) - 10, gridY + 140};
@@ -4701,7 +5286,7 @@ void NativeDesktopApp::renderStudentProfileTab(HDC hdc, int width, int /*height*
     TextOutW(hdc, sub3.left + 14, sub3.top + 10, L"ASSIGNED LAB CLASS", 18);
     SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontBold);
-    std::wstring wClass(assignedClass.begin(), assignedClass.end());
+    std::wstring wClass = W(assignedClass);
     TextOutW(hdc, sub3.left + 14, sub3.top + 32, wClass.c_str(), static_cast<int>(wClass.size()));
 
     RECT sub4 = {cardX + (cardW / 2) + 10, gridY + 76, cardX + cardW - 24, gridY + 140};
@@ -4711,12 +5296,13 @@ void NativeDesktopApp::renderStudentProfileTab(HDC hdc, int width, int /*height*
     TextOutW(hdc, sub4.left + 14, sub4.top + 10, L"WORKSTATION IDENTITY", 20);
     SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontBold);
-    std::wstring wMac(mac.begin(), mac.end());
+    std::wstring wMac = W(mac);
     TextOutW(hdc, sub4.left + 14, sub4.top + 32, wMac.c_str(), static_cast<int>(wMac.size()));
 
     // Change Password Button
     RECT btnPassRc = {cardX + 24, cardY + cardH - 58, cardX + 224, cardY + cardH - 18};
     drawModernButton(hdc, btnPassRc, L"🔑 Change Password", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
+    kbAdd(btnPassRc, [this]() { promptChangePasswordModal(); });
 }
 
 // =========================================================================
@@ -4729,6 +5315,12 @@ struct KmsModalState {
     bool isOpen{true};
     bool confirmed{false};
     KmsModalConfig* config{nullptr};
+    // Phase 7: vertical scrolling for short screens. Child origins are
+    // captured after onInit; scrolling re-seats every child HWND by the
+    // same offset, so tab order and hit-testing keep working.
+    int scrollY{0};
+    int scrollMax{0};
+    std::vector<std::pair<HWND, RECT>> childOrigins;
 };
 
 struct KmsModalConfig {
@@ -4745,10 +5337,70 @@ struct KmsModalConfig {
     std::function<void(HWND hDlg, int controlId)> onCommand;
 };
 
+static void kmsModalApplyScroll(HWND hwnd, KmsModalState* state, int newY) {
+    if (!state) return;
+    if (newY < 0) newY = 0;
+    if (newY > state->scrollMax) newY = state->scrollMax;
+    if (newY == state->scrollY) return;
+    state->scrollY = newY;
+    HDWP defer = BeginDeferWindowPos(static_cast<int>(state->childOrigins.size()));
+    for (const auto& [child, orig] : state->childOrigins) {
+        if (!IsWindow(child)) continue;
+        if (defer) {
+            defer = DeferWindowPos(defer, child, nullptr, orig.left, orig.top - newY, 0, 0,
+                                   SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE);
+        } else {
+            SetWindowPos(child, nullptr, orig.left, orig.top - newY, 0, 0,
+                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE);
+        }
+    }
+    if (defer) EndDeferWindowPos(defer);
+    SetScrollPos(hwnd, SB_VERT, newY, TRUE);
+}
+
 static LRESULT CALLBACK KmsModalWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     auto* state = reinterpret_cast<KmsModalState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 
     switch (msg) {
+    case WM_VSCROLL: {
+        if (!state || state->scrollMax <= 0) break;
+        int y = state->scrollY;
+        RECT cr{};
+        GetClientRect(hwnd, &cr);
+        int page = (cr.bottom - cr.top) > 40 ? (cr.bottom - cr.top) - 40 : 40;
+        switch (LOWORD(wParam)) {
+        case SB_LINEUP: y -= 30; break;
+        case SB_LINEDOWN: y += 30; break;
+        case SB_PAGEUP: y -= page; break;
+        case SB_PAGEDOWN: y += page; break;
+        case SB_THUMBTRACK:
+        case SB_THUMBPOSITION: y = static_cast<int>(HIWORD(wParam)); break;
+        case SB_TOP: y = 0; break;
+        case SB_BOTTOM: y = state->scrollMax; break;
+        default: break;
+        }
+        kmsModalApplyScroll(hwnd, state, y);
+        return 0;
+    }
+    case WM_MOUSEWHEEL: {
+        if (state && state->scrollMax > 0) {
+            int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+            int lines = (delta >= 0 ? 1 : -1) * 3 * 20;
+            kmsModalApplyScroll(hwnd, state, state->scrollY - lines);
+            return 0;
+        }
+        break;
+    }
+    case WM_KEYDOWN: {
+        // Phase 7: Escape cancels (standard dialog contract); Enter on a
+        // non-default control must not double-fire the commit button.
+        if (wParam == VK_ESCAPE) {
+            if (state) state->confirmed = false;
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        break;
+    }
     case WM_COMMAND: {
         int id = LOWORD(wParam);
         if (id == IDD_BTN_CANCEL || id == IDCANCEL) {
@@ -4797,6 +5449,15 @@ static LRESULT CALLBACK KmsModalWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
     }
     case WM_CTLCOLORSTATIC: {
         HDC hdcStatic = (HDC)wParam;
+        HWND hwndCtl = (HWND)lParam;
+        wchar_t clsName[32] = {0};
+        GetClassNameW(hwndCtl, clsName, 32);
+        if (_wcsicmp(clsName, L"Edit") == 0) {
+            SetBkColor(hdcStatic, RGB(248, 250, 252));
+            SetTextColor(hdcStatic, RGB(51, 65, 85));
+            static HBRUSH hbrRo = CreateSolidBrush(RGB(248, 250, 252));
+            return (LRESULT)hbrRo;
+        }
         SetBkColor(hdcStatic, RGB(255, 255, 255));
         SetTextColor(hdcStatic, RGB(30, 41, 59));
         return (LRESULT)GetStockObject(WHITE_BRUSH);
@@ -4825,15 +5486,26 @@ static void ensureModalClassRegistered(HINSTANCE hInstance) {
 static bool runKmsModalDialog(KmsModalConfig config) {
     ensureModalClassRegistered(config.hInstance);
 
-    int posX = (GetSystemMetrics(SM_CXSCREEN) - config.width) / 2;
-    int posY = (GetSystemMetrics(SM_CYSCREEN) - config.height) / 2;
+    // Phase 7: fit inside the work area so dialogs stay usable on short
+    // screens; oversized content scrolls instead of clipping controls away.
+    RECT workArea{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    {
+        RECT wa{};
+        if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0)) workArea = wa;
+    }
+    const int areaW = workArea.right - workArea.left;
+    const int areaH = workArea.bottom - workArea.top;
+    const layout::DialogPlacement place =
+        layout::fitCenteredDialog(config.width, config.height, areaW, areaH);
+    int posX = workArea.left + place.x;
+    int posY = workArea.top + place.y;
 
     HWND hDlg = CreateWindowExW(
         WS_EX_DLGMODALFRAME | WS_EX_TOPMOST,
         L"KmsModalDialogClass",
         config.title.c_str(),
-        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-        posX, posY, config.width, config.height,
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE | WS_VSCROLL,
+        posX, posY, place.w, place.h,
         config.parentHwnd, nullptr, config.hInstance, nullptr
     );
 
@@ -4847,6 +5519,39 @@ static bool runKmsModalDialog(KmsModalConfig config) {
 
     if (config.onInit) {
         config.onInit(hDlg);
+    }
+
+    // Measure content: if children extend past the client area, enable the
+    // scrollbar (scroll range = overflow). Otherwise hide it.
+    {
+        RECT clientRc{};
+        GetClientRect(hDlg, &clientRc);
+        const int clientH = clientRc.bottom - clientRc.top;
+        int contentBottom = 0;
+        HWND child = GetWindow(hDlg, GW_CHILD);
+        while (child) {
+            RECT cr{};
+            if (GetWindowRect(child, &cr)) {
+                POINT pt{cr.left, cr.top};
+                POINT pt2{cr.right, cr.bottom};
+                ScreenToClient(hDlg, &pt);
+                ScreenToClient(hDlg, &pt2);
+                RECT orig{pt.x, pt.y, pt2.x, pt2.y};
+                state.childOrigins.emplace_back(child, orig);
+                if (orig.bottom > contentBottom) contentBottom = orig.bottom;
+            }
+            child = GetWindow(child, GW_HWNDNEXT);
+        }
+        state.scrollMax = (contentBottom > clientH) ? (contentBottom - clientH) : 0;
+        SCROLLINFO si{};
+        si.cbSize = sizeof(si);
+        si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+        si.nMin = 0;
+        si.nMax = contentBottom;
+        si.nPage = static_cast<UINT>(clientH);
+        si.nPos = 0;
+        SetScrollInfo(hDlg, SB_VERT, &si, TRUE);
+        ShowScrollBar(hDlg, SB_VERT, state.scrollMax > 0 ? TRUE : FALSE);
     }
 
     EnableWindow(config.parentHwnd, FALSE);
@@ -4884,71 +5589,17 @@ static std::wstring promptOpenCsvFileDialog(HWND parentHwnd, const wchar_t* titl
     return L"";
 }
 
-static LRESULT CALLBACK KmsEditFrameProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR /*subId*/, DWORD_PTR /*refData*/) {
-    switch (msg) {
-    case WM_NCCALCSIZE: {
-        // Reserve a 2px non-client border band around the text area so the
-        // custom rounded frame below is never painted over by the edit itself.
-        // (A borderless edit's client area covers the whole window; without
-        // this the frame is invisible and inputs look broken.)
-        if (wParam) {
-            NCCALCSIZE_PARAMS* p = reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam);
-            p->rgrc[0].left += 2;
-            p->rgrc[0].top += 2;
-            p->rgrc[0].right -= 2;
-            p->rgrc[0].bottom -= 2;
-            return 0;
-        }
-        break;
-    }
-    case WM_NCPAINT: {
-        // Custom rounded glass frame; blue ring when focused, slate otherwise.
-        BOOL focused = (GetFocus() == hwnd);
-        HDC hdc = GetDCEx(hwnd, static_cast<HRGN>(nullptr), DCX_WINDOW);
-        if (hdc) {
-            RECT rc;
-            GetWindowRect(hwnd, &rc);
-            OffsetRect(&rc, -rc.left, -rc.top);
-            HPEN pen = CreatePen(PS_SOLID, focused ? 2 : 1, focused ? RGB(37, 99, 235) : RGB(203, 213, 225));
-            HGDIOBJ op = SelectObject(hdc, pen);
-            HGDIOBJ ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-            RoundRect(hdc, rc.left, rc.top, rc.right - 1, rc.bottom - 1, 12, 12);
-            SelectObject(hdc, op);
-            SelectObject(hdc, ob);
-            DeleteObject(pen);
-            ReleaseDC(hwnd, hdc);
-        }
-        return 0;
-    }
-    case WM_SETFOCUS:
-    case WM_KILLFOCUS: {
-        LRESULT res = DefSubclassProc(hwnd, msg, wParam, lParam);
-        RedrawWindow(hwnd, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW);
-        return res;
-    }
-    case WM_NCDESTROY:
-        RemoveWindowSubclass(hwnd, KmsEditFrameProc, 0);
-        break;
-    }
-    return DefSubclassProc(hwnd, msg, wParam, lParam);
-}
-
 static HWND createModernEdit(HWND hDlg, int x, int y, int w, int h, int ctrlId, HINSTANCE hInst, HFONT font, const wchar_t* placeholder = nullptr, const wchar_t* initialVal = L"", bool isPassword = false, bool isReadOnly = false) {
-    DWORD style = WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL;
+    DWORD exStyle = WS_EX_CLIENTEDGE;
+    DWORD style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | WS_BORDER;
     if (isPassword) style |= ES_PASSWORD;
     if (isReadOnly) style |= ES_READONLY;
-    HWND hEdit = CreateWindowExW(0, L"EDIT", initialVal ? initialVal : L"", style, x, y, w, h, hDlg, toHMenu(ctrlId), hInst, nullptr);
+    HWND hEdit = CreateWindowExW(exStyle, L"EDIT", initialVal ? initialVal : L"", style, x, y, w, h, hDlg, toHMenu(ctrlId), hInst, nullptr);
     if (font) SendMessageW(hEdit, WM_SETFONT, (WPARAM)font, TRUE);
-    SendMessageW(hEdit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(12, 10));
+    SendMessageW(hEdit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(8, 8));
     if (placeholder && placeholder[0]) {
         Edit_SetCueBannerTextFocused(hEdit, placeholder, TRUE);
     }
-    // Rounded glass frame: round the window itself and paint a custom border.
-    HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, 12, 12);
-    if (rgn) SetWindowRgn(hEdit, rgn, TRUE);
-    SetWindowSubclass(hEdit, KmsEditFrameProc, 0, 0);
-    // Force non-client recalc so WM_NCCALCSIZE reserves the border band.
-    SetWindowPos(hEdit, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
     return hEdit;
 }
 
@@ -5160,7 +5811,7 @@ void NativeDesktopApp::promptListViewModal(const std::wstring& title, AdminListV
                                            const std::wstring& statusOn, const std::wstring& statusOff,
                                            int& pageIndex) {
     HWND hSearch = nullptr, hSortCombo = nullptr, hDirCombo = nullptr, hStatusCombo = nullptr;
-    std::wstring initialSearch(view.search.begin(), view.search.end());
+    std::wstring initialSearch = W(view.search);
 
     KmsModalConfig cfg;
     cfg.title = title;
@@ -5399,9 +6050,9 @@ void NativeDesktopApp::promptFacultyGridClass() {
         SendMessageW(hCombo, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
         int sel = 0;
         for (size_t i = 0; i < own.size(); ++i) {
-            std::wstring item(own[i].courseCode.begin(), own[i].courseCode.end());
-            item += L" — " + std::wstring(own[i].courseName.begin(), own[i].courseName.end()) +
-                    L" (" + std::wstring(own[i].section.begin(), own[i].section.end()) + L")";
+            std::wstring item = W(own[i].courseCode);
+            item += L" — " + W(own[i].courseName) +
+                    L" (" + W(own[i].section) + L")";
             SendMessageW(hCombo, CB_ADDSTRING, 0, (LPARAM)item.c_str());
             ids.push_back(own[i].classId);
             if (own[i].classId == m_facultyGridClassId) sel = static_cast<int>(i);
@@ -5448,7 +6099,7 @@ void NativeDesktopApp::promptFacultyGridSession() {
         int sel = 0;
         for (const auto& s : sessions) {
             std::string label = s.courseCode.empty() ? s.sessionId : (s.courseCode + " " + s.section);
-            std::wstring item(label.begin(), label.end());
+            std::wstring item = W(label);
             item += (s.status == "ACTIVE" ? L"  [ACTIVE]" : L"  [ENDED]");
             SendMessageW(hCombo, CB_ADDSTRING, 0, (LPARAM)item.c_str());
             ids.push_back(s.sessionId);
@@ -5515,7 +6166,7 @@ void NativeDesktopApp::promptAddFacultyModal() {
 
         auto classes = KmsApiClient::instance().getAllClasses().valueOr({});
         for (const auto& c : classes) {
-            std::wstring itemText = std::wstring(c.courseCode.begin(), c.courseCode.end()) + L" — " + std::wstring(c.courseName.begin(), c.courseName.end()) + L" (" + std::wstring(c.section.begin(), c.section.end()) + L")";
+            std::wstring itemText = W(c.courseCode) + L" — " + W(c.courseName) + L" (" + W(c.section) + L")";
             SendMessageW(hClassCombo, CB_ADDSTRING, 0, (LPARAM)itemText.c_str());
             classIds.push_back(c.classId);
         }
@@ -5546,7 +6197,7 @@ void NativeDesktopApp::promptAddFacultyModal() {
         {
             std::string validation = validateUserForm(sMail, sP, true);
             if (!validation.empty()) {
-                std::wstring wErr(validation.begin(), validation.end());
+                std::wstring wErr = W(validation);
                 MessageBoxW(hDlg, wErr.c_str(), L"Validation Error", MB_OK | MB_ICONWARNING);
                 return false;
             }
@@ -5578,7 +6229,7 @@ void NativeDesktopApp::promptAddFacultyModal() {
                 res.error().find("already assigned") != std::string::npos) {
                 refreshAfterConflict();
             }
-            std::wstring wErr(res.error().begin(), res.error().end());
+            std::wstring wErr = W(res.error());
             MessageBoxW(hDlg, wErr.c_str(), L"Error", MB_OK | MB_ICONERROR);
             return false;
         }
@@ -5641,7 +6292,7 @@ void NativeDesktopApp::promptBulkImportFacultyModal() {
                         if (!line.empty() && line.back() == '\r') line.pop_back();
                         if (line.empty()) continue;
                         count++;
-                        std::wstring wLine(line.begin(), line.end());
+                        std::wstring wLine = W(line);
                         previewText += std::to_wstring(count) + L". " + wLine + L"\n";
                     }
                     if (count == 0) {
@@ -5681,7 +6332,7 @@ void NativeDesktopApp::promptBulkImportFacultyModal() {
             }
             return true;
         } else {
-            std::wstring wErr(res.error().begin(), res.error().end());
+            std::wstring wErr = W(res.error());
             MessageBoxW(hDlg, wErr.c_str(), L"Import Error", MB_OK | MB_ICONERROR);
             return false;
         }
@@ -5726,7 +6377,7 @@ void NativeDesktopApp::promptAddStudentModal() {
 
         auto classes = KmsApiClient::instance().getAllClasses().valueOr({});
         for (const auto& c : classes) {
-            std::wstring itemText = std::wstring(c.courseCode.begin(), c.courseCode.end()) + L" — " + std::wstring(c.courseName.begin(), c.courseName.end()) + L" (" + std::wstring(c.section.begin(), c.section.end()) + L")";
+            std::wstring itemText = W(c.courseCode) + L" — " + W(c.courseName) + L" (" + W(c.section) + L")";
             SendMessageW(hClassCombo, CB_ADDSTRING, 0, (LPARAM)itemText.c_str());
             classIds.push_back(c.classId);
         }
@@ -5767,7 +6418,7 @@ void NativeDesktopApp::promptAddStudentModal() {
             if (sR.empty()) validation = "Register No is required.";
             else if (!isValidMacAddress(bufM)) validation = "MAC address must be 12 hex digits (e.g. 00:1A:2B:3C:4D:01).";
             if (!validation.empty()) {
-                std::wstring wErr(validation.begin(), validation.end());
+                std::wstring wErr = W(validation);
                 MessageBoxW(hDlg, wErr.c_str(), L"Validation Error", MB_OK | MB_ICONWARNING);
                 return false;
             }
@@ -5808,7 +6459,7 @@ void NativeDesktopApp::promptAddStudentModal() {
                 res.error().find("already assigned") != std::string::npos) {
                 refreshAfterConflict();
             }
-            std::wstring wErr(res.error().begin(), res.error().end());
+            std::wstring wErr = W(res.error());
             MessageBoxW(hDlg, wErr.c_str(), L"Error", MB_OK | MB_ICONERROR);
             return false;
         }
@@ -5871,7 +6522,7 @@ void NativeDesktopApp::promptBulkImportStudentModal() {
                         if (!line.empty() && line.back() == '\r') line.pop_back();
                         if (line.empty()) continue;
                         count++;
-                        std::wstring wLine(line.begin(), line.end());
+                        std::wstring wLine = W(line);
                         previewText += std::to_wstring(count) + L". " + wLine + L"\n";
                     }
                     if (count == 0) {
@@ -5911,7 +6562,7 @@ void NativeDesktopApp::promptBulkImportStudentModal() {
             }
             return true;
         } else {
-            std::wstring wErr(res.error().begin(), res.error().end());
+            std::wstring wErr = W(res.error());
             MessageBoxW(hDlg, wErr.c_str(), L"Import Error", MB_OK | MB_ICONERROR);
             return false;
         }
@@ -5962,7 +6613,7 @@ void NativeDesktopApp::promptCreateClassModal() {
             facultyIds.push_back("");
         } else {
             for (const auto& fu : facList) {
-                std::wstring itemText = std::wstring(fu.fullName.begin(), fu.fullName.end()) + L" — " + std::wstring(fu.email.begin(), fu.email.end());
+                std::wstring itemText = W(fu.fullName) + L" — " + W(fu.email);
                 SendMessageW(hFacCombo, CB_ADDSTRING, 0, (LPARAM)itemText.c_str());
                 facultyIds.push_back(fu.userId);
             }
@@ -5999,7 +6650,7 @@ void NativeDesktopApp::promptCreateClassModal() {
         if (!bufC[0] || !bufN[0]) {
             // Phase 5: trimmed/length-checked validation (server re-checks).
             std::string validation = validateClassForm(bufC, bufN);
-            std::wstring wErr(validation.begin(), validation.end());
+            std::wstring wErr = W(validation);
             MessageBoxW(hDlg, wErr.c_str(), L"Validation Error", MB_OK | MB_ICONWARNING);
             return false;
         }
@@ -6021,7 +6672,7 @@ void NativeDesktopApp::promptCreateClassModal() {
             MessageBoxW(hDlg, L"Academic class created successfully.", L"Success", MB_OK | MB_ICONINFORMATION);
             return true;
         } else {
-            std::wstring wErr(res.error().begin(), res.error().end());
+            std::wstring wErr = W(res.error());
             MessageBoxW(hDlg, wErr.c_str(), L"Error Creating Class", MB_OK | MB_ICONERROR);
             return false;
         }
@@ -6056,7 +6707,7 @@ void NativeDesktopApp::promptAssignFacultyModal() {
         auto classes = KmsApiClient::instance().getAllClasses().valueOr({});
         classIds.clear();
         for (const auto& c : classes) {
-            std::wstring itemText = std::wstring(c.courseCode.begin(), c.courseCode.end()) + L" — " + std::wstring(c.courseName.begin(), c.courseName.end()) + L" (" + std::wstring(c.section.begin(), c.section.end()) + L")";
+            std::wstring itemText = W(c.courseCode) + L" — " + W(c.courseName) + L" (" + W(c.section) + L")";
             SendMessageW(hClassCombo, CB_ADDSTRING, 0, (LPARAM)itemText.c_str());
             classIds.push_back(c.classId);
         }
@@ -6076,7 +6727,7 @@ void NativeDesktopApp::promptAssignFacultyModal() {
             facultyIds.push_back("");
         } else {
             for (const auto& fu : facList) {
-                std::wstring itemText = std::wstring(fu.fullName.begin(), fu.fullName.end()) + L" — " + std::wstring(fu.email.begin(), fu.email.end());
+                std::wstring itemText = W(fu.fullName) + L" — " + W(fu.email);
                 SendMessageW(hFacCombo, CB_ADDSTRING, 0, (LPARAM)itemText.c_str());
                 facultyIds.push_back(fu.userId);
             }
@@ -6104,7 +6755,7 @@ void NativeDesktopApp::promptAssignFacultyModal() {
                 MessageBoxW(hDlg, L"Faculty assignment removed from class successfully.", L"Success", MB_OK | MB_ICONINFORMATION);
                 return true;
             } else {
-                std::wstring wErr(remRes.error().begin(), remRes.error().end());
+                std::wstring wErr = W(remRes.error());
                 MessageBoxW(hDlg, wErr.c_str(), L"Error", MB_OK | MB_ICONERROR);
                 return false;
             }
@@ -6123,7 +6774,7 @@ void NativeDesktopApp::promptAssignFacultyModal() {
                 res.error().find("already assigned") != std::string::npos) {
                 refreshAfterConflict();
             }
-            std::wstring wErr(res.error().begin(), res.error().end());
+            std::wstring wErr = W(res.error());
             MessageBoxW(hDlg, wErr.c_str(), L"Error", MB_OK | MB_ICONERROR);
             return false;
         }
@@ -6163,7 +6814,7 @@ void NativeDesktopApp::promptAssignStudentModal() {
 
         classIds.clear();
         for (const auto& c : classes) {
-            std::wstring itemText = std::wstring(c.courseCode.begin(), c.courseCode.end()) + L" — " + std::wstring(c.courseName.begin(), c.courseName.end()) + L" (" + std::wstring(c.section.begin(), c.section.end()) + L")";
+            std::wstring itemText = W(c.courseCode) + L" — " + W(c.courseName) + L" (" + W(c.section) + L")";
             SendMessageW(hClassCombo, CB_ADDSTRING, 0, (LPARAM)itemText.c_str());
             classIds.push_back(c.classId);
         }
@@ -6210,7 +6861,7 @@ void NativeDesktopApp::promptManageClassRosterModal(const std::string& classId) 
         // Populate Enrolled ListBox
         SendMessageW(hEnrolledList, LB_RESETCONTENT, 0, 0);
         for (const auto& st : enrolledStudents) {
-            std::wstring item = std::wstring(st.registrationNumber.begin(), st.registrationNumber.end()) + L" — " + std::wstring(st.fullName.begin(), st.fullName.end()) + L" (" + std::wstring(st.email.begin(), st.email.end()) + L")";
+            std::wstring item = W(st.registrationNumber) + L" — " + W(st.fullName) + L" (" + W(st.email) + L")";
             SendMessageW(hEnrolledList, LB_ADDSTRING, 0, (LPARAM)item.c_str());
         }
 
@@ -6235,16 +6886,16 @@ void NativeDesktopApp::promptManageClassRosterModal(const std::string& classId) 
             filteredEligible.push_back(es);
             std::wstring item;
             if (es.isAssignedElsewhere) {
-                item = L"🔒 " + std::wstring(es.registrationNumber.begin(), es.registrationNumber.end()) + L" — " + std::wstring(es.fullName.begin(), es.fullName.end()) + L" [Assigned to " + std::wstring(es.currentClassName.begin(), es.currentClassName.end()) + L"]";
+                item = L"🔒 " + W(es.registrationNumber) + L" — " + W(es.fullName) + L" [Assigned to " + W(es.currentClassName) + L"]";
             } else {
-                item = L"✓ " + std::wstring(es.registrationNumber.begin(), es.registrationNumber.end()) + L" — " + std::wstring(es.fullName.begin(), es.fullName.end()) + L" (" + std::wstring(es.email.begin(), es.email.end()) + L")";
+                item = L"✓ " + W(es.registrationNumber) + L" — " + W(es.fullName) + L" (" + W(es.email) + L")";
             }
             SendMessageW(hEligibleList, LB_ADDSTRING, 0, (LPARAM)item.c_str());
         }
     };
 
     KmsModalConfig cfg;
-    std::wstring wTitle = L"Manage Class Roster: " + std::wstring(cl.courseCode.begin(), cl.courseCode.end()) + L" - " + std::wstring(cl.section.begin(), cl.section.end());
+    std::wstring wTitle = L"Manage Class Roster: " + W(cl.courseCode) + L" - " + W(cl.section);
     cfg.title = wTitle.c_str();
     cfg.width = 760;
     cfg.height = 620;
@@ -6254,7 +6905,7 @@ void NativeDesktopApp::promptManageClassRosterModal(const std::string& classId) 
     cfg.fontBold = m_fontBold;
 
     cfg.onInit = [&](HWND hDlg) {
-        std::wstring headerInfo = L"Course: " + std::wstring(cl.courseName.begin(), cl.courseName.end()) + L" | Faculty: " + (cl.assignedFacultyName.empty() ? L"Unassigned" : std::wstring(cl.assignedFacultyName.begin(), cl.assignedFacultyName.end())) + L" | Lab: " + std::wstring(cl.labRoom.begin(), cl.labRoom.end());
+        std::wstring headerInfo = L"Course: " + W(cl.courseName) + L" | Faculty: " + (cl.assignedFacultyName.empty() ? L"Unassigned" : W(cl.assignedFacultyName)) + L" | Lab: " + W(cl.labRoom);
         createModernLabel(hDlg, 30, 15, 700, 18, headerInfo.c_str(), m_hInstance, m_fontRegular);
 
         // Section 1: Enrolled Students
@@ -6287,13 +6938,13 @@ void NativeDesktopApp::promptManageClassRosterModal(const std::string& classId) 
             int sel = static_cast<int>(SendMessageW(hEnrolledList, LB_GETCURSEL, 0, 0));
             if (sel >= 0 && static_cast<size_t>(sel) < enrolledStudents.size()) {
                 const auto& st = enrolledStudents[sel];
-                std::wstring msg = L"Remove student " + std::wstring(st.registrationNumber.begin(), st.registrationNumber.end()) + L" (" + std::wstring(st.fullName.begin(), st.fullName.end()) + L") from this class roster?";
+                std::wstring msg = L"Remove student " + W(st.registrationNumber) + L" (" + W(st.fullName) + L") from this class roster?";
                 if (MessageBoxW(hDlg, msg.c_str(), L"Confirm Removal", MB_YESNO | MB_ICONQUESTION) == IDYES) {
                     auto res = KmsApiClient::instance().removeStudentFromClass(classId, st.userId);
                     if (res.isOk()) {
                         reloadLists(hDlg);
                     } else {
-                        std::wstring wErr(res.error().begin(), res.error().end());
+                        std::wstring wErr = W(res.error());
                         MessageBoxW(hDlg, wErr.c_str(), L"Error Removing Student", MB_OK | MB_ICONERROR);
                     }
                 }
@@ -6335,7 +6986,7 @@ void NativeDesktopApp::promptManageClassRosterModal(const std::string& classId) 
             if (!conflictErrors.empty()) {
                 resultMsg += L"\n\nConflicts / Errors (" + std::to_wstring(conflictErrors.size()) + L"):\n";
                 for (size_t i = 0; i < std::min<size_t>(conflictErrors.size(), 5); ++i) {
-                    resultMsg += L"• " + std::wstring(conflictErrors[i].begin(), conflictErrors[i].end()) + L"\n";
+                    resultMsg += L"• " + W(conflictErrors[i]) + L"\n";
                 }
             }
             MessageBoxW(hDlg, resultMsg.c_str(), L"Class Enrollment Result", MB_OK | MB_ICONINFORMATION);
@@ -6354,14 +7005,14 @@ void NativeDesktopApp::promptManageClassRosterModal(const std::string& classId) 
                     MessageBoxW(hDlg, L"This student is currently unassigned. You can directly click 'Assign Selected'.", L"Student Unassigned", MB_OK | MB_ICONINFORMATION);
                     return;
                 }
-                std::wstring confirmMsg = L"Student " + std::wstring(es.registrationNumber.begin(), es.registrationNumber.end()) + L" currently belongs to " + std::wstring(es.currentClassName.begin(), es.currentClassName.end()) + L".\n\nTransfer student to " + std::wstring(cl.courseCode.begin(), cl.courseCode.end()) + L" - " + std::wstring(cl.section.begin(), cl.section.end()) + L"?";
+                std::wstring confirmMsg = L"Student " + W(es.registrationNumber) + L" currently belongs to " + W(es.currentClassName) + L".\n\nTransfer student to " + W(cl.courseCode) + L" - " + W(cl.section) + L"?";
                 if (MessageBoxW(hDlg, confirmMsg.c_str(), L"Confirm Student Transfer", MB_YESNO | MB_ICONQUESTION) == IDYES) {
                     auto trRes = KmsApiClient::instance().transferStudent(es.userId, classId);
                     if (trRes.isOk()) {
                         MessageBoxW(hDlg, L"Student transferred successfully.", L"Transfer Complete", MB_OK | MB_ICONINFORMATION);
                         reloadLists(hDlg);
                     } else {
-                        std::wstring wErr(trRes.error().begin(), trRes.error().end());
+                        std::wstring wErr = W(trRes.error());
                         MessageBoxW(hDlg, wErr.c_str(), L"Transfer Failed", MB_OK | MB_ICONERROR);
                     }
                 }
@@ -6395,7 +7046,7 @@ void NativeDesktopApp::promptBulkImportClassRosterModal(const std::string& class
     bool hasValidPreview = false;
 
     KmsModalConfig cfg;
-    std::wstring title = L"Import Student Roster CSV — " + std::wstring(cl.courseCode.begin(), cl.courseCode.end()) + L" (" + std::wstring(cl.section.begin(), cl.section.end()) + L")";
+    std::wstring title = L"Import Student Roster CSV — " + W(cl.courseCode) + L" (" + W(cl.section) + L")";
     cfg.title = title.c_str();
     cfg.width = 660;
     cfg.height = 510;
@@ -6474,7 +7125,7 @@ void NativeDesktopApp::promptBulkImportClassRosterModal(const std::string& class
 
                 SetWindowTextW(hPreview, report.c_str());
             } else {
-                std::wstring wErr(prevRes.error().begin(), prevRes.error().end());
+                std::wstring wErr = W(prevRes.error());
                 MessageBoxW(hDlg, wErr.c_str(), L"Preview Error", MB_OK | MB_ICONERROR);
             }
         }
@@ -6503,7 +7154,7 @@ void NativeDesktopApp::promptBulkImportClassRosterModal(const std::string& class
             refreshAfterConflict();
             return true;
         } else {
-            std::wstring wErr(commitRes.error().begin(), commitRes.error().end());
+            std::wstring wErr = W(commitRes.error());
             MessageBoxW(hDlg, wErr.c_str(), L"Import Failed", MB_OK | MB_ICONERROR);
             return false;
         }
@@ -6547,15 +7198,15 @@ void NativeDesktopApp::promptEditFacultyModal(const std::string& userId) {
     cfg.fontBold = m_fontBold;
 
     cfg.onInit = [&](HWND hDlg) {
-        std::wstring wEmail(u.email.begin(), u.email.end());
+        std::wstring wEmail = W(u.email);
         createModernLabel(hDlg, 30, 18, 480, 18, L"Karunya Mail (Read-Only):", m_hInstance, m_fontBold);
         hEmail = createModernEdit(hDlg, 30, 38, 480, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"", wEmail.c_str(), false, true);
 
-        std::wstring wCoord(u.fullName.begin(), u.fullName.end());
+        std::wstring wCoord = W(u.fullName);
         createModernLabel(hDlg, 30, 82, 480, 18, L"Course Coordinator / Full Name:", m_hInstance, m_fontBold);
         hCoord = createModernEdit(hDlg, 30, 102, 480, 34, IDD_EDIT_2, m_hInstance, m_fontRegular, L"Full Name", wCoord.c_str());
 
-        std::wstring wDept(u.department.begin(), u.department.end());
+        std::wstring wDept = W(u.department);
         createModernLabel(hDlg, 30, 146, 480, 18, L"Department:", m_hInstance, m_fontBold);
         hDept = createModernEdit(hDlg, 30, 166, 480, 34, IDD_EDIT_3, m_hInstance, m_fontRegular, L"Department", wDept.c_str());
 
@@ -6567,9 +7218,9 @@ void NativeDesktopApp::promptEditFacultyModal(const std::string& userId) {
         {
             int preselect = 0;
             for (const auto& c : m_cachedClasses) {
-                std::wstring itemText = std::wstring(c.courseCode.begin(), c.courseCode.end()) + L" — " +
-                                        std::wstring(c.courseName.begin(), c.courseName.end()) + L" (" +
-                                        std::wstring(c.section.begin(), c.section.end()) + L")";
+                std::wstring itemText = W(c.courseCode) + L" — " +
+                                        W(c.courseName) + L" (" +
+                                        W(c.section) + L")";
                 SendMessageW(hClassCombo, CB_ADDSTRING, 0, (LPARAM)itemText.c_str());
                 editFacultyClassIds.push_back(c.classId);
                 if (c.classId == u.assignedClassId) preselect = static_cast<int>(editFacultyClassIds.size()) - 1;
@@ -6617,7 +7268,7 @@ void NativeDesktopApp::promptEditFacultyModal(const std::string& userId) {
         if (bufP[0]) {
             std::string pwValidation = validateUserForm(u.email, bufP, true);
             if (!pwValidation.empty()) {
-                std::wstring wErr(pwValidation.begin(), pwValidation.end());
+                std::wstring wErr = W(pwValidation);
                 MessageBoxW(hDlg, wErr.c_str(), L"Validation Error", MB_OK | MB_ICONWARNING);
                 return false;
             }
@@ -6643,7 +7294,7 @@ void NativeDesktopApp::promptEditFacultyModal(const std::string& userId) {
             if (bufP[0]) {
                 auto pwdRes = KmsApiClient::instance().changePasswordByEmail(u.email, "", bufP);
                 if (!pwdRes.isOk()) {
-                    std::wstring wErr(pwdRes.error().begin(), pwdRes.error().end());
+                    std::wstring wErr = W(pwdRes.error());
                     MessageBoxW(hDlg, (L"Faculty details updated, but password reset failed:\n\n" + wErr).c_str(), L"Warning", MB_OK | MB_ICONWARNING);
                     return true;
                 }
@@ -6659,7 +7310,7 @@ void NativeDesktopApp::promptEditFacultyModal(const std::string& userId) {
                 res.error().find("already assigned") != std::string::npos) {
                 refreshAfterConflict();
             }
-            std::wstring wErr(res.error().begin(), res.error().end());
+            std::wstring wErr = W(res.error());
             MessageBoxW(hDlg, wErr.c_str(), L"Error", MB_OK | MB_ICONERROR);
             return false;
         }
@@ -6677,8 +7328,8 @@ void NativeDesktopApp::promptDeleteFacultyModal(const std::string& userId) {
         MessageBoxW(m_hwnd, L"Faculty member not found.", L"Error", MB_OK | MB_ICONERROR);
         return;
     }
-    std::wstring wEmail(uOpt.value().email.begin(), uOpt.value().email.end());
-    std::wstring wName(uOpt.value().fullName.begin(), uOpt.value().fullName.end());
+    std::wstring wEmail = W(uOpt.value().email);
+    std::wstring wName = W(uOpt.value().fullName);
     std::wstring msg = L"Are you sure you want to permanently delete faculty member:\n\n" + wName + L" (" + wEmail + L")\n\nThis will remove the account from the database and replicate the deletion to all connected systems.";
 
     if (MessageBoxW(m_hwnd, msg.c_str(), L"Confirm Delete Faculty", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES) {
@@ -6689,7 +7340,7 @@ void NativeDesktopApp::promptDeleteFacultyModal(const std::string& userId) {
             refreshDataAsync();
             InvalidateRect(m_hwnd, nullptr, FALSE);
         } else {
-            std::wstring wErr(res.error().begin(), res.error().end());
+            std::wstring wErr = W(res.error());
             MessageBoxW(m_hwnd, wErr.c_str(), L"Error", MB_OK | MB_ICONERROR);
         }
     }
@@ -6722,11 +7373,11 @@ void NativeDesktopApp::promptEditStudentModal(const std::string& userId) {
     cfg.fontBold = m_fontBold;
 
     cfg.onInit = [&](HWND hDlg) {
-        std::wstring wEmail(u.email.begin(), u.email.end());
+        std::wstring wEmail = W(u.email);
         createModernLabel(hDlg, 30, 18, 480, 18, L"Karunya Mail:", m_hInstance, m_fontBold);
         hEmail = createModernEdit(hDlg, 30, 38, 480, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"Mail", wEmail.c_str());
 
-        std::wstring wReg(u.registrationNumber.begin(), u.registrationNumber.end());
+        std::wstring wReg = W(u.registrationNumber);
         createModernLabel(hDlg, 30, 82, 480, 18, L"Register Number:", m_hInstance, m_fontBold);
         hReg = createModernEdit(hDlg, 30, 102, 480, 34, IDD_EDIT_2, m_hInstance, m_fontRegular, L"Register Number", wReg.c_str());
 
@@ -6738,9 +7389,9 @@ void NativeDesktopApp::promptEditStudentModal(const std::string& userId) {
         {
             int preselect = 0;
             for (const auto& c : m_cachedClasses) {
-                std::wstring itemText = std::wstring(c.courseCode.begin(), c.courseCode.end()) + L" — " +
-                                        std::wstring(c.courseName.begin(), c.courseName.end()) + L" (" +
-                                        std::wstring(c.section.begin(), c.section.end()) + L")";
+                std::wstring itemText = W(c.courseCode) + L" — " +
+                                        W(c.courseName) + L" (" +
+                                        W(c.section) + L")";
                 SendMessageW(hClassCombo, CB_ADDSTRING, 0, (LPARAM)itemText.c_str());
                 editStudentClassIds.push_back(c.classId);
                 if (c.classId == u.assignedClassId) preselect = static_cast<int>(editStudentClassIds.size()) - 1;
@@ -6748,11 +7399,11 @@ void NativeDesktopApp::promptEditStudentModal(const std::string& userId) {
             SendMessageW(hClassCombo, CB_SETCURSEL, (WPARAM)preselect, 0);
         }
 
-        std::wstring wMac(u.macAddress.begin(), u.macAddress.end());
+        std::wstring wMac = W(u.macAddress);
         createModernLabel(hDlg, 30, 210, 480, 18, L"Workstation MAC Address:", m_hInstance, m_fontBold);
         hMac = createModernEdit(hDlg, 30, 230, 480, 34, IDD_EDIT_4, m_hInstance, m_fontRegular, L"MAC Address", wMac.c_str());
 
-        std::wstring wIp(u.ipOrHostname.begin(), u.ipOrHostname.end());
+        std::wstring wIp = W(u.ipOrHostname);
         createModernLabel(hDlg, 30, 274, 480, 18, L"Workstation IP Address / Hostname:", m_hInstance, m_fontBold);
         hIp = createModernEdit(hDlg, 30, 294, 480, 34, IDD_EDIT_5, m_hInstance, m_fontRegular, L"IP / Hostname", wIp.c_str());
 
@@ -6802,7 +7453,7 @@ void NativeDesktopApp::promptEditStudentModal(const std::string& userId) {
                                                       bufR[0] ? bufR : u.registrationNumber);
             if (!isValidMacAddress(bufM)) validation = "MAC address must be 12 hex digits (e.g. 00:1A:2B:3C:4D:01) or left empty.";
             if (!validation.empty()) {
-                std::wstring wErr(validation.begin(), validation.end());
+                std::wstring wErr = W(validation);
                 MessageBoxW(hDlg, wErr.c_str(), L"Validation Error", MB_OK | MB_ICONWARNING);
                 return false;
             }
@@ -6832,7 +7483,7 @@ void NativeDesktopApp::promptEditStudentModal(const std::string& userId) {
             if (bufP[0]) {
                 auto pwdRes = KmsApiClient::instance().changePasswordByEmail(u.email, "", bufP);
                 if (!pwdRes.isOk()) {
-                    std::wstring wErr(pwdRes.error().begin(), pwdRes.error().end());
+                    std::wstring wErr = W(pwdRes.error());
                     MessageBoxW(hDlg, (L"Student record updated, but password reset failed:\n\n" + wErr).c_str(), L"Warning", MB_OK | MB_ICONWARNING);
                     return true;
                 }
@@ -6848,7 +7499,7 @@ void NativeDesktopApp::promptEditStudentModal(const std::string& userId) {
                 res.error().find("already assigned") != std::string::npos) {
                 refreshAfterConflict();
             }
-            std::wstring wErr(res.error().begin(), res.error().end());
+            std::wstring wErr = W(res.error());
             MessageBoxW(hDlg, wErr.c_str(), L"Error", MB_OK | MB_ICONERROR);
             return false;
         }
@@ -6866,8 +7517,8 @@ void NativeDesktopApp::promptDeleteStudentModal(const std::string& userId) {
         MessageBoxW(m_hwnd, L"Student not found.", L"Error", MB_OK | MB_ICONERROR);
         return;
     }
-    std::wstring wEmail(uOpt.value().email.begin(), uOpt.value().email.end());
-    std::wstring wReg(uOpt.value().registrationNumber.begin(), uOpt.value().registrationNumber.end());
+    std::wstring wEmail = W(uOpt.value().email);
+    std::wstring wReg = W(uOpt.value().registrationNumber);
     std::wstring msg = L"Are you sure you want to permanently delete student:\n\n" + wReg + L" — " + wEmail + L"\n\nThis will delete the student profile from the database and replicate across all connected systems.";
 
     if (MessageBoxW(m_hwnd, msg.c_str(), L"Confirm Delete Student", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES) {
@@ -6878,7 +7529,7 @@ void NativeDesktopApp::promptDeleteStudentModal(const std::string& userId) {
             refreshDataAsync();
             InvalidateRect(m_hwnd, nullptr, FALSE);
         } else {
-            std::wstring wErr(res.error().begin(), res.error().end());
+            std::wstring wErr = W(res.error());
             MessageBoxW(m_hwnd, wErr.c_str(), L"Error", MB_OK | MB_ICONERROR);
         }
     }
@@ -6906,15 +7557,15 @@ void NativeDesktopApp::promptEditClassModal(const std::string& classId) {
 
     cfg.onInit = [&](HWND hDlg) {
         createModernLabel(hDlg, 30, 20, 480, 18, L"Course Code (e.g. CS3012):", m_hInstance, m_fontBold);
-        std::wstring wCode(c.courseCode.begin(), c.courseCode.end());
+        std::wstring wCode = W(c.courseCode);
         hCode = createModernEdit(hDlg, 30, 40, 480, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"Course Code", wCode.c_str());
 
         createModernLabel(hDlg, 30, 80, 480, 18, L"Course Name (e.g. Advanced Operating Systems):", m_hInstance, m_fontBold);
-        std::wstring wName(c.courseName.begin(), c.courseName.end());
+        std::wstring wName = W(c.courseName);
         hName = createModernEdit(hDlg, 30, 100, 480, 34, IDD_EDIT_2, m_hInstance, m_fontRegular, L"Course Name", wName.c_str());
 
         createModernLabel(hDlg, 30, 140, 480, 18, L"Class Section (e.g. Section A):", m_hInstance, m_fontBold);
-        std::wstring wSec(c.section.begin(), c.section.end());
+        std::wstring wSec = W(c.section);
         hSec = createModernEdit(hDlg, 30, 160, 480, 34, IDD_EDIT_3, m_hInstance, m_fontRegular, L"Section", wSec.c_str());
 
         createModernLabel(hDlg, 30, 200, 480, 18, L"Assigned Faculty Instructor:", m_hInstance, m_fontBold);
@@ -6929,7 +7580,7 @@ void NativeDesktopApp::promptEditClassModal(const std::string& classId) {
         int selIndex = 0;
         for (size_t fi = 0; fi < facList.size(); ++fi) {
             const auto& fu = facList[fi];
-            std::wstring itemText = std::wstring(fu.fullName.begin(), fu.fullName.end()) + L" — " + std::wstring(fu.email.begin(), fu.email.end());
+            std::wstring itemText = W(fu.fullName) + L" — " + W(fu.email);
             SendMessageW(hFacCombo, CB_ADDSTRING, 0, (LPARAM)itemText.c_str());
             facultyIds.push_back(fu.userId);
             if (!c.assignedFacultyId.empty() && (fu.userId == c.assignedFacultyId || core::iequals(fu.email, c.assignedFacultyEmail))) {
@@ -6939,11 +7590,11 @@ void NativeDesktopApp::promptEditClassModal(const std::string& classId) {
         SendMessageW(hFacCombo, CB_SETCURSEL, (WPARAM)selIndex, 0);
 
         createModernLabel(hDlg, 30, 260, 480, 18, L"Lab Room Location:", m_hInstance, m_fontBold);
-        std::wstring wRoom(c.labRoom.begin(), c.labRoom.end());
+        std::wstring wRoom = W(c.labRoom);
         hRoom = createModernEdit(hDlg, 30, 280, 480, 34, IDD_EDIT_5, m_hInstance, m_fontRegular, L"Lab Room Location", wRoom.c_str());
 
         createModernLabel(hDlg, 30, 320, 480, 18, L"Schedule Timing:", m_hInstance, m_fontBold);
-        std::wstring wTime(c.scheduleTiming.begin(), c.scheduleTiming.end());
+        std::wstring wTime = W(c.scheduleTiming);
         hTime = createModernEdit(hDlg, 30, 340, 480, 34, IDD_EDIT_6, m_hInstance, m_fontRegular, L"Schedule Timing", wTime.c_str());
 
         createModernButtonControl(hDlg, 230, 395, 130, 36, IDD_BTN_OK, L"Save Changes", m_hInstance, m_fontBold, true);
@@ -6969,7 +7620,7 @@ void NativeDesktopApp::promptEditClassModal(const std::string& classId) {
         if (!bufC[0] || !bufN[0]) {
             // Phase 5: trimmed/length-checked validation (server re-checks).
             std::string validation = validateClassForm(bufC, bufN);
-            std::wstring wErr(validation.begin(), validation.end());
+            std::wstring wErr = W(validation);
             MessageBoxW(hDlg, wErr.c_str(), L"Validation Error", MB_OK | MB_ICONWARNING);
             return false;
         }
@@ -6997,7 +7648,7 @@ void NativeDesktopApp::promptEditClassModal(const std::string& classId) {
                 res.error().find("already assigned") != std::string::npos) {
                 refreshAfterConflict();
             }
-            std::wstring wErr(res.error().begin(), res.error().end());
+            std::wstring wErr = W(res.error());
             MessageBoxW(hDlg, wErr.c_str(), L"Error", MB_OK | MB_ICONERROR);
             return false;
         }
@@ -7015,9 +7666,9 @@ void NativeDesktopApp::promptDeleteClassModal(const std::string& classId) {
         MessageBoxW(m_hwnd, L"Academic class not found.", L"Error", MB_OK | MB_ICONERROR);
         return;
     }
-    std::wstring wCode(cOpt.value().courseCode.begin(), cOpt.value().courseCode.end());
-    std::wstring wName(cOpt.value().courseName.begin(), cOpt.value().courseName.end());
-    std::wstring wSec(cOpt.value().section.begin(), cOpt.value().section.end());
+    std::wstring wCode = W(cOpt.value().courseCode);
+    std::wstring wName = W(cOpt.value().courseName);
+    std::wstring wSec = W(cOpt.value().section);
     std::wstring msg = L"Are you sure you want to permanently delete class:\n\n" + wCode + L" — " + wName + L" (" + wSec + L")\n\nThis will delete the class registry from the database and synchronize with all systems.";
 
     if (MessageBoxW(m_hwnd, msg.c_str(), L"Confirm Delete Class", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES) {
@@ -7028,7 +7679,7 @@ void NativeDesktopApp::promptDeleteClassModal(const std::string& classId) {
             refreshDataAsync();
             InvalidateRect(m_hwnd, nullptr, FALSE);
         } else {
-            std::wstring wErr(res.error().begin(), res.error().end());
+            std::wstring wErr = W(res.error());
             MessageBoxW(m_hwnd, wErr.c_str(), L"Error", MB_OK | MB_ICONERROR);
         }
     }
@@ -7037,7 +7688,7 @@ void NativeDesktopApp::promptDeleteClassModal(const std::string& classId) {
 void NativeDesktopApp::promptEditDeviceModal(const std::string& deviceId) {
     auto dOpt = KmsApiClient::instance().getDevice(deviceId);
     if (!dOpt.isOk()) {
-        std::wstring wErr(dOpt.error().begin(), dOpt.error().end());
+        std::wstring wErr = W(dOpt.error());
         MessageBoxW(m_hwnd, (L"Could not load workstation details:\n\n" + wErr).c_str(), L"Error", MB_OK | MB_ICONERROR);
         return;
     }
@@ -7056,19 +7707,19 @@ void NativeDesktopApp::promptEditDeviceModal(const std::string& deviceId) {
 
     cfg.onInit = [&](HWND hDlg) {
         createModernLabel(hDlg, 30, 20, 460, 18, L"Workstation Hostname:", m_hInstance, m_fontBold);
-        std::wstring wHost(dev.hostname.begin(), dev.hostname.end());
+        std::wstring wHost = W(dev.hostname);
         hHost = createModernEdit(hDlg, 30, 40, 460, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"Workstation Hostname", wHost.c_str());
 
         createModernLabel(hDlg, 30, 80, 460, 18, L"IP Address:", m_hInstance, m_fontBold);
-        std::wstring wIp(dev.currentIp.begin(), dev.currentIp.end());
+        std::wstring wIp = W(dev.currentIp);
         hIp = createModernEdit(hDlg, 30, 100, 460, 34, IDD_EDIT_2, m_hInstance, m_fontRegular, L"IP Address", wIp.c_str());
 
         createModernLabel(hDlg, 30, 140, 460, 18, L"Assigned Student / Lab Seat (e.g. URK20CS101):", m_hInstance, m_fontBold);
-        std::wstring wSeat(dev.assignedSeat.begin(), dev.assignedSeat.end());
+        std::wstring wSeat = W(dev.assignedSeat);
         hSeat = createModernEdit(hDlg, 30, 160, 460, 34, IDD_EDIT_3, m_hInstance, m_fontRegular, L"Assigned Seat / Registration No.", wSeat.c_str());
 
         createModernLabel(hDlg, 30, 200, 460, 18, L"Operating System Version:", m_hInstance, m_fontBold);
-        std::wstring wOs(dev.osVersion.begin(), dev.osVersion.end());
+        std::wstring wOs = W(dev.osVersion);
         hOs = createModernEdit(hDlg, 30, 220, 460, 34, IDD_EDIT_4, m_hInstance, m_fontRegular, L"Operating System", wOs.c_str());
 
         createModernButtonControl(hDlg, 220, 275, 130, 36, IDD_BTN_OK, L"Save Changes", m_hInstance, m_fontBold, true);
@@ -7110,7 +7761,7 @@ void NativeDesktopApp::promptEditDeviceModal(const std::string& deviceId) {
                 res.error().find("already assigned") != std::string::npos) {
                 refreshAfterConflict();
             }
-            std::wstring wErr(res.error().begin(), res.error().end());
+            std::wstring wErr = W(res.error());
             MessageBoxW(hDlg, wErr.c_str(), L"Error", MB_OK | MB_ICONERROR);
             return false;
         }
@@ -7124,7 +7775,7 @@ void NativeDesktopApp::promptEditDeviceModal(const std::string& deviceId) {
 
 void NativeDesktopApp::promptDeleteDeviceModal(const std::string& deviceId) {
     auto dOpt = KmsApiClient::instance().getDevice(deviceId);
-    std::wstring wName = dOpt.isOk() ? std::wstring(dOpt.value().hostname.begin(), dOpt.value().hostname.end()) : std::wstring(deviceId.begin(), deviceId.end());
+    std::wstring wName = dOpt.isOk() ? W(dOpt.value().hostname) : W(deviceId);
     std::wstring msg = L"Are you sure you want to delete and unregister workstation:\n\n" + wName + L"\n\nThis will remove the device from the database and replicate to all nodes.";
 
     if (MessageBoxW(m_hwnd, msg.c_str(), L"Confirm Delete Workstation", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES) {
@@ -7135,7 +7786,7 @@ void NativeDesktopApp::promptDeleteDeviceModal(const std::string& deviceId) {
             refreshDataAsync();
             InvalidateRect(m_hwnd, nullptr, FALSE);
         } else {
-            std::wstring wErr(res.error().begin(), res.error().end());
+            std::wstring wErr = W(res.error());
             MessageBoxW(m_hwnd, wErr.c_str(), L"Error", MB_OK | MB_ICONERROR);
         }
     }
@@ -7196,7 +7847,7 @@ void NativeDesktopApp::promptConfigureSectionTimingModal() {
         if (ownClass != nullptr) {
             auto cfgRes = KmsApiClient::instance().configureActiveTiming(ownClass->courseCode, ownClass->courseName, bufS, bufT, bufR, m_authEmail, m_authFullName);
             if (!cfgRes.isOk()) {
-                std::wstring wErr(cfgRes.error().begin(), cfgRes.error().end());
+                std::wstring wErr = W(cfgRes.error());
                 MessageBoxW(m_hwnd, (L"Failed to configure section & timing:\n\n" + wErr).c_str(), L"Error", MB_OK | MB_ICONERROR);
                 return false;
             }
@@ -7211,7 +7862,7 @@ void NativeDesktopApp::promptConfigureSectionTimingModal() {
             rec.assignedFacultyEmail = m_authEmail;
             auto createRes = KmsApiClient::instance().createClass(rec);
             if (!createRes.isOk()) {
-                std::wstring wErr(createRes.error().begin(), createRes.error().end());
+                std::wstring wErr = W(createRes.error());
                 MessageBoxW(m_hwnd, (L"Failed to create class:\n\n" + wErr).c_str(), L"Error", MB_OK | MB_ICONERROR);
                 return false;
             }
@@ -7283,7 +7934,7 @@ void NativeDesktopApp::promptChangePasswordModal() {
                 res.error().find("already assigned") != std::string::npos) {
                 refreshAfterConflict();
             }
-            std::wstring wErr(res.error().begin(), res.error().end());
+            std::wstring wErr = W(res.error());
             MessageBoxW(hDlg, wErr.c_str(), L"Error", MB_OK | MB_ICONERROR);
             return false;
         }
@@ -7302,7 +7953,7 @@ void NativeDesktopApp::promptVeyonLockAll() {
     }
     auto res = KmsApiClient::instance().remoteLockAll();
     if (!res.isOk()) {
-        std::wstring wErr(res.error().begin(), res.error().end());
+        std::wstring wErr = W(res.error());
         MessageBoxW(m_hwnd, (L"Failed to lock workstations:\n\n" + wErr).c_str(), L"KMS Lab Security", MB_OK | MB_ICONERROR);
         return;
     }
@@ -7324,7 +7975,7 @@ void NativeDesktopApp::promptVeyonUnlockAll() {
     }
     auto res = KmsApiClient::instance().remoteUnlockAll();
     if (!res.isOk()) {
-        std::wstring wErr(res.error().begin(), res.error().end());
+        std::wstring wErr = W(res.error());
         MessageBoxW(m_hwnd, (L"Failed to unlock workstations:\n\n" + wErr).c_str(), L"KMS Remote Control", MB_OK | MB_ICONERROR);
         return;
     }
@@ -7342,13 +7993,13 @@ void NativeDesktopApp::promptVeyonLockSingle(int stationIdx) {
     auto res = KmsApiClient::instance().lockDevice(st.deviceId);
     if (!res.isOk()) {
         recordDeviceOutcome(st.deviceId, res.error(), false);
-        std::wstring wErr(res.error().begin(), res.error().end());
+        std::wstring wErr = W(res.error());
         MessageBoxW(m_hwnd, (L"Failed to lock workstation:\n\n" + wErr).c_str(), L"KMS Workstation Security", MB_OK | MB_ICONERROR);
         return;
     }
     st.isLocked = true;
     recordDeviceOutcome(st.deviceId, "lock queued — applies on next heartbeat", true);
-    std::wstring wHost(st.hostname.begin(), st.hostname.end());
+    std::wstring wHost = W(st.hostname);
     int choice = MessageBoxW(m_hwnd, (L"Lock command queued for workstation " + wHost + L".\nThe agent applies it on next heartbeat.\n\nAlso lock THIS console PC's own Windows desktop now? (Does not affect the target workstation.)").c_str(), L"KMS Workstation Security", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
     if (choice == IDYES) {
         ::LockWorkStation();
@@ -7362,13 +8013,13 @@ void NativeDesktopApp::promptVeyonUnlockSingle(int stationIdx) {
     auto res = KmsApiClient::instance().unlockDevice(st.deviceId);
     if (!res.isOk()) {
         recordDeviceOutcome(st.deviceId, res.error(), false);
-        std::wstring wErr(res.error().begin(), res.error().end());
+        std::wstring wErr = W(res.error());
         MessageBoxW(m_hwnd, (L"Failed to unlock workstation:\n\n" + wErr).c_str(), L"KMS Remote Control", MB_OK | MB_ICONERROR);
         return;
     }
     st.isLocked = false;
     recordDeviceOutcome(st.deviceId, "unlock queued — applies on next heartbeat", true);
-    std::wstring wHost(st.hostname.begin(), st.hostname.end());
+    std::wstring wHost = W(st.hostname);
     MessageBoxW(m_hwnd, (L"Unlock command queued for workstation " + wHost + L".\nThe agent applies it on next heartbeat.").c_str(), L"KMS Remote Control", MB_OK | MB_ICONINFORMATION);
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
@@ -7401,7 +8052,7 @@ void NativeDesktopApp::promptVeyonRemoteControl(int stationIdx) {
         int nx = 5000, ny = 5000;
         auto probe = KmsApiClient::instance().sendRemoteMouseMove(st.deviceId, nx, ny);
         if (!probe.isOk()) {
-            std::wstring wErr(probe.error().begin(), probe.error().end());
+            std::wstring wErr = W(probe.error());
             MessageBoxW(m_hwnd, (L"Takeover blocked by server:\n\n" + wErr +
                                  L"\n\nRequires Faculty/Admin role and an exam policy with remote control Allowed.").c_str(),
                         L"KMS Interactive Takeover", MB_OK | MB_ICONWARNING);
@@ -7426,7 +8077,7 @@ void NativeDesktopApp::promptVeyonRemoteControl(int stationIdx) {
     std::string desc = m_isRemoteControlActive ? "Interactive takeover engaged for " + st.hostname : "Interactive takeover released for " + st.hostname;
     (void)KmsApiClient::instance().recordEvent(m_authEmail, m_userRole, action, "SUCCESS", desc, st.deviceId, "127.0.0.1");
 
-    std::wstring wHost(st.hostname.begin(), st.hostname.end());
+    std::wstring wHost = W(st.hostname);
     if (m_isRemoteControlActive) {
         MessageBoxW(m_hwnd,
             (L"Interactive Takeover Active for " + wHost + L":\n\n"
@@ -7460,7 +8111,7 @@ void NativeDesktopApp::promptVeyonSendMessage(int stationIdx) {
 
     cfg.onInit = [&](HWND hDlg) {
         createModernLabel(hDlg, 30, 20, 440, 18, L"Target Audience:", m_hInstance, m_fontBold);
-        std::wstring wTarget(targetDesc.begin(), targetDesc.end());
+        std::wstring wTarget = W(targetDesc);
         createModernEdit(hDlg, 30, 40, 440, 34, 0, m_hInstance, m_fontRegular, L"Target Audience", wTarget.c_str());
 
         createModernLabel(hDlg, 30, 84, 440, 18, L"Message Content:", m_hInstance, m_fontBold);
@@ -7489,17 +8140,17 @@ void NativeDesktopApp::promptVeyonSendMessage(int stationIdx) {
             : "all";
         auto res = KmsApiClient::instance().remoteSendMessage(msg, apiTarget);
         if (!res.isOk()) {
-            std::wstring wErr(res.error().begin(), res.error().end());
+            std::wstring wErr = W(res.error());
             MessageBoxW(hDlg, (L"Failed to queue announcement:\n\n" + wErr).c_str(), L"KMS Message Dispatcher", MB_OK | MB_ICONERROR);
             return false;
         }
 
         // Display notification window on screen
         std::wstring wMsg = szM;
-        std::wstring wTitle = L"📢 KMS Lab Announcement from " + (m_authFullName.empty() ? L"Instructor" : std::wstring(m_authFullName.begin(), m_authFullName.end()));
+        std::wstring wTitle = L"📢 KMS Lab Announcement from " + (m_authFullName.empty() ? L"Instructor" : W(m_authFullName));
         MessageBoxW(m_hwnd, wMsg.c_str(), wTitle.c_str(), MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
 
-        std::wstring wTarget(targetDesc.begin(), targetDesc.end());
+        std::wstring wTarget = W(targetDesc);
         MessageBoxW(hDlg, (L"Announcement queued on server:\n\nTarget: " + wTarget + L"\nMessage: " + szM + L"\n\nAgents display it on next heartbeat.").c_str(), L"KMS Message Dispatcher", MB_OK | MB_ICONINFORMATION);
         return true;
     };
@@ -7524,7 +8175,7 @@ void NativeDesktopApp::promptVeyonOpenUrl(int stationIdx) {
 
     cfg.onInit = [&](HWND hDlg) {
         createModernLabel(hDlg, 30, 20, 440, 18, L"Target Systems:", m_hInstance, m_fontBold);
-        std::wstring wTarget(targetDesc.begin(), targetDesc.end());
+        std::wstring wTarget = W(targetDesc);
         createModernEdit(hDlg, 30, 40, 440, 34, 0, m_hInstance, m_fontRegular, L"Target Systems", wTarget.c_str());
 
         createModernLabel(hDlg, 30, 84, 440, 18, L"URL / Web Address to Launch:", m_hInstance, m_fontBold);
@@ -7552,12 +8203,12 @@ void NativeDesktopApp::promptVeyonOpenUrl(int stationIdx) {
             : "all";
         auto res = KmsApiClient::instance().remoteOpenUrl(url, apiTarget);
         if (!res.isOk()) {
-            std::wstring wErr(res.error().begin(), res.error().end());
+            std::wstring wErr = W(res.error());
             MessageBoxW(hDlg, (L"Failed to queue URL launch:\n\n" + wErr).c_str(), L"KMS Remote App Launcher", MB_OK | MB_ICONERROR);
             return false;
         }
 
-        std::wstring wTarget(targetDesc.begin(), targetDesc.end());
+        std::wstring wTarget = W(targetDesc);
         MessageBoxW(hDlg, (L"URL launch queued on server:\n\nTarget: " + wTarget + L"\nURL: " + szU + L"\n\nAgents open it on next heartbeat.").c_str(), L"KMS Remote App Launcher", MB_OK | MB_ICONINFORMATION);
         return true;
     };
@@ -7570,7 +8221,7 @@ void NativeDesktopApp::promptVeyonPowerAction(int stationIdx) {
         ? m_stations[stationIdx].hostname
         : "All Lab Workstations";
 
-    std::wstring wTarget(targetDesc.begin(), targetDesc.end());
+    std::wstring wTarget = W(targetDesc);
     std::string apiTarget = (stationIdx >= 0 && stationIdx < static_cast<int>(m_stations.size()))
         ? m_stations[stationIdx].deviceId
         : "all";
@@ -7580,7 +8231,7 @@ void NativeDesktopApp::promptVeyonPowerAction(int stationIdx) {
         if (confirm == IDYES) {
             auto res = KmsApiClient::instance().remotePowerAction("reboot", apiTarget);
             if (!res.isOk()) {
-                std::wstring wErr(res.error().begin(), res.error().end());
+                std::wstring wErr = W(res.error());
                 MessageBoxW(m_hwnd, (L"Failed to queue reboot:\n\n" + wErr).c_str(), L"KMS Remote Power", MB_OK | MB_ICONERROR);
             } else {
                 MessageBoxW(m_hwnd, L"Reboot command queued on server.\nAgents execute it on next heartbeat.", L"KMS Remote Power", MB_OK | MB_ICONINFORMATION);
@@ -7591,7 +8242,7 @@ void NativeDesktopApp::promptVeyonPowerAction(int stationIdx) {
         if (confirm == IDYES) {
             auto res = KmsApiClient::instance().remotePowerAction("shutdown", apiTarget);
             if (!res.isOk()) {
-                std::wstring wErr(res.error().begin(), res.error().end());
+                std::wstring wErr = W(res.error());
                 MessageBoxW(m_hwnd, (L"Failed to queue shutdown:\n\n" + wErr).c_str(), L"KMS Remote Power", MB_OK | MB_ICONERROR);
             } else {
                 MessageBoxW(m_hwnd, L"Shutdown command queued on server.\nAgents execute it on next heartbeat.", L"KMS Remote Power", MB_OK | MB_ICONINFORMATION);
@@ -7602,7 +8253,7 @@ void NativeDesktopApp::promptVeyonPowerAction(int stationIdx) {
         if (confirm == IDYES) {
             auto res = KmsApiClient::instance().remotePowerAction("logoff", apiTarget);
             if (!res.isOk()) {
-                std::wstring wErr(res.error().begin(), res.error().end());
+                std::wstring wErr = W(res.error());
                 MessageBoxW(m_hwnd, (L"Failed to queue log off:\n\n" + wErr).c_str(), L"KMS Remote Power", MB_OK | MB_ICONERROR);
             } else {
                 MessageBoxW(m_hwnd, L"Log off command queued on server.\nAgents execute it on next heartbeat.", L"KMS Remote Power", MB_OK | MB_ICONINFORMATION);
@@ -7674,7 +8325,7 @@ void NativeDesktopApp::promptVeyonEnforceRules() {
         rules.classId = bufC;
         auto res = KmsApiClient::instance().remoteEnforceRules(rules);
         if (!res.isOk()) {
-            std::wstring wErr(res.error().begin(), res.error().end());
+            std::wstring wErr = W(res.error());
             MessageBoxW(hDlg, (L"Failed to enforce lab rules:\n\n" + wErr).c_str(), L"KMS Security Enforcement", MB_OK | MB_ICONERROR);
             return false;
         }
@@ -7726,7 +8377,7 @@ void NativeDesktopApp::promptBroadcastModal() {
         }
         auto res = KmsApiClient::instance().remoteBroadcast(title, content);
         if (!res.isOk()) {
-            std::wstring wErr(res.error().begin(), res.error().end());
+            std::wstring wErr = W(res.error());
             MessageBoxW(hDlg, (L"Failed to queue broadcast:\n\n" + wErr).c_str(), L"KMS Faculty Broadcast", MB_OK | MB_ICONERROR);
             return false;
         }
@@ -7823,7 +8474,7 @@ void NativeDesktopApp::promptRegisterDeviceModal() {
                 res.error().find("already assigned") != std::string::npos) {
                 refreshAfterConflict();
             }
-            std::wstring wErr(res.error().begin(), res.error().end());
+            std::wstring wErr = W(res.error());
             MessageBoxW(hDlg, wErr.c_str(), L"Error", MB_OK | MB_ICONERROR);
             return false;
         }
@@ -7873,12 +8524,12 @@ void NativeDesktopApp::promptStartSession() {
     }
     auto startRes = KmsApiClient::instance().startSession(ownClass->classId, ownClass->courseCode + " — " + ownClass->section + " Lab Session");
     if (!startRes.isOk()) {
-        std::wstring wErr(startRes.error().begin(), startRes.error().end());
+        std::wstring wErr = W(startRes.error());
         MessageBoxW(m_hwnd, (L"Failed to start laboratory session:\n\n" + wErr).c_str(), L"KMS Session Coordinator", MB_OK | MB_ICONERROR);
         return;
     }
-    std::wstring wCourse(ownClass->courseCode.begin(), ownClass->courseCode.end());
-    std::wstring wSec(ownClass->section.begin(), ownClass->section.end());
+    std::wstring wCourse = W(ownClass->courseCode);
+    std::wstring wSec = W(ownClass->section);
     MessageBoxW(m_hwnd, (L"Laboratory Session Active:\n\n• Course: " + wCourse + L" (" + wSec + L")\n• Status: Active\n\nSession policies and real-time monitoring active across all workstations.").c_str(), L"KMS Session Coordinator", MB_OK | MB_ICONINFORMATION);
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
@@ -7887,7 +8538,7 @@ void NativeDesktopApp::toggleStudentHandRaise() {
     bool target = !m_studentHandRaised;
     auto res = KmsApiClient::instance().setStudentHandRaised(target);
     if (!res.isOk()) {
-        std::wstring wErr(res.error().begin(), res.error().end());
+        std::wstring wErr = W(res.error());
         MessageBoxW(m_hwnd, (L"Failed to update hand-raise status:\n\n" + wErr).c_str(), L"KMS Assistance", MB_OK | MB_ICONERROR);
         return;
     }
@@ -7913,7 +8564,7 @@ void NativeDesktopApp::promptServerSettingsModal() {
         createModernLabel(hDlg, 30, 18, 500, 22, L"Configure Authoritative KMS Server Endpoint:", m_hInstance, m_fontBold);
         createModernLabel(hDlg, 30, 48, 500, 20, L"KMS Server Address (Host:Port):", m_hInstance, m_fontBold);
 
-        std::wstring wEndpoint(currentEndpoint.begin(), currentEndpoint.end());
+        std::wstring wEndpoint = W(currentEndpoint);
         hIpEdit = createModernEdit(hDlg, 30, 72, 500, 34, IDD_EDIT_1, m_hInstance, m_fontRegular, L"e.g. 192.168.1.10:8080", wEndpoint.c_str());
 
         createModernButtonControl(hDlg, 30, 116, 160, 34, IDD_BTN_TEST, L"⚡ Test Connection", m_hInstance, m_fontRegular);
@@ -7947,7 +8598,7 @@ void NativeDesktopApp::promptServerSettingsModal() {
             if (res.isOk()) {
                 SetWindowTextW(hStatusStatic, L"Status: ✅ Authoritative KMS Server reachable (HTTP 200 OK)!");
             } else {
-                std::wstring wErr(res.error().begin(), res.error().end());
+                std::wstring wErr = W(res.error());
                 SetWindowTextW(hStatusStatic, (L"Status: ❌ Connection failed: " + wErr).c_str());
             }
         }
@@ -7975,6 +8626,38 @@ void NativeDesktopApp::promptServerSettingsModal() {
 
         m_serverHost = h + ":" + std::to_string(p);
         KmsApiClient::instance().setServerEndpoint(h, p);
+
+        // Persist configured server endpoint to config files so kms-agent and future console launches auto-connect
+        try {
+            core::json::Value netObj(core::json::Object{});
+            netObj["serverHost"] = h;
+            netObj["serverPort"] = static_cast<int64_t>(p);
+            netObj["enableTls"] = KmsApiClient::instance().isTlsEnabled();
+            netObj["useTls"] = KmsApiClient::instance().isTlsEnabled();
+
+            core::json::Value cfg(core::json::Object{});
+            cfg["network"] = netObj;
+            cfg["serverHost"] = h;
+            cfg["serverPort"] = static_cast<int64_t>(p);
+            std::string jsonStr = cfg.serialize();
+
+            std::vector<std::string> targetDirs = {
+                "configs",
+                "config"
+            };
+            if (const char* appData = std::getenv("APPDATA")) {
+                targetDirs.push_back((std::filesystem::path(appData) / "Karunya" / "KMS" / "config").string());
+            }
+            for (const auto& d : targetDirs) {
+                if (d.empty()) continue;
+                std::error_code ec;
+                std::filesystem::create_directories(d, ec);
+                std::ofstream f1(std::filesystem::path(d) / "console_config.json");
+                if (f1.is_open()) f1 << jsonStr;
+                std::ofstream f2(std::filesystem::path(d) / "agent_config.json");
+                if (f2.is_open()) f2 << jsonStr;
+            }
+        } catch (...) {}
 
         m_loginErrorMessage.clear();
         MessageBoxW(hDlg, L"Authoritative KMS Server endpoint updated.", L"Configured", MB_OK | MB_ICONINFORMATION);
