@@ -30,6 +30,14 @@ namespace fs = std::filesystem;
 #include <openssl/pem.h>
 #endif
 
+// Windows OpenSSL FILE* interop: PEM_write_* receives fopen() handles from
+// this EXE's CRT, so OPENSSL_Uplink must be linked in (same pattern as
+// tests/unit/test_main.cpp). Without it, cert generation aborts with
+// "OPENSSL_Uplink: no OPENSSL_Applink" and leaves 0-byte outputs.
+#if defined(_WIN32) && defined(OPENSSL_FOUND)
+#include <openssl/applink.c>
+#endif
+
 bool generateSelfSignedCert(const std::string& certPath, const std::string& keyPath, const std::string& commonName, int validDays) {
     try {
         if (auto p = fs::path(certPath).parent_path(); !p.empty()) {
