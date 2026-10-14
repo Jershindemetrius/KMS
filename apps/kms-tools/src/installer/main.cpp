@@ -211,41 +211,92 @@ static bool isPostgreSqlAvailable() {
     return false;
 }
 
-static void registerUninstallInRegistry(const std::wstring& installDir, const std::wstring& uninstExe, const std::wstring& mainExe, const std::wstring& roleName) {
-    HKEY hKey = nullptr;
+static void registerUninstallInRegistry(const std::wstring& installDir, const std::wstring& uninstExe, const std::wstring& mainExe, const std::wstring& appName) {
     const wchar_t* subKey = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KarunyaMonitoringSystem";
+    HKEY roots[] = { HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER };
 
-    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, subKey, 0, nullptr, REG_OPTION_NON_VOLATILE, KEY_WRITE, nullptr, &hKey, nullptr) != ERROR_SUCCESS) {
-        RegCreateKeyExW(HKEY_CURRENT_USER, subKey, 0, nullptr, REG_OPTION_NON_VOLATILE, KEY_WRITE, nullptr, &hKey, nullptr);
+    for (HKEY root : roots) {
+        HKEY hKey = nullptr;
+        if (RegCreateKeyExW(root, subKey, 0, nullptr, REG_OPTION_NON_VOLATILE, KEY_WRITE, nullptr, &hKey, nullptr) == ERROR_SUCCESS) {
+            const wchar_t* displayVersion = L"1.0.0";
+            const wchar_t* publisher = L"Karunya Institute of Technology and Sciences";
+            const wchar_t* urlInfo = L"https://www.karunya.edu";
+            std::wstring displayIcon = mainExe + L",0";
+            std::wstring uninstStr = L"\"" + uninstExe + L"\"";
+            std::wstring quietUninstStr = L"\"" + uninstExe + L"\" /S";
+            DWORD sizeKB = 16384;
+            DWORD noModify = 1;
+            DWORD noRepair = 1;
+            DWORD zero = 0;
+
+            // DisplayName MUST exactly match the Start Menu shortcut name for Windows 10/11 Search
+            RegSetValueExW(hKey, L"DisplayName", 0, REG_SZ, reinterpret_cast<const BYTE*>(appName.c_str()), static_cast<DWORD>((appName.length() + 1) * sizeof(wchar_t)));
+            RegSetValueExW(hKey, L"DisplayVersion", 0, REG_SZ, reinterpret_cast<const BYTE*>(displayVersion), static_cast<DWORD>((wcslen(displayVersion) + 1) * sizeof(wchar_t)));
+            RegSetValueExW(hKey, L"Publisher", 0, REG_SZ, reinterpret_cast<const BYTE*>(publisher), static_cast<DWORD>((wcslen(publisher) + 1) * sizeof(wchar_t)));
+            RegSetValueExW(hKey, L"UninstallString", 0, REG_SZ, reinterpret_cast<const BYTE*>(uninstStr.c_str()), static_cast<DWORD>((uninstStr.length() + 1) * sizeof(wchar_t)));
+            RegSetValueExW(hKey, L"QuietUninstallString", 0, REG_SZ, reinterpret_cast<const BYTE*>(quietUninstStr.c_str()), static_cast<DWORD>((quietUninstStr.length() + 1) * sizeof(wchar_t)));
+            RegSetValueExW(hKey, L"InstallLocation", 0, REG_SZ, reinterpret_cast<const BYTE*>(installDir.c_str()), static_cast<DWORD>((installDir.length() + 1) * sizeof(wchar_t)));
+            RegSetValueExW(hKey, L"DisplayIcon", 0, REG_SZ, reinterpret_cast<const BYTE*>(displayIcon.c_str()), static_cast<DWORD>((displayIcon.length() + 1) * sizeof(wchar_t)));
+            RegSetValueExW(hKey, L"URLInfoAbout", 0, REG_SZ, reinterpret_cast<const BYTE*>(urlInfo), static_cast<DWORD>((wcslen(urlInfo) + 1) * sizeof(wchar_t)));
+            RegSetValueExW(hKey, L"HelpLink", 0, REG_SZ, reinterpret_cast<const BYTE*>(urlInfo), static_cast<DWORD>((wcslen(urlInfo) + 1) * sizeof(wchar_t)));
+            RegSetValueExW(hKey, L"EstimatedSize", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&sizeKB), sizeof(DWORD));
+            RegSetValueExW(hKey, L"NoModify", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&noModify), sizeof(DWORD));
+            RegSetValueExW(hKey, L"NoRepair", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&noRepair), sizeof(DWORD));
+            RegSetValueExW(hKey, L"WindowsInstaller", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&zero), sizeof(DWORD));
+
+            RegCloseKey(hKey);
+        }
+    }
+}
+
+static void createAllShortcuts(
+    const fs::path& target,
+    const std::wstring& mainExe,
+    const std::wstring& uninstExe,
+    const std::wstring& appName,
+    bool createDesktop)
+{
+    std::wstring binDir = (target / "bin").wstring();
+
+    // 1. Start Menu Programs folders (Common and User)
+    int folderIds[] = { CSIDL_COMMON_PROGRAMS, CSIDL_PROGRAMS };
+    for (int fid : folderIds) {
+        wchar_t smPrograms[MAX_PATH] = {};
+        if (SUCCEEDED(SHGetFolderPathW(nullptr, fid, nullptr, 0, smPrograms)) && wcslen(smPrograms) > 0) {
+            fs::path smFolder = fs::path(smPrograms) / L"Karunya Monitoring System";
+            try {
+                fs::create_directories(smFolder);
+            } catch (...) {}
+
+            // Main App shortcut in Start Menu folder
+            std::wstring smAppLnk = (smFolder / (appName + L".lnk")).wstring();
+            createShortcut(mainExe, smAppLnk, appName, binDir);
+
+            // Dedicated Uninstall shortcut in Start Menu folder
+            std::wstring smUninstLnk = (smFolder / L"Uninstall Karunya Monitoring System.lnk").wstring();
+            createShortcut(uninstExe, smUninstLnk, L"Uninstall Karunya Monitoring System", target.wstring());
+
+            // Also place the main App shortcut directly in Programs root for top-level Start Search indexing
+            std::wstring smRootLnk = (fs::path(smPrograms) / (appName + L".lnk")).wstring();
+            createShortcut(mainExe, smRootLnk, appName, binDir);
+        }
     }
 
-    if (hKey) {
-        std::wstring displayName = L"Karunya Monitoring System (KMS) - " + roleName;
-        const wchar_t* displayVersion = L"1.0.0";
-        const wchar_t* publisher = L"Karunya Institute of Technology and Sciences";
-        const wchar_t* urlInfo = L"https://www.karunya.edu";
-        std::wstring displayIcon = mainExe + L",0";
-        std::wstring uninstStr = L"\"" + uninstExe + L"\"";
-        std::wstring quietUninstStr = L"\"" + uninstExe + L"\" /S";
-        DWORD sizeKB = 16384;
-        DWORD noModify = 1;
-        DWORD noRepair = 1;
-
-        RegSetValueExW(hKey, L"DisplayName", 0, REG_SZ, reinterpret_cast<const BYTE*>(displayName.c_str()), static_cast<DWORD>((displayName.length() + 1) * sizeof(wchar_t)));
-        RegSetValueExW(hKey, L"DisplayVersion", 0, REG_SZ, reinterpret_cast<const BYTE*>(displayVersion), static_cast<DWORD>((wcslen(displayVersion) + 1) * sizeof(wchar_t)));
-        RegSetValueExW(hKey, L"Publisher", 0, REG_SZ, reinterpret_cast<const BYTE*>(publisher), static_cast<DWORD>((wcslen(publisher) + 1) * sizeof(wchar_t)));
-        RegSetValueExW(hKey, L"UninstallString", 0, REG_SZ, reinterpret_cast<const BYTE*>(uninstStr.c_str()), static_cast<DWORD>((uninstStr.length() + 1) * sizeof(wchar_t)));
-        RegSetValueExW(hKey, L"QuietUninstallString", 0, REG_SZ, reinterpret_cast<const BYTE*>(quietUninstStr.c_str()), static_cast<DWORD>((quietUninstStr.length() + 1) * sizeof(wchar_t)));
-        RegSetValueExW(hKey, L"InstallLocation", 0, REG_SZ, reinterpret_cast<const BYTE*>(installDir.c_str()), static_cast<DWORD>((installDir.length() + 1) * sizeof(wchar_t)));
-        RegSetValueExW(hKey, L"DisplayIcon", 0, REG_SZ, reinterpret_cast<const BYTE*>(displayIcon.c_str()), static_cast<DWORD>((displayIcon.length() + 1) * sizeof(wchar_t)));
-        RegSetValueExW(hKey, L"URLInfoAbout", 0, REG_SZ, reinterpret_cast<const BYTE*>(urlInfo), static_cast<DWORD>((wcslen(urlInfo) + 1) * sizeof(wchar_t)));
-        RegSetValueExW(hKey, L"HelpLink", 0, REG_SZ, reinterpret_cast<const BYTE*>(urlInfo), static_cast<DWORD>((wcslen(urlInfo) + 1) * sizeof(wchar_t)));
-        RegSetValueExW(hKey, L"EstimatedSize", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&sizeKB), sizeof(DWORD));
-        RegSetValueExW(hKey, L"NoModify", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&noModify), sizeof(DWORD));
-        RegSetValueExW(hKey, L"NoRepair", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&noRepair), sizeof(DWORD));
-
-        RegCloseKey(hKey);
+    // 2. Desktop Shortcut
+    if (createDesktop) {
+        wchar_t desktopPath[MAX_PATH] = {};
+        if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desktopPath)) && wcslen(desktopPath) > 0) {
+            std::wstring desktopLnk = (fs::path(desktopPath) / (appName + L".lnk")).wstring();
+            createShortcut(mainExe, desktopLnk, appName, binDir);
+        }
+        wchar_t commonDesktop[MAX_PATH] = {};
+        if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_COMMON_DESKTOPDIRECTORY, nullptr, 0, commonDesktop)) && wcslen(commonDesktop) > 0) {
+            std::wstring cDesktopLnk = (fs::path(commonDesktop) / (appName + L".lnk")).wstring();
+            createShortcut(mainExe, cDesktopLnk, appName, binDir);
+        }
     }
+
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
 }
 
 static bool extractResourceToFile(int resId, const std::wstring& outputPath) {
@@ -437,10 +488,12 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
 
     std::wstring mainExeName;
     std::wstring roleTitle;
+    std::wstring appName = L"Karunya Monitoring System";
 
     if (g_installRole == InstallRole::Console) {
         // FACULTY CONSOLE: Interactive Monitoring Console (Client Only)
         roleTitle = L"Faculty Workstation";
+        appName = L"Karunya Monitoring System (Faculty Console)";
         if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 30, 0);
         g_statusText = L"Extracting KMS Faculty Console...";
         if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -460,17 +513,10 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
         extractCryptoLibraries(binDir);
         Sleep(100);
 
-        // Shortcuts
-        if (g_createDesktopShortcut) {
-            wchar_t desktopPath[MAX_PATH] = {};
-            SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desktopPath);
-            std::wstring desktopLnk = (fs::path(desktopPath) / "Karunya Monitoring System (Faculty Console).lnk").wstring();
-            createShortcut(consoleDst, desktopLnk, L"Karunya Monitoring System — Faculty Console", binDir.wstring());
-        }
-
     } else if (g_installRole == InstallRole::Agent) {
         // STUDENT AGENT: Pure Background Client (No Server, No PostgreSQL required)
         roleTitle = L"Student Workstation";
+        appName = L"Karunya Monitoring System (Student Agent)";
         if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 30, 0);
         g_statusText = L"Extracting KMS Student Agent...";
         if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -505,17 +551,10 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
         extractCryptoLibraries(binDir);
         Sleep(100);
 
-        // Shortcuts
-        if (g_createDesktopShortcut) {
-            wchar_t desktopPath[MAX_PATH] = {};
-            SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desktopPath);
-            std::wstring desktopLnk = (fs::path(desktopPath) / "Karunya Monitoring System (Student Agent).lnk").wstring();
-            createShortcut(agentDst, desktopLnk, L"Karunya Monitoring System — Student Agent", binDir.wstring());
-        }
-
     } else if (g_installRole == InstallRole::Server) {
         // ADMIN WORKSTATION: Master Server + Admin Console
         roleTitle = L"Admin Workstation";
+        appName = L"Karunya Monitoring System (Admin Console)";
         if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 20, 0);
         g_statusText = L"Checking PostgreSQL 16 database host availability...";
         if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -563,14 +602,6 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
         }
         mainExeName = consoleDst;
 
-        // Shortcuts
-        if (g_createDesktopShortcut) {
-            wchar_t desktopPath[MAX_PATH] = {};
-            SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desktopPath);
-            std::wstring desktopLnk = (fs::path(desktopPath) / "Karunya Monitoring System (Admin Console).lnk").wstring();
-            createShortcut(consoleDst, desktopLnk, L"Karunya Monitoring System — Admin Console", binDir.wstring());
-        }
-
         // Firewall configuration for Server ports
         if (g_configFirewall) {
             if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 85, 0);
@@ -585,6 +616,7 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
     } else {
         // FULL ROLE: Complete Suite
         roleTitle = L"Complete Platform";
+        appName = L"Karunya Monitoring System";
         if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 20, 0);
         g_statusText = L"Checking PostgreSQL database availability...";
         if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -629,13 +661,6 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
 
         writeDefaultServerConfigIfMissing((target / "config" / "server_config.json").wstring());
 
-        if (g_createDesktopShortcut) {
-            wchar_t desktopPath[MAX_PATH] = {};
-            SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desktopPath);
-            std::wstring consoleLnk = (fs::path(desktopPath) / "Karunya Monitoring System.lnk").wstring();
-            createShortcut(consoleDst, consoleLnk, L"Karunya Monitoring System", binDir.wstring());
-        }
-
         if (g_configFirewall) {
             if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 85, 0);
             g_statusText = L"Configuring Windows Defender Firewall...";
@@ -658,8 +683,9 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
     }
     Sleep(100);
 
-    // Register with Windows Installed Apps
-    registerUninstallInRegistry(target.wstring(), uninstDst, mainExeName, roleTitle);
+    // Register with Windows Installed Apps & Create Start Menu and Desktop Shortcuts
+    createAllShortcuts(target, mainExeName, uninstDst, appName, g_createDesktopShortcut);
+    registerUninstallInRegistry(target.wstring(), uninstDst, mainExeName, appName);
 
     // Register background auto-start Run keys & launch background services
     // kms-server only runs for Server or Full roles

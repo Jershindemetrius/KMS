@@ -97,36 +97,35 @@ if(PostgreSQL_FOUND AND WIN32)
     
     if(PQ_DLL_DIR)
         # Copy libpq.dll to the executable directory after build
+        # use copy_if_different to avoid unnecessary copies and file locking issues
         add_custom_command(TARGET kms-server POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${PQ_DLL_DIR}/libpq.dll"
                 "$<TARGET_FILE_DIR:kms-server>/libpq.dll"
             VERBATIM
-            COMMENT "[KMS] Copying libpq.dll for deployment"
+            COMMENT "[KMS] Bundling libpq.dll"
         )
         
         # Copy OpenSSL dependencies if they exist in the same directory
         if(EXISTS "${PQ_DLL_DIR}/libssl-3-x64.dll")
             add_custom_command(TARGET kms-server POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     "${PQ_DLL_DIR}/libssl-3-x64.dll"
                     "$<TARGET_FILE_DIR:kms-server>/libssl-3-x64.dll"
                 VERBATIM
-                COMMENT "[KMS] Copying libssl-3-x64.dll for deployment"
             )
         endif()
         
         if(EXISTS "${PQ_DLL_DIR}/libcrypto-3-x64.dll")
             add_custom_command(TARGET kms-server POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     "${PQ_DLL_DIR}/libcrypto-3-x64.dll"
                     "$<TARGET_FILE_DIR:kms-server>/libcrypto-3-x64.dll"
                 VERBATIM
-                COMMENT "[KMS] Copying libcrypto-3-x64.dll for deployment"
             )
         endif()
         
-        message(STATUS "[KMS] DLL bundling configured for portable deployment: ${PQ_DLL_DIR}")
+        message(STATUS "[KMS] DLL bundling configured: ${PQ_DLL_DIR}")
     endif()
 endif()
 
