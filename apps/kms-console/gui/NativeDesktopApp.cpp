@@ -461,7 +461,7 @@ void NativeDesktopApp::drawModernButton(HDC hdc, const RECT& rc, const std::wstr
     RECT textRc = rc;
     // Phase 7: overlong labels ellipsize inside the button instead of
     // painting over neighboring controls at large DPI scales.
-    DrawTextW(hdc, text.c_str(), -1, &textRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    DrawTextW(hdc, text.c_str(), -1, &textRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
     SelectObject(hdc, oldFont);
 }
 
@@ -472,7 +472,7 @@ void NativeDesktopApp::drawPillBadge(HDC hdc, const RECT& rc, const std::wstring
     SetTextColor(hdc, textColor);
     HFONT oldFont = (HFONT)SelectObject(hdc, font);
     RECT textRc = rc;
-    DrawTextW(hdc, text.c_str(), -1, &textRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    DrawTextW(hdc, text.c_str(), -1, &textRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
     SelectObject(hdc, oldFont);
 }
 
@@ -484,7 +484,7 @@ static void drawCellText(HDC hdc, int x, int y, int maxRight, const std::wstring
     SetTextColor(hdc, color);
     HFONT oldFont = (HFONT)SelectObject(hdc, font);
     RECT rc = {x, y, (maxRight > x + 8) ? maxRight : x + 8, y + 24};
-    DrawTextW(hdc, text.c_str(), -1, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    DrawTextW(hdc, text.c_str(), -1, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
     SelectObject(hdc, oldFont);
 }
 
@@ -943,12 +943,11 @@ void NativeDesktopApp::showLoginControls(bool show) {
 }
 
 // Phase 7: login/setup card geometry shared by onSize (child HWND
-// placement), renderLoginScreen, and hit-testing. Clamped so controls
-// stay inside the client area on short windows.
+// placement), renderLoginScreen, and hit-testing. Stable fixed card heights
+// ensure controls never jump vertically or cause ghosting artifacts.
 layout::Rect NativeDesktopApp::loginCardRect() const {
     int cardW = S(480);
-    int cardH = m_loginErrorMessage.empty() ? S(360) : S(434);
-    if (m_authMode == AuthScreen::Setup) cardH = m_loginErrorMessage.empty() ? S(520) : S(594);
+    int cardH = (m_authMode == AuthScreen::Setup) ? S(580) : S(450);
     if (cardW > m_windowWidth) cardW = m_windowWidth;
     int cardX = (m_windowWidth - cardW) / 2;
     int cardY = (m_windowHeight - cardH) / 2 + S(10);
@@ -969,19 +968,19 @@ void NativeDesktopApp::onSize(int width, int height) {
         const int cardY = card.top;
 
         if (m_authMode == AuthScreen::Setup) {
-            if (m_editSetupName) MoveWindow(m_editSetupName, cardX + S(35), cardY + S(100), cardW - S(70), S(34), TRUE);
-            if (m_editSetupEmail) MoveWindow(m_editSetupEmail, cardX + S(35), cardY + S(168), cardW - S(70), S(34), TRUE);
-            if (m_editSetupPass) MoveWindow(m_editSetupPass, cardX + S(35), cardY + S(236), cardW - S(70), S(34), TRUE);
-            if (m_editSetupConfirm) MoveWindow(m_editSetupConfirm, cardX + S(35), cardY + S(304), cardW - S(70), S(34), TRUE);
-            if (m_btnSetupCreate) MoveWindow(m_btnSetupCreate, cardX + S(35), cardY + S(356), cardW - S(70), S(42), TRUE);
-            if (m_btnSetupBack) MoveWindow(m_btnSetupBack, cardX + S(35), cardY + S(408), cardW - S(70), S(32), TRUE);
+            if (m_editSetupName) MoveWindow(m_editSetupName, cardX + S(35), cardY + S(94), cardW - S(70), S(32), TRUE);
+            if (m_editSetupEmail) MoveWindow(m_editSetupEmail, cardX + S(35), cardY + S(156), cardW - S(70), S(32), TRUE);
+            if (m_editSetupPass) MoveWindow(m_editSetupPass, cardX + S(35), cardY + S(218), cardW - S(70), S(32), TRUE);
+            if (m_editSetupConfirm) MoveWindow(m_editSetupConfirm, cardX + S(35), cardY + S(280), cardW - S(70), S(32), TRUE);
+            if (m_btnSetupCreate) MoveWindow(m_btnSetupCreate, cardX + S(35), cardY + S(324), cardW - S(70), S(38), TRUE);
+            if (m_btnSetupBack) MoveWindow(m_btnSetupBack, cardX + S(35), cardY + S(368), cardW - S(70), S(30), TRUE);
         } else {
-            if (m_editEmail) MoveWindow(m_editEmail, cardX + S(35), cardY + S(100), cardW - S(70), S(36), TRUE);
-            if (m_editPassword) MoveWindow(m_editPassword, cardX + S(35), cardY + S(168), cardW - S(70), S(36), TRUE);
-            if (m_btnLogin) MoveWindow(m_btnLogin, cardX + S(35), cardY + S(220), cardW - S(70), S(42), TRUE);
+            if (m_editEmail) MoveWindow(m_editEmail, cardX + S(35), cardY + S(100), cardW - S(70), S(34), TRUE);
+            if (m_editPassword) MoveWindow(m_editPassword, cardX + S(35), cardY + S(168), cardW - S(70), S(34), TRUE);
+            if (m_btnLogin) MoveWindow(m_btnLogin, cardX + S(35), cardY + S(214), cardW - S(70), S(40), TRUE);
         }
     }
-    InvalidateRect(m_hwnd, nullptr, FALSE);
+    InvalidateRect(m_hwnd, nullptr, TRUE);
 }
 
 void NativeDesktopApp::onTimer() {
@@ -2371,9 +2370,10 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
         const int cardW = card.width();
         const int cardX = card.left;
         const int cardY = card.top;
-        const int cardH = card.height();
+        bool setupMode = (m_authMode == AuthScreen::Setup);
+        int btnY = setupMode ? (cardY + S(406)) : (cardY + S(264));
 
-        RECT settingsBtnRc = {cardX + S(35), cardY + cardH - S(86), cardX + cardW - S(35), cardY + cardH - S(52)};
+        RECT settingsBtnRc = {cardX + S(35), btnY, cardX + cardW - S(35), btnY + S(32)};
         if (x >= settingsBtnRc.left && x <= settingsBtnRc.right && y >= settingsBtnRc.top && y <= settingsBtnRc.bottom) {
             promptServerSettingsModal();
             return;
@@ -2951,13 +2951,13 @@ void NativeDesktopApp::renderLoginScreen(HDC hdc, int width, int height) {
     SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontBrand);
     RECT titleRc = {S(120), S(48), width - S(40), S(84)};
-    DrawTextW(hdc, L"KARUNYA MONITORING SYSTEM (KMS)", -1, &titleRc, DT_LEFT | DT_SINGLELINE);
+    DrawTextW(hdc, L"KARUNYA MONITORING SYSTEM (KMS)", -1, &titleRc, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
 
     // Subtitle
     SelectObject(hdc, m_fontRegular);
     SetTextColor(hdc, RGB(100, 116, 139));
     RECT subRc = {S(120), S(84), width - S(40), S(112)};
-    DrawTextW(hdc, L"Department of Computer Science & Engineering — Enterprise Laboratory Platform", -1, &subRc, DT_LEFT | DT_SINGLELINE);
+    DrawTextW(hdc, L"Department of Computer Science & Engineering — Enterprise Laboratory Platform", -1, &subRc, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
 
     // 2. Centered Floating SaaS Login/Setup Card on Clean White Canvas
     // Phase 7: geometry from loginCardRect() (shared with onSize/hit-test,

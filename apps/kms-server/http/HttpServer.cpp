@@ -58,7 +58,10 @@ core::Result<void> HttpServer::start() {
                 SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
                 KMS_LOG_INFO("HttpServer: Mutual TLS (mTLS) enabled with CA cert: " + caPath);
             } else {
-                KMS_LOG_WARN("HttpServer: Failed to load TLS CA file from: " + caPath);
+                // Fail closed: an explicitly configured CA that cannot be loaded must
+                // abort startup rather than silently drop mutual-TLS verification.
+                SSL_CTX_free(ctx);
+                return core::Result<void>::err("Failed to load TLS CA file: " + caPath);
             }
         }
 
@@ -304,6 +307,13 @@ void HttpServer::serverLoop() {
             }
 
             if (!capacityAcquired) {
+                if (m_enableTls) {
+                    // Never emit plaintext bytes on a TLS listener (not even a 503):
+                    // clients would see raw HTTP on an encrypted port.
+                    KMS_LOG_WARN("TLS listener at capacity: closing connection without sending plaintext");
+                    CLOSE_SOCK(clientSock);
+                    continue;
+                }
                 const char* busyResp = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 28\r\n\r\nServer Busy: Max Load Exceeded";
                 send(clientSock, busyResp, static_cast<int>(strlen(busyResp)), 0);
                 CLOSE_SOCK(clientSock);
@@ -362,16 +372,33 @@ static std::string urlDecode(std::string_view in) {
 void HttpServer::handleClient(uintptr_t clientSocket, std::string clientIp) {
     socket_t sock = static_cast<socket_t>(clientSocket);
 
+    // Fail closed (defense in depth): a TLS listener must never fall back to
+    // plaintext recv/send when the SSL context is missing. start() guarantees
+    // a context, so this branch indicates a serious internal error.
+    if (m_enableTls && m_sslCtx == nullptr) {
+        KMS_LOG_ERROR("TLS is enabled but no SSL context exists for peer " + clientIp + " (socket " + std::to_string(clientSocket) + "); closing without reading or writing");
+        CLOSE_SOCK(sock);
+        return;
+    }
+
 #ifdef OPENSSL_FOUND
     SSL* ssl = nullptr;
     if (m_enableTls && m_sslCtx != nullptr) {
         ssl = SSL_new(static_cast<SSL_CTX*>(m_sslCtx));
         if (!ssl) {
+            KMS_LOG_WARN("TLS handshake failed for peer " + clientIp + " (socket " + std::to_string(clientSocket) + "): SSL_new failed");
             CLOSE_SOCK(sock);
             return;
         }
         SSL_set_fd(ssl, static_cast<int>(sock));
         if (SSL_accept(ssl) <= 0) {
+            unsigned long errQueue = ERR_get_error();
+            char errBuf[256] = {0};
+            if (errQueue != 0) {
+                ERR_error_string_n(errQueue, errBuf, sizeof(errBuf));
+            }
+            KMS_LOG_WARN("TLS handshake failed for peer " + clientIp + " (socket " + std::to_string(clientSocket) + "): " +
+                         (errQueue != 0 ? std::string(errBuf) : std::string("no OpenSSL error queued")));
             SSL_free(ssl);
             CLOSE_SOCK(sock);
             return;

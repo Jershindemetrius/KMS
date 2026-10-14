@@ -29,6 +29,7 @@ struct DatabaseConfig {
     std::string filePath{"data/kms_database.json"};
     int connectTimeoutSeconds{5};
     std::string sslMode{"prefer"};
+    std::string sslRootCert{""};
 };
 
 class DatabaseManager {

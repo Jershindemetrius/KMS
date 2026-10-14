@@ -20,6 +20,7 @@ struct DatabaseSettings {
     int maxPoolSize{20};
     int connectTimeoutSeconds{5};
     std::string sslMode{"prefer"};
+    std::string sslRootCert{""}; // PEM CA bundle for verify-ca / verify-full (KMS_DB_SSLROOTCERT)
 
     DatabaseSettings() {
         if (const char* env = std::getenv("KMS_STORAGE_BACKEND")) {
@@ -57,6 +58,11 @@ struct DatabaseSettings {
                 sslMode = envSsl;
             }
         }
+        if (const char* envCa = std::getenv("KMS_DB_SSLROOTCERT")) {
+            if (envCa && std::strlen(envCa) > 0) {
+                sslRootCert = envCa;
+            }
+        }
     }
 };
 
@@ -69,6 +75,7 @@ struct NetworkSettings {
     bool enableTls{false};
     std::string tlsCertPath{"configs/server.crt"};
     std::string tlsKeyPath{"configs/server.key"};
+    std::string tlsCaPath{""}; // optional mTLS client-CA bundle (KMS_TLS_CA)
 };
 
 struct MonitoringSettings {
@@ -87,8 +94,20 @@ struct ServerConfig {
     DatabaseSettings database;
     NetworkSettings network;
     MonitoringSettings monitoring;
+    uint16_t explicitPort{0}; // CLI --port override (0 = use http/https port by TLS state)
 
     [[nodiscard]] bool isViewer() const noexcept { return role == "viewer"; }
+    // Production iff KMS_ENV=production (or KMS_PRODUCTION=1). Explicit so that
+    // fail-closed validation cannot be skipped by forgetting a flag.
+    [[nodiscard]] bool isProductionMode() const noexcept {
+        if (const char* e = std::getenv("KMS_ENV")) {
+            if (e && (std::strcmp(e, "production") == 0 || std::strcmp(e, "PRODUCTION") == 0)) return true;
+        }
+        if (const char* p = std::getenv("KMS_PRODUCTION")) {
+            if (p && (std::strcmp(p, "1") == 0 || std::strcmp(p, "true") == 0)) return true;
+        }
+        return false;
+    }
     [[nodiscard]] std::string serialize() const;
     [[nodiscard]] static ServerConfig deserialize(std::string_view jsonStr);
     [[nodiscard]] static ServerConfig loadFromFileOrDefault(const std::string& filePath = "configs/server_config.json");

@@ -27,6 +27,7 @@ std::string ServerConfig::serialize() const {
     dbObj["user"] = database.user;
     dbObj["connectTimeoutSeconds"] = database.connectTimeoutSeconds;
     dbObj["sslMode"] = database.sslMode;
+    dbObj["sslRootCert"] = database.sslRootCert;
     // NOTE: database password is intentionally never serialized.
     // Provide it via config file "password" key (uncommitted local file only)
     // or the KMS_DB_PASSWORD environment variable.
@@ -41,6 +42,7 @@ std::string ServerConfig::serialize() const {
     netObj["enableTls"] = network.enableTls;
     netObj["tlsCertPath"] = network.tlsCertPath;
     netObj["tlsKeyPath"] = network.tlsKeyPath;
+    netObj["tlsCaPath"] = network.tlsCaPath;
     root["network"] = netObj;
 
     core::json::Value monObj(core::json::Object{});
@@ -92,6 +94,7 @@ ServerConfig ServerConfig::deserialize(std::string_view jsonStr) {
         cfg.database.maxPoolSize = db["maxPoolSize"].asInt(20);
         cfg.database.connectTimeoutSeconds = db["connectTimeoutSeconds"].asInt(5);
         cfg.database.sslMode = db["sslMode"].asStringOr("prefer");
+        cfg.database.sslRootCert = db["sslRootCert"].asStringOr("");
     }
 
     if (const char* envBackend = std::getenv("KMS_STORAGE_BACKEND")) {
@@ -124,6 +127,16 @@ ServerConfig ServerConfig::deserialize(std::string_view jsonStr) {
             cfg.database.password = std::string(envDbPass);
         }
     }
+    if (const char* envDbSsl = std::getenv("KMS_DB_SSLMODE")) {
+        if (envDbSsl && std::strlen(envDbSsl) > 0) {
+            cfg.database.sslMode = std::string(envDbSsl);
+        }
+    }
+    if (const char* envDbCa = std::getenv("KMS_DB_SSLROOTCERT")) {
+        if (envDbCa && std::strlen(envDbCa) > 0) {
+            cfg.database.sslRootCert = std::string(envDbCa);
+        }
+    }
 
 
     if (root.hasKey("network")) {
@@ -135,6 +148,7 @@ ServerConfig ServerConfig::deserialize(std::string_view jsonStr) {
         cfg.network.enableTls = net["enableTls"].asBool(false);
         cfg.network.tlsCertPath = net["tlsCertPath"].asStringOr("configs/server.crt");
         cfg.network.tlsKeyPath = net["tlsKeyPath"].asStringOr("configs/server.key");
+        cfg.network.tlsCaPath = net["tlsCaPath"].asStringOr("");
     }
 
     if (const char* envHost = std::getenv("KMS_SERVER_HOST")) {
@@ -156,6 +170,12 @@ ServerConfig ServerConfig::deserialize(std::string_view jsonStr) {
             std::string tlsStr(envTls);
             cfg.network.enableTls = (tlsStr == "1" || tlsStr == "true" || tlsStr == "TRUE" || tlsStr == "yes");
         }
+    } else if (const char* envTls2 = std::getenv("KMS_TLS_ENABLED")) {
+        // Alias honored for console/agent symmetry. KMS_SERVER_TLS wins when both are set.
+        if (envTls2 && std::strlen(envTls2) > 0) {
+            std::string tlsStr(envTls2);
+            cfg.network.enableTls = (tlsStr == "1" || tlsStr == "true" || tlsStr == "TRUE" || tlsStr == "yes");
+        }
     }
 
     if (const char* envCert = std::getenv("KMS_SERVER_TLS_CERT")) {
@@ -167,6 +187,12 @@ ServerConfig ServerConfig::deserialize(std::string_view jsonStr) {
     if (const char* envKey = std::getenv("KMS_SERVER_TLS_KEY")) {
         if (envKey && std::strlen(envKey) > 0) {
             cfg.network.tlsKeyPath = std::string(envKey);
+        }
+    }
+
+    if (const char* envCa = std::getenv("KMS_TLS_CA")) {
+        if (envCa && std::strlen(envCa) > 0) {
+            cfg.network.tlsCaPath = std::string(envCa);
         }
     }
 
@@ -216,6 +242,26 @@ ServerConfig ServerConfig::loadFromFileOrDefault(const std::string& filePath) {
             std::string tlsStr(envTls);
             cfg.network.enableTls = (tlsStr == "1" || tlsStr == "true" || tlsStr == "TRUE" || tlsStr == "yes");
         }
+    } else if (const char* envTls2 = std::getenv("KMS_TLS_ENABLED")) {
+        if (envTls2 && std::strlen(envTls2) > 0) {
+            std::string tlsStr(envTls2);
+            cfg.network.enableTls = (tlsStr == "1" || tlsStr == "true" || tlsStr == "TRUE" || tlsStr == "yes");
+        }
+    }
+    if (const char* envCa = std::getenv("KMS_TLS_CA")) {
+        if (envCa && std::strlen(envCa) > 0) {
+            cfg.network.tlsCaPath = std::string(envCa);
+        }
+    }
+    if (const char* envDbSsl = std::getenv("KMS_DB_SSLMODE")) {
+        if (envDbSsl && std::strlen(envDbSsl) > 0) {
+            cfg.database.sslMode = std::string(envDbSsl);
+        }
+    }
+    if (const char* envDbCa = std::getenv("KMS_DB_SSLROOTCERT")) {
+        if (envDbCa && std::strlen(envDbCa) > 0) {
+            cfg.database.sslRootCert = std::string(envDbCa);
+        }
     }
     if (const char* envDbPass = std::getenv("KMS_DB_PASSWORD")) {
         if (envDbPass && std::strlen(envDbPass) > 0) {
@@ -227,7 +273,17 @@ ServerConfig ServerConfig::loadFromFileOrDefault(const std::string& filePath) {
 }
 
 core::Result<void> ServerConfig::validate(bool isProduction) const {
+    auto insecureDevSet = []() {
+        if (const char* e = std::getenv("KMS_ALLOW_INSECURE_DEV")) {
+            return (std::strcmp(e, "1") == 0 || std::strcmp(e, "true") == 0);
+        }
+        return false;
+    };
     if (isProduction) {
+        // Development-only bypass must never silently weaken production.
+        if (insecureDevSet()) {
+            return core::Result<void>::err("Production mode forbids KMS_ALLOW_INSECURE_DEV (development-only bypass; unset it and provision a trusted CA via KMS_TLS_CA)");
+        }
         if (!network.enableTls) {
             return core::Result<void>::err("Production mode requires TLS to be enabled (plaintext HTTP is forbidden)");
         }
@@ -237,16 +293,29 @@ core::Result<void> ServerConfig::validate(bool isProduction) const {
         if (!fs::exists(network.tlsKeyPath)) {
             return core::Result<void>::err("Production TLS private key file not found: " + network.tlsKeyPath);
         }
+        if (!network.tlsCaPath.empty() && !fs::exists(network.tlsCaPath)) {
+            return core::Result<void>::err("Configured TLS CA bundle not found: " + network.tlsCaPath);
+        }
         if (database.storageBackend == "postgres") {
             if (database.password.empty()) {
                 return core::Result<void>::err("Production PostgreSQL requires a database password via KMS_DB_PASSWORD or DPAPI secret (empty password forbidden)");
             }
-            if (database.sslMode == "disable") {
-                return core::Result<void>::err("Production PostgreSQL requires encrypted TLS connection (sslMode=disable forbidden)");
+            if (database.sslMode == "disable" || database.sslMode == "allow" || database.sslMode == "prefer") {
+                bool isRemoteHost = (database.host != "127.0.0.1" && database.host != "localhost" && database.host != "::1");
+                if (isRemoteHost) {
+                    return core::Result<void>::err("Networked production PostgreSQL requires verified TLS (sslMode=verify-ca or verify-full with KMS_DB_SSLROOTCERT; opportunistic '" + database.sslMode + "' forbidden across network)");
+                }
+                if (database.sslMode == "disable") {
+                    return core::Result<void>::err("Production PostgreSQL requires encrypted TLS connection (sslMode=disable forbidden)");
+                }
             }
-            bool isRemoteHost = (database.host != "127.0.0.1" && database.host != "localhost" && database.host != "::1");
-            if (isRemoteHost && (database.sslMode == "prefer" || database.sslMode == "allow")) {
-                return core::Result<void>::err("Networked production PostgreSQL requires enforced TLS (sslMode=require, verify-ca, or verify-full; opportunistic '" + database.sslMode + "' forbidden across network)");
+            if ((database.sslMode == "verify-ca" || database.sslMode == "verify-full")) {
+                if (database.sslRootCert.empty()) {
+                    return core::Result<void>::err("Production PostgreSQL sslMode=" + database.sslMode + " requires KMS_DB_SSLROOTCERT (trusted CA bundle)");
+                }
+                if (!fs::exists(database.sslRootCert)) {
+                    return core::Result<void>::err("PostgreSQL CA bundle not found: " + database.sslRootCert);
+                }
             }
         }
         if (database.storageBackend == "json") {

@@ -323,12 +323,8 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
         }
     }
 
-    bool isProduction = false;
-    if (const char* envProd = std::getenv("KMS_ENV")) {
-        isProduction = (std::strcmp(envProd, "production") == 0 || std::strcmp(envProd, "prod") == 0);
-    } else if (const char* envProd2 = std::getenv("KMS_PRODUCTION")) {
-        isProduction = (std::strcmp(envProd2, "1") == 0 || std::strcmp(envProd2, "true") == 0);
-    }
+    bool isProduction = m_config.isProductionMode();
+    KMS_LOG_INFO("KMS server security mode: " + std::string(isProduction ? "PRODUCTION (strict)" : "development"));
 
     auto valRes = m_config.validate(isProduction);
     if (!valRes.isOk()) {
@@ -384,6 +380,7 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
     dbCfg.password = m_config.database.password;
     dbCfg.connectTimeoutSeconds = m_config.database.connectTimeoutSeconds;
     dbCfg.sslMode = m_config.database.sslMode;
+    dbCfg.sslRootCert = m_config.database.sslRootCert;
     dbCfg.filePath = dbPath;
     db::DatabaseManager::instance().setDatabaseConfig(dbCfg);
     db::DatabaseManager::instance().setStorageBackend(m_config.database.storageBackend);
@@ -397,7 +394,9 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
 
 
     // 4. Embedded Authoritative HTTP REST API Server
-    uint16_t effectivePort = m_config.network.enableTls ? m_config.network.httpsPort : m_config.network.httpPort;
+    uint16_t effectivePort = m_config.explicitPort != 0
+        ? m_config.explicitPort
+        : (m_config.network.enableTls ? m_config.network.httpsPort : m_config.network.httpPort);
     m_httpServer = std::make_unique<http::HttpServer>(
         m_config.network.bindAddress,
         effectivePort,
@@ -408,12 +407,15 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
     api::ApiController::registerRoutes(m_httpServer->router());
     auto startRes = m_httpServer->start();
     if (!startRes.isOk()) {
-        m_lastError = "KMS API failed to bind port " + std::to_string(effectivePort) + ": " + startRes.error() + ". Another program may already use this port.";
+        m_lastError = "KMS API failed to start on port " + std::to_string(effectivePort) + ": " + startRes.error();
         KMS_LOG_ERROR(m_lastError);
         shutdown();
         return false;
     }
     KMS_LOG_INFO("REST API Server successfully listening on " + m_config.network.bindAddress + ":" + std::to_string(effectivePort) + (m_config.network.enableTls ? " (HTTPS/TLS)" : " (HTTP)"));
+    if (m_config.network.enableTls && m_config.explicitPort != 0) {
+        KMS_LOG_INFO("Explicit port override active: TLS listener is bound on port " + std::to_string(effectivePort) + " (configured httpsPort " + std::to_string(m_config.network.httpsPort) + " not used)");
+    }
     if (m_config.network.enableTls) {
         KMS_LOG_INFO("TLS active: HTTPS=" + std::to_string(m_config.network.httpsPort) + " HTTP=" + std::to_string(m_config.network.httpPort) + " WSS=" + std::to_string(m_config.network.wssPort) + " UDP-Beacon=" + std::to_string(core::constants::UDP_BEACON_PORT));
     } else if (m_config.network.bindAddress == "0.0.0.0" || (m_config.network.bindAddress != "127.0.0.1" && m_config.network.bindAddress != "::1" && m_config.network.bindAddress != "localhost")) {
@@ -507,6 +509,7 @@ int ServerApplication::run(int argc, char* argv[]) {
                     KMS_LOG_WARN("Invalid --port value '" + portStr + "'; keeping default " + std::to_string(cfg.network.httpPort));
                 } else {
                     cfg.network.httpPort = static_cast<uint16_t>(rawPort);
+                    cfg.explicitPort = static_cast<uint16_t>(rawPort);
                 }
             } catch (...) {
                 KMS_LOG_WARN("Invalid --port value '" + portStr + "'; keeping default " + std::to_string(cfg.network.httpPort));

@@ -121,6 +121,9 @@ core::Result<void> PostgresClient::connect() {
        << " password=" << m_config.password
        << " connect_timeout=" << m_config.connectTimeoutSeconds
        << " sslmode=" << m_config.sslMode;
+    if (!m_config.sslRootCert.empty()) {
+        ss << " sslrootcert=" << m_config.sslRootCert;
+    }
 
     std::string connStr = ss.str();
     m_conn = PQconnectdb(connStr.c_str());

@@ -43,7 +43,6 @@ static constexpr int IDC_CHK_DESKTOP = 1005;
 static constexpr int IDC_CHK_FIREWALL = 1006;
 static constexpr int IDC_CHK_LAUNCH = 1007;
 static constexpr int IDC_PROGRESS = 1008;
-static constexpr int IDC_BTN_UNINSTALL = 1009;
 
 static constexpr int IDC_RADIO_ROLE_FULL = 1010;
 static constexpr int IDC_RADIO_ROLE_CONSOLE = 1011;
@@ -54,7 +53,6 @@ static HWND g_hwnd = nullptr;
 static HWND g_editDir = nullptr;
 static HWND g_btnInstall = nullptr;
 static HWND g_btnCancel = nullptr;
-static HWND g_btnUninstall = nullptr;
 static HWND g_btnBrowse = nullptr;
 
 static HWND g_radioRoleFull = nullptr;
@@ -141,66 +139,6 @@ static void killProcessByName(const std::wstring& processName) {
     CloseHandle(hSnap);
 }
 
-static void performDirectUninstallation(HWND hwnd) {
-    int ans = MessageBoxW(hwnd, L"Do you want to completely uninstall Karunya Monitoring System (KMS) and remove all components from this computer?", L"Uninstall Karunya Monitoring System", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
-    if (ans != IDYES) return;
-
-    // 1. Terminate all running KMS processes
-    killProcessByName(L"kms-server.exe");
-    killProcessByName(L"kms-agent.exe");
-    killProcessByName(L"kms-console.exe");
-    killProcessByName(L"kms-certgen.exe");
-    Sleep(500);
-
-    // 2. Remove Windows Run auto-start entries
-    RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", L"KarunyaMonitoringSystemAgent");
-    RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", L"KarunyaMonitoringSystemAgent");
-    RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", L"KarunyaMonitoringSystemServer");
-    RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", L"KarunyaMonitoringSystemServer");
-
-    // 3. Remove Windows Add/Remove Programs registry key
-    const wchar_t* subKey = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KarunyaMonitoringSystem";
-    RegDeleteKeyW(HKEY_LOCAL_MACHINE, subKey);
-    RegDeleteKeyW(HKEY_CURRENT_USER, subKey);
-
-    // 4. Remove Desktop and Start Menu Shortcuts
-    const std::vector<std::wstring> shortcutNames = {
-        L"Karunya Monitoring System.lnk",
-        L"Karunya Monitoring System Console.lnk",
-        L"Karunya Monitoring System Agent.lnk",
-        L"Karunya Monitoring System Server.lnk",
-        L"Uninstall Karunya Monitoring System.lnk",
-        L"Uninstall KMS.lnk"
-    };
-    wchar_t desktopPath[MAX_PATH] = {};
-    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desktopPath))) {
-        for (const auto& name : shortcutNames) {
-            std::error_code ec;
-            fs::remove(fs::path(desktopPath) / name, ec);
-        }
-    }
-    wchar_t commonDesktop[MAX_PATH] = {};
-    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_COMMON_DESKTOPDIRECTORY, nullptr, 0, commonDesktop))) {
-        for (const auto& name : shortcutNames) {
-            std::error_code ec;
-            fs::remove(fs::path(commonDesktop) / name, ec);
-        }
-    }
-    wchar_t progMenu[MAX_PATH] = {};
-    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_COMMON_PROGRAMS, nullptr, 0, progMenu))) {
-        std::error_code ec;
-        fs::remove_all(fs::path(progMenu) / "Karunya Monitoring System", ec);
-    }
-
-    // 5. Delete installed files
-    std::error_code ec;
-    if (fs::exists(g_installPath)) {
-        fs::remove_all(g_installPath, ec);
-    }
-
-    MessageBoxW(hwnd, L"Karunya Monitoring System (KMS) has been completely uninstalled from this computer.", L"Uninstall Successful", MB_OK | MB_ICONINFORMATION);
-    PostQuitMessage(0);
-}
 
 // Find source file relative to installer executable or working directory
 static std::wstring findSourceFile(const std::wstring& relPath) {
@@ -730,22 +668,6 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
         ShellExecuteW(nullptr, L"open", agtExe.c_str(), nullptr, binDir.wstring().c_str(), SW_HIDE);
     }
 
-    // Uninstaller Shortcuts
-    if (g_createDesktopShortcut) {
-        wchar_t desktopPath[MAX_PATH] = {};
-        SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desktopPath);
-        std::wstring uninstLnk = (fs::path(desktopPath) / "Uninstall Karunya Monitoring System.lnk").wstring();
-        createShortcut(uninstDst, uninstLnk, L"Uninstall Karunya Monitoring System", target.wstring());
-
-        wchar_t progMenu[MAX_PATH] = {};
-        if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_COMMON_PROGRAMS, nullptr, 0, progMenu))) {
-            fs::path kmsMenu = fs::path(progMenu) / "Karunya Monitoring System";
-            std::error_code ec;
-            fs::create_directories(kmsMenu, ec);
-            createShortcut(uninstDst, (kmsMenu / "Uninstall Karunya Monitoring System.lnk").wstring(), L"Uninstall Karunya Monitoring System", target.wstring());
-        }
-    }
-
     // Deployment documentation
     writeLabTestReadme(target);
 
@@ -775,10 +697,8 @@ static void updateControlVisibility() {
         ShowWindow(g_chkFirewall, SW_HIDE);
         ShowWindow(g_progressBar, SW_HIDE);
         ShowWindow(g_chkLaunch, SW_HIDE);
-        ShowWindow(g_btnUninstall, SW_SHOW);
         ShowWindow(g_btnInstall, SW_SHOW);
         ShowWindow(g_btnCancel, SW_SHOW);
-        SetWindowPos(g_btnUninstall, nullptr, 24, btnY, 140, 32, SWP_NOZORDER);
         SetWindowPos(g_btnInstall, nullptr, width - 264, btnY, 150, 32, SWP_NOZORDER);
         SetWindowPos(g_btnCancel, nullptr, width - 104, btnY, 80, 32, SWP_NOZORDER);
         SetWindowTextW(g_btnInstall, L"Install Selected Role");
@@ -796,10 +716,8 @@ static void updateControlVisibility() {
         ShowWindow(g_chkFirewall, SW_HIDE);
         ShowWindow(g_progressBar, SW_SHOW);
         ShowWindow(g_chkLaunch, SW_HIDE);
-        ShowWindow(g_btnUninstall, SW_HIDE);
+        ShowWindow(g_btnInstall, SW_HIDE);
         ShowWindow(g_btnCancel, SW_HIDE);
-        SetWindowPos(g_btnInstall, nullptr, width - 134, btnY, 110, 32, SWP_NOZORDER);
-        EnableWindow(g_btnInstall, FALSE);
     } else if (g_currentStep == Step::Complete) {
         ShowWindow(g_radioRoleServer, SW_HIDE);
         ShowWindow(g_radioRoleConsole, SW_HIDE);
@@ -811,10 +729,10 @@ static void updateControlVisibility() {
         ShowWindow(g_chkFirewall, SW_HIDE);
         ShowWindow(g_progressBar, SW_HIDE);
         ShowWindow(g_chkLaunch, SW_SHOW);
-        ShowWindow(g_btnUninstall, SW_HIDE);
         ShowWindow(g_btnCancel, SW_HIDE);
         SetWindowTextW(g_btnInstall, L"Finish");
         SetWindowPos(g_btnInstall, nullptr, width - 144, btnY, 120, 32, SWP_NOZORDER);
+        ShowWindow(g_btnInstall, SW_SHOW);
         EnableWindow(g_btnInstall, TRUE);
     }
 }
@@ -903,10 +821,12 @@ static void onPaint(HWND hwnd) {
 
         SelectObject(memDC, g_fontRegular);
         SetTextColor(memDC, RGB(71, 85, 105));
-        const wchar_t* compMsg1 = L"KMS Server and Workstation Agent are now running continuously in the background.";
+        const wchar_t* compMsg1 = L"KMS background engine has been configured to run continuously in the background.";
         TextOutW(memDC, 36, 150, compMsg1, static_cast<int>(wcslen(compMsg1)));
-        const wchar_t* compMsg2 = L"Shortcuts have been created on your Desktop to open the Console or Uninstall.";
+        const wchar_t* compMsg2 = L"To open the console, use the shortcut created on your Desktop.";
         TextOutW(memDC, 36, 175, compMsg2, static_cast<int>(wcslen(compMsg2)));
+        const wchar_t* compMsg3 = L"To uninstall at any time, go to Windows Settings > Apps > Installed apps.";
+        TextOutW(memDC, 36, 200, compMsg3, static_cast<int>(wcslen(compMsg3)));
     }
 
     // Bottom Divider
@@ -976,8 +896,6 @@ static LRESULT CALLBACK SetupWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 }
                 PostQuitMessage(0);
             }
-        } else if (id == IDC_BTN_UNINSTALL) {
-            performDirectUninstallation(hwnd);
         } else if (id == IDC_BTN_CANCEL) {
             PostQuitMessage(0);
         } else if (id == IDC_BTN_BROWSE) {
@@ -1165,7 +1083,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
 
     // Options Checkboxes
     g_chkDesktop = CreateWindowExW(
-        0, L"BUTTON", L"Create Desktop and Start Menu Shortcuts (Console && Uninstaller)",
+        0, L"BUTTON", L"Create Desktop Shortcut for KMS Console",
         WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
         36, 394, 586, 22, g_hwnd, toHMenu(IDC_CHK_DESKTOP), hInstance, nullptr
     );
@@ -1198,13 +1116,6 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
 
     // Bottom Action Buttons
     int initBtnY = clientH - 44;
-    g_btnUninstall = CreateWindowExW(
-        0, L"BUTTON", L"Uninstall KMS",
-        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-        24, initBtnY, 140, 32, g_hwnd, toHMenu(IDC_BTN_UNINSTALL), hInstance, nullptr
-    );
-    SendMessageW(g_btnUninstall, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
-
     g_btnInstall = CreateWindowExW(
         0, L"BUTTON", L"Install Selected Role",
         WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
@@ -1217,8 +1128,6 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
         clientW - 104, initBtnY, 80, 32, g_hwnd, toHMenu(IDC_BTN_CANCEL), hInstance, nullptr
     );
-    SendMessageW(g_btnCancel, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
-    SendMessageW(g_btnCancel, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
     SendMessageW(g_btnCancel, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
 
     updateControlVisibility();

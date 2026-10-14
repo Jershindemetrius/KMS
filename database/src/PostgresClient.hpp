@@ -26,7 +26,8 @@ struct PostgresConfig {
     std::string user{"postgres"};
     std::string password{""};
     int connectTimeoutSeconds{5};
-    std::string sslMode{"prefer"}; // "disable", "prefer", "require", "verify-full"
+    std::string sslMode{"prefer"}; // "disable", "prefer", "require", "verify-ca", "verify-full"
+    std::string sslRootCert{""};   // CA bundle path for verify-ca / verify-full (KMS_DB_SSLROOTCERT)
 };
 
 struct PgRow {
