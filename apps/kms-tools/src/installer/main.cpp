@@ -587,12 +587,20 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
         // Write default server config without hardcoded password
         writeDefaultServerConfigIfMissing((target / "config" / "server_config.json").wstring());
 
+        // Extract Admin Management Console
+        std::wstring consoleDst = (binDir / "kms-console.exe").wstring();
+        if (!extractResourceToFile(IDR_PAYLOAD_CONSOLE, consoleDst)) {
+            std::wstring consoleSrc = findSourceFile(L"kms-console.exe");
+            copyFileSafe(consoleSrc, consoleDst);
+        }
+        mainExeName = consoleDst;
+
         // Shortcuts
         if (g_createDesktopShortcut) {
             wchar_t desktopPath[MAX_PATH] = {};
             SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desktopPath);
-            std::wstring desktopLnk = (fs::path(desktopPath) / "Karunya Monitoring System Server.lnk").wstring();
-            createShortcut(serverDst, desktopLnk, L"Karunya Monitoring System — Server", binDir.wstring());
+            std::wstring desktopLnk = (fs::path(desktopPath) / "Karunya Monitoring System (Admin Console).lnk").wstring();
+            createShortcut(consoleDst, desktopLnk, L"Karunya Monitoring System — Admin Console", binDir.wstring());
         }
 
         // Firewall configuration for Server ports
@@ -696,8 +704,9 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
     registerUninstallInRegistry(target.wstring(), uninstDst, mainExeName, roleTitle);
 
     // Register background auto-start Run keys & launch background services
-    if (g_installRole == InstallRole::Server || g_installRole == InstallRole::Full) {
-        std::wstring srvExe = (binDir / "kms-server.exe").wstring();
+    // kms-server always runs 24/7 in background without prompts if present
+    std::wstring srvExe = (binDir / "kms-server.exe").wstring();
+    if (fs::exists(srvExe)) {
         HKEY hRun = nullptr;
         if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &hRun) == ERROR_SUCCESS ||
             RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &hRun) == ERROR_SUCCESS) {
@@ -705,12 +714,12 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
             RegSetValueExW(hRun, L"KarunyaMonitoringSystemServer", 0, REG_SZ, reinterpret_cast<const BYTE*>(qSrv.c_str()), static_cast<DWORD>((qSrv.length() + 1) * sizeof(wchar_t)));
             RegCloseKey(hRun);
         }
-        // Launch kms-server in background immediately so it is always running without permissions
         ShellExecuteW(nullptr, L"open", srvExe.c_str(), nullptr, binDir.wstring().c_str(), SW_HIDE);
     }
 
-    if (g_installRole == InstallRole::Agent || g_installRole == InstallRole::Full) {
-        std::wstring agtExe = (binDir / "kms-agent.exe").wstring();
+    // kms-agent runs in background for Student workstations or Complete Platform
+    std::wstring agtExe = (binDir / "kms-agent.exe").wstring();
+    if (fs::exists(agtExe) && (g_installRole == InstallRole::Agent || g_installRole == InstallRole::Full)) {
         HKEY hRun = nullptr;
         if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &hRun) == ERROR_SUCCESS ||
             RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &hRun) == ERROR_SUCCESS) {
@@ -718,7 +727,6 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
             RegSetValueExW(hRun, L"KarunyaMonitoringSystemAgent", 0, REG_SZ, reinterpret_cast<const BYTE*>(qAgt.c_str()), static_cast<DWORD>((qAgt.length() + 1) * sizeof(wchar_t)));
             RegCloseKey(hRun);
         }
-        // Launch kms-agent in background immediately so student workstation is always monitored
         ShellExecuteW(nullptr, L"open", agtExe.c_str(), nullptr, binDir.wstring().c_str(), SW_HIDE);
     }
 
@@ -752,15 +760,15 @@ static void updateControlVisibility() {
     if (!g_hwnd) return;
     RECT cr = {};
     GetClientRect(g_hwnd, &cr);
-    int width = (cr.right > 0) ? cr.right : 660;
-    int height = (cr.bottom > 0) ? cr.bottom : 550;
+    int width = (cr.right > 0) ? cr.right : 680;
+    int height = (cr.bottom > 0) ? cr.bottom : 580;
     int btnY = height - 44;
 
     if (g_currentStep == Step::Welcome) {
-        ShowWindow(g_radioRoleFull, SW_HIDE);
-        ShowWindow(g_radioRoleConsole, SW_HIDE);
-        ShowWindow(g_radioRoleAgent, SW_HIDE);
-        ShowWindow(g_radioRoleServer, SW_HIDE);
+        ShowWindow(g_radioRoleServer, SW_SHOW);
+        ShowWindow(g_radioRoleConsole, SW_SHOW);
+        ShowWindow(g_radioRoleAgent, SW_SHOW);
+        ShowWindow(g_radioRoleFull, SW_SHOW);
         ShowWindow(g_editDir, SW_SHOW);
         ShowWindow(g_btnBrowse, SW_SHOW);
         ShowWindow(g_chkDesktop, SW_SHOW);
@@ -773,15 +781,15 @@ static void updateControlVisibility() {
         SetWindowPos(g_btnUninstall, nullptr, 24, btnY, 140, 32, SWP_NOZORDER);
         SetWindowPos(g_btnInstall, nullptr, width - 264, btnY, 150, 32, SWP_NOZORDER);
         SetWindowPos(g_btnCancel, nullptr, width - 104, btnY, 80, 32, SWP_NOZORDER);
-        SetWindowTextW(g_btnInstall, L"Install Platform");
+        SetWindowTextW(g_btnInstall, L"Install Selected Role");
         SetWindowTextW(g_btnCancel, L"Exit");
         EnableWindow(g_btnInstall, TRUE);
         EnableWindow(g_btnCancel, TRUE);
     } else if (g_currentStep == Step::Installing) {
-        ShowWindow(g_radioRoleFull, SW_HIDE);
+        ShowWindow(g_radioRoleServer, SW_HIDE);
         ShowWindow(g_radioRoleConsole, SW_HIDE);
         ShowWindow(g_radioRoleAgent, SW_HIDE);
-        ShowWindow(g_radioRoleServer, SW_HIDE);
+        ShowWindow(g_radioRoleFull, SW_HIDE);
         ShowWindow(g_editDir, SW_HIDE);
         ShowWindow(g_btnBrowse, SW_HIDE);
         ShowWindow(g_chkDesktop, SW_HIDE);
@@ -793,10 +801,10 @@ static void updateControlVisibility() {
         SetWindowPos(g_btnInstall, nullptr, width - 134, btnY, 110, 32, SWP_NOZORDER);
         EnableWindow(g_btnInstall, FALSE);
     } else if (g_currentStep == Step::Complete) {
-        ShowWindow(g_radioRoleFull, SW_HIDE);
+        ShowWindow(g_radioRoleServer, SW_HIDE);
         ShowWindow(g_radioRoleConsole, SW_HIDE);
         ShowWindow(g_radioRoleAgent, SW_HIDE);
-        ShowWindow(g_radioRoleServer, SW_HIDE);
+        ShowWindow(g_radioRoleFull, SW_HIDE);
         ShowWindow(g_editDir, SW_HIDE);
         ShowWindow(g_btnBrowse, SW_HIDE);
         ShowWindow(g_chkDesktop, SW_HIDE);
@@ -852,30 +860,33 @@ static void onPaint(HWND hwnd) {
 
     if (g_currentStep == Step::Welcome) {
         SelectObject(memDC, g_fontBold);
-        const wchar_t* readyTitle = L"Ready to Install Karunya Monitoring System Platform";
-        TextOutW(memDC, 36, 100, readyTitle, static_cast<int>(wcslen(readyTitle)));
+        const wchar_t* readyTitle = L"Select System Role for This Workstation:";
+        TextOutW(memDC, 36, 96, readyTitle, static_cast<int>(wcslen(readyTitle)));
 
         SelectObject(memDC, g_fontRegular);
         SetTextColor(memDC, RGB(71, 85, 105));
-        const wchar_t* readySub = L"All KMS components will be deployed and configured automatically on this computer:";
-        TextOutW(memDC, 36, 126, readySub, static_cast<int>(wcslen(readySub)));
+        const wchar_t* readySub = L"Choose whether this computer is for Admin, Faculty, or Student:";
+        TextOutW(memDC, 36, 118, readySub, static_cast<int>(wcslen(readySub)));
 
-        const wchar_t* b1 = L"• Central Server: Runs continuously 24/7 in background without prompts";
-        TextOutW(memDC, 48, 150, b1, static_cast<int>(wcslen(b1)));
+        // Subtext descriptions under each radio button
+        SelectObject(memDC, g_fontSmall);
+        SetTextColor(memDC, RGB(100, 116, 139));
+        const wchar_t* s1 = L"Central Server (runs 24/7 in background) + Full Admin Management Console.";
+        TextOutW(memDC, 58, 166, s1, static_cast<int>(wcslen(s1)));
 
-        const wchar_t* b2 = L"• Faculty & Admin Console: Native desktop app for live laboratory control";
-        TextOutW(memDC, 48, 172, b2, static_cast<int>(wcslen(b2)));
+        const wchar_t* s2 = L"Faculty Console to view student screens, lock workstation, and send broadcasts.";
+        TextOutW(memDC, 58, 214, s2, static_cast<int>(wcslen(s2)));
 
-        const wchar_t* b3 = L"• Student Workstation Agent: Silent background screen streaming service";
-        TextOutW(memDC, 48, 194, b3, static_cast<int>(wcslen(b3)));
+        const wchar_t* s3 = L"Student Agent (runs 24/7 in background) to stream desktop screen to Faculty.";
+        TextOutW(memDC, 58, 262, s3, static_cast<int>(wcslen(s3)));
 
-        const wchar_t* b4 = L"• Complete Uninstaller: Instant clean removal tool available anytime";
-        TextOutW(memDC, 48, 216, b4, static_cast<int>(wcslen(b4)));
+        const wchar_t* s4 = L"All-In-One Platform (Installs Server, Console, and Student Agent together).";
+        TextOutW(memDC, 58, 310, s4, static_cast<int>(wcslen(s4)));
 
         SetTextColor(memDC, RGB(15, 23, 42));
         SelectObject(memDC, g_fontBold);
         const wchar_t* dirLbl = L"Installation Directory:";
-        TextOutW(memDC, 36, 250, dirLbl, static_cast<int>(wcslen(dirLbl)));
+        TextOutW(memDC, 36, 332, dirLbl, static_cast<int>(wcslen(dirLbl)));
     } else if (g_currentStep == Step::Installing) {
         SelectObject(memDC, g_fontBold);
         const wchar_t* instTitle = L"Installing KMS Components...";
@@ -917,6 +928,12 @@ static LRESULT CALLBACK SetupWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
     case WM_PAINT:
         onPaint(hwnd);
         return 0;
+    case WM_CTLCOLORSTATIC: {
+        HDC hdcStatic = (HDC)wParam;
+        SetBkMode(hdcStatic, TRANSPARENT);
+        SetTextColor(hdcStatic, RGB(15, 23, 42));
+        return (INT_PTR)g_brushCard;
+    }
     case WM_SIZE:
         updateControlVisibility();
         InvalidateRect(hwnd, nullptr, FALSE);
@@ -1062,8 +1079,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
     wcex.lpszClassName = L"KMS_Setup_Wizard_Class";
     RegisterClassExW(&wcex);
 
-    int clientW = 660;
-    int clientH = 550;
+    int clientW = 680;
+    int clientH = 580;
     RECT rcWin = {0, 0, clientW, clientH};
     DWORD dwStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
     AdjustWindowRectEx(&rcWin, dwStyle, FALSE, 0);
@@ -1092,57 +1109,57 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
         SendMessageW(g_hwnd, WM_SETICON, ICON_SMALL, (LPARAM)wcex.hIconSm);
     }
 
-    // Role Radio Buttons
-    g_radioRoleFull = CreateWindowExW(
-        0, L"BUTTON", L"Complete Platform (Server + Faculty Console + Workstation Agent)",
+    // Role Radio Buttons with explicit labels for Admin, Faculty, Student, and Complete Suite
+    g_radioRoleServer = CreateWindowExW(
+        0, L"BUTTON", L"Admin Workstation (Central Server & Master Console)",
         WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON | WS_GROUP,
-        36, 120, 550, 22, g_hwnd, toHMenu(IDC_RADIO_ROLE_FULL), hInstance, nullptr
+        36, 142, 600, 22, g_hwnd, toHMenu(IDC_RADIO_ROLE_SERVER), hInstance, nullptr
     );
-    SendMessageW(g_radioRoleFull, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
+    SendMessageW(g_radioRoleServer, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
 
     g_radioRoleConsole = CreateWindowExW(
-        0, L"BUTTON", L"Faculty Console Only (Pure GUI Client — No PostgreSQL Required)",
+        0, L"BUTTON", L"Faculty Workstation (Live Monitoring & Classroom Control)",
         WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON,
-        36, 144, 550, 22, g_hwnd, toHMenu(IDC_RADIO_ROLE_CONSOLE), hInstance, nullptr
+        36, 190, 600, 22, g_hwnd, toHMenu(IDC_RADIO_ROLE_CONSOLE), hInstance, nullptr
     );
-    SendMessageW(g_radioRoleConsole, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
+    SendMessageW(g_radioRoleConsole, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
 
     g_radioRoleAgent = CreateWindowExW(
-        0, L"BUTTON", L"Student Agent Only (Interactive Desktop Service — No PostgreSQL Required)",
+        0, L"BUTTON", L"Student Workstation (Background Workstation Agent & Screen Sharing)",
         WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON,
-        36, 168, 550, 22, g_hwnd, toHMenu(IDC_RADIO_ROLE_AGENT), hInstance, nullptr
+        36, 238, 600, 22, g_hwnd, toHMenu(IDC_RADIO_ROLE_AGENT), hInstance, nullptr
     );
-    SendMessageW(g_radioRoleAgent, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
+    SendMessageW(g_radioRoleAgent, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
 
-    g_radioRoleServer = CreateWindowExW(
-        0, L"BUTTON", L"KMS Server Only (Host Master Service — Connects to PostgreSQL 16)",
+    g_radioRoleFull = CreateWindowExW(
+        0, L"BUTTON", L"Complete Platform (All Roles: Server + Console + Agent)",
         WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON,
-        36, 192, 550, 22, g_hwnd, toHMenu(IDC_RADIO_ROLE_SERVER), hInstance, nullptr
+        36, 286, 600, 22, g_hwnd, toHMenu(IDC_RADIO_ROLE_FULL), hInstance, nullptr
     );
-    SendMessageW(g_radioRoleServer, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
+    SendMessageW(g_radioRoleFull, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
 
-    if (g_installRole == InstallRole::Full) {
-        SendMessageW(g_radioRoleFull, BM_SETCHECK, BST_CHECKED, 0);
+    if (g_installRole == InstallRole::Server) {
+        SendMessageW(g_radioRoleServer, BM_SETCHECK, BST_CHECKED, 0);
     } else if (g_installRole == InstallRole::Console) {
         SendMessageW(g_radioRoleConsole, BM_SETCHECK, BST_CHECKED, 0);
     } else if (g_installRole == InstallRole::Agent) {
         SendMessageW(g_radioRoleAgent, BM_SETCHECK, BST_CHECKED, 0);
-    } else if (g_installRole == InstallRole::Server) {
-        SendMessageW(g_radioRoleServer, BM_SETCHECK, BST_CHECKED, 0);
+    } else {
+        SendMessageW(g_radioRoleFull, BM_SETCHECK, BST_CHECKED, 0);
     }
 
     // Destination Directory Controls
     g_editDir = CreateWindowExW(
         WS_EX_CLIENTEDGE, L"EDIT", g_installPath.c_str(),
         WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-        36, 274, 460, 28, g_hwnd, toHMenu(IDC_EDIT_DIR), hInstance, nullptr
+        36, 354, 480, 28, g_hwnd, toHMenu(IDC_EDIT_DIR), hInstance, nullptr
     );
     SendMessageW(g_editDir, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
 
     g_btnBrowse = CreateWindowExW(
         0, L"BUTTON", L"Browse...",
         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-        506, 274, 96, 28, g_hwnd, toHMenu(IDC_BTN_BROWSE), hInstance, nullptr
+        526, 354, 96, 28, g_hwnd, toHMenu(IDC_BTN_BROWSE), hInstance, nullptr
     );
     SendMessageW(g_btnBrowse, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
 
@@ -1150,7 +1167,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
     g_chkDesktop = CreateWindowExW(
         0, L"BUTTON", L"Create Desktop and Start Menu Shortcuts (Console && Uninstaller)",
         WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-        36, 316, 566, 22, g_hwnd, toHMenu(IDC_CHK_DESKTOP), hInstance, nullptr
+        36, 394, 586, 22, g_hwnd, toHMenu(IDC_CHK_DESKTOP), hInstance, nullptr
     );
     SendMessageW(g_chkDesktop, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
     SendMessageW(g_chkDesktop, BM_SETCHECK, BST_CHECKED, 0);
@@ -1158,7 +1175,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
     g_chkFirewall = CreateWindowExW(
         0, L"BUTTON", L"Configure Windows Defender Firewall for Server API ports (8080/8443)",
         WS_CHILD | BS_AUTOCHECKBOX,
-        36, 340, 520, 22, g_hwnd, toHMenu(IDC_CHK_FIREWALL), hInstance, nullptr
+        36, 420, 520, 22, g_hwnd, toHMenu(IDC_CHK_FIREWALL), hInstance, nullptr
     );
     SendMessageW(g_chkFirewall, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
     SendMessageW(g_chkFirewall, BM_SETCHECK, BST_CHECKED, 0);
@@ -1167,14 +1184,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
     g_progressBar = CreateWindowExW(
         0, PROGRESS_CLASSW, nullptr,
         WS_CHILD | PBS_SMOOTH,
-        36, 190, 566, 26, g_hwnd, toHMenu(IDC_PROGRESS), hInstance, nullptr
+        36, 200, 586, 26, g_hwnd, toHMenu(IDC_PROGRESS), hInstance, nullptr
     );
 
     // Launch Checkbox on Complete
     g_chkLaunch = CreateWindowExW(
         0, L"BUTTON", L"Launch Karunya Monitoring System application now",
         WS_CHILD | BS_AUTOCHECKBOX,
-        36, 210, 566, 24, g_hwnd, toHMenu(IDC_CHK_LAUNCH), hInstance, nullptr
+        36, 220, 586, 24, g_hwnd, toHMenu(IDC_CHK_LAUNCH), hInstance, nullptr
     );
     SendMessageW(g_chkLaunch, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
     SendMessageW(g_chkLaunch, BM_SETCHECK, BST_CHECKED, 0);
@@ -1189,7 +1206,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
     SendMessageW(g_btnUninstall, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
 
     g_btnInstall = CreateWindowExW(
-        0, L"BUTTON", L"Install Platform",
+        0, L"BUTTON", L"Install Selected Role",
         WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
         clientW - 264, initBtnY, 150, 32, g_hwnd, toHMenu(IDC_BTN_INSTALL), hInstance, nullptr
     );
@@ -1200,6 +1217,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
         clientW - 104, initBtnY, 80, 32, g_hwnd, toHMenu(IDC_BTN_CANCEL), hInstance, nullptr
     );
+    SendMessageW(g_btnCancel, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
     SendMessageW(g_btnCancel, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
     SendMessageW(g_btnCancel, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
 
