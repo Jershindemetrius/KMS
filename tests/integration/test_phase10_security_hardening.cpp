@@ -102,11 +102,18 @@ static void test_10_1_tls_transport_verification_matrix() {
 
     std::string validCert = "configs/phase10_valid.crt";
     std::string validKey = "configs/phase10_valid.key";
-    bool ok1 = generateCertWithCommonName(validCert, validKey, "localhost");
-    KMS_TEST_CHECK(ok1, "Failed to generate localhost test cert");
-
     std::string mismatchCert = "configs/phase10_mismatch.crt";
     std::string mismatchKey = "configs/phase10_mismatch.key";
+
+    std::error_code ec;
+    fs::remove(validCert, ec);
+    fs::remove(validKey, ec);
+    fs::remove(mismatchCert, ec);
+    fs::remove(mismatchKey, ec);
+
+    bool ok1 = generateCertWithCommonName(validCert, validKey, "127.0.0.1");
+    KMS_TEST_CHECK(ok1, "Failed to generate 127.0.0.1 test cert");
+
     bool ok2 = generateCertWithCommonName(mismatchCert, mismatchKey, "unrelated.campus.internal");
     KMS_TEST_CHECK(ok2, "Failed to generate mismatch test cert");
 
@@ -154,9 +161,9 @@ static void test_10_1_tls_transport_verification_matrix() {
         mismatchClient.setTlsCaPath(mismatchCert); // CA is trusted, but hostname doesn't match!
         auto res = mismatchClient.checkHealth();
         KMS_TEST_CHECK(!res.isOk(), "Client must reject certificate with hostname mismatch even if CA is trusted");
-        KMS_TEST_CHECK(res.error.find("hostname mismatch") != std::string::npos ||
-                       res.error.find("mismatch") != std::string::npos ||
-                       res.error.find("failed") != std::string::npos,
+        KMS_TEST_CHECK(res.error().find("hostname mismatch") != std::string::npos ||
+                       res.error().find("mismatch") != std::string::npos ||
+                       res.error().find("failed") != std::string::npos,
                        "Error message must cite hostname mismatch");
     }
 
@@ -238,7 +245,7 @@ static void test_10_2_insecure_production_configuration_fail_closed() {
     prodClient.setTlsEnabled(false); // Plaintext
     auto healthRes = prodClient.checkHealth();
     KMS_TEST_CHECK(!healthRes.isOk(), "Production client must fail-closed when plaintext HTTP is attempted");
-    KMS_TEST_CHECK(healthRes.error.find("Production mode requires TLS") != std::string::npos,
+    KMS_TEST_CHECK(healthRes.error().find("Production mode requires TLS") != std::string::npos,
                    "Error must cite TLS requirement in production");
 
 #ifdef _WIN32
@@ -275,7 +282,7 @@ static void test_10_3_initial_admin_setup_locked_after_provisioning() {
     controller.registerRoutes(router);
 
     server::http::HttpRequest req;
-    req.method = "POST";
+    req.method = server::http::HttpMethod::Post;
     req.path = "/api/v1/auth/setup-admin";
     req.clientIp = "127.0.0.1";
     req.body = "{\"email\":\"attacker2@evil.com\",\"password\":\"BadPass#2026!\"}";
@@ -317,7 +324,7 @@ static void test_10_4_device_credential_lifecycle() {
     // 3. Rotation: Issue a new token
     std::string token2 = core::security::CryptoUtils::generateSalt(32);
     KMS_TEST_CHECK(token1 != token2, "Rotated token must be distinct from original token");
-    auto rotRes = reg.rotateDeviceToken(testDevId);
+    auto rotRes = reg.rotateDeviceCredentials(testDevId);
     KMS_TEST_CHECK(rotRes.isOk(), "Token rotation must succeed");
     std::string rotatedToken = rotRes.value();
     KMS_TEST_CHECK(rotatedToken != token1, "Rotated token must not match old token");
@@ -326,9 +333,9 @@ static void test_10_4_device_credential_lifecycle() {
     auto revokeRes = reg.revokeDevice(testDevId);
     KMS_TEST_CHECK(revokeRes.isOk(), "Device revocation must succeed");
 
-    auto devAfterRevoke = reg.getDeviceById(testDevId);
+    auto devAfterRevoke = reg.getDevice(testDevId);
     KMS_TEST_CHECK(devAfterRevoke.has_value(), "Device record must exist");
-    KMS_TEST_CHECK(devAfterRevoke->status == core::DeviceStatus::Disabled, "Revoked device status must be Disabled");
+    KMS_TEST_CHECK(devAfterRevoke->status == core::DeviceStatus::Revoked, "Revoked device status must be Revoked");
     KMS_TEST_CHECK(devAfterRevoke->authToken.empty(), "Revoked device must have cleared authToken");
 
     std::cout << "[PASS] test_10_4_device_credential_lifecycle" << std::endl;
