@@ -1,4 +1,4 @@
-#include "apps/kms-server/services/AuthService.hpp"
+    #include "apps/kms-server/services/AuthService.hpp"
 #include "apps/kms-server/services/DeviceRegistryService.hpp"
 #include "apps/kms-server/http/HttpServer.hpp"
 #include "apps/kms-server/http/HttpRequest.hpp"
