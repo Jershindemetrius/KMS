@@ -427,6 +427,8 @@ bool WindowsScreenCapture::captureScreenGdi(CapturedFrame& outFrame, int targetW
         std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count()
     );
+    // BUG-014 FIX: Add sequence number for frame ordering at high FPS
+    outFrame.sequenceNumber = ++m_frameSequence;
     outFrame.isKeyFrame = true;
 
     return true;

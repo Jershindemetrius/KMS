@@ -130,6 +130,7 @@ core::Result<void> DeviceRegistryService::deleteDevice(const core::DeviceId& dev
     m_screenFrames.erase(actualId);
     m_frameAliasMap.erase(actualId);
     m_frameAliasTimestamp.erase(actualId);
+    m_deviceIdToAliases.erase(actualId);  // BUG-001/BUG-003 FIX: Clean up reverse index
     m_pendingCommands.erase(actualId);
     m_deviceLastBroadcastSeq.erase(actualId);
     m_lastHeartbeatPersistedMs.erase(actualId);

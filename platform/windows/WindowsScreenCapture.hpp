@@ -89,6 +89,7 @@ private:
     std::atomic<int> m_targetFps{DEFAULT_CAPTURE_FPS};
     std::atomic<int> m_targetWidth{DEFAULT_CAPTURE_WIDTH};
     std::atomic<int> m_targetHeight{DEFAULT_CAPTURE_HEIGHT};
+    std::atomic<uint64_t> m_frameSequence{0};  // BUG-014: For frame ordering at high FPS
 
     // Lifecycle state management
     mutable std::mutex m_stateMutex;

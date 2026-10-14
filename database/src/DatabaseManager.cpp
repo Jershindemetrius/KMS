@@ -79,7 +79,9 @@ static core::Result<void> writeJsonToDiskSafely(const std::string& path, const s
         return core::Result<void>::err("Failed to create database directory: " + std::string(e.what()));
     }
 
-    std::string tempPath = path + ".tmp";
+    static std::atomic<uint64_t> s_writeSeq{0};
+    uint64_t seq = ++s_writeSeq;
+    std::string tempPath = path + "." + std::to_string(seq) + ".tmp";
     std::string bakPath = path + ".bak";
     std::error_code ec;
 
@@ -92,7 +94,7 @@ static core::Result<void> writeJsonToDiskSafely(const std::string& path, const s
             testF.close();
             auto parsed = core::json::Value::parse(existingContent);
             if (parsed.isObject() && parsed.hasKey("users")) {
-                std::string tempBak = bakPath + ".tmp";
+                std::string tempBak = bakPath + "." + std::to_string(seq) + ".tmp";
 #ifdef _WIN32
                 std::wstring tempBakW = fs::path(tempBak).wstring();
                 std::wstring bakPathW = fs::path(bakPath).wstring();
@@ -103,7 +105,10 @@ static core::Result<void> writeJsonToDiskSafely(const std::string& path, const s
                     int bfd = _fileno(bfp);
                     if (bfd >= 0) _commit(bfd);
                     fclose(bfp);
-                    MoveFileExW(tempBakW.c_str(), bakPathW.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+                    if (!MoveFileExW(tempBakW.c_str(), bakPathW.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                        CopyFileW(tempBakW.c_str(), bakPathW.c_str(), FALSE);
+                    }
+                    fs::remove(tempBak, ec);
                 }
 #else
                 FILE* bfp = fopen(tempBak.c_str(), "wb");
@@ -115,6 +120,7 @@ static core::Result<void> writeJsonToDiskSafely(const std::string& path, const s
                     fclose(bfp);
                     ec.clear();
                     fs::rename(tempBak, bakPath, ec);
+                    fs::remove(tempBak, ec);
                 }
 #endif
             }
@@ -159,13 +165,21 @@ static core::Result<void> writeJsonToDiskSafely(const std::string& path, const s
 #endif
     }
 
-    // 3. Atomically replace primary file using MoveFileExW / fs::rename with retry
+    // 3. Atomically replace primary file using MoveFileExW / ReplaceFileW / CopyFileW with retry
     bool committed = false;
-    for (int attempt = 0; attempt < 10; ++attempt) {
+    for (int attempt = 0; attempt < 25; ++attempt) {
 #ifdef _WIN32
         std::wstring tempW = fs::path(tempPath).wstring();
         std::wstring pathW = fs::path(path).wstring();
         if (MoveFileExW(tempW.c_str(), pathW.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            committed = true;
+            break;
+        }
+        if (ReplaceFileW(pathW.c_str(), tempW.c_str(), nullptr, REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr)) {
+            committed = true;
+            break;
+        }
+        if (CopyFileW(tempW.c_str(), pathW.c_str(), FALSE)) {
             committed = true;
             break;
         }
@@ -177,7 +191,7 @@ static core::Result<void> writeJsonToDiskSafely(const std::string& path, const s
             break;
         }
 #endif
-        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        std::this_thread::sleep_for(std::chrono::milliseconds(10 + attempt * 5));
     }
 
     // Clean up temporary file
