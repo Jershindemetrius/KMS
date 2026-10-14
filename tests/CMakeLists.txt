@@ -6,6 +6,7 @@ add_executable(kms_unit_tests
     unit/test_phase7_layout.cpp
     unit/test_agent_lifecycle.cpp
     unit/test_security_negative.cpp
+    unit/test_phase9_remote_commands.cpp
     integration/test_load_60_pcs.cpp
     integration/test_tls_transport.cpp
     integration/test_server_api.cpp

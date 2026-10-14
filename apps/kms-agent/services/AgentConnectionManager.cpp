@@ -505,57 +505,115 @@ AgentConnectionManager::AgentConnectionManager() {
                             }
 #endif
                             std::string state = p.hasKey("state") ? p["state"].asString() : "";
+                            bool stateOk = (state == "up" || state == "down");
                             platform::KeyState ks = (state == "up") ? platform::KeyState::Up : platform::KeyState::Down;
                             if (kind == "mouse_move") {
-                                if (input) { (void)input->injectMouseMove(px, py); }
+                                if (!input) { outcome = "FAILED"; outcomeDetail = "no input backend"; }
+                                else {
+                                    auto r = input->injectMouseMove(px, py);
+                                    if (!r.isOk()) { outcome = "FAILED"; outcomeDetail = r.error().substr(0, 200); }
+                                }
                             } else if (kind == "mouse_button") {
-                                std::string button = p.hasKey("button") ? p["button"].asString() : "left";
+                                std::string button = p.hasKey("button") ? p["button"].asString() : "";
                                 platform::MouseButton btn = platform::MouseButton::Left;
-                                if (button == "right") btn = platform::MouseButton::Right;
+                                bool btnOk = true;
+                                if (button == "left") btn = platform::MouseButton::Left;
+                                else if (button == "right") btn = platform::MouseButton::Right;
                                 else if (button == "middle") btn = platform::MouseButton::Middle;
-                                if (input) { (void)input->injectMouseButton(btn, ks, px, py); }
+                                else btnOk = false;
+                                if (!btnOk || !stateOk) { outcome = "REJECTED"; outcomeDetail = "button must be left/right/middle and state down/up"; }
+                                else if (!input) { outcome = "FAILED"; outcomeDetail = "no input backend"; }
+                                else {
+                                    auto r = input->injectMouseButton(btn, ks, px, py);
+                                    if (!r.isOk()) { outcome = "FAILED"; outcomeDetail = r.error().substr(0, 200); }
+                                }
                             } else if (kind == "key") {
                                 int vk = p.hasKey("vk") ? p["vk"].asInt(0) : 0;
-                                if (vk > 0 && vk <= 255) {
-                                    if (input) { (void)input->injectKey(static_cast<uint32_t>(vk), ks); }
+                                if (vk <= 0 || vk > 255 || !stateOk) { outcome = "REJECTED"; outcomeDetail = "vk must be 1..255 and state down/up"; }
+                                else if (!input) { outcome = "FAILED"; outcomeDetail = "no input backend"; }
+                                else {
+                                    auto r = input->injectKey(static_cast<uint32_t>(vk), ks);
+                                    if (!r.isOk()) { outcome = "FAILED"; outcomeDetail = r.error().substr(0, 200); }
                                 }
                             } else if (kind == "scroll") {
                                 int dx = p.hasKey("dx") ? p["dx"].asInt(0) : 0;
                                 int dy = p.hasKey("dy") ? p["dy"].asInt(0) : 0;
-                                if ((dx != 0 || dy != 0) && input) {
-                                    (void)input->injectScroll(dx, dy, px, py);
+                                if ((dx == 0 && dy == 0) || dx < -1200 || dx > 1200 || dy < -1200 || dy > 1200) {
+                                    outcome = "REJECTED"; outcomeDetail = "scroll needs non-zero dx/dy in -1200..1200";
+                                } else if (!input) { outcome = "FAILED"; outcomeDetail = "no input backend"; }
+                                else {
+                                    auto r = input->injectScroll(dx, dy, px, py);
+                                    if (!r.isOk()) { outcome = "FAILED"; outcomeDetail = r.error().substr(0, 200); }
                                 }
                             } else if (kind == "text") {
                                 std::string text = p.hasKey("text") ? p["text"].asString() : "";
-                                if (!text.empty() && text.size() <= 256 && input) {
-                                    (void)input->injectText(text);
+                                if (text.empty() || text.size() > 256) { outcome = "REJECTED"; outcomeDetail = "text must be 1..256 bytes"; }
+                                else if (!input) { outcome = "FAILED"; outcomeDetail = "no input backend"; }
+                                else {
+                                    auto r = input->injectText(text);
+                                    // Partial input failure: report detail, and
+                                    // release any held keys so a failed stroke
+                                    // cannot pin a key down.
+                                    if (!r.isOk()) {
+                                        outcome = "FAILED"; outcomeDetail = r.error().substr(0, 200);
+                                        (void)input->resetInputState();
+                                    }
                                 }
                             } else {
-                                KMS_LOG_WARN("Unknown remote input kind ignored");
+                                outcome = "REJECTED"; outcomeDetail = "unknown input kind: " + kind.substr(0, 64);
+                                KMS_LOG_WARN("Unknown remote input kind rejected");
                             }
+                            } catch (...) {
+                                outcome = "REJECTED"; outcomeDetail = "malformed input payload";
+                            }
+                            finish(outcome, outcomeDetail);
                         } else if (action == "set_clipboard" || action == "clipboard") {
+                            try {
                             auto p = core::json::Value::parse(payload);
                             std::string text = p.hasKey("text") ? p["text"].asString() : payload;
-                            if (text.size() <= 65536) {
+                            if (text.size() > 65536) { finish("REJECTED", "clipboard text exceeds 65536 bytes"); }
+                            else {
                                 auto cb = platform::PlatformFactory::createClipboardControl();
                                 if (cb && !cb->isClipboardLocked()) {
-                                    (void)cb->setText(text);
-                                }
+                                    auto r = cb->setText(text);
+                                    finish(r.isOk() ? "EXECUTED" : "FAILED", r.isOk() ? ("clipboard set (" + std::to_string(text.size()) + " bytes)") : r.error().substr(0, 200));
+                                } else { finish("REJECTED", "clipboard locked by policy or unavailable"); }
                             }
+                            } catch (...) { finish("REJECTED", "malformed clipboard payload"); }
                         } else if (action == "message" || action == "broadcast") {
+                            try {
                             auto p = core::json::Value::parse(payload);
                             std::string title = p.hasKey("title") ? p["title"].asString() : "Laboratory Announcement";
                             std::string msg = p.hasKey("message") ? p["message"].asString() : (p.hasKey("content") ? p["content"].asString() : payload);
-                            if (mgr) { (void)mgr->displayBroadcastMessage(title, msg); }
+                            // Phase 9: bound announcement payloads (server caps
+                            // at 2048; truncate defensively here too).
+                            if (title.size() > 128) title = title.substr(0, 128);
+                            if (msg.size() > 2048) msg = msg.substr(0, 2048);
+                            if (msg.empty()) { finish("REJECTED", "empty announcement"); }
+                            else if (mgr) {
+                                auto r = mgr->displayBroadcastMessage(title, msg);
+                                finish(r.isOk() ? "EXECUTED" : "FAILED", r.isOk() ? "announcement shown" : r.error().substr(0, 200));
+                            } else { finish("FAILED", "no session manager"); }
+                            } catch (...) { finish("REJECTED", "malformed announcement payload"); }
                         } else if (action == "open_url") {
+                            try {
                             auto p = core::json::Value::parse(payload);
                             std::string url = p.hasKey("url") ? p["url"].asString() : payload;
                             // Sanitize and validate URL: strictly http or https schemes only
                             bool isValidScheme = (url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0);
                             bool hasInvalidChars = (url.find_first_of(" \"'`$;|&<>\r\n") != std::string::npos);
-                            if (!url.empty() && isValidScheme && !hasInvalidChars) {
+                            if (url.empty() || url.size() > 2048 || !isValidScheme || hasInvalidChars) {
+                                KMS_LOG_WARN("Blocked invalid or malicious URL in open_url command");
+                                finish("REJECTED", "URL must be http(s), <=2048 chars, no shell chars");
+                            } else {
+                            bool launched = false;
+                            std::string launchErr;
 #ifdef _WIN32
-                                ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                                {
+                                    HINSTANCE rc = ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                                    launched = (rc > (HINSTANCE)32);
+                                    if (!launched) launchErr = "ShellExecute failed";
+                                }
 #elif defined(__APPLE__)
                                 pid_t pid = fork();
                                 if (pid == 0) {
@@ -569,7 +627,8 @@ AgentConnectionManager::AgentConnectionManager() {
                                     _exit(1);
                                 } else if (pid > 0) {
                                     waitpid(pid, nullptr, 0);
-                                }
+                                    launched = true;
+                                } else { launchErr = "fork failed"; }
 #else
                                 pid_t pid = fork();
                                 if (pid == 0) {
@@ -583,27 +642,36 @@ AgentConnectionManager::AgentConnectionManager() {
                                     _exit(1);
                                 } else if (pid > 0) {
                                     waitpid(pid, nullptr, 0);
-                                }
+                                    launched = true;
+                                } else { launchErr = "fork failed"; }
 #endif
-                            } else if (!url.empty()) {
-                                KMS_LOG_WARN("Blocked invalid or malicious URL in open_url command: " + url);
+                                finish(launched ? "EXECUTED" : "FAILED", launched ? "URL launched" : launchErr);
                             }
+                            } catch (...) { finish("REJECTED", "malformed open_url payload"); }
                         } else if (action == "power") {
+                            try {
                             auto p = core::json::Value::parse(payload);
                             std::string subAction = p.hasKey("action") ? p["action"].asString() : payload;
+                            // Phase 9: allowlisted power actions only. The server
+                            // requires confirm:true; a power command arriving here
+                            // was already confirmed in the console.
+                            if (subAction != "reboot" && subAction != "shutdown" && subAction != "logoff") {
+                                KMS_LOG_WARN("Unknown power sub-action rejected");
+                                finish("REJECTED", "action must be reboot/shutdown/logoff");
+                            } else {
 #ifdef _WIN32
                             if (subAction == "reboot") {
                                 std::system("shutdown /r /t 5");
+                                finish("EXECUTED", "reboot scheduled in 5s");
                             } else if (subAction == "shutdown") {
                                 std::system("shutdown /s /t 5");
+                                finish("EXECUTED", "shutdown scheduled in 5s");
                             } else if (subAction == "logoff") {
                                 std::system("shutdown /l");
-                            } else if (!subAction.empty()) {
-                                KMS_LOG_WARN("Unknown power sub-action ignored: " + subAction);
+                                finish("EXECUTED", "logoff initiated");
                             }
 #else
-                            // No shell: fixed argument invocation only; unknown actions are
-                            // logged and ignored instead of silently dropped.
+                            // No shell: fixed argument invocation only.
                             auto runShutdown = [](const char* arg1, const char* arg2) {
                                 pid_t pid = fork();
                                 if (pid == 0) {
@@ -621,13 +689,23 @@ AgentConnectionManager::AgentConnectionManager() {
                             };
                             if (subAction == "reboot") {
                                 runShutdown("-r", "now");
+                                finish("EXECUTED", "reboot scheduled");
                             } else if (subAction == "shutdown") {
                                 runShutdown("-h", "now");
-                            } else if (!subAction.empty()) {
-                                KMS_LOG_WARN("Unknown power sub-action ignored: " + subAction);
+                                finish("EXECUTED", "shutdown scheduled");
+                            } else {  // logoff has no POSIX shutdown equivalent
+                                finish("REJECTED", "logoff is Windows-only on this agent");
                             }
 #endif
+                            }
+                            } catch (...) { finish("REJECTED", "malformed power payload"); }
+                        } else {
+                            finish("REJECTED", "unknown action: " + action.substr(0, 64));
+                            KMS_LOG_WARN("Unknown remote command action rejected: " + action);
                         }
+                      } catch (...) {
+                          KMS_LOG_WARN("Exception processing remote command");
+                      }
                     }
                 }
             } catch (...) {}
@@ -720,6 +798,46 @@ AgentConnectionManager::~AgentConnectionManager() {
     stop();
 }
 
+bool AgentConnectionManager::haveSeenCommand(const std::string& id) const {
+    std::lock_guard<std::mutex> lock(m_seenCmdMutex);
+    return m_seenCommandIds.count(id) != 0;
+}
+
+void AgentConnectionManager::markCommandSeen(const std::string& id) {
+    std::lock_guard<std::mutex> lock(m_seenCmdMutex);
+    if (m_seenCommandIds.count(id) != 0) return;
+    m_seenCommandIds.insert(id);
+    m_seenCommandOrder.push_back(id);
+    // Bound memory: drop oldest half past 1000 entries.
+    constexpr size_t kMaxSeen = 1000;
+    while (m_seenCommandOrder.size() > kMaxSeen) {
+        size_t drop = m_seenCommandOrder.size() - kMaxSeen + kMaxSeen / 2;
+        for (size_t i = 0; i < drop && !m_seenCommandOrder.empty(); ++i) {
+            m_seenCommandIds.erase(m_seenCommandOrder.front());
+            m_seenCommandOrder.pop_front();
+        }
+    }
+}
+
+void AgentConnectionManager::reportCommandOutcome(const std::string& deviceId, const std::string& token,
+                                                 const core::DiscoveredServer& server,
+                                                 const std::string& commandId,
+                                                 const std::string& status,
+                                                 const std::string& detail) {
+    if (commandId.empty() || deviceId.empty() || server.ipAddress.empty() || token.empty()) return;
+    try {
+        core::json::Value body(core::json::Object{});
+        body["commandId"] = commandId;
+        body["status"] = status;
+        body["detail"] = detail.substr(0, 512);
+        std::string jsonStr = body.serialize();
+        std::string path = "/api/v1/devices/" + deviceId + "/command-results";
+        // Best-effort: never let outcome reporting break the heartbeat loop.
+        (void)sendHttpRequest(server.ipAddress, server.port, path, jsonStr.data(), jsonStr.size(),
+                              "application/json", token, "POST", server.isSecure, server.hostname);
+    } catch (...) {}
+}
+
 void AgentConnectionManager::setServerEndpoint(const std::string& host, uint16_t port, bool isSecure) {
     std::lock_guard<std::mutex> lock(m_serverMutex);
     m_activeServer.ipAddress = host;
@@ -780,6 +898,9 @@ void AgentConnectionManager::start() {
     }
     m_loopThread = std::make_unique<std::thread>(&AgentConnectionManager::stateMachineLoop, this);
     KMS_LOG_INFO("Agent Connection Lifecycle Manager started.");
+    // Phase 9: run the fail-secure watchdog while connected so a dropped
+    // server (>15s) re-affirms exam locks instead of silently unlocking.
+    AgentPolicyWatchdog::instance().start();
 }
 
 
@@ -787,6 +908,16 @@ void AgentConnectionManager::stop() {
     if (!m_running) return;
 
     m_running = false;
+    // Phase 9: release any held remote-input keys/buttons FIRST so a
+    // shutdown mid-takeover cannot leave a key pinned down.
+    try {
+        auto input = platform::PlatformFactory::createRemoteInput();
+        if (input) { (void)input->resetInputState(); }
+    } catch (...) {}
+    // Restore normal workstation state (clears curtain/clipboard/app rules).
+    try {
+        AgentPolicyWatchdog::instance().stop();
+    } catch (...) {}
     if (m_heartbeatService) {
         m_heartbeatService->stop();
     }

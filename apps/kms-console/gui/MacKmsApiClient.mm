@@ -756,9 +756,11 @@
 }
 
 - (void)remotePowerAction:(NSString *)action target:(NSString *)target completion:(void (^)(BOOL success, NSString * _Nullable errorMessage))completion {
+    // Phase 9: server requires explicit confirmation for power commands.
     NSDictionary *body = @{
         @"action": action ? action : @"reboot",
-        @"target": target ? target : @"All Lab Workstations"
+        @"target": target ? target : @"All Lab Workstations",
+        @"confirm": @YES
     };
     [self sendRequestToPath:@"/api/v1/remote/power"
                      method:@"POST"

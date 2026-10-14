@@ -743,6 +743,13 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
 }
 
 static void updateControlVisibility() {
+    if (!g_hwnd) return;
+    RECT cr = {};
+    GetClientRect(g_hwnd, &cr);
+    int width = (cr.right > 0) ? cr.right : 660;
+    int height = (cr.bottom > 0) ? cr.bottom : 550;
+    int btnY = height - 44;
+
     if (g_currentStep == Step::Welcome) {
         ShowWindow(g_radioRoleFull, SW_HIDE);
         ShowWindow(g_radioRoleConsole, SW_HIDE);
@@ -755,9 +762,15 @@ static void updateControlVisibility() {
         ShowWindow(g_progressBar, SW_HIDE);
         ShowWindow(g_chkLaunch, SW_HIDE);
         ShowWindow(g_btnUninstall, SW_SHOW);
+        ShowWindow(g_btnInstall, SW_SHOW);
+        ShowWindow(g_btnCancel, SW_SHOW);
+        SetWindowPos(g_btnUninstall, nullptr, 24, btnY, 140, 32, SWP_NOZORDER);
+        SetWindowPos(g_btnInstall, nullptr, width - 264, btnY, 150, 32, SWP_NOZORDER);
+        SetWindowPos(g_btnCancel, nullptr, width - 104, btnY, 80, 32, SWP_NOZORDER);
         SetWindowTextW(g_btnInstall, L"Install Platform");
         SetWindowTextW(g_btnCancel, L"Exit");
         EnableWindow(g_btnInstall, TRUE);
+        EnableWindow(g_btnCancel, TRUE);
     } else if (g_currentStep == Step::Installing) {
         ShowWindow(g_radioRoleFull, SW_HIDE);
         ShowWindow(g_radioRoleConsole, SW_HIDE);
@@ -770,8 +783,9 @@ static void updateControlVisibility() {
         ShowWindow(g_progressBar, SW_SHOW);
         ShowWindow(g_chkLaunch, SW_HIDE);
         ShowWindow(g_btnUninstall, SW_HIDE);
+        ShowWindow(g_btnCancel, SW_HIDE);
+        SetWindowPos(g_btnInstall, nullptr, width - 134, btnY, 110, 32, SWP_NOZORDER);
         EnableWindow(g_btnInstall, FALSE);
-        EnableWindow(g_btnCancel, FALSE);
     } else if (g_currentStep == Step::Complete) {
         ShowWindow(g_radioRoleFull, SW_HIDE);
         ShowWindow(g_radioRoleConsole, SW_HIDE);
@@ -784,8 +798,9 @@ static void updateControlVisibility() {
         ShowWindow(g_progressBar, SW_HIDE);
         ShowWindow(g_chkLaunch, SW_SHOW);
         ShowWindow(g_btnUninstall, SW_HIDE);
-        SetWindowTextW(g_btnInstall, L"Finish");
         ShowWindow(g_btnCancel, SW_HIDE);
+        SetWindowTextW(g_btnInstall, L"Finish");
+        SetWindowPos(g_btnInstall, nullptr, width - 144, btnY, 120, 32, SWP_NOZORDER);
         EnableWindow(g_btnInstall, TRUE);
     }
 }
@@ -814,14 +829,16 @@ static void onPaint(HWND hwnd) {
     SetBkMode(memDC, TRANSPARENT);
     SetTextColor(memDC, RGB(255, 255, 255));
     SelectObject(memDC, g_fontTitle);
-    TextOutW(memDC, 24, 14, L"Karunya Monitoring System (KMS)", 31);
+    const wchar_t* headTitle = L"Karunya Monitoring System (KMS)";
+    TextOutW(memDC, 24, 14, headTitle, static_cast<int>(wcslen(headTitle)));
 
     SelectObject(memDC, g_fontSmall);
     SetTextColor(memDC, RGB(224, 231, 255));
-    TextOutW(memDC, 24, 44, L"Universal Laboratory Setup & Maintenance Platform v1.0.0", 56);
+    const wchar_t* headSub = L"Universal Laboratory Setup & Maintenance Platform v1.0.0";
+    TextOutW(memDC, 24, 44, headSub, static_cast<int>(wcslen(headSub)));
 
-    // Body Card
-    RECT cardRect = {20, 85, width - 20, height - 65};
+    // Body Card (bounded cleanly above bottom divider)
+    RECT cardRect = {20, 85, width - 20, height - 58};
     FillRect(memDC, &cardRect, g_brushCard);
     FrameRect(memDC, &cardRect, g_brushHeader);
 
@@ -829,41 +846,56 @@ static void onPaint(HWND hwnd) {
 
     if (g_currentStep == Step::Welcome) {
         SelectObject(memDC, g_fontBold);
-        TextOutW(memDC, 36, 100, L"Ready to Install Karunya Monitoring System Platform", 51);
+        const wchar_t* readyTitle = L"Ready to Install Karunya Monitoring System Platform";
+        TextOutW(memDC, 36, 100, readyTitle, static_cast<int>(wcslen(readyTitle)));
 
         SelectObject(memDC, g_fontRegular);
         SetTextColor(memDC, RGB(71, 85, 105));
-        TextOutW(memDC, 36, 126, L"All KMS components will be deployed and configured automatically on this computer:", 82);
-        TextOutW(memDC, 48, 150, L"• Central Server: Runs continuously 24/7 in background without prompts", 70);
-        TextOutW(memDC, 48, 172, L"• Faculty & Admin Console: Native desktop app for live laboratory control", 73);
-        TextOutW(memDC, 48, 194, L"• Student Workstation Agent: Silent background screen streaming service", 70);
-        TextOutW(memDC, 48, 216, L"• Complete Uninstaller: Instant clean removal tool available anytime", 68);
+        const wchar_t* readySub = L"All KMS components will be deployed and configured automatically on this computer:";
+        TextOutW(memDC, 36, 126, readySub, static_cast<int>(wcslen(readySub)));
+
+        const wchar_t* b1 = L"• Central Server: Runs continuously 24/7 in background without prompts";
+        TextOutW(memDC, 48, 150, b1, static_cast<int>(wcslen(b1)));
+
+        const wchar_t* b2 = L"• Faculty & Admin Console: Native desktop app for live laboratory control";
+        TextOutW(memDC, 48, 172, b2, static_cast<int>(wcslen(b2)));
+
+        const wchar_t* b3 = L"• Student Workstation Agent: Silent background screen streaming service";
+        TextOutW(memDC, 48, 194, b3, static_cast<int>(wcslen(b3)));
+
+        const wchar_t* b4 = L"• Complete Uninstaller: Instant clean removal tool available anytime";
+        TextOutW(memDC, 48, 216, b4, static_cast<int>(wcslen(b4)));
 
         SetTextColor(memDC, RGB(15, 23, 42));
         SelectObject(memDC, g_fontBold);
-        TextOutW(memDC, 36, 252, L"Installation Directory:", 23);
+        const wchar_t* dirLbl = L"Installation Directory:";
+        TextOutW(memDC, 36, 250, dirLbl, static_cast<int>(wcslen(dirLbl)));
     } else if (g_currentStep == Step::Installing) {
         SelectObject(memDC, g_fontBold);
-        TextOutW(memDC, 36, 120, L"Installing KMS Components...", 28);
+        const wchar_t* instTitle = L"Installing KMS Components...";
+        TextOutW(memDC, 36, 115, instTitle, static_cast<int>(wcslen(instTitle)));
 
         SelectObject(memDC, g_fontRegular);
         SetTextColor(memDC, RGB(71, 85, 105));
-        TextOutW(memDC, 36, 155, g_statusText.c_str(), static_cast<int>(g_statusText.length()));
+        TextOutW(memDC, 36, 150, g_statusText.c_str(), static_cast<int>(g_statusText.length()));
     } else if (g_currentStep == Step::Complete) {
         SelectObject(memDC, g_fontBold);
         SetTextColor(memDC, RGB(13, 82, 156));
-        TextOutW(memDC, 36, 115, L"Installation Successfully Completed!", 36);
+        const wchar_t* compTitle = L"Installation Successfully Completed!";
+        TextOutW(memDC, 36, 115, compTitle, static_cast<int>(wcslen(compTitle)));
 
         SelectObject(memDC, g_fontRegular);
         SetTextColor(memDC, RGB(71, 85, 105));
-        TextOutW(memDC, 36, 150, L"KMS Server and Workstation Agent are now running continuously in the background.", 80);
-        TextOutW(memDC, 36, 175, L"Shortcuts have been created on your Desktop to open the Console or Uninstall.", 77);
+        const wchar_t* compMsg1 = L"KMS Server and Workstation Agent are now running continuously in the background.";
+        TextOutW(memDC, 36, 150, compMsg1, static_cast<int>(wcslen(compMsg1)));
+        const wchar_t* compMsg2 = L"Shortcuts have been created on your Desktop to open the Console or Uninstall.";
+        TextOutW(memDC, 36, 175, compMsg2, static_cast<int>(wcslen(compMsg2)));
     }
 
     // Bottom Divider
     HPEN oldPen = (HPEN)SelectObject(memDC, g_penBorder);
-    MoveToEx(memDC, 0, height - 55, nullptr);
-    LineTo(memDC, width, height - 55);
+    MoveToEx(memDC, 0, height - 52, nullptr);
+    LineTo(memDC, width, height - 52);
     SelectObject(memDC, oldPen);
 
     BitBlt(hdc, 0, 0, width, height, memDC, 0, 0, SRCCOPY);
@@ -878,6 +910,10 @@ static LRESULT CALLBACK SetupWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
     switch (msg) {
     case WM_PAINT:
         onPaint(hwnd);
+        return 0;
+    case WM_SIZE:
+        updateControlVisibility();
+        InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     case WM_USER + 1:
     case WM_USER + 2:
@@ -1089,30 +1125,30 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
     g_editDir = CreateWindowExW(
         WS_EX_CLIENTEDGE, L"EDIT", g_installPath.c_str(),
         WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-        36, 244, 450, 26, g_hwnd, toHMenu(IDC_EDIT_DIR), hInstance, nullptr
+        36, 276, 450, 28, g_hwnd, toHMenu(IDC_EDIT_DIR), hInstance, nullptr
     );
     SendMessageW(g_editDir, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
 
     g_btnBrowse = CreateWindowExW(
         0, L"BUTTON", L"Browse...",
         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-        496, 244, 90, 26, g_hwnd, toHMenu(IDC_BTN_BROWSE), hInstance, nullptr
+        496, 276, 90, 28, g_hwnd, toHMenu(IDC_BTN_BROWSE), hInstance, nullptr
     );
     SendMessageW(g_btnBrowse, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
 
     // Options Checkboxes
     g_chkDesktop = CreateWindowExW(
-        0, L"BUTTON", L"Create Desktop and Start Menu Shortcuts",
+        0, L"BUTTON", L"Create Desktop and Start Menu Shortcuts (Console & Uninstaller)",
         WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-        36, 310, 520, 22, g_hwnd, toHMenu(IDC_CHK_DESKTOP), hInstance, nullptr
+        36, 318, 550, 22, g_hwnd, toHMenu(IDC_CHK_DESKTOP), hInstance, nullptr
     );
     SendMessageW(g_chkDesktop, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
     SendMessageW(g_chkDesktop, BM_SETCHECK, BST_CHECKED, 0);
 
     g_chkFirewall = CreateWindowExW(
         0, L"BUTTON", L"Configure Windows Defender Firewall for Server API ports (8080/8443)",
-        WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-        36, 334, 520, 22, g_hwnd, toHMenu(IDC_CHK_FIREWALL), hInstance, nullptr
+        WS_CHILD | BS_AUTOCHECKBOX,
+        36, 342, 520, 22, g_hwnd, toHMenu(IDC_CHK_FIREWALL), hInstance, nullptr
     );
     SendMessageW(g_chkFirewall, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
     SendMessageW(g_chkFirewall, BM_SETCHECK, BST_CHECKED, 0);
@@ -1137,21 +1173,21 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
     g_btnUninstall = CreateWindowExW(
         0, L"BUTTON", L"Uninstall KMS",
         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-        36, winH - 50, 130, 32, g_hwnd, toHMenu(IDC_BTN_UNINSTALL), hInstance, nullptr
+        36, winH - 50, 140, 32, g_hwnd, toHMenu(IDC_BTN_UNINSTALL), hInstance, nullptr
     );
     SendMessageW(g_btnUninstall, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
 
     g_btnInstall = CreateWindowExW(
-        0, L"BUTTON", L"Install",
+        0, L"BUTTON", L"Install Platform",
         WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-        400, winH - 50, 100, 32, g_hwnd, toHMenu(IDC_BTN_INSTALL), hInstance, nullptr
+        340, winH - 50, 150, 32, g_hwnd, toHMenu(IDC_BTN_INSTALL), hInstance, nullptr
     );
     SendMessageW(g_btnInstall, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
 
     g_btnCancel = CreateWindowExW(
-        0, L"BUTTON", L"Cancel",
+        0, L"BUTTON", L"Exit",
         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-        510, winH - 50, 90, 32, g_hwnd, toHMenu(IDC_BTN_CANCEL), hInstance, nullptr
+        500, winH - 50, 90, 32, g_hwnd, toHMenu(IDC_BTN_CANCEL), hInstance, nullptr
     );
     SendMessageW(g_btnCancel, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
 

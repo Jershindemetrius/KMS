@@ -1893,6 +1893,9 @@ core::Result<void> KmsApiClient::remotePowerAction(const std::string& action, co
     core::json::Value body(core::json::Object{});
     body["action"] = action;
     if (!target.empty()) body["target"] = target;
+    // Phase 9: the server rejects high-impact power commands without explicit
+    // confirmation. The console only calls this after its modal YES dialog.
+    body["confirm"] = true;
     auto r = request("POST", "/api/v1/remote/power", body.serialize());
     return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
 }

@@ -86,9 +86,16 @@ void AgentPolicyWatchdog::applyPolicy(const core::LabSessionPolicy& policy) {
     // 1. Screen Monitoring Pipeline
     if (m_screenCapture) {
         if (policy.screenMonitoringEnabled) {
+            // Phase 9: clamp fps/dimensions (server may send legacy values).
             int fps = policy.screenMonitoringFps > 0 ? policy.screenMonitoringFps : core::constants::GRID_FPS_DEFAULT;
+            if (fps < 1) fps = 1;
+            if (fps > 30) fps = 30;
             int width = policy.screenMonitoringWidth > 0 ? policy.screenMonitoringWidth : core::constants::GRID_THUMBNAIL_WIDTH;
+            if (width < 160) width = 160;
+            if (width > 1920) width = 1920;
             int height = policy.screenMonitoringHeight > 0 ? policy.screenMonitoringHeight : core::constants::GRID_THUMBNAIL_HEIGHT;
+            if (height < 144) height = 144;
+            if (height > 1080) height = 1080;
             auto capRes = m_screenCapture->startCapture(fps, width, height);
             if (!capRes.isOk()) {
                 KMS_LOG_WARN("Failed to start screen capture: " + capRes.error());
@@ -148,8 +155,9 @@ const core::LabSessionPolicy& AgentPolicyWatchdog::getCurrentPolicy() const noex
 
 void AgentPolicyWatchdog::resetToDefaultState() {
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_policyActive) return;
-
+    // Phase 9: always restore (idempotent). The old early-return skipped
+    // cleanup when direct heartbeat commands (lock/clipboard) bypassed
+    // applyPolicy, leaving residual curtains/locks after session end.
     m_policyActive = false;
 
     // Safe zero-residual restoration
@@ -157,6 +165,9 @@ void AgentPolicyWatchdog::resetToDefaultState() {
     if (m_clipboardControl) (void)m_clipboardControl->unlockClipboard();
     if (m_appRestriction) (void)m_appRestriction->clearRestrictions();
     if (m_sessionManager) (void)m_sessionManager->unlockScreen();
+    // Phase 9: release held remote-input keys/buttons so a failed or
+    // interrupted takeover cannot pin input down.
+    if (m_remoteInput) (void)m_remoteInput->resetInputState();
 
     core::Logger::instance().info("Restored workstation to normal default state (Zero residual policy lock).");
 }

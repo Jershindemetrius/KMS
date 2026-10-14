@@ -1128,7 +1128,6 @@ void DeviceRegistryService::queueBroadcastCommand(const DeviceCommand& cmd) {
         m_commandOutcomes.erase(m_commandOutcomes.begin());
     }
 }
-}
 
 std::vector<DeviceRegistryService::DeviceCommand> DeviceRegistryService::popPendingCommands(const core::DeviceId& deviceId) {
     std::lock_guard<std::mutex> lock(m_mutex);
