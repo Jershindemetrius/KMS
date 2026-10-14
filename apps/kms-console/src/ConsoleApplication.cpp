@@ -175,12 +175,13 @@ bool ConsoleApplication::launchGui() {
     // Export endpoint via env so Mac/Linux GUI inits that read KmsApiClient/env pick up host+port+TLS.
     // Phase 10: TLS state must travel with the endpoint; otherwise the GUI
     // layer silently reconnects over plaintext HTTP.
+    // BUG-006 FIX: Use _putenv_s() on Windows (safe, copies string)
 #ifdef _WIN32
-    _putenv(("KMS_SERVER_HOST=" + m_config.network.serverHost).c_str());
-    _putenv(("KMS_SERVER_PORT=" + std::to_string(m_config.network.serverPort)).c_str());
-    _putenv(("KMS_SERVER_TLS=" + std::string(m_config.network.enableTls ? "1" : "0")).c_str());
+    _putenv_s("KMS_SERVER_HOST", m_config.network.serverHost.c_str());
+    _putenv_s("KMS_SERVER_PORT", std::to_string(m_config.network.serverPort).c_str());
+    _putenv_s("KMS_SERVER_TLS", m_config.network.enableTls ? "1" : "0");
     if (!m_config.network.tlsCaPath.empty()) {
-        _putenv(("KMS_TLS_CA=" + m_config.network.tlsCaPath).c_str());
+        _putenv_s("KMS_TLS_CA", m_config.network.tlsCaPath.c_str());
     }
 #else
     setenv("KMS_SERVER_HOST", m_config.network.serverHost.c_str(), 1);

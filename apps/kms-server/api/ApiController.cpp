@@ -3001,11 +3001,13 @@ void ApiController::registerRoutes(HttpRouter& router) {
             // - Active/enrolled devices with hardware MAC binding require valid credentials to update.
             // - Legitimate physical machines matching bound MAC or initial pre-provisioned claim can enroll smoothly.
             bool hasHardwareBinding = !existing->macAddresses.empty();
-            bool isEnrolled = hasHardwareBinding &&
-                              ((existing->status == core::DeviceStatus::Online) ||
-                               (existing->status == core::DeviceStatus::InSession) ||
-                               (existing->status == core::DeviceStatus::Offline) ||
-                               (!dev.hostname.empty() && !existing->hostname.empty() && dev.hostname != existing->hostname));
+            bool isEnrolled = hasHardwareBinding ||
+                              !existing->authToken.empty() ||
+                              (existing->status == core::DeviceStatus::Online) ||
+                              (existing->status == core::DeviceStatus::InSession) ||
+                              (existing->status == core::DeviceStatus::Approved) ||
+                              (existing->status == core::DeviceStatus::Offline) ||
+                              (existing->registeredAtMs > 0);
             if (isEnrolled) {
                 bool macMatches = false;
                 for (const auto& m : dev.macAddresses) {
@@ -3254,9 +3256,15 @@ void ApiController::registerRoutes(HttpRouter& router) {
             if (decoded.empty()) {
                 return HttpResponse::error(400, "Invalid QOI screen frame");
             }
-            // BUG-002: Validate QOI dimensions after decode
+            // BUG-004 FIX: Validate QOI dimensions after decode
             if (qoiW <= 0 || qoiW > 7680 || qoiH <= 0 || qoiH > 4320) {
                 return HttpResponse::error(400, "QOI decoded dimensions out of bounds");
+            }
+            // BUG-004 FIX: Validate buffer size matches decoded dimensions
+            size_t expectedSize = static_cast<size_t>(qoiW) * static_cast<size_t>(qoiH) * 4;
+            if (decoded.size() != expectedSize) {
+                return HttpResponse::error(400, "QOI buffer size mismatch: got " + std::to_string(decoded.size()) + 
+                                                 " expected " + std::to_string(expectedSize));
             }
             frameData = std::move(decoded);
             w = qoiW;

@@ -235,10 +235,12 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
 
         // Security check: verify device token if existing device has credentials and is already enrolled
         bool hasHardwareBinding = !it->second.macAddresses.empty();
-        bool isEnrolled = hasHardwareBinding &&
-                          ((it->second.registeredAtMs > 0) ||
-                           (it->second.status == core::DeviceStatus::Online) ||
-                           (it->second.status == core::DeviceStatus::InSession));
+        bool isEnrolled = hasHardwareBinding ||
+                          !it->second.authToken.empty() ||
+                          (it->second.registeredAtMs > 0) ||
+                          (it->second.status == core::DeviceStatus::Online) ||
+                          (it->second.status == core::DeviceStatus::InSession) ||
+                          (it->second.status == core::DeviceStatus::Approved);
         if (isEnrolled) {
             bool macMatches = false;
             for (const auto& m : device.macAddresses) {
@@ -413,7 +415,9 @@ core::Result<void> DeviceRegistryService::updateHeartbeat(const core::DeviceId& 
     }
     int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     auto& lastPersist = m_lastHeartbeatPersistedMs[deviceId];
-    if (statusChanged || (nowMs - lastPersist > 15000)) {
+    // BUG-012 FIX: Align persistence interval with heartbeat frequency (10s default)
+    // Use 10 seconds instead of 15 to ensure more timely DB updates
+    if (statusChanged || (nowMs - lastPersist > 10000)) {
         lastPersist = nowMs;
         (void)db::DatabaseManager::instance().saveDevice(it->second);
     }
@@ -695,11 +699,16 @@ core::Result<std::string> DeviceRegistryService::rotateDeviceCredentials(const c
     if (it->second.status == core::DeviceStatus::Disabled || it->second.status == core::DeviceStatus::Revoked) {
         return core::Result<std::string>::err("Cannot rotate credentials for disabled or revoked device");
     }
+    // BUG-002 FIX: Save old token for rollback on DB failure
+    std::string oldTok = it->second.authToken;
     std::string newTok = core::security::CryptoUtils::generateSalt(32);
     it->second.authToken = newTok;
     it->second.revision++;
     auto dbRes = db::DatabaseManager::instance().saveDevice(it->second);
     if (!dbRes.isOk()) {
+        // Rollback: restore old token on DB failure
+        it->second.authToken = oldTok;
+        it->second.revision--;
         return core::Result<std::string>::err("Failed to persist rotated credentials: " + dbRes.error());
     }
     AuditService::instance().recordEvent(actorId.empty() ? "system" : actorId, core::UserRole::Admin, "DEVICE_CREDENTIALS_ROTATED", "SUCCESS", "Rotated credentials for device " + deviceId, deviceId);
@@ -1101,11 +1110,15 @@ core::Result<void> DeviceRegistryService::updateScreenFrame(const core::DeviceId
 
 DeviceRegistryService::ScreenFrameBuffer DeviceRegistryService::getLatestScreenFrame(const core::DeviceId& deviceId) const {
     std::lock_guard<std::mutex> lock(m_mutex);
+    int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
 
     // Helper lambda to lookup a key in canonical storage
-    auto findFrame = [this](const std::string& key) -> const ScreenFrameBuffer* {
+    auto findFrame = [this, nowMs](const std::string& key) -> const ScreenFrameBuffer* {
         auto itAlias = m_frameAliasMap.find(key);
         if (itAlias != m_frameAliasMap.end()) {
+            // BUG-013 FIX: Update alias timestamp on access to prevent premature eviction
+            m_frameAliasTimestamp[key] = nowMs;
             auto itFrame = m_screenFrames.find(itAlias->second);
             if (itFrame != m_screenFrames.end() && !itFrame->second.data.empty()) {
                 return &itFrame->second;

@@ -211,19 +211,29 @@ ScreenCaptureState WindowsScreenCapture::getLifecycleState() const noexcept {
 
 std::vector<ScreenResolution> WindowsScreenCapture::getAvailableDisplays() const {
     std::vector<ScreenResolution> displays;
-    int screenWidth = GetSystemMetrics(SM_CXSCREEN);
-    int screenHeight = GetSystemMetrics(SM_CYSCREEN);
-
+    
+    // BUG-005 FIX: Use virtual screen bounds (all monitors together) as the source of truth
+    int vLeft = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    int vTop = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    int vWidth = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    int vHeight = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    
+    // Fallback to primary screen if virtual bounds are invalid
+    if (vWidth <= 0 || vHeight <= 0) {
+        vWidth = GetSystemMetrics(SM_CXSCREEN);
+        vHeight = GetSystemMetrics(SM_CYSCREEN);
+    }
+    
+    int refreshRate = 60;
     DEVMODEW dm{};
     dm.dmSize = sizeof(dm);
-    int refreshRate = 60;
     if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm)) {
         refreshRate = dm.dmDisplayFrequency;
     }
-
+    
     displays.push_back(ScreenResolution{
-        .width = screenWidth,
-        .height = screenHeight,
+        .width = vWidth,
+        .height = vHeight,
         .refreshRate = refreshRate
     });
 
