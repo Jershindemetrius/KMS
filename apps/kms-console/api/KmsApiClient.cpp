@@ -14,6 +14,11 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#ifndef _WIN32
+#include <fcntl.h>
+#include <errno.h>
+#include <sys/select.h>
+#endif
 #ifdef OPENSSL_FOUND
 #include <openssl/ssl.h>
 #include <openssl/err.h>
@@ -318,7 +323,66 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
         setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 #endif
 
-        if (connect(sock, ptr->ai_addr, static_cast<int>(ptr->ai_addrlen)) != SOCK_ERR) {
+        // Phase 4: bounded non-blocking connect (5s). A plain blocking
+        // connect() can stall the caller for OS-dependent tens of seconds
+        // against a blackhole host; the GUI must never wait that long.
+        bool connected = false;
+#ifdef _WIN32
+        {
+            u_long nonBlock = 1;
+            if (ioctlsocket(sock, FIONBIO, &nonBlock) == 0) {
+                int rc = connect(sock, ptr->ai_addr, static_cast<int>(ptr->ai_addrlen));
+                if (rc == 0) {
+                    connected = true;
+                } else if (WSAGetLastError() == WSAEWOULDBLOCK) {
+                    fd_set wfds;
+                    FD_ZERO(&wfds);
+                    FD_SET(sock, &wfds);
+                    struct timeval ctv;
+                    ctv.tv_sec = 5;
+                    ctv.tv_usec = 0;
+                    if (select(0, nullptr, &wfds, nullptr, &ctv) > 0) {
+                        int soErr = 0;
+                        int soLen = sizeof(soErr);
+                        getsockopt(sock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&soErr), &soLen);
+                        connected = (soErr == 0);
+                    }
+                }
+                u_long blocking = 0;
+                ioctlsocket(sock, FIONBIO, &blocking);
+            } else if (connect(sock, ptr->ai_addr, static_cast<int>(ptr->ai_addrlen)) != SOCK_ERR) {
+                connected = true;
+            }
+        }
+#else
+        {
+            int flags = fcntl(sock, F_GETFL, 0);
+            bool nbOk = (flags >= 0) && (fcntl(sock, F_SETFL, flags | O_NONBLOCK) == 0);
+            if (nbOk) {
+                int rc = connect(sock, ptr->ai_addr, static_cast<int>(ptr->ai_addrlen));
+                if (rc == 0) {
+                    connected = true;
+                } else if (errno == EINPROGRESS) {
+                    fd_set wfds;
+                    FD_ZERO(&wfds);
+                    FD_SET(sock, &wfds);
+                    struct timeval ctv;
+                    ctv.tv_sec = 5;
+                    ctv.tv_usec = 0;
+                    if (select(sock + 1, nullptr, &wfds, nullptr, &ctv) > 0) {
+                        int soErr = 0;
+                        socklen_t soLen = sizeof(soErr);
+                        getsockopt(sock, SOL_SOCKET, SO_ERROR, &soErr, &soLen);
+                        connected = (soErr == 0);
+                    }
+                }
+                fcntl(sock, F_SETFL, flags);
+            } else if (connect(sock, ptr->ai_addr, static_cast<int>(ptr->ai_addrlen)) != SOCK_ERR) {
+                connected = true;
+            }
+        }
+#endif
+        if (connected) {
             break;
         }
 
@@ -683,6 +747,11 @@ core::Result<HealthModel> KmsApiClient::checkHealth() {
 bool KmsApiClient::isServerOnline() const {
     auto res = const_cast<KmsApiClient*>(this)->checkHealth();
     return res.isOk();
+}
+
+bool KmsApiClient::wasServerOnline() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_serverOnline;
 }
 
 std::string KmsApiClient::getLastConnectionError() const {

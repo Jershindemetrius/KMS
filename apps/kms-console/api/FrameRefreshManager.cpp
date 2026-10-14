@@ -116,6 +116,15 @@ void FrameRefreshManager::clearFocusedDevice() {
     m_focusGeneration++;
 }
 
+void FrameRefreshManager::clearAllFrames() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_cache.clear();
+    m_pendingKeys.clear();
+    m_gridDevices.clear();
+    m_focusedDevice.clear();
+    m_focusGeneration++;
+}
+
 std::string FrameRefreshManager::getFocusedDevice() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_focusedDevice;

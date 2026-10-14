@@ -255,6 +255,60 @@ core::Result<void> PostgresClient::executeParams(const std::string& sql, const s
     return core::Result<void>::ok();
 }
 
+// Migration scripts contain many statements, but PQexecParams (extended
+// query protocol) accepts exactly one command per call ("cannot insert
+// multiple commands into a prepared statement"). Split top-level statements
+// here so embedded migrations actually apply on fresh databases. The splitter
+// is quote-aware for single-quoted literals ('' escapes); migration scripts
+// must not embed semicolons inside string literals.
+core::Result<void> PostgresClient::executeScript(const std::string& sql) {
+    std::string current;
+    current.reserve(256);
+    auto flush = [&](bool& ok, std::string& err) {
+        size_t a = current.find_first_not_of(" \t\r\n");
+        if (a == std::string::npos) {
+            current.clear();
+            return;
+        }
+        size_t b = current.find_last_not_of(" \t\r\n");
+        std::string stmt = current.substr(a, b - a + 1);
+        current.clear();
+        if (stmt.empty()) return;
+        auto res = executeParams(stmt, {});
+        if (!res.isOk()) {
+            ok = false;
+            err = res.error();
+        }
+    };
+    bool ok = true;
+    std::string err;
+    bool inString = false;
+    for (size_t i = 0; i < sql.size() && ok; ++i) {
+        char c = sql[i];
+        if (inString) {
+            current.push_back(c);
+            if (c == '\'') {
+                if (i + 1 < sql.size() && sql[i + 1] == '\'') {
+                    current.push_back('\'');
+                    ++i;
+                } else {
+                    inString = false;
+                }
+            }
+        } else if (c == '\'') {
+            inString = true;
+            current.push_back(c);
+        } else if (c == ';') {
+            flush(ok, err);
+        } else {
+            current.push_back(c);
+        }
+    }
+    if (ok) flush(ok, err);
+    if (!ok) return core::Result<void>::err(err);
+    return core::Result<void>::ok();
+}
+
 core::Result<void> PostgresClient::beginTransaction() {
     return executeParams("BEGIN;");
 }
@@ -434,7 +488,7 @@ CREATE TABLE IF NOT EXISTS kms_metadata (
 INSERT INTO schema_migrations (version, name) VALUES (1, '001_initial_schema') ON CONFLICT (version) DO NOTHING;
 )SQL";
 
-        auto execRes = executeParams(migrationSql);
+        auto execRes = executeScript(migrationSql);
         if (!execRes.isOk()) {
             (void)rollbackTransaction();
             KMS_LOG_ERROR("Migration failed: " + execRes.error());
@@ -457,7 +511,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_active ON users (username) 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_active ON users (email) WHERE deleted = FALSE;
 INSERT INTO schema_migrations (version, name) VALUES (2, '002_soft_delete_unique_partial_indexes') ON CONFLICT (version) DO NOTHING;
 )SQL";
-        auto exec2Res = executeParams(migration2Sql);
+        auto exec2Res = executeScript(migration2Sql);
         if (!exec2Res.isOk()) {
             (void)rollbackTransaction();
             KMS_LOG_ERROR("Migration v2 failed: " + exec2Res.error());
@@ -466,6 +520,45 @@ INSERT INTO schema_migrations (version, name) VALUES (2, '002_soft_delete_unique
         KMS_LOG_INFO("Successfully applied PostgreSQL schema migration v2 (soft delete partial unique indexes).");
     } else {
         KMS_LOG_INFO("PostgreSQL schema migration v2 already applied.");
+    }
+
+    // Migration 3: Repair schema objects present in 001_initial_schema.sql
+    // but missing from databases bootstrapped by the embedded v1 path
+    // (device_assignments table + lookup indexes). Fully idempotent.
+    auto check3 = queryParams("SELECT version FROM schema_migrations WHERE version = 3;");
+    if (!check3.ok || check3.rows.empty()) {
+        std::string migration3Sql = R"SQL(
+CREATE TABLE IF NOT EXISTS device_assignments (
+    assignment_id VARCHAR(64) PRIMARY KEY,
+    device_id VARCHAR(64) NOT NULL REFERENCES devices(device_id) ON DELETE CASCADE,
+    user_id VARCHAR(64) NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    assigned_by VARCHAR(64),
+    assigned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    unassigned_at TIMESTAMPTZ,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE
+);
+CREATE INDEX IF NOT EXISTS idx_device_assignments_user ON device_assignments(user_id);
+CREATE INDEX IF NOT EXISTS idx_device_assignments_device ON device_assignments(device_id);
+CREATE INDEX IF NOT EXISTS idx_users_reg_no ON users(registration_number);
+CREATE INDEX IF NOT EXISTS idx_classes_course_code ON classes(course_code);
+CREATE INDEX IF NOT EXISTS idx_classes_faculty ON classes(assigned_faculty_id);
+CREATE INDEX IF NOT EXISTS idx_devices_hostname ON devices(hostname);
+CREATE INDEX IF NOT EXISTS idx_devices_mac ON devices(mac_address);
+CREATE INDEX IF NOT EXISTS idx_monitoring_sessions_status ON monitoring_sessions(status);
+CREATE INDEX IF NOT EXISTS idx_monitoring_sessions_class ON monitoring_sessions(class_id);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_actor ON audit_logs(actor_id);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
+INSERT INTO schema_migrations (version, name) VALUES (3, '003_repair_missing_schema_objects') ON CONFLICT (version) DO NOTHING;
+)SQL";
+        auto exec3Res = executeScript(migration3Sql);
+        if (!exec3Res.isOk()) {
+            (void)rollbackTransaction();
+            KMS_LOG_ERROR("Migration v3 failed: " + exec3Res.error());
+            return exec3Res;
+        }
+        KMS_LOG_INFO("Successfully applied PostgreSQL schema migration v3 (repair missing schema objects).");
+    } else {
+        KMS_LOG_INFO("PostgreSQL schema migration v3 already applied.");
     }
 
     auto commitRes = commitTransaction();
@@ -1090,7 +1183,7 @@ std::optional<core::MonitoringSession> PostgresClient::getSessionById(const core
 }
 
 // Audit Operations
-void PostgresClient::saveAuditEvent(const core::AuditEvent& event) {
+core::Result<void> PostgresClient::saveAuditEvent(const core::AuditEvent& event) {
     std::string logId = event.eventId.empty() ? core::DateTime::nowIso8601() : event.eventId;
     auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(event.timestamp.time_since_epoch()).count();
     if (ms <= 0) {
@@ -1115,6 +1208,16 @@ ON CONFLICT (log_id) DO UPDATE SET
 )SQL";
 
     std::string details = event.detailsJson.empty() ? "{}" : event.detailsJson;
+    // details_json is JSONB: wrap non-JSON payloads instead of losing the
+    // event to a cast error (e.g. plain-text messages from callers).
+    {
+        auto parsed = core::json::Value::parse(details);
+        if (!parsed.isObject()) {
+            core::json::Value wrapper(core::json::Object{});
+            wrapper["message"] = details;
+            details = wrapper.serialize();
+        }
+    }
     std::vector<std::string> params = {
         logId,
         std::to_string(ms),
@@ -1127,7 +1230,7 @@ ON CONFLICT (log_id) DO UPDATE SET
         event.ipAddress
     };
 
-    (void)executeParams(sql, params);
+    return executeParams(sql, params);
 }
 
 static core::AuditEvent rowToAudit(const PgRow& row) {
@@ -1181,13 +1284,13 @@ uint64_t PostgresClient::getDatabaseVersion() const {
     return 1;
 }
 
-void PostgresClient::setDatabaseVersion(uint64_t version) {
+core::Result<void> PostgresClient::setDatabaseVersion(uint64_t version) {
     std::string sql = R"SQL(
 INSERT INTO kms_metadata (meta_key, meta_value, updated_at)
 VALUES ('dbVersion', $1, NOW())
 ON CONFLICT (meta_key) DO UPDATE SET meta_value = EXCLUDED.meta_value, updated_at = NOW();
 )SQL";
-    (void)executeParams(sql, {std::to_string(version)});
+    return executeParams(sql, {std::to_string(version)});
 }
 
 // Migration from JSON
@@ -1354,7 +1457,9 @@ core::Result<PostgresClient::MigrationStats> PostgresClient::migrateFromJson(con
             }
         }
 
-        // D. Migrate Sessions
+        // D. Migrate Sessions (accept both the JSON-DB shape written by
+        // DatabaseManager: int status + startTimeMs/endTimeMs + participants
+        // array, and the string-status shape written by exportToJson).
         if (root.hasKey("sessions") && root["sessions"].isArray()) {
             for (const auto& sVal : root["sessions"].asArray()) {
                 if (!sVal.isObject()) continue;
@@ -1364,7 +1469,30 @@ core::Result<PostgresClient::MigrationStats> PostgresClient::migrateFromJson(con
                 s.sessionTitle = sVal["sessionTitle"].asString();
                 s.classId = sVal["classId"].asString();
                 s.facultyId = sVal["facultyId"].asString();
-                s.status = stringToSessionStatus(sVal["status"].asString());
+                if (sVal["status"].isNumber()) {
+                    int64_t st = sVal["status"].asInt64(0);
+                    if (st < 0 || st > 4) st = 0;
+                    s.status = static_cast<core::SessionStatus>(st);
+                } else {
+                    s.status = stringToSessionStatus(sVal["status"].asString());
+                }
+                int64_t startMs = sVal["startTimeMs"].asInt64(0);
+                int64_t endMs = sVal["endTimeMs"].asInt64(0);
+                s.startTime = core::Timestamp(std::chrono::milliseconds(startMs));
+                s.endTime = core::Timestamp(std::chrono::milliseconds(endMs));
+                if (sVal.hasKey("participants") && sVal["participants"].isArray()) {
+                    for (const auto& pVal : sVal["participants"].asArray()) {
+                        if (!pVal.isObject()) continue;
+                        core::SessionParticipant p;
+                        p.studentId = pVal["studentId"].asString();
+                        p.deviceId = pVal["deviceId"].asString();
+                        p.ipAddress = pVal["ipAddress"].asString();
+                        p.isConnected = pVal["isConnected"].asBool(false);
+                        p.isScreenSharing = pVal["isScreenSharing"].asBool(false);
+                        p.joinedAt = core::Timestamp(std::chrono::milliseconds(pVal["joinedAtMs"].asInt64(0)));
+                        if (!p.studentId.empty()) s.participants.push_back(p);
+                    }
+                }
                 auto saveRes = saveSession(s);
                 if (!saveRes.isOk()) {
                     (void)rollbackTransaction();
@@ -1374,7 +1502,9 @@ core::Result<PostgresClient::MigrationStats> PostgresClient::migrateFromJson(con
             }
         }
 
-        // E. Migrate Audit Events
+        // E. Migrate Audit Events (best-effort within the migration: a single
+        // bad event must not fail the whole migration, but failures are
+        // counted out and logged instead of silently counted as migrated).
         if (root.hasKey("auditEvents") && root["auditEvents"].isArray()) {
             for (const auto& aVal : root["auditEvents"].asArray()) {
                 if (!aVal.isObject()) continue;
@@ -1387,14 +1517,24 @@ core::Result<PostgresClient::MigrationStats> PostgresClient::migrateFromJson(con
                 a.outcome = aVal["outcome"].asString();
                 a.detailsJson = aVal["detailsJson"].asStringOr("{}");
                 a.ipAddress = aVal["ipAddress"].asString();
-                saveAuditEvent(a);
+                int64_t tsMs = aVal["timestampMs"].asInt64(0);
+                if (tsMs > 0) a.timestamp = core::Timestamp(std::chrono::milliseconds(tsMs));
+                auto auditRes = saveAuditEvent(a);
+                if (!auditRes.isOk()) {
+                    KMS_LOG_WARN("Migration skipped audit event " + a.eventId + ": " + auditRes.error());
+                    continue;
+                }
                 stats.auditLogsMigrated++;
             }
         }
 
         // F. Set database version from JSON metadata
         if (root.hasKey("dbVersion")) {
-            setDatabaseVersion(static_cast<uint64_t>(root["dbVersion"].asInt64(1)));
+            auto verRes = setDatabaseVersion(static_cast<uint64_t>(root["dbVersion"].asInt64(1)));
+            if (!verRes.isOk()) {
+                (void)rollbackTransaction();
+                return core::Result<MigrationStats>::err("Migration failed to persist database version: " + verRes.error());
+            }
         }
 
         // G. Post-migration record-level validation: verify stable identifiers and critical fields from PostgreSQL

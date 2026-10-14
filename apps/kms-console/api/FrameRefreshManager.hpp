@@ -73,6 +73,10 @@ public:
     // Set currently focused device for focus view monitoring (5-10 FPS)
     void setFocusedDevice(const std::string& deviceId);
     void clearFocusedDevice();
+    // Phase 4: drop every cached frame (all devices), the grid device list,
+    // and the focus selection. Called on logout so no other user's screen
+    // data remains in memory after the session ends.
+    void clearAllFrames();
     [[nodiscard]] std::string getFocusedDevice() const;
 
     // Non-blocking query of cached frame for GUI rendering

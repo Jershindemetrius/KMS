@@ -59,6 +59,9 @@ public:
     // Parameterized SQL execution
     [[nodiscard]] PgResultWrapper queryParams(const std::string& sql, const std::vector<std::string>& params = {});
     [[nodiscard]] core::Result<void> executeParams(const std::string& sql, const std::vector<std::string>& params = {});
+    // Multi-statement migration scripts (split into single commands because
+    // PQexecParams accepts exactly one statement per call).
+    [[nodiscard]] core::Result<void> executeScript(const std::string& sql);
 
     // Transaction Management
     [[nodiscard]] core::Result<void> beginTransaction();
@@ -92,7 +95,7 @@ public:
     [[nodiscard]] std::optional<core::DeviceInfo> getDeviceByUuid(const std::string& uuid) const;
 
     // Audit Operations
-    void saveAuditEvent(const core::AuditEvent& event);
+    [[nodiscard]] core::Result<void> saveAuditEvent(const core::AuditEvent& event);
     [[nodiscard]] std::vector<core::AuditEvent> getRecentAuditEvents(size_t limit = 100) const;
     [[nodiscard]] std::vector<core::AuditEvent> searchAuditEvents(const std::string& query) const;
 
@@ -103,7 +106,7 @@ public:
 
     // Metadata & Version Tracking
     [[nodiscard]] uint64_t getDatabaseVersion() const;
-    void setDatabaseVersion(uint64_t version);
+    [[nodiscard]] core::Result<void> setDatabaseVersion(uint64_t version);
 
     // Migration from JSON
     struct MigrationStats {

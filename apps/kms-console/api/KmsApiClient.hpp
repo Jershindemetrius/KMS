@@ -10,8 +10,27 @@
 #include <optional>
 #include <cstdint>
 #include <mutex>
+#include <atomic>
 
 namespace kms::console::api {
+
+// Phase 4: single-flight guard for UI-triggered network operations (login,
+// refresh, first-run setup). tryAcquire() returns false while an operation of
+// the same kind is already running so duplicate clicks/keys/timer ticks can
+// never launch duplicate requests. Trivially unit-testable; consumed by all
+// three native consoles.
+class SingleFlightGuard {
+public:
+    [[nodiscard]] bool tryAcquire() noexcept {
+        bool expected = false;
+        return m_busy.compare_exchange_strong(expected, true, std::memory_order_acq_rel);
+    }
+    void release() noexcept { m_busy.store(false, std::memory_order_release); }
+    [[nodiscard]] bool isBusy() const noexcept { return m_busy.load(std::memory_order_acquire); }
+
+private:
+    std::atomic<bool> m_busy{false};
+};
 
 // ================= SHARED UI CONTRACT MODELS (RULE 19) =================
 
@@ -232,7 +251,12 @@ public:
     [[nodiscard]] core::Result<HealthModel> checkHealth();
 
     // Get connection status (useful for UI to show "Server Offline" state)
+    // NOTE: isServerOnline() performs a live blocking health check — never
+    // call it from a render path. UI threads must use wasServerOnline() /
+    // getLastConnectionError(), which read the cached result of the most
+    // recent request (updated under lock by every request()).
     [[nodiscard]] bool isServerOnline() const;
+    [[nodiscard]] bool wasServerOnline() const;
     [[nodiscard]] std::string getLastConnectionError() const;
 
     // Authentication & Setup

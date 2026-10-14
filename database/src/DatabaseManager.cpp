@@ -908,7 +908,11 @@ core::Result<void> DatabaseManager::commitCandidateState_locked(
                 return sRes;
             }
         }
-        m_postgresClient->setDatabaseVersion(candidateVersion);
+        auto verRes = m_postgresClient->setDatabaseVersion(candidateVersion);
+        if (!verRes.isOk()) {
+            (void)m_postgresClient->rollbackTransaction();
+            return verRes;
+        }
 
         auto commitRes = m_postgresClient->commitTransaction();
         if (!commitRes.isOk()) {
@@ -1227,6 +1231,20 @@ core::Result<void> DatabaseManager::deleteUser(const core::UserId& userId) {
     u.assignedClassId.clear();
     u.assignedClassName.clear();
 
+    // Clear device bindings referencing this user so no dangling
+    // device.currentUserId/assignedUserId survives the delete (both backends
+    // persist via the candidate commit below).
+    for (auto& [dId, d] : candidateDevices) {
+        if (d.currentUserId == u.userId || d.assignedUserId == u.userId) {
+            d.currentUserId.clear();
+            d.assignedUserId.clear();
+            d.assignedUserRole.clear();
+            d.revision += 1;
+            d.updatedAtMs = nowMs;
+        }
+    }
+    u.assignedDeviceId.clear();
+
     // 3. Commit candidate state atomically
     return commitCandidateState_locked(std::move(candidateUsers), std::move(candidateClasses), std::move(candidateDevices), m_dbVersion + 1);
 }
@@ -1487,14 +1505,36 @@ core::Result<void> DatabaseManager::deleteDevice(const core::DeviceId& deviceId)
     auto candidateDevices = m_devices;
 
     // 2. Apply mutation to candidate (match deviceId or deviceUuid)
+    bool erased = false;
+    std::string erasedUuid;
     auto it = candidateDevices.find(deviceId);
     if (it != candidateDevices.end()) {
+        erased = true;
+        erasedUuid = it->second.deviceUuid;
         candidateDevices.erase(it);
     } else {
         for (auto iter = candidateDevices.begin(); iter != candidateDevices.end(); ++iter) {
             if (iter->second.deviceUuid == deviceId) {
+                erased = true;
+                erasedUuid = iter->second.deviceUuid;
                 candidateDevices.erase(iter);
                 break;
+            }
+        }
+    }
+
+    // Clear user bindings referencing the deleted device so no dangling
+    // User.assignedDeviceId survives the delete (both backends persist via
+    // the candidate commit below).
+    if (erased) {
+        int64_t nowMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
+        for (auto& [uId, u] : candidateUsers) {
+            if (!u.assignedDeviceId.empty() &&
+                (u.assignedDeviceId == deviceId || (!erasedUuid.empty() && u.assignedDeviceId == erasedUuid))) {
+                u.assignedDeviceId.clear();
+                u.revision += 1;
+                u.updatedAtMs = nowMs;
             }
         }
     }
@@ -1549,7 +1589,10 @@ std::optional<core::DeviceInfo> DatabaseManager::getDeviceById(const core::Devic
 void DatabaseManager::saveAuditEvent(const core::AuditEvent& event) {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_config.storageBackend == "postgres" && m_postgresClient) {
-        m_postgresClient->saveAuditEvent(event);
+        auto pgRes = m_postgresClient->saveAuditEvent(event);
+        if (!pgRes.isOk()) {
+            KMS_LOG_WARN("PostgresClient::saveAuditEvent failed (event kept in memory only): " + pgRes.error());
+        }
         m_auditEvents.push_back(event);
         if (m_auditEvents.size() > 5000) {
             m_auditEvents.erase(m_auditEvents.begin(), m_auditEvents.begin() + 1000);
@@ -2010,8 +2053,8 @@ DatabaseManager::IntegrityReport DatabaseManager::checkDatabaseIntegrity(bool au
         if (d.deleted) continue;
         if (!d.currentUserId.empty()) {
             auto uIt = m_users.find(d.currentUserId);
-            if (uIt == m_users.end() || uIt->second.deleted || !uIt->second.isActive) {
-                report.issues.push_back({"ERROR", "DEVICE_MISSING_USER", d.deviceId, "Device " + d.hostname + " assigned to missing or inactive user: " + d.currentUserId});
+            if (uIt == m_users.end() || uIt->second.deleted) {
+                report.issues.push_back({"ERROR", "DEVICE_MISSING_USER", d.deviceId, "Device " + d.hostname + " assigned to missing or deleted user: " + d.currentUserId});
                 report.errorCount++;
                 if (autoRepair) {
                     d.currentUserId.clear();
@@ -2019,6 +2062,12 @@ DatabaseManager::IntegrityReport DatabaseManager::checkDatabaseIntegrity(bool au
                     d.assignedUserRole.clear();
                     modified = true;
                 }
+            } else if (!uIt->second.isActive) {
+                // Disabled accounts keep their bindings (re-enable restores
+                // access); flag for review but never auto-repair destructive
+                // unbinding here.
+                report.issues.push_back({"WARNING", "DEVICE_USER_INACTIVE", d.deviceId, "Device " + d.hostname + " assigned to disabled user: " + d.currentUserId});
+                report.warningCount++;
             }
         }
     }
