@@ -2245,15 +2245,36 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         std::string deviceId = req.getPathParam("id");
         if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
-        AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_LOCKED", "SUCCESS", "{}", deviceId, req.clientIp);
-        (void)services::DeviceRegistryService::instance().setDeviceStatus(deviceId, core::DeviceStatus::Disabled);
+        // Phase 6: validate first, audit the real outcome. Faculty are scoped
+        // to their own classes/sessions (same rule as screen/input access);
+        // admins stay unrestricted. Previously any faculty could lock any
+        // workstation fleet-wide and SUCCESS was audited even for unknown ids.
+        auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
+        if (!devOpt) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_LOCK_DENIED", "FAILURE", "Device not registered", deviceId, req.clientIp);
+            return HttpResponse::error(404, "Device not registered: " + deviceId);
+        }
+        if (sess->role == core::UserRole::Faculty) {
+            auto authRes = StreamSignalingService::instance().authorizeStreamAccess(devOpt->deviceId, sess->userId, sess->role);
+            if (!authRes.isOk()) {
+                AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_LOCK_DENIED", "FAILURE", authRes.error(), devOpt->deviceId, req.clientIp);
+                return HttpResponse::error(403, "Forbidden: " + authRes.error());
+            }
+        }
+        auto setRes = services::DeviceRegistryService::instance().setDeviceStatus(deviceId, core::DeviceStatus::Disabled);
+        if (!setRes.isOk()) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_LOCK_DENIED", "FAILURE", setRes.error(), deviceId, req.clientIp);
+            return HttpResponse::error(400, setRes.error());
+        }
         services::DeviceRegistryService::instance().queueCommand(deviceId, "lock", "{}");
+        AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_LOCKED", "QUEUED", "Lock queued; agent applies on next heartbeat", deviceId, req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["deviceId"] = deviceId;
         resp["locked"] = true;
-        resp["statusNote"] = "Lock command executed successfully";
+        resp["queued"] = true;
+        resp["statusNote"] = "Lock command queued; the agent applies it on its next heartbeat";
         return HttpResponse::ok(resp);
     });
 
@@ -2267,15 +2288,33 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         std::string deviceId = req.getPathParam("id");
         if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
-        AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UNLOCKED", "SUCCESS", "{}", deviceId, req.clientIp);
-        (void)services::DeviceRegistryService::instance().setDeviceStatus(deviceId, core::DeviceStatus::Online);
+        // Phase 6: same validate-then-audit discipline as lock above.
+        auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
+        if (!devOpt) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UNLOCK_DENIED", "FAILURE", "Device not registered", deviceId, req.clientIp);
+            return HttpResponse::error(404, "Device not registered: " + deviceId);
+        }
+        if (sess->role == core::UserRole::Faculty) {
+            auto authRes = StreamSignalingService::instance().authorizeStreamAccess(devOpt->deviceId, sess->userId, sess->role);
+            if (!authRes.isOk()) {
+                AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UNLOCK_DENIED", "FAILURE", authRes.error(), devOpt->deviceId, req.clientIp);
+                return HttpResponse::error(403, "Forbidden: " + authRes.error());
+            }
+        }
+        auto setRes = services::DeviceRegistryService::instance().setDeviceStatus(deviceId, core::DeviceStatus::Online);
+        if (!setRes.isOk()) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UNLOCK_DENIED", "FAILURE", setRes.error(), deviceId, req.clientIp);
+            return HttpResponse::error(400, setRes.error());
+        }
         services::DeviceRegistryService::instance().queueCommand(deviceId, "unlock", "{}");
+        AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UNLOCKED", "QUEUED", "Unlock queued; agent applies on next heartbeat", deviceId, req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["deviceId"] = deviceId;
         resp["locked"] = false;
-        resp["statusNote"] = "Unlock command executed successfully";
+        resp["queued"] = true;
+        resp["statusNote"] = "Unlock command queued; the agent applies it on its next heartbeat";
         return HttpResponse::ok(resp);
     });
 
@@ -3079,7 +3118,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         auto frame = DeviceRegistryService::instance().getLatestScreenFrame(devOpt->deviceId);
-        if (frame.data.empty() || devOpt->status == core::DeviceStatus::Offline) {
+        // Phase 6: serve the cached frame whenever one exists — freshness is
+        // the console's call (timestamp headers below). Only a missing frame
+        // is 404, regardless of online state, so Offline-with-last-frame and
+        // no-frame-ever stay distinguishable client-side.
+        if (frame.data.empty()) {
             return HttpResponse::error(404, "No screen frame available for device: " + targetId);
         }
 
@@ -3247,6 +3290,18 @@ void ApiController::registerRoutes(HttpRouter& router) {
             item["assignedSeat"] = dev.assignedSeat;
 
             item["status"] = deriveDisplayStatus(dev.status, dev.lastSeen);
+
+            // Phase 6: per-item freshness so consoles can render online-fresh
+            // vs. stale vs. offline distinctly without extra round-trips.
+            int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            int64_t lastSeenMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                dev.lastSeen.time_since_epoch()).count();
+            item["lastSeenMs"] = lastSeenMs;
+            auto latestFrame = DeviceRegistryService::instance().getLatestScreenFrame(dev.deviceId);
+            item["frameAgeMs"] = latestFrame.data.empty()
+                ? static_cast<int64_t>(-1)
+                : (nowMs - latestFrame.timestampMs);
 
             std::string macOrId = !normMac.empty() ? normMac : dev.deviceId;
             item["thumbUrl"] = "/api/v1/devices/by-mac/" + macOrId + "/screen?thumb=320x180";

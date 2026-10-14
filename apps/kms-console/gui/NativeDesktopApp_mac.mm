@@ -1957,7 +1957,23 @@ enum class ServerState {
                 }
             }
             if (!rendered) {
-                drawText(@"🖥️ Live Feed Active", thumbRc, [NSFont boldSystemFontOfSize:11], NSColorFromRGB(100, 116, 139), NSTextAlignmentCenter);
+                // Phase 6: honest state from the frame engine — the previous
+                // "Live Feed Active" placeholder is never shown as a live view.
+                NSString* stateText = @"Awaiting frame";
+                if (!fetchKey.empty()) {
+                    auto fs = kms::console::api::FrameRefreshManager::instance().frameStatus(fetchKey);
+                    if (fs.statusText.find("FORBIDDEN") != std::string::npos ||
+                        fs.statusText.find("UNAUTHORIZED") != std::string::npos) {
+                        stateText = @"Denied";
+                    } else if (fs.known && fs.state == kms::console::api::FrameState::Error) {
+                        stateText = @"Capture failed";
+                    } else if (fs.inFlight) {
+                        stateText = @"Syncing…";
+                    } else if (fs.hasData) {
+                        stateText = @"Stale frame";
+                    }
+                }
+                drawText(stateText, thumbRc, [NSFont boldSystemFontOfSize:11], NSColorFromRGB(100, 116, 139), NSTextAlignmentCenter);
             }
         } else {
             drawText(@"○ Standby / Offline", thumbRc, [NSFont systemFontOfSize:11], NSColorFromRGB(148, 163, 184), NSTextAlignmentCenter);
@@ -2342,6 +2358,17 @@ enum class ServerState {
 
         // Close Button
         if (x >= modalX + modalW - 40 && x <= modalX + modalW - 12 && y >= modalY + 14 && y <= modalY + 42) {
+            // Phase 6: release any held remote button first so the agent
+            // never keeps a stuck key/button after the view closes.
+            if (m_isRemoteControlActive && m_focusStationIndex >= 0 &&
+                m_focusStationIndex < static_cast<int>(m_stations.size())) {
+                NSString *devId = [NSString stringWithUTF8String:m_stations[m_focusStationIndex].deviceId.c_str()];
+                MacKmsApiClient *client = [MacKmsApiClient sharedClient];
+                NSDictionary *up = @{@"kind": @"mouse_button", @"button": @"left", @"state": @"up", @"x": @(5000), @"y": @(5000)};
+                [client sendRemoteInput:devId payload:up completion:^(BOOL success, NSString * _Nullable errorMessage) {
+                    (void)success; (void)errorMessage;
+                }];
+            }
             m_focusModalActive = NO;
             m_isRemoteControlActive = NO;
             kms::console::api::FrameRefreshManager::instance().clearFocusedDevice();

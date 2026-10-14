@@ -483,8 +483,24 @@ private:
             }
         }
         if (frameBuf.data.empty() || frameBuf.width <= 0 || frameBuf.height <= 0) {
+            // Phase 6: honest state text from the frame engine — never a
+            // placeholder presented as a live screenshot.
+            std::string stateText = "No frame";
+            if (!deviceId.empty()) {
+                auto fs = kms::console::api::FrameRefreshManager::instance().frameStatus(deviceId);
+                if (fs.statusText.find("FORBIDDEN") != std::string::npos ||
+                    fs.statusText.find("UNAUTHORIZED") != std::string::npos) {
+                    stateText = "Denied";
+                } else if (fs.known && fs.state == kms::console::api::FrameState::Error) {
+                    stateText = "Failed";
+                } else if (fs.inFlight) {
+                    stateText = "Syncing";
+                } else {
+                    stateText = "Awaiting";
+                }
+            }
             drawRect(x, y, w, h, getColor(15, 23, 42));
-            drawString(x + w / 2 - 35, y + h / 2, "Live Monitor", getColor(148, 163, 184));
+            drawString(x + w / 2 - 35, y + h / 2, stateText, getColor(148, 163, 184));
             return;
         }
 
@@ -513,8 +529,9 @@ private:
         }
 
         if (!pPixels) {
+            // Phase 6: undecodable payload is a failure state, not a live view.
             drawRect(x, y, w, h, getColor(15, 23, 42));
-            drawString(x + w / 2 - 35, y + h / 2, "Live Monitor", getColor(148, 163, 184));
+            drawString(x + w / 2 - 35, y + h / 2, "Failed", getColor(148, 163, 184));
             return;
         }
 

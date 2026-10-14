@@ -20,6 +20,7 @@
 #include "core/authentication/UserRecord.hpp"
 #include "core/sessions/ClassRecord.hpp"
 #include "core/devices/DeviceInfo.hpp"
+#include "core/media/QoiCodec.hpp"
 #include <commctrl.h>
 #include <commdlg.h>
 #include <windowsx.h>
@@ -30,6 +31,7 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <set>
 #include <thread>
 #include <chrono>
 
@@ -1180,6 +1182,12 @@ struct KmsRefreshDone {
     bool auditsFailed{false};
     bool sessionsFailed{false};
     std::string firstError;
+    // Phase 6: faculty-scoped snapshots fetched alongside the fleet data so
+    // paint/click paths never issue their own network I/O.
+    std::map<std::string, std::vector<UserModel>> rosterByClass;
+    std::vector<RaisedHandModel> hands;
+    AuthModel profile;
+    bool profileValid{false};
 };
 
 struct KmsHealthDone {
@@ -1345,10 +1353,18 @@ void NativeDesktopApp::applyLoginSuccess(const AuthModel& authoritative) {
     m_authFullName = authoritative.fullName.empty() ? m_authEmail : authoritative.fullName;
     m_authRoleString = core::roleToString(authoritative.role);
     m_authToken = authoritative.token;
+    m_authProfile = authoritative;
     m_loginErrorMessage.clear();
     m_authMode = AuthScreen::Login;
     m_requiresSetup = false;
     markDataFresh();
+    // Phase 6: reset the faculty monitoring picks; the first refresh resolves
+    // them against the authoritative class list.
+    m_facultyGridClassId.clear();
+    m_facultyGridSessionId.clear();
+    m_facultyGridFilter = 0;
+    m_gridPageIndex = 0;
+    m_facultyGridNotice.clear();
     m_facultyPageIndex = m_studentPageIndex = m_classPageIndex = 0;
     m_auditPageIndex = m_devicePageIndex = 0;
     m_facultyStudentsPageIndex = m_handRaisePageIndex = 0;
@@ -1503,6 +1519,10 @@ void NativeDesktopApp::refreshDataAsync() {
                 card.handRaised = false;
                 card.canInjectMouse = d.canInjectMouse;
                 card.canInjectKeyboard = d.canInjectKeyboard;
+                // Phase 6: stable identity + capability for class scoping and
+                // the capture-unavailable state.
+                card.assignedUserId = d.assignedUserId;
+                card.canCaptureScreen = d.canCaptureScreen;
                 done->stations.push_back(card);
                 if (!card.deviceId.empty()) done->gridIds.push_back(card.deviceId);
             }
@@ -1538,6 +1558,29 @@ void NativeDesktopApp::refreshDataAsync() {
                 done->studentSessionValid = true;
             }
         }
+        // Phase 6: authoritative self-profile for the profile tabs (paint
+        // must never fetch it synchronously).
+        {
+            auto meRes = KmsApiClient::instance().getMe();
+            if (meRes.isOk()) {
+                done->profile = meRes.value();
+                done->profileValid = true;
+            }
+        }
+        if (role == core::UserRole::Faculty) {
+            // Faculty-scoped snapshots: per-class rosters (bounded — own
+            // classes only) and hand-raises, so grid/students/hands paint and
+            // hit-test from cache with zero paint-path network I/O.
+            if (classRes.isOk()) {
+                for (const auto& c : classRes.value()) {
+                    if (c.classId.empty()) continue;
+                    auto stuRes = KmsApiClient::instance().getClassStudents(c.classId);
+                    if (stuRes.isOk()) done->rosterByClass[c.classId] = stuRes.value();
+                }
+            }
+            auto handsRes = KmsApiClient::instance().fetchRaisedHands();
+            if (handsRes.isOk()) done->hands = handsRes.value();
+        }
         PostMessageW(target, WM_KMS_REFRESH_DONE, 0, reinterpret_cast<LPARAM>(done));
     }).detach();
 }
@@ -1552,12 +1595,43 @@ void NativeDesktopApp::handleRefreshDone(WPARAM /*wParam*/, LPARAM lParam) {
     if (!m_isAuthenticated) return;
     if (!done->stations.empty() || done->ok) {
         m_stations.swap(done->stations);
-        api::FrameRefreshManager::instance().setGridDevices(done->gridIds);
+        // Phase 6: faculty feeds scoped device IDs below (after the roster
+        // cache lands); other roles keep the full grid list.
+        if (m_userRole != core::UserRole::Faculty) {
+            api::FrameRefreshManager::instance().setGridDevices(done->gridIds);
+        }
     }
     if (!done->users.empty()) m_cachedUsers = std::move(done->users);
     if (!done->classes.empty()) m_cachedClasses = std::move(done->classes);
     if (!done->audits.empty()) m_cachedAudits = std::move(done->audits);
     if (!done->sessions.empty()) m_cachedSessions = std::move(done->sessions);
+    // Phase 6: swap faculty-scoped snapshots (roster map replaces wholesale
+    // so removed students disappear instead of lingering).
+    if (!done->rosterByClass.empty() || done->ok) {
+        m_facultyRosterCache.swap(done->rosterByClass);
+    }
+    if (!done->hands.empty() || done->ok) {
+        m_cachedHands.swap(done->hands);
+    }
+    if (done->profileValid) {
+        m_authProfile = done->profile;
+        if (!m_authProfile.fullName.empty()) m_authFullName = m_authProfile.fullName;
+    }
+    // Phase 6: validate the grid selection against fresh sessions/classes
+    // (a terminated session closes monitoring — workflow step 10), then feed
+    // the frame engine only the scoped devices to bound parallelism.
+    ensureFacultyGridSelection();
+    if (m_userRole == core::UserRole::Faculty) {
+        size_t scopedTotal = 0;
+        auto scoped = facultyGridIndices(scopedTotal);
+        std::vector<std::string> scopedIds;
+        scopedIds.reserve(scoped.size());
+        for (size_t idx : scoped) {
+            if (idx < m_stations.size() && !m_stations[idx].deviceId.empty())
+                scopedIds.push_back(m_stations[idx].deviceId);
+        }
+        api::FrameRefreshManager::instance().setGridDevices(scopedIds);
+    }
     // Phase 5: keep existing data visible on failure, but label it stale.
     if (done->devicesFailed || done->usersFailed || done->classesFailed ||
         done->auditsFailed || done->sessionsFailed) {
@@ -1598,6 +1672,16 @@ void NativeDesktopApp::applyLogoutCleanup(const char* /*noticeOrNull*/) {
     m_studentHandRaised = false;
     m_pendingLogoutNotice.clear();
     markDataFresh();
+    // Phase 6: faculty monitoring state must not survive logout/role change.
+    m_facultyGridClassId.clear();
+    m_facultyGridSessionId.clear();
+    m_facultyGridFilter = 0;
+    m_gridPageIndex = 0;
+    m_facultyGridNotice.clear();
+    m_facultyRosterCache.clear();
+    m_cachedHands.clear();
+    m_authProfile = AuthModel{};
+    m_deviceOutcomes.clear();
     m_activeAdminTab = AdminTab::FacultyData;
     m_activeFacultyTab = FacultyTab::LiveGrid;
     m_activeStudentTab = StudentTab::ActiveSession;
@@ -2285,31 +2369,48 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
             else if (x >= 590 && x <= 730 && y >= 112 && y <= 145) promptVeyonSendMessage(-1);
             else if (x >= 740 && x <= 870 && y >= 112 && y <= 145) promptVeyonOpenUrl(-1);
             else if (x >= 880 && x <= 1010 && y >= 112 && y <= 145) promptVeyonPowerAction(-1);
+            else if (x >= 20 && x <= 330 && y >= 150 && y <= 180) { promptFacultyGridClass(); return; }
+            else if (x >= 340 && x <= 650 && y >= 150 && y <= 180) { promptFacultyGridSession(); return; }
+            else if (x >= 660 && x <= 870 && y >= 150 && y <= 180) {
+                // Phase 6: status filter cycles All -> Online -> Attention.
+                m_facultyGridFilter = (m_facultyGridFilter + 1) % 3;
+                m_gridPageIndex = 0;
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+                return;
+            }
 
-            for (size_t i = 0; i < m_stations.size(); ++i) {
-                const auto& card = m_stations[i];
-                if (PtInRect(&card.btnFocusRect, POINT{x, y})) {
-                    m_focusModalActive = true;
-                    m_focusStationIndex = static_cast<int>(i);
-                    api::FrameRefreshManager::instance().setFocusedDevice(card.deviceId);
+            // Phase 6: pager for the scoped grid (same geometry as paint).
+            {
+                size_t scopedTotal = 0;
+                (void)facultyGridIndices(scopedTotal);
+                if (m_gridPageBarY >= 0 &&
+                    handleListPagerClick(x, y, m_gridPageBarY, m_gridPageIndex, scopedTotal, m_lastGridPageSize)) {
                     InvalidateRect(m_hwnd, nullptr, FALSE);
                     return;
                 }
+            }
+
+            // Phase 6: hit-test the visible page only; every action resolves
+            // to the stable m_stations source index (never the page row).
+            for (size_t srcIdx : m_gridPageSource) {
+                if (srcIdx >= m_stations.size()) continue;
+                const auto& card = m_stations[srcIdx];
+                int stationIdx = static_cast<int>(srcIdx);
                 if (PtInRect(&card.btnLockRect, POINT{x, y})) {
                     if (card.isLocked) {
-                        promptVeyonUnlockSingle(static_cast<int>(i));
+                        promptVeyonUnlockSingle(stationIdx);
                     } else {
-                        promptVeyonLockSingle(static_cast<int>(i));
+                        promptVeyonLockSingle(stationIdx);
                     }
                     return;
                 }
                 if (PtInRect(&card.btnMsgRect, POINT{x, y})) {
-                    promptVeyonSendMessage(static_cast<int>(i));
+                    promptVeyonSendMessage(stationIdx);
                     return;
                 }
-                if (PtInRect(&card.cardRect, POINT{x, y})) {
+                if (PtInRect(&card.btnFocusRect, POINT{x, y}) || PtInRect(&card.cardRect, POINT{x, y})) {
                     m_focusModalActive = true;
-                    m_focusStationIndex = static_cast<int>(i);
+                    m_focusStationIndex = stationIdx;
                     api::FrameRefreshManager::instance().setFocusedDevice(card.deviceId);
                     InvalidateRect(m_hwnd, nullptr, FALSE);
                     return;
@@ -2322,21 +2423,16 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
             if (x >= 20 && x <= 180 && y >= 115 && y <= 150) promptAddStudentModal();
             else if (x >= 190 && x <= 390 && y >= 115 && y <= 150) promptBulkImportStudentModal();
             // Phase 2 (KMS-D-003): faculty roster pager clicks.
+            // Phase 6: counted from the roster cache (no click-path I/O).
             {
-                auto fClassesRes = KmsApiClient::instance().fetchClasses();
-                size_t facRowTotal = 0;
-                if (fClassesRes.isOk()) {
-                    std::vector<std::string> facSeen;
-                    for (const auto& c : fClassesRes.value()) {
-                        auto fStuRes = KmsApiClient::instance().getClassStudents(c.classId);
-                        if (!fStuRes.isOk()) continue;
-                        for (const auto& st : fStuRes.value()) {
-                            if (std::find(facSeen.begin(), facSeen.end(), st.userId) != facSeen.end()) continue;
-                            facSeen.push_back(st.userId);
-                            facRowTotal++;
-                        }
+                std::vector<std::string> facSeen;
+                for (const auto& kv : m_facultyRosterCache) {
+                    for (const auto& st : kv.second) {
+                        if (std::find(facSeen.begin(), facSeen.end(), st.userId) != facSeen.end()) continue;
+                        facSeen.push_back(st.userId);
                     }
                 }
+                size_t facRowTotal = facSeen.size();
                 const size_t facPageSize = 12;
                 size_t facStart = clampListPage(m_facultyStudentsPageIndex, facRowTotal, facPageSize);
                 size_t facEnd = (std::min)(facStart + facPageSize, facRowTotal);
@@ -2366,8 +2462,8 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
             else if (PtInRect(&btnUrlRc, POINT{x, y})) promptVeyonOpenUrl(-1);
             else if (PtInRect(&btnPwrRc, POINT{x, y})) promptVeyonPowerAction(-1);
         } else if (m_activeFacultyTab == FacultyTab::HandRaises) {
-            auto handsRes = KmsApiClient::instance().fetchRaisedHands();
-            auto hands = handsRes.valueOr({});
+            // Phase 6: same cached hands as the render path (stable userIds).
+            const std::vector<RaisedHandModel>& hands = m_cachedHands;
             const size_t handPageSize = 10;
             size_t handStart = clampListPage(m_handRaisePageIndex, hands.size(), handPageSize);
             size_t handEnd = (std::min)(handStart + handPageSize, hands.size());
@@ -3347,49 +3443,6 @@ void NativeDesktopApp::renderAdminProfileTab(HDC hdc, int width, int /*height*/)
 // 2. FACULTY DASHBOARD IMPLEMENTATION
 // ==========================================
 
-#ifdef _WIN32
-static bool isLocalWorkstation(const std::string& hostname, const std::string& ip) {
-    char localName[MAX_COMPUTERNAME_LENGTH + 1] = {0};
-    DWORD sz = sizeof(localName);
-    GetComputerNameA(localName, &sz);
-    std::string h1 = hostname, h2 = localName;
-    std::transform(h1.begin(), h1.end(), h1.begin(), [](unsigned char c){ return static_cast<char>(std::tolower(c)); });
-    std::transform(h2.begin(), h2.end(), h2.begin(), [](unsigned char c){ return static_cast<char>(std::tolower(c)); });
-    return (h1 == h2 || h1 == "localhost" || ip == "127.0.0.1" || ip == "localhost");
-}
-
-static bool renderLocalScreenToDC(HDC hdc, int destX, int destY, int destW, int destH) {
-    HDC hdcScr = GetDC(nullptr);
-    if (!hdcScr) return false;
-    int sw = GetSystemMetrics(SM_CXSCREEN);
-    int sh = GetSystemMetrics(SM_CYSCREEN);
-    if (sw <= 0 || sh <= 0 || destW <= 0 || destH <= 0) {
-        ReleaseDC(nullptr, hdcScr);
-        return false;
-    }
-    HDC memDC = CreateCompatibleDC(hdc);
-    if (!memDC) {
-        ReleaseDC(nullptr, hdcScr);
-        return false;
-    }
-    HBITMAP hBmp = CreateCompatibleBitmap(hdc, destW, destH);
-    if (!hBmp) {
-        DeleteDC(memDC);
-        ReleaseDC(nullptr, hdcScr);
-        return false;
-    }
-    HGDIOBJ old = SelectObject(memDC, hBmp);
-    SetStretchBltMode(memDC, HALFTONE);
-    StretchBlt(memDC, 0, 0, destW, destH, hdcScr, 0, 0, sw, sh, SRCCOPY);
-    BitBlt(hdc, destX, destY, destW, destH, memDC, 0, 0, SRCCOPY);
-    SelectObject(memDC, old);
-    DeleteObject(hBmp);
-    DeleteDC(memDC);
-    ReleaseDC(nullptr, hdcScr);
-    return true;
-}
-#endif
-
 void NativeDesktopApp::renderFacultyDashboard(HDC hdc, int width, int height) {
     switch (m_activeFacultyTab) {
     case FacultyTab::LiveGrid:
@@ -3413,8 +3466,142 @@ void NativeDesktopApp::renderFacultyDashboard(HDC hdc, int width, int height) {
     }
 }
 
+namespace {
+// Phase 6: decode a cached payload to top-down BGRA without ever guessing
+// dimensions (raw buffers must match the server headers exactly; QOI and
+// BMP carry their own geometry).
+bool decodeFrameBgra(const std::vector<uint8_t>& data, int hintW, int hintH,
+                     std::vector<uint8_t>& outBgra, int& outW, int& outH) {
+    if (data.size() >= 54 && data[0] == 'B' && data[1] == 'M') {
+        uint32_t off = static_cast<uint32_t>(data[10]) | (static_cast<uint32_t>(data[11]) << 8) |
+                       (static_cast<uint32_t>(data[12]) << 16) | (static_cast<uint32_t>(data[13]) << 24);
+        int32_t bw = 0, bh = 0;
+        std::memcpy(&bw, data.data() + 18, 4);
+        std::memcpy(&bh, data.data() + 22, 4);
+        uint16_t bpp = 0;
+        std::memcpy(&bpp, data.data() + 28, 2);
+        if (bpp != 32 || bw <= 0 || bw > 7680 || bh == 0 || bh > 7680 || bh < -7680) return false;
+        int ah = (bh < 0) ? -bh : bh;
+        uint64_t need = static_cast<uint64_t>(off) + static_cast<uint64_t>(bw) * static_cast<uint64_t>(ah) * 4u;
+        if (need > data.size()) return false;
+        outBgra.resize(static_cast<size_t>(bw) * static_cast<size_t>(ah) * 4);
+        const uint8_t* src = data.data() + off;
+        size_t stride = static_cast<size_t>(bw) * 4;
+        for (int y = 0; y < ah; ++y) {
+            int srcY = (bh < 0) ? y : (ah - 1 - y); // top-down output always
+            std::memcpy(outBgra.data() + static_cast<size_t>(y) * stride, src + static_cast<size_t>(srcY) * stride, stride);
+        }
+        outW = bw;
+        outH = ah;
+        return true;
+    }
+    if (data.size() >= 4 && data[0] == 'q' && data[1] == 'o' && data[2] == 'i' && data[3] == 'f') {
+        int dw = 0, dh = 0;
+        auto px = core::media::decodeQoi(data.data(), data.size(), dw, dh, true);
+        if (px.empty() || dw <= 0 || dh <= 0 || dw > 7680 || dh > 4320) return false;
+        outW = dw;
+        outH = dh;
+        outBgra = std::move(px);
+        return true;
+    }
+    if (hintW > 0 && hintH > 0 && hintW <= 7680 && hintH <= 4320 &&
+        data.size() == static_cast<size_t>(hintW) * static_cast<size_t>(hintH) * 4) {
+        outW = hintW;
+        outH = hintH;
+        outBgra = data;
+        return true;
+    }
+    return false;
+}
+
+// Phase 6: the eight distinct device states. Priority: access-denied >
+// capture-failed > offline > capture-unavailable > awaiting/refreshing >
+// stale > live. Placeholders are never presented as live screenshots.
+struct TileVisual {
+    std::wstring pill;
+    COLORREF pillBg;
+    COLORREF pillFg;
+    std::wstring detail;
+    bool showFrame{false};
+};
+
+TileVisual classifyTile(const UiStationCard& st, const api::FrameRefreshManager::FrameStatus& fs) {
+    TileVisual v;
+    bool denied = fs.known && (fs.statusText.find("FORBIDDEN") != std::string::npos ||
+                               fs.statusText.find("UNAUTHORIZED") != std::string::npos);
+    bool failed = fs.known && fs.state == api::FrameState::Error && !denied;
+    if (denied) {
+        v.pill = L"⛔ Denied";
+        v.pillBg = RGB(254, 242, 242);
+        v.pillFg = RGB(153, 27, 27);
+        v.detail = L"Access denied — outside your authorized classes";
+        return v;
+    }
+    if (failed) {
+        v.pill = L"⚠ Failed";
+        v.pillBg = RGB(254, 242, 242);
+        v.pillFg = RGB(220, 38, 38);
+        v.detail = L"Capture failed — will retry automatically";
+        return v;
+    }
+    if (!st.isOnline) {
+        v.pill = L"○ Offline";
+        v.pillBg = RGB(241, 245, 249);
+        v.pillFg = RGB(100, 116, 139);
+        if (fs.hasData) {
+            double ageS = static_cast<double>(fs.ageMs) / 1000.0;
+            wchar_t buf[96];
+            swprintf(buf, 96, L"Offline — last frame %.0fs ago", ageS);
+            v.detail = buf;
+            v.showFrame = true; // last-known frame, explicitly labeled
+        } else {
+            v.detail = L"Offline — no frames received";
+        }
+        return v;
+    }
+    if (!st.canCaptureScreen) {
+        v.pill = L"🚫 No capture";
+        v.pillBg = RGB(254, 243, 199);
+        v.pillFg = RGB(146, 64, 14);
+        v.detail = L"Screen capture unavailable on this agent";
+        return v;
+    }
+    if (!fs.hasData) {
+        if (fs.inFlight) {
+            v.pill = L"↻ Syncing";
+            v.pillBg = RGB(238, 242, 255);
+            v.pillFg = RGB(37, 99, 235);
+            v.detail = L"Refresh in progress…";
+        } else {
+            v.pill = L"… Awaiting";
+            v.pillBg = RGB(241, 245, 249);
+            v.pillFg = RGB(100, 116, 139);
+            v.detail = L"Online — awaiting first frame";
+        }
+        return v;
+    }
+    if (fs.ageMs > 3000) {
+        double ageS = static_cast<double>(fs.ageMs) / 1000.0;
+        wchar_t pill[48], det[96];
+        swprintf(pill, 48, L"◐ Stale %.0fs", ageS);
+        swprintf(det, 96, L"Stale frame — last update %.1fs ago", ageS);
+        v.pill = pill;
+        v.pillBg = RGB(254, 243, 199);
+        v.pillFg = RGB(146, 64, 14);
+        v.detail = det;
+        v.showFrame = true;
+        return v;
+    }
+    v.pill = L"● Live";
+    v.pillBg = RGB(236, 253, 245);
+    v.pillFg = RGB(5, 150, 105);
+    v.detail = L"Live frame";
+    v.showFrame = true;
+    return v;
+}
+} // namespace
+
 void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
-    // Quick Action Toolbar
     RECT btnLockAllRc = {20, 112, 150, 145};
     drawModernButton(hdc, btnLockAllRc, L"🔒 Lock All", RGB(239, 68, 68), RGB(255, 255, 255), m_fontBold, 8);
 
@@ -3436,91 +3623,157 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
     RECT btnPwrRc = {880, 112, 1010, 145};
     drawModernButton(hdc, btnPwrRc, L"⚡ Reboot Lab", RGB(217, 119, 6), RGB(255, 255, 255), m_fontBold, 8);
 
-    if (m_stations.empty()) {
-        RECT emptyRc = {20, 165, width - 20, 260};
+    // Phase 6: scope toolbar (row 2) — class + session pickers and a status
+    // filter. Only the selected class/session's authorized devices are shown.
+    std::string classLabel = "Select class…";
+    std::string sessionLabel = "Whole class";
+    {
+        for (const auto& c : facultyOwnClasses()) {
+            if (c.classId == m_facultyGridClassId) {
+                classLabel = c.courseCode + " (" + c.section + ")";
+                break;
+            }
+        }
+        for (const auto& s : m_cachedSessions) {
+            if (s.sessionId == m_facultyGridSessionId) {
+                sessionLabel = (s.courseCode.empty() ? s.sessionId.substr(0, 8) : s.courseCode + " " + s.section);
+                break;
+            }
+        }
+    }
+    RECT btnGridClassRc = {20, 150, 330, 180};
+    std::wstring wGridClass = L"Class: " + std::wstring(classLabel.begin(), classLabel.end());
+    drawModernButton(hdc, btnGridClassRc, wGridClass, RGB(255, 255, 255), RGB(37, 99, 235), m_fontBold, 8, RGB(199, 210, 254));
+
+    RECT btnGridSessRc = {340, 150, 650, 180};
+    std::wstring wGridSess = L"Session: " + std::wstring(sessionLabel.begin(), sessionLabel.end());
+    drawModernButton(hdc, btnGridSessRc, wGridSess, RGB(255, 255, 255), RGB(37, 99, 235), m_fontBold, 8, RGB(199, 210, 254));
+
+    RECT btnGridFilterRc = {660, 150, 870, 180};
+    const wchar_t* gridFilterNames[3] = {L"Filter: All", L"Filter: Online", L"Filter: Attention"};
+    drawModernButton(hdc, btnGridFilterRc, gridFilterNames[m_facultyGridFilter < 0 || m_facultyGridFilter > 2 ? 0 : m_facultyGridFilter],
+                     RGB(241, 245, 249), RGB(51, 65, 85), m_fontBold, 8, RGB(203, 213, 225));
+
+    size_t scopedTotal = 0;
+    std::vector<size_t> scopedAll = facultyGridIndices(scopedTotal);
+    {
+        std::wstring countText = L"Stations: " + std::to_wstring(scopedTotal);
+        if (m_dataStale) countText += L" [STALE]";
+        RECT countRc = {width - 240, 150, width - 20, 180};
+        drawPillBadge(hdc, countRc, countText, RGB(241, 245, 249), RGB(51, 65, 85),
+                      m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
+    }
+
+    int gridTop = 190;
+    if (!m_facultyGridNotice.empty()) {
+        RECT noticeRc = {20, 186, width - 20, 212};
+        drawSoftCard(hdc, noticeRc, 8, RGB(254, 243, 199), RGB(253, 230, 138));
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, RGB(146, 64, 14));
+        SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
+        std::wstring wNotice(m_facultyGridNotice.begin(), m_facultyGridNotice.end());
+        DrawTextW(hdc, wNotice.c_str(), -1, &noticeRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        gridTop = 218;
+    }
+
+    if (m_facultyGridClassId.empty()) {
+        RECT emptyRc = {20, gridTop + 10, width - 20, gridTop + 80};
         drawSoftCard(hdc, emptyRc, 12, RGB(255, 255, 255), RGB(226, 232, 240));
         SetTextColor(hdc, RGB(100, 116, 139));
         SelectObject(hdc, m_fontRegular);
-        DrawTextW(hdc, L"No student workstations registered yet. Use the '👥 Students' tab to add or import students with IP/MAC or connect native agents.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(hdc, L"No authorized class selected. Use 'Class:' above — only classes assigned to you are listed.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        return;
+    }
+    if (scopedAll.empty()) {
+        RECT emptyRc = {20, gridTop + 10, width - 20, gridTop + 80};
+        drawSoftCard(hdc, emptyRc, 12, RGB(255, 255, 255), RGB(226, 232, 240));
+        SetTextColor(hdc, RGB(100, 116, 139));
+        SelectObject(hdc, m_fontRegular);
+        DrawTextW(hdc, (m_facultyGridFilter != 0)
+                           ? L"No enrolled workstations match the current filter."
+                           : L"No enrolled workstations for this class yet. Stations appear once student devices are registered and assigned.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         return;
     }
 
-    int startY = 155;
+    // Phase 6: layout-aware grid — columns from the available width (no
+    // fixed ten-column assumption), pages sliced to the visible area.
+    int startY = gridTop;
     int availW = width - 40;
-    int availH = height - startY - 15;
-    if (availH < 200) availH = 200;
+    int availH = height - startY - 60; // room for the pager bar + status bar
+    if (availH < 160) availH = 160;
 
-    size_t count = m_stations.size();
-    int cols = 10;
-    int rows = static_cast<int>((count + 9) / 10);
-    if (rows < 1) rows = 1;
-
-    int gap = (cols >= 10) ? 6 : 8;
+    int cols = availW / 230;
+    if (cols < 2) cols = 2;
+    if (cols > 8) cols = 8;
+    const int gap = 8;
     int tileW = (availW - (cols - 1) * gap) / cols;
-    if (tileW > 180) tileW = 180; // Cap width so low station counts (e.g. 1 PC) do not balloon into giant cards
-    if (tileW < 90) tileW = 90;
+    if (tileW < 120) tileW = 120;
+    int thumbH = ((tileW - 4) * 9) / 16;
+    if (thumbH < 60) thumbH = 60;
+    const int labelH = 44; // name+buttons line, state/outcome line
+    int tileH = thumbH + 4 + labelH;
 
-    int thumbW = tileW - 4;
-    int thumbH = (thumbW * 9) / 16;
-    if (thumbH < 45) thumbH = 45;
+    int rowsPerPage = (availH + gap) / (tileH + gap);
+    if (rowsPerPage < 1) rowsPerPage = 1;
+    size_t pageSize = static_cast<size_t>(cols) * static_cast<size_t>(rowsPerPage);
+    size_t totalPages = (scopedTotal + pageSize - 1) / pageSize;
+    if (totalPages == 0) totalPages = 1;
+    if (m_gridPageIndex < 0) m_gridPageIndex = 0;
+    if (m_gridPageIndex >= static_cast<int>(totalPages)) m_gridPageIndex = static_cast<int>(totalPages) - 1;
+    size_t pageStart = static_cast<size_t>(m_gridPageIndex) * pageSize;
+    size_t pageEnd = (std::min)(pageStart + pageSize, scopedTotal);
+    m_gridPageSource.assign(scopedAll.begin() + pageStart, scopedAll.begin() + pageEnd);
+    m_lastGridPageSize = pageSize;
+    size_t pageCount = m_gridPageSource.size();
+    size_t rowsShown = (pageCount + cols - 1) / cols;
+    if (rowsShown < 1) rowsShown = 1;
 
-    int maxTileH = (availH - (rows - 1) * gap) / rows;
-    if (maxTileH < 45) maxTileH = 45;
-
-    int tileH = thumbH + 22;
-    if (tileH > maxTileH) {
-        tileH = maxTileH;
-        thumbH = tileH - 20;
-        if (thumbH < 25) thumbH = 25;
-    }
-
-    for (size_t i = 0; i < count; ++i) {
-        int r = static_cast<int>(i / cols);
-        int c = static_cast<int>(i % cols);
+    int64_t gridNowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    for (size_t pi = 0; pi < pageCount; ++pi) {
+        size_t idx = m_gridPageSource[pi];
+        if (idx >= m_stations.size()) continue;
+        int r = static_cast<int>(pi / static_cast<size_t>(cols));
+        int c = static_cast<int>(pi % static_cast<size_t>(cols));
         int x = 20 + c * (tileW + gap);
         int y = startY + r * (tileH + gap);
 
-        auto& st = m_stations[i];
+        auto& st = m_stations[idx];
         st.cardRect = RECT{x, y, x + tileW, y + tileH};
-        st.btnFocusRect = st.cardRect; // Entire card is clickable to open Focus / Live interactive view
-        st.btnLockRect = RECT{0, 0, 0, 0};
-        st.btnMsgRect = RECT{0, 0, 0, 0};
+        st.btnFocusRect = st.cardRect; // Entire card is clickable to open the focused view
+        st.btnLockRect = RECT{x + tileW - 118, y + tileH - 23, x + tileW - 62, y + tileH - 3};
+        st.btnMsgRect = RECT{x + tileW - 58, y + tileH - 23, x + tileW - 4, y + tileH - 3};
 
         COLORREF cardBorder = st.isLocked ? RGB(239, 68, 68) : (st.handRaised ? RGB(245, 158, 11) : RGB(203, 213, 225));
         drawSoftCard(hdc, st.cardRect, 6, RGB(15, 23, 42), cardBorder);
 
-        int labelH = (tileH >= 110) ? 22 : ((tileH >= 80) ? 18 : 15);
-        int cardThumbH = tileH - labelH - 3;
-        if (cardThumbH < 25) cardThumbH = 25;
+        RECT thumbRc = {x + 2, y + 2, x + tileW - 2, y + 2 + thumbH};
 
-        RECT thumbRc = {x + 2, y + 2, x + tileW - 2, y + 2 + cardThumbH};
+        // Phase 6: classify first (cheap probe, no pixel copy), then fetch
+        // pixels only when a frame will actually be shown.
+        api::FrameRefreshManager::FrameStatus fs;
+        if (!st.deviceId.empty()) {
+            fs = api::FrameRefreshManager::instance().frameStatus(st.deviceId);
+        }
+        TileVisual vis = classifyTile(st, fs);
 
-        KmsApiClient::ScreenFrameResult frameBuf;
-        const std::string& fetchKey = st.deviceId;
-        if (!fetchKey.empty()) {
-            auto cachedOpt = api::FrameRefreshManager::instance().getCachedFrame(fetchKey);
+        bool havePixels = false;
+        std::vector<uint8_t> bgra;
+        int pxW = 0, pxH = 0;
+        if (vis.showFrame && !st.deviceId.empty()) {
+            auto cachedOpt = api::FrameRefreshManager::instance().getCachedFrame(st.deviceId);
             if (cachedOpt && !cachedOpt->data.empty()) {
-                frameBuf.data = cachedOpt->data;
-                frameBuf.width = cachedOpt->width > 0 ? cachedOpt->width : 320;
-                frameBuf.height = cachedOpt->height > 0 ? cachedOpt->height : 180;
-            }
-        }
-        bool frameRendered = false;
-
-        const uint8_t* pPixels = nullptr;
-        if (!frameBuf.data.empty()) {
-            if (frameBuf.data.size() >= 54 && frameBuf.data[0] == 'B' && frameBuf.data[1] == 'M') {
-                pPixels = frameBuf.data.data() + 54;
-            } else if (frameBuf.data.size() >= static_cast<size_t>(frameBuf.width * frameBuf.height * 4)) {
-                pPixels = frameBuf.data.data();
+                int hintW = cachedOpt->width > 0 ? cachedOpt->width : 0;
+                int hintH = cachedOpt->height > 0 ? cachedOpt->height : 0;
+                havePixels = decodeFrameBgra(cachedOpt->data, hintW, hintH, bgra, pxW, pxH);
             }
         }
 
-        if (pPixels) {
+        if (havePixels) {
             BITMAPINFO bmi{};
             bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            bmi.bmiHeader.biWidth = frameBuf.width;
-            bmi.bmiHeader.biHeight = -frameBuf.height; // Top-down DIB
+            bmi.bmiHeader.biWidth = pxW;
+            bmi.bmiHeader.biHeight = -pxH; // Top-down DIB
             bmi.bmiHeader.biPlanes = 1;
             bmi.bmiHeader.biBitCount = 32;
             bmi.bmiHeader.biCompression = BI_RGB;
@@ -3528,49 +3781,71 @@ void NativeDesktopApp::renderFacultyGridTab(HDC hdc, int width, int height) {
             SetStretchBltMode(hdc, HALFTONE);
             SetBrushOrgEx(hdc, 0, 0, nullptr);
             StretchDIBits(hdc, thumbRc.left, thumbRc.top, thumbRc.right - thumbRc.left, thumbRc.bottom - thumbRc.top,
-                          0, 0, frameBuf.width, frameBuf.height,
-                          pPixels, &bmi, DIB_RGB_COLORS, SRCCOPY);
-            frameRendered = true;
-        }
-
-#ifdef _WIN32
-        if (!frameRendered && isLocalWorkstation(st.hostname, st.ipAddress)) {
-            int tw = thumbRc.right - thumbRc.left;
-            int th = thumbRc.bottom - thumbRc.top;
-            frameRendered = renderLocalScreenToDC(hdc, thumbRc.left, thumbRc.top, tw, th);
-        }
-#endif
-
-        if (!frameRendered) {
+                          0, 0, pxW, pxH, bgra.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
+        } else {
+            // No frame to show: dark well with the honest state — never a
+            // placeholder passed off as a live screenshot.
             HBRUSH bgBrush = CreateSolidBrush(RGB(15, 23, 42));
             FillRect(hdc, &thumbRc, bgBrush);
             DeleteObject(bgBrush);
 
             SetBkMode(hdc, TRANSPARENT);
             SetTextColor(hdc, RGB(148, 163, 184));
-            HFONT fontToUse = (tileH >= 100) ? (m_fontSmallBold ? m_fontSmallBold : m_fontSmall) : m_fontSmall;
-            SelectObject(hdc, fontToUse);
-            DrawTextW(hdc, L"🖥️ LIVE SCREEN", -1, &thumbRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
+            RECT stateRc = {thumbRc.left + 8, thumbRc.top + thumbH / 2 - 20, thumbRc.right - 8, thumbRc.bottom - 8};
+            DrawTextW(hdc, vis.detail.c_str(), -1, &stateRc, DT_CENTER | DT_WORDBREAK);
         }
 
-        // Bottom Strip: Student Name & Status Badges ONLY (No Focus/Lock/Msg buttons)
-        RECT labelRc = {x + 4, y + 2 + thumbH + 1, x + tileW - 4, y + tileH - 1};
+        // State pill, top-left over the thumb.
+        {
+            int pillW = static_cast<int>(vis.pill.size()) * 7 + 18;
+            if (pillW > tileW - 12) pillW = tileW - 12;
+            RECT pillRc = {x + 6, y + 6, x + 6 + pillW, y + 28};
+            drawPillBadge(hdc, pillRc, vis.pill, vis.pillBg, vis.pillFg,
+                          m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
+        }
 
+        // Bottom strip, line 1: name (+lock/hand) with Lock / Msg buttons.
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, RGB(248, 250, 252));
-        SelectObject(hdc, (tileH >= 100) ? (m_fontSmallBold ? m_fontSmallBold : m_fontSmall) : m_fontSmall);
+        SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
 
         std::string displayName = !st.studentName.empty() ? st.studentName : (!st.studentReg.empty() && st.studentReg != "-" ? st.studentReg : st.hostname);
         std::wstring wName(displayName.begin(), displayName.end());
+        if (st.isLocked) wName = L"[!] " + wName;
+        if (st.handRaised) wName = L"[hand] " + wName;
+        RECT nameRc = {x + 4, y + tileH - labelH, x + tileW - 124, y + tileH - labelH + 22};
+        DrawTextW(hdc, wName.c_str(), -1, &nameRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-        if (st.isLocked) {
-            wName = L"🔒 " + wName;
-        }
-        if (st.handRaised) {
-            wName = L"✋ " + wName;
-        }
+        drawModernButton(hdc, st.btnLockRect, st.isLocked ? L"Unlock" : L"Lock",
+                         st.isLocked ? RGB(16, 185, 129) : RGB(239, 68, 68), RGB(255, 255, 255),
+                         m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 4);
+        drawModernButton(hdc, st.btnMsgRect, L"Msg", RGB(37, 99, 235), RGB(255, 255, 255),
+                         m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 4);
 
-        DrawTextW(hdc, wName.c_str(), -1, &labelRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        // Bottom strip, line 2: last command outcome (fresh) or frame state.
+        {
+            std::wstring line2 = vis.detail;
+            COLORREF line2Color = RGB(148, 163, 184);
+            auto oit = m_deviceOutcomes.find(st.deviceId);
+            if (oit != m_deviceOutcomes.end() && (gridNowMs - oit->second.atMs) < 60000) {
+                line2 = (oit->second.ok ? L"OK: " : L"Failed: ") +
+                        std::wstring(oit->second.text.begin(), oit->second.text.end());
+                line2Color = oit->second.ok ? RGB(110, 231, 183) : RGB(252, 165, 165);
+            }
+            SetTextColor(hdc, line2Color);
+            SelectObject(hdc, m_fontSmall ? m_fontSmall : m_fontRegular);
+            RECT subRc = {x + 4, y + tileH - 22, x + tileW - 4, y + tileH - 2};
+            DrawTextW(hdc, line2.c_str(), -1, &subRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+    }
+
+    // Phase 6: shared pager for the scoped grid (no unbounded overflow).
+    {
+        int pagerOutY = -1;
+        drawListPager(hdc, startY, rowsShown, tileH + gap,
+                      m_gridPageIndex, scopedTotal, pageSize, pagerOutY);
+        if (pagerOutY >= 0) m_gridPageBarY = pagerOutY;
     }
 }
 
@@ -3606,9 +3881,8 @@ void NativeDesktopApp::renderFacultySectionTimingTab(HDC hdc, int width, int /*h
     SelectObject(hdc, m_fontHeader);
     TextOutW(hdc, cardX + 30, cardY + 24, L"Active Laboratory Section & Timing Configuration", 48);
 
-    auto classesRes = KmsApiClient::instance().getAllClasses();
-    auto classes = classesRes.valueOr({});
-    const ClassModel* ownClass = pickOwnClass(classes, m_authEmail);
+    // Phase 6: cached classes (no paint-path fetch).
+    const ClassModel* ownClass = pickOwnClass(m_cachedClasses, m_authEmail);
     if (ownClass == nullptr) {
         SetTextColor(hdc, RGB(100, 116, 139));
         SelectObject(hdc, m_fontRegular);
@@ -3667,26 +3941,22 @@ void NativeDesktopApp::renderFacultyStudentsTab(HDC hdc, int width, int height) 
     RECT btnCsvRc = {190, 115, 390, 150};
     drawModernButton(hdc, btnCsvRc, L"📁 Bulk Import Student (CSV)", RGB(5, 150, 105), RGB(255, 255, 255), m_fontBold, 8);
 
-    // Faculty-scoped roster: own classes only, students per class.
-    // (The admin tab's getUsersByRole call is Admin-only server-side and
-    // always comes back empty for faculty — that was the blank roster.)
+    // Phase 6: roster from the cached snapshot (fetched by refreshDataAsync
+    // per owned class) — paint performs zero network I/O.
     struct RosterRow {
         UserModel student;
         std::string classLabel;
     };
     std::vector<RosterRow> rows;
     std::vector<std::string> seenUserIds;
-    auto classesRes = KmsApiClient::instance().fetchClasses();
-    if (classesRes.isOk()) {
-        for (const auto& c : classesRes.value()) {
-            std::string label = c.courseCode + " (" + c.section + ")";
-            auto stuRes = KmsApiClient::instance().getClassStudents(c.classId);
-            if (!stuRes.isOk()) continue;
-            for (const auto& st : stuRes.value()) {
-                if (std::find(seenUserIds.begin(), seenUserIds.end(), st.userId) != seenUserIds.end()) continue;
-                seenUserIds.push_back(st.userId);
-                rows.push_back(RosterRow{st, label});
-            }
+    for (const auto& c : m_cachedClasses) {
+        std::string label = c.courseCode + " (" + c.section + ")";
+        auto rit = m_facultyRosterCache.find(c.classId);
+        if (rit == m_facultyRosterCache.end()) continue;
+        for (const auto& st : rit->second) {
+            if (std::find(seenUserIds.begin(), seenUserIds.end(), st.userId) != seenUserIds.end()) continue;
+            seenUserIds.push_back(st.userId);
+            rows.push_back(RosterRow{st, label});
         }
     }
 
@@ -3814,8 +4084,8 @@ void NativeDesktopApp::renderFacultyControlsTab(HDC hdc, int width, int /*height
 }
 
 void NativeDesktopApp::renderFacultyHandRaisesTab(HDC hdc, int width, int /*height*/) {
-    auto handsRes = KmsApiClient::instance().fetchRaisedHands();
-    auto hands = handsRes.valueOr({});
+    // Phase 6: hands from the worker-refreshed cache — zero paint-path I/O.
+    const std::vector<RaisedHandModel>& hands = m_cachedHands;
 
     // Phase 2 (KMS-D-003): page hand-raises; table sizes from hands, not stations.
     const size_t handPageSize = 10;
@@ -3924,8 +4194,8 @@ void NativeDesktopApp::renderFacultyProfileTab(HDC hdc, int width, int /*height*
     TextOutW(hdc, sub2.left + 14, sub2.top + 10, L"DEPARTMENT / DIVISION", 21);
     SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontBold);
-    auto meRes = KmsApiClient::instance().getMe();
-    std::string deptStr = (meRes.isOk() && !meRes.value().department.empty()) ? meRes.value().department : "-";
+    // Phase 6: department from the worker-refreshed authoritative profile.
+    std::string deptStr = m_authProfile.department.empty() ? "-" : m_authProfile.department;
     std::wstring wDept(deptStr.begin(), deptStr.end());
     TextOutW(hdc, sub2.left + 14, sub2.top + 32, wDept.c_str(), static_cast<int>(wDept.size()));
 
@@ -3938,9 +4208,8 @@ void NativeDesktopApp::renderFacultyProfileTab(HDC hdc, int width, int /*height*
     SelectObject(hdc, m_fontBold);
     std::wstring wSection;
     {
-        auto profClassesRes = KmsApiClient::instance().fetchClasses();
-        auto profClasses = profClassesRes.valueOr({});
-        const ClassModel* profOwn = pickOwnClass(profClasses, m_authEmail);
+        // Phase 6: cached classes (no paint-path fetch).
+        const ClassModel* profOwn = pickOwnClass(m_cachedClasses, m_authEmail);
         if (profOwn != nullptr) {
             wSection = std::wstring(profOwn->courseCode.begin(), profOwn->courseCode.end()) + L" — " + std::wstring(profOwn->section.begin(), profOwn->section.end());
         } else {
@@ -3996,14 +4265,44 @@ void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
                           ? m_stations[m_focusStationIndex].isLocked
                           : false;
 
-    // Live Stream Pill Badge
+    // Phase 6: state-aware badge — the actual stream condition, never a
+    // fixed frame-rate claim (no continuous-video promise is made).
+    std::string focusDevForBadge = (m_focusStationIndex >= 0 && m_focusStationIndex < (int)m_stations.size())
+                                       ? m_stations[m_focusStationIndex].deviceId
+                                       : "";
+    api::FrameRefreshManager::FrameStatus focusFs;
+    if (!focusDevForBadge.empty()) {
+        focusFs = api::FrameRefreshManager::instance().frameStatus(focusDevForBadge);
+    }
     RECT streamBadgeRc = {modalX + modalW - 320, modalY + 14, modalX + modalW - 60, modalY + 40};
     if (isStLocked) {
-        drawPillBadge(hdc, streamBadgeRc, L"🔒 Workstation Locked", RGB(254, 242, 242), RGB(220, 38, 38), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 12);
+        drawPillBadge(hdc, streamBadgeRc, L"Workstation Locked", RGB(254, 242, 242), RGB(220, 38, 38), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 12);
     } else if (m_isRemoteControlActive) {
-        drawPillBadge(hdc, streamBadgeRc, L"🟢 Interactive Takeover Active", RGB(236, 253, 245), RGB(5, 150, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 12);
+        drawPillBadge(hdc, streamBadgeRc, L"Interactive Takeover Active", RGB(236, 253, 245), RGB(5, 150, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 12);
+    } else if (!focusFs.hasData && focusFs.inFlight) {
+        drawPillBadge(hdc, streamBadgeRc, L"Syncing frames…", RGB(238, 242, 255), RGB(37, 99, 235), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 12);
+    } else if (focusFs.hasData && focusFs.ageMs > 3000) {
+        drawPillBadge(hdc, streamBadgeRc, L"Stale frame", RGB(254, 243, 199), RGB(146, 64, 14), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 12);
+    } else if (focusFs.hasData) {
+        drawPillBadge(hdc, streamBadgeRc, L"Receiving frames", RGB(236, 253, 245), RGB(5, 150, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 12);
     } else {
-        drawPillBadge(hdc, streamBadgeRc, L"● Live Monitor (5 FPS)", RGB(236, 253, 245), RGB(5, 150, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 12);
+        drawPillBadge(hdc, streamBadgeRc, L"Awaiting frames", RGB(241, 245, 249), RGB(100, 116, 139), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 12);
+    }
+
+    // Phase 6: last command outcome for this device (fresh only).
+    {
+        auto oit = m_deviceOutcomes.find(focusDevForBadge);
+        int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        if (oit != m_deviceOutcomes.end() && (nowMs - oit->second.atMs) < 60000) {
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, oit->second.ok ? RGB(5, 150, 105) : RGB(220, 38, 38));
+            SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
+            std::wstring wOut = (oit->second.ok ? L"Last command: " : L"Last command failed: ") +
+                                std::wstring(oit->second.text.begin(), oit->second.text.end());
+            RECT outRc = {modalX + 24, modalY + 36, modalX + modalW - 340, modalY + 52};
+            DrawTextW(hdc, wOut.c_str(), -1, &outRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
     }
 
     // Close Button "✕"
@@ -4029,38 +4328,32 @@ void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
     std::string focusDevId = (m_focusStationIndex >= 0 && m_focusStationIndex < (int)m_stations.size())
                                  ? m_stations[m_focusStationIndex].deviceId
                                  : "";
-    KmsApiClient::ScreenFrameResult frameBuf;
-    if (!focusDevId.empty()) {
-        static std::string s_lastFocusKey;
-        static int64_t s_lastFocusTs = 0;
-        static std::vector<uint8_t> s_focusCache;
-        static int s_focusW = 1280;
-        static int s_focusH = 720;
-
-        const std::string& fetchKey = focusDevId;
-        auto cachedOpt = api::FrameRefreshManager::instance().getCachedFrame(fetchKey);
+    // Phase 6: classify before fetching pixels; the local-screen fallback is
+    // gone (a console's own desktop must never masquerade as a lab feed).
+    TileVisual focusVis;
+    if (!focusDevId.empty() && m_focusStationIndex >= 0 &&
+        m_focusStationIndex < (int)m_stations.size()) {
+        auto focusFsNow = api::FrameRefreshManager::instance().frameStatus(focusDevId);
+        focusVis = classifyTile(m_stations[m_focusStationIndex], focusFsNow);
+    }
+    std::vector<uint8_t> focusBgra;
+    int focusW = 0, focusH = 0;
+    bool focusHasPixels = false;
+    if (focusVis.showFrame && !focusDevId.empty()) {
+        auto cachedOpt = api::FrameRefreshManager::instance().getCachedFrame(focusDevId);
         if (cachedOpt && !cachedOpt->data.empty()) {
-            frameBuf.data = cachedOpt->data;
-            frameBuf.width = cachedOpt->width > 0 ? cachedOpt->width : 1280;
-            frameBuf.height = cachedOpt->height > 0 ? cachedOpt->height : 720;
+            int hintW = cachedOpt->width > 0 ? cachedOpt->width : 0;
+            int hintH = cachedOpt->height > 0 ? cachedOpt->height : 0;
+            focusHasPixels = decodeFrameBgra(cachedOpt->data, hintW, hintH, focusBgra, focusW, focusH);
         }
     }
 
     bool rendered = false;
-    const uint8_t* pModalPixels = nullptr;
-    if (!frameBuf.data.empty()) {
-        if (frameBuf.data.size() >= 54 && frameBuf.data[0] == 'B' && frameBuf.data[1] == 'M') {
-            pModalPixels = frameBuf.data.data() + 54;
-        } else if (frameBuf.data.size() >= static_cast<size_t>(frameBuf.width * frameBuf.height * 4)) {
-            pModalPixels = frameBuf.data.data();
-        }
-    }
-
-    if (pModalPixels) {
+    if (focusHasPixels) {
         BITMAPINFO bmi{};
         bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bmi.bmiHeader.biWidth = frameBuf.width;
-        bmi.bmiHeader.biHeight = -frameBuf.height; // Top-down HD DIB
+        bmi.bmiHeader.biWidth = focusW;
+        bmi.bmiHeader.biHeight = -focusH; // Top-down HD DIB
         bmi.bmiHeader.biPlanes = 1;
         bmi.bmiHeader.biBitCount = 32;
         bmi.bmiHeader.biCompression = BI_RGB;
@@ -4068,19 +4361,10 @@ void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
         SetStretchBltMode(hdc, HALFTONE);
         SetBrushOrgEx(hdc, 0, 0, nullptr);
         StretchDIBits(hdc, streamX, streamY, streamW, streamH,
-                      0, 0, frameBuf.width, frameBuf.height,
-                      pModalPixels, &bmi, DIB_RGB_COLORS, SRCCOPY);
+                      0, 0, focusW, focusH,
+                      focusBgra.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
         rendered = true;
     }
-
-#ifdef _WIN32
-    if (!rendered && m_focusStationIndex >= 0 && m_focusStationIndex < (int)m_stations.size()) {
-        const auto& st = m_stations[m_focusStationIndex];
-        if (isLocalWorkstation(st.hostname, st.ipAddress)) {
-            rendered = renderLocalScreenToDC(hdc, streamX, streamY, streamW, streamH);
-        }
-    }
-#endif
 
     if (!rendered) {
         HBRUSH bgBrush = CreateSolidBrush(RGB(15, 23, 42));
@@ -4088,11 +4372,13 @@ void NativeDesktopApp::renderFocusModal(HDC hdc, int width, int height) {
         FillRect(hdc, &streamRc, bgBrush);
         DeleteObject(bgBrush);
 
+        // Honest state text — never a fake "connecting as live" screen.
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, RGB(226, 232, 240));
         SelectObject(hdc, m_fontBold ? m_fontBold : m_fontSmall);
+        std::wstring stateText = focusVis.detail.empty() ? L"No frame received for this workstation" : focusVis.detail;
         RECT statusRc = {streamX, streamY + streamH / 2 - 30, streamX + streamW, streamY + streamH / 2 + 30};
-        DrawTextW(hdc, L"🖥️ CONNECTING TO REMOTE WORKSTATION STREAM...\nWaiting for live screen feed from agent", -1, &statusRc, DT_CENTER | DT_VCENTER);
+        DrawTextW(hdc, stateText.c_str(), -1, &statusRc, DT_CENTER | DT_VCENTER);
     }
 
     if (m_isRemoteControlActive && !isStLocked) {
@@ -4976,6 +5262,222 @@ void NativeDesktopApp::promptAuditListView() {
         auto res = KmsApiClient::instance().fetchAuditLogsFiltered(50, m_auditView.search);
         if (res.isOk()) m_cachedAudits = res.value();
     }
+}
+
+// ================= Phase 6: faculty monitoring helpers =================
+
+void NativeDesktopApp::recordDeviceOutcome(const std::string& deviceId, const std::string& text, bool ok) {
+    if (deviceId.empty()) return;
+    if (m_deviceOutcomes.size() > 200) m_deviceOutcomes.clear();
+    DeviceOutcome o;
+    o.text = text;
+    o.ok = ok;
+    o.atMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                 std::chrono::system_clock::now().time_since_epoch()).count();
+    m_deviceOutcomes[deviceId] = o;
+}
+
+std::vector<ClassModel> NativeDesktopApp::facultyOwnClasses() const {
+    std::vector<ClassModel> own;
+    for (const auto& c : m_cachedClasses) {
+        if (c.assignedFacultyId == m_authProfile.userId ||
+            (!m_authEmail.empty() && core::iequals(c.assignedFacultyEmail, m_authEmail))) {
+            own.push_back(c);
+        }
+    }
+    // The server already scopes faculty listings to owned classes; if the
+    // identity match misses (stale profile), fall back to the full cache
+    // rather than an empty grid.
+    if (own.empty()) own = m_cachedClasses;
+    return own;
+}
+
+std::vector<SessionModel> NativeDesktopApp::facultySessionsForClass(const std::string& classId) const {
+    std::vector<SessionModel> out;
+    for (const auto& s : m_cachedSessions) {
+        if (!classId.empty() && s.classId != classId) continue;
+        out.push_back(s);
+    }
+    return out;
+}
+
+std::vector<size_t> NativeDesktopApp::facultyGridIndices(size_t& outTotal) const {
+    std::vector<size_t> scoped;
+    std::set<std::string> enrolled;
+    auto rit = m_facultyRosterCache.find(m_facultyGridClassId);
+    if (rit != m_facultyRosterCache.end()) {
+        for (const auto& u : rit->second) enrolled.insert(u.userId);
+    }
+    for (size_t i = 0; i < m_stations.size(); ++i) {
+        const auto& st = m_stations[i];
+        // Phase 6: class scoping — only devices bound to enrolled students.
+        // With no class selected yet, nothing is shown (never the fleet).
+        if (!m_facultyGridClassId.empty()) {
+            if (enrolled.empty()) continue;
+            if (enrolled.count(st.assignedUserId) == 0) continue;
+        } else {
+            continue;
+        }
+        if (m_facultyGridFilter == 1 && !st.isOnline) continue;
+        if (m_facultyGridFilter == 2) {
+            // Needs attention: offline, locked, or a frame problem.
+            bool attention = !st.isOnline || st.isLocked;
+            if (!attention) {
+                auto fs = api::FrameRefreshManager::instance().frameStatus(st.deviceId);
+                attention = !fs.known || !fs.hasData || fs.state != api::FrameState::Live ||
+                            fs.statusText.find("FORBIDDEN") != std::string::npos ||
+                            fs.statusText.find("UNAUTHORIZED") != std::string::npos;
+            }
+            if (!attention) continue;
+        }
+        scoped.push_back(i);
+    }
+    outTotal = scoped.size();
+    return scoped;
+}
+
+void NativeDesktopApp::ensureFacultyGridSelection() {
+    // UI thread only (touches focus/modal state).
+    if (m_userRole != core::UserRole::Faculty) return;
+    auto own = facultyOwnClasses();
+    bool classOk = false;
+    for (const auto& c : own) {
+        if (c.classId == m_facultyGridClassId) { classOk = true; break; }
+    }
+    if (!classOk) {
+        const ClassModel* pick = pickOwnClass(m_cachedClasses, m_authEmail);
+        m_facultyGridClassId = pick ? pick->classId : "";
+        m_facultyGridSessionId.clear();
+        m_gridPageIndex = 0;
+        if (m_facultyGridClassId.empty()) {
+            m_facultyGridNotice = "No authorized classes. Ask the administrator for a class assignment.";
+            return;
+        }
+        m_facultyGridNotice.clear();
+    }
+    // Phase 6 (workflow step 10): a terminated selection ends monitoring —
+    // close the focus view (access revoked) and say so explicitly.
+    if (!m_facultyGridSessionId.empty()) {
+        bool stillActive = false;
+        for (const auto& s : m_cachedSessions) {
+            if (s.sessionId == m_facultyGridSessionId && s.status == "ACTIVE") { stillActive = true; break; }
+        }
+        if (!stillActive) {
+            m_facultyGridSessionId.clear();
+            m_facultyGridNotice = "Selected examination session ended — monitoring closed for that session.";
+            if (m_focusModalActive) {
+                m_focusModalActive = false;
+                m_focusStationIndex = -1;
+                m_isRemoteControlActive = false;
+                m_takeoverLeftDown = m_takeoverRightDown = m_takeoverMiddleDown = false;
+                api::FrameRefreshManager::instance().clearFocusedDevice();
+            }
+        }
+    }
+}
+
+void NativeDesktopApp::promptFacultyGridClass() {
+    auto own = facultyOwnClasses();
+    if (own.empty()) {
+        MessageBoxW(m_hwnd, L"No authorized classes found for this faculty account.", L"Select Class", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    HWND hCombo = nullptr;
+    std::vector<std::string> ids;
+    KmsModalConfig cfg;
+    cfg.title = L"Select Monitored Class";
+    cfg.width = 540;
+    cfg.height = 260;
+    cfg.parentHwnd = m_hwnd;
+    cfg.hInstance = m_hInstance;
+    cfg.fontRegular = m_fontRegular;
+    cfg.fontBold = m_fontBold;
+    cfg.onInit = [&](HWND hDlg) {
+        createModernLabel(hDlg, 30, 18, 480, 18, L"Only classes assigned to you are listed:", m_hInstance, m_fontBold);
+        hCombo = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+                                 30, 44, 480, 200, hDlg, toHMenu(IDD_EDIT_1), m_hInstance, nullptr);
+        SendMessageW(hCombo, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+        int sel = 0;
+        for (size_t i = 0; i < own.size(); ++i) {
+            std::wstring item(own[i].courseCode.begin(), own[i].courseCode.end());
+            item += L" — " + std::wstring(own[i].courseName.begin(), own[i].courseName.end()) +
+                    L" (" + std::wstring(own[i].section.begin(), own[i].section.end()) + L")";
+            SendMessageW(hCombo, CB_ADDSTRING, 0, (LPARAM)item.c_str());
+            ids.push_back(own[i].classId);
+            if (own[i].classId == m_facultyGridClassId) sel = static_cast<int>(i);
+        }
+        SendMessageW(hCombo, CB_SETCURSEL, (WPARAM)sel, 0);
+        createModernButtonControl(hDlg, 230, 160, 130, 36, IDD_BTN_OK, L"Select", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 370, 160, 120, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
+    };
+    cfg.onSave = [&](HWND /*hDlg*/) -> bool {
+        int sel = static_cast<int>(SendMessageW(hCombo, CB_GETCURSEL, 0, 0));
+        if (sel < 0 || static_cast<size_t>(sel) >= ids.size()) return false;
+        if (ids[sel] != m_facultyGridClassId) {
+            m_facultyGridClassId = ids[sel];
+            m_facultyGridSessionId.clear();
+            m_gridPageIndex = 0;
+            m_facultyGridNotice.clear();
+            ensureFacultyGridSelection();
+        }
+        return true;
+    };
+    if (runKmsModalDialog(cfg)) InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void NativeDesktopApp::promptFacultyGridSession() {
+    auto sessions = facultySessionsForClass(m_facultyGridClassId);
+    HWND hCombo = nullptr;
+    // Index 0 = class scope without a session; rest are session IDs.
+    std::vector<std::string> ids;
+    ids.push_back("");
+    KmsModalConfig cfg;
+    cfg.title = L"Select Examination Session";
+    cfg.width = 540;
+    cfg.height = 260;
+    cfg.parentHwnd = m_hwnd;
+    cfg.hInstance = m_hInstance;
+    cfg.fontRegular = m_fontRegular;
+    cfg.fontBold = m_fontBold;
+    cfg.onInit = [&](HWND hDlg) {
+        createModernLabel(hDlg, 30, 18, 480, 18, L"Active examination sessions for the selected class:", m_hInstance, m_fontBold);
+        hCombo = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+                                 30, 44, 480, 200, hDlg, toHMenu(IDD_EDIT_1), m_hInstance, nullptr);
+        SendMessageW(hCombo, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+        SendMessageW(hCombo, CB_ADDSTRING, 0, (LPARAM)L"Whole class (no session filter)");
+        int sel = 0;
+        for (const auto& s : sessions) {
+            std::string label = s.courseCode.empty() ? s.sessionId : (s.courseCode + " " + s.section);
+            std::wstring item(label.begin(), label.end());
+            item += (s.status == "ACTIVE" ? L"  [ACTIVE]" : L"  [ENDED]");
+            SendMessageW(hCombo, CB_ADDSTRING, 0, (LPARAM)item.c_str());
+            ids.push_back(s.sessionId);
+            if (s.sessionId == m_facultyGridSessionId) sel = static_cast<int>(ids.size()) - 1;
+        }
+        SendMessageW(hCombo, CB_SETCURSEL, (WPARAM)sel, 0);
+        createModernButtonControl(hDlg, 230, 160, 130, 36, IDD_BTN_OK, L"Select", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 370, 160, 120, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
+    };
+    cfg.onSave = [&](HWND hDlg) -> bool {
+        int sel = static_cast<int>(SendMessageW(hCombo, CB_GETCURSEL, 0, 0));
+        if (sel < 0 || static_cast<size_t>(sel) >= ids.size()) return false;
+        if (!ids[sel].empty()) {
+            // Only live sessions can be monitored.
+            bool active = false;
+            for (const auto& s : m_cachedSessions) {
+                if (s.sessionId == ids[sel] && s.status == "ACTIVE") { active = true; break; }
+            }
+            if (!active) {
+                MessageBoxW(hDlg, L"That session has ended. Monitoring is closed for ended sessions.", L"Session Ended", MB_OK | MB_ICONWARNING);
+                return false;
+            }
+        }
+        m_facultyGridSessionId = ids[sel];
+        m_gridPageIndex = 0;
+        m_facultyGridNotice.clear();
+        return true;
+    };
+    if (runKmsModalDialog(cfg)) InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 // 1. Add Faculty (Manual Input) Modal
 void NativeDesktopApp::promptAddFacultyModal() {
@@ -6794,6 +7296,10 @@ void NativeDesktopApp::promptChangePasswordModal() {
 }
 
 void NativeDesktopApp::promptVeyonLockAll() {
+    // Phase 6: high-impact action — require explicit confirmation.
+    if (MessageBoxW(m_hwnd, L"Lock ALL lab workstations?\n\nEvery student screen will lock on next heartbeat.", L"Confirm Lock All", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
+        return;
+    }
     auto res = KmsApiClient::instance().remoteLockAll();
     if (!res.isOk()) {
         std::wstring wErr(res.error().begin(), res.error().end());
@@ -6802,6 +7308,7 @@ void NativeDesktopApp::promptVeyonLockAll() {
     }
     for (auto& st : m_stations) {
         st.isLocked = true;
+        recordDeviceOutcome(st.deviceId, "lock queued", true);
     }
     int choice = MessageBoxW(m_hwnd, L"Lock command queued on server for all workstations.\nAgents apply it on next heartbeat.\n\nAlso lock THIS console PC's own Windows desktop now? (Does not affect lab workstations.)", L"KMS Lab Security", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
     if (choice == IDYES) {
@@ -6811,6 +7318,10 @@ void NativeDesktopApp::promptVeyonLockAll() {
 }
 
 void NativeDesktopApp::promptVeyonUnlockAll() {
+    // Phase 6: high-impact action — require explicit confirmation.
+    if (MessageBoxW(m_hwnd, L"Unlock ALL lab workstations?\n\nEvery student screen will unlock on next heartbeat.", L"Confirm Unlock All", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
+        return;
+    }
     auto res = KmsApiClient::instance().remoteUnlockAll();
     if (!res.isOk()) {
         std::wstring wErr(res.error().begin(), res.error().end());
@@ -6819,6 +7330,7 @@ void NativeDesktopApp::promptVeyonUnlockAll() {
     }
     for (auto& st : m_stations) {
         st.isLocked = false;
+        recordDeviceOutcome(st.deviceId, "unlock queued", true);
     }
     MessageBoxW(m_hwnd, L"Unlock command queued on server for all workstations.\nAgents apply it on next heartbeat.", L"KMS Remote Control", MB_OK | MB_ICONINFORMATION);
     InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -6829,11 +7341,13 @@ void NativeDesktopApp::promptVeyonLockSingle(int stationIdx) {
     auto& st = m_stations[stationIdx];
     auto res = KmsApiClient::instance().lockDevice(st.deviceId);
     if (!res.isOk()) {
+        recordDeviceOutcome(st.deviceId, res.error(), false);
         std::wstring wErr(res.error().begin(), res.error().end());
         MessageBoxW(m_hwnd, (L"Failed to lock workstation:\n\n" + wErr).c_str(), L"KMS Workstation Security", MB_OK | MB_ICONERROR);
         return;
     }
     st.isLocked = true;
+    recordDeviceOutcome(st.deviceId, "lock queued — applies on next heartbeat", true);
     std::wstring wHost(st.hostname.begin(), st.hostname.end());
     int choice = MessageBoxW(m_hwnd, (L"Lock command queued for workstation " + wHost + L".\nThe agent applies it on next heartbeat.\n\nAlso lock THIS console PC's own Windows desktop now? (Does not affect the target workstation.)").c_str(), L"KMS Workstation Security", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
     if (choice == IDYES) {
@@ -6847,11 +7361,13 @@ void NativeDesktopApp::promptVeyonUnlockSingle(int stationIdx) {
     auto& st = m_stations[stationIdx];
     auto res = KmsApiClient::instance().unlockDevice(st.deviceId);
     if (!res.isOk()) {
+        recordDeviceOutcome(st.deviceId, res.error(), false);
         std::wstring wErr(res.error().begin(), res.error().end());
         MessageBoxW(m_hwnd, (L"Failed to unlock workstation:\n\n" + wErr).c_str(), L"KMS Remote Control", MB_OK | MB_ICONERROR);
         return;
     }
     st.isLocked = false;
+    recordDeviceOutcome(st.deviceId, "unlock queued — applies on next heartbeat", true);
     std::wstring wHost(st.hostname.begin(), st.hostname.end());
     MessageBoxW(m_hwnd, (L"Unlock command queued for workstation " + wHost + L".\nThe agent applies it on next heartbeat.").c_str(), L"KMS Remote Control", MB_OK | MB_ICONINFORMATION);
     InvalidateRect(m_hwnd, nullptr, FALSE);

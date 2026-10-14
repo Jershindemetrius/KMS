@@ -11,6 +11,7 @@
 
 #include <string>
 #include <vector>
+#include <map>
 #include <memory>
 #include <atomic>
 #include <cstdint>
@@ -63,6 +64,10 @@ struct UiStationCard {
     std::string studentName;
     std::string studentReg;
     std::string osInfo;
+    // Phase 6: stable identity + capability for class scoping and the
+    // capture-unavailable state (populated by refreshDataAsync).
+    std::string assignedUserId;
+    bool canCaptureScreen{true};
     bool isOnline{false};
     bool isLocked{false};
     bool handRaised{false};
@@ -345,6 +350,37 @@ private:
     // Phase 2 (KMS-D-005/D-017): forced-logout notice + student's live session.
     std::string m_pendingLogoutNotice;
     api::StudentActiveSessionModel m_studentSession;
+
+    // Phase 6: faculty monitoring state. The grid shows only the selected
+    // class/session's authorized devices (never the whole fleet); picks are
+    // stable class/session IDs, never row indices.
+    std::string m_facultyGridClassId;
+    std::string m_facultyGridSessionId;
+    int m_facultyGridFilter{0}; // 0 = all, 1 = online only, 2 = needs attention
+    int m_gridPageIndex{0};
+    std::string m_facultyGridNotice;
+    std::map<std::string, std::vector<UserModel>> m_facultyRosterCache; // classId -> enrolled students
+    std::vector<RaisedHandModel> m_cachedHands;
+    AuthModel m_authProfile; // last authoritative getMe (profile tabs render this)
+    struct DeviceOutcome {
+        std::string text;
+        bool ok{true};
+        int64_t atMs{0};
+    };
+    std::map<std::string, DeviceOutcome> m_deviceOutcomes;
+    void recordDeviceOutcome(const std::string& deviceId, const std::string& text, bool ok);
+    std::vector<ClassModel> facultyOwnClasses() const;
+    // Indices into m_stations for the current grid page (class/session
+    // scoped, filtered, paged) — render and hit-test share this so clicks
+    // always resolve to the device the operator sees.
+    std::vector<size_t> facultyGridIndices(size_t& outTotal) const;
+    std::vector<size_t> m_gridPageSource; // source indices into m_stations for the visible grid page
+    size_t m_lastGridPageSize{24};
+    int m_gridPageBarY{-1};
+    std::vector<SessionModel> facultySessionsForClass(const std::string& classId) const;
+    void ensureFacultyGridSelection();
+    void promptFacultyGridClass();
+    void promptFacultyGridSession();
 
     bool m_focusModalActive{false};
     int m_focusStationIndex{-1};

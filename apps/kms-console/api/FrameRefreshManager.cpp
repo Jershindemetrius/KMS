@@ -136,7 +136,10 @@ std::optional<CachedFrame> FrameRefreshManager::getCachedFrame(const std::string
     if (it != m_cache.end()) {
         CachedFrame frame = it->second;
         int64_t now = getCurrentTimeMs();
-        frame.ageMs = (frame.timestampMs > 0) ? (now - frame.timestampMs) : 999999;
+        // Phase 6: single freshness rule everywhere (timestamp, else fetch
+        // time) — matches getAllCachedFrames below.
+        int64_t refTime = (frame.timestampMs > 0) ? frame.timestampMs : frame.lastFetchedMs;
+        frame.ageMs = (refTime > 0) ? (now - refTime) : 999999;
 
         if (frame.data.empty()) {
             frame.state = FrameState::Offline;
@@ -195,10 +198,52 @@ void FrameRefreshManager::resetNewFrameFlag() {
     m_hasNewFrames = false;
 }
 
+FrameRefreshManager::FrameStatus FrameRefreshManager::frameStatus(const std::string& deviceId) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    FrameStatus st;
+    auto it = m_cache.find(deviceId);
+    if (it == m_cache.end()) return st;
+    st.known = true;
+    st.hasData = !it->second.data.empty();
+    st.inFlight = it->second.requestInFlight;
+    st.statusText = it->second.statusText;
+    int64_t now = getCurrentTimeMs();
+    int64_t refTime = (it->second.timestampMs > 0) ? it->second.timestampMs : it->second.lastFetchedMs;
+    st.ageMs = (refTime > 0) ? (now - refTime) : 999999;
+    if (!st.hasData) {
+        st.state = FrameState::Offline;
+    } else if (st.ageMs > 3000) {
+        st.state = FrameState::Stale;
+    } else {
+        st.state = it->second.state == FrameState::Error ? FrameState::Error : FrameState::Live;
+    }
+    if (it->second.state == FrameState::Error) st.state = FrameState::Error;
+    return st;
+}
+
 void FrameRefreshManager::triggerRefresh() {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_lastGridRefreshMs = 0;
     m_lastFocusRefreshMs = 0;
+}
+
+size_t FrameRefreshManager::queueDepth() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_requestQueue.size();
+}
+
+size_t FrameRefreshManager::inFlightCount() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    size_t n = 0;
+    for (const auto& kv : m_cache) {
+        if (kv.second.requestInFlight) ++n;
+    }
+    return n;
+}
+
+size_t FrameRefreshManager::cachedCount() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_cache.size();
 }
 
 void FrameRefreshManager::schedulerLoop() {
@@ -308,9 +353,10 @@ void FrameRefreshManager::processRequest(const FrameRequest& req) {
     if (it != m_cache.end()) {
         it->second.requestInFlight = false;
 
-        // If focus request, verify focus generation match to prevent stale overwrites.
-        // Also apply to grid thumbnails to prevent stale overwrites during rapid focus changes.
-        if (req.focusGeneration != m_focusGeneration) {
+        // Phase 6: the generation guard applies to focus requests only.
+        // Grid thumbnails carry generation 0 and must never be discarded by
+        // focus navigation (rapid focus changes used to starve the grid).
+        if (req.focusGeneration != 0 && req.focusGeneration != m_focusGeneration) {
             return;
         }
 

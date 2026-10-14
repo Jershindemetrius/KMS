@@ -83,12 +83,29 @@ public:
     [[nodiscard]] std::optional<CachedFrame> getCachedFrame(const std::string& deviceId) const;
     [[nodiscard]] std::vector<CachedFrame> getAllCachedFrames() const;
 
+    // Phase 6: lightweight status probe (no pixel copy) for state pills and
+    // attention filters. Same freshness rule as the getters above.
+    struct FrameStatus {
+        bool known{false};
+        bool hasData{false};
+        FrameState state{FrameState::Offline};
+        int64_t ageMs{999999};
+        bool inFlight{false};
+        std::string statusText;
+    };
+    [[nodiscard]] FrameStatus frameStatus(const std::string& deviceId) const;
     // Check if new frames arrived since last check
     [[nodiscard]] bool hasNewFrames() const;
     void resetNewFrameFlag();
 
     // Trigger immediate refresh pass
     void triggerRefresh();
+
+    // Phase 6: observability for tests and status UI (all lock-guarded,
+    // non-blocking). queueDepth bounds the parallelism claim.
+    [[nodiscard]] size_t queueDepth() const;
+    [[nodiscard]] size_t inFlightCount() const;
+    [[nodiscard]] size_t cachedCount() const;
 
 private:
     void schedulerLoop();
