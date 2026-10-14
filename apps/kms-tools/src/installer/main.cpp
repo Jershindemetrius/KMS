@@ -13,6 +13,7 @@
 #include <windowsx.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <tlhelp32.h>
 
 #include <iostream>
 #include <fstream>
@@ -42,6 +43,7 @@ static constexpr int IDC_CHK_DESKTOP = 1005;
 static constexpr int IDC_CHK_FIREWALL = 1006;
 static constexpr int IDC_CHK_LAUNCH = 1007;
 static constexpr int IDC_PROGRESS = 1008;
+static constexpr int IDC_BTN_UNINSTALL = 1009;
 
 static constexpr int IDC_RADIO_ROLE_FULL = 1010;
 static constexpr int IDC_RADIO_ROLE_CONSOLE = 1011;
@@ -52,6 +54,7 @@ static HWND g_hwnd = nullptr;
 static HWND g_editDir = nullptr;
 static HWND g_btnInstall = nullptr;
 static HWND g_btnCancel = nullptr;
+static HWND g_btnUninstall = nullptr;
 static HWND g_btnBrowse = nullptr;
 
 static HWND g_radioRoleFull = nullptr;
@@ -117,6 +120,86 @@ static bool createShortcut(const std::wstring& targetPath, const std::wstring& s
     }
     CoUninitialize();
     return success;
+}
+
+static void killProcessByName(const std::wstring& processName) {
+    HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (hSnap == INVALID_HANDLE_VALUE) return;
+    PROCESSENTRY32W pe = {};
+    pe.dwSize = sizeof(PROCESSENTRY32W);
+    if (Process32FirstW(hSnap, &pe)) {
+        do {
+            if (_wcsicmp(pe.szExeFile, processName.c_str()) == 0) {
+                HANDLE hProc = OpenProcess(PROCESS_TERMINATE, FALSE, pe.th32ProcessID);
+                if (hProc) {
+                    TerminateProcess(hProc, 0);
+                    CloseHandle(hProc);
+                }
+            }
+        } while (Process32NextW(hSnap, &pe));
+    }
+    CloseHandle(hSnap);
+}
+
+static void performDirectUninstallation(HWND hwnd) {
+    int ans = MessageBoxW(hwnd, L"Do you want to completely uninstall Karunya Monitoring System (KMS) and remove all components from this computer?", L"Uninstall Karunya Monitoring System", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
+    if (ans != IDYES) return;
+
+    // 1. Terminate all running KMS processes
+    killProcessByName(L"kms-server.exe");
+    killProcessByName(L"kms-agent.exe");
+    killProcessByName(L"kms-console.exe");
+    killProcessByName(L"kms-certgen.exe");
+    Sleep(500);
+
+    // 2. Remove Windows Run auto-start entries
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", L"KarunyaMonitoringSystemAgent");
+    RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", L"KarunyaMonitoringSystemAgent");
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", L"KarunyaMonitoringSystemServer");
+    RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", L"KarunyaMonitoringSystemServer");
+
+    // 3. Remove Windows Add/Remove Programs registry key
+    const wchar_t* subKey = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KarunyaMonitoringSystem";
+    RegDeleteKeyW(HKEY_LOCAL_MACHINE, subKey);
+    RegDeleteKeyW(HKEY_CURRENT_USER, subKey);
+
+    // 4. Remove Desktop and Start Menu Shortcuts
+    const std::vector<std::wstring> shortcutNames = {
+        L"Karunya Monitoring System.lnk",
+        L"Karunya Monitoring System Console.lnk",
+        L"Karunya Monitoring System Agent.lnk",
+        L"Karunya Monitoring System Server.lnk",
+        L"Uninstall Karunya Monitoring System.lnk",
+        L"Uninstall KMS.lnk"
+    };
+    wchar_t desktopPath[MAX_PATH] = {};
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desktopPath))) {
+        for (const auto& name : shortcutNames) {
+            std::error_code ec;
+            fs::remove(fs::path(desktopPath) / name, ec);
+        }
+    }
+    wchar_t commonDesktop[MAX_PATH] = {};
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_COMMON_DESKTOPDIRECTORY, nullptr, 0, commonDesktop))) {
+        for (const auto& name : shortcutNames) {
+            std::error_code ec;
+            fs::remove(fs::path(commonDesktop) / name, ec);
+        }
+    }
+    wchar_t progMenu[MAX_PATH] = {};
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_COMMON_PROGRAMS, nullptr, 0, progMenu))) {
+        std::error_code ec;
+        fs::remove_all(fs::path(progMenu) / "Karunya Monitoring System", ec);
+    }
+
+    // 5. Delete installed files
+    std::error_code ec;
+    if (fs::exists(g_installPath)) {
+        fs::remove_all(g_installPath, ec);
+    }
+
+    MessageBoxW(hwnd, L"Karunya Monitoring System (KMS) has been completely uninstalled from this computer.", L"Uninstall Successful", MB_OK | MB_ICONINFORMATION);
+    PostQuitMessage(0);
 }
 
 // Find source file relative to installer executable or working directory
@@ -606,6 +689,49 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
     // Register with Windows Installed Apps
     registerUninstallInRegistry(target.wstring(), uninstDst, mainExeName, roleTitle);
 
+    // Register background auto-start Run keys & launch background services
+    if (g_installRole == InstallRole::Server || g_installRole == InstallRole::Full) {
+        std::wstring srvExe = (binDir / "kms-server.exe").wstring();
+        HKEY hRun = nullptr;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &hRun) == ERROR_SUCCESS ||
+            RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &hRun) == ERROR_SUCCESS) {
+            std::wstring qSrv = L"\"" + srvExe + L"\"";
+            RegSetValueExW(hRun, L"KarunyaMonitoringSystemServer", 0, REG_SZ, reinterpret_cast<const BYTE*>(qSrv.c_str()), static_cast<DWORD>((qSrv.length() + 1) * sizeof(wchar_t)));
+            RegCloseKey(hRun);
+        }
+        // Launch kms-server in background immediately so it is always running without permissions
+        ShellExecuteW(nullptr, L"open", srvExe.c_str(), nullptr, binDir.wstring().c_str(), SW_HIDE);
+    }
+
+    if (g_installRole == InstallRole::Agent || g_installRole == InstallRole::Full) {
+        std::wstring agtExe = (binDir / "kms-agent.exe").wstring();
+        HKEY hRun = nullptr;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &hRun) == ERROR_SUCCESS ||
+            RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &hRun) == ERROR_SUCCESS) {
+            std::wstring qAgt = L"\"" + agtExe + L"\"";
+            RegSetValueExW(hRun, L"KarunyaMonitoringSystemAgent", 0, REG_SZ, reinterpret_cast<const BYTE*>(qAgt.c_str()), static_cast<DWORD>((qAgt.length() + 1) * sizeof(wchar_t)));
+            RegCloseKey(hRun);
+        }
+        // Launch kms-agent in background immediately so student workstation is always monitored
+        ShellExecuteW(nullptr, L"open", agtExe.c_str(), nullptr, binDir.wstring().c_str(), SW_HIDE);
+    }
+
+    // Uninstaller Shortcuts
+    if (g_createDesktopShortcut) {
+        wchar_t desktopPath[MAX_PATH] = {};
+        SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desktopPath);
+        std::wstring uninstLnk = (fs::path(desktopPath) / "Uninstall Karunya Monitoring System.lnk").wstring();
+        createShortcut(uninstDst, uninstLnk, L"Uninstall Karunya Monitoring System", target.wstring());
+
+        wchar_t progMenu[MAX_PATH] = {};
+        if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_COMMON_PROGRAMS, nullptr, 0, progMenu))) {
+            fs::path kmsMenu = fs::path(progMenu) / "Karunya Monitoring System";
+            std::error_code ec;
+            fs::create_directories(kmsMenu, ec);
+            createShortcut(uninstDst, (kmsMenu / "Uninstall Karunya Monitoring System.lnk").wstring(), L"Uninstall Karunya Monitoring System", target.wstring());
+        }
+    }
+
     // Deployment documentation
     writeLabTestReadme(target);
 
@@ -618,18 +744,19 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
 
 static void updateControlVisibility() {
     if (g_currentStep == Step::Welcome) {
-        ShowWindow(g_radioRoleFull, SW_SHOW);
-        ShowWindow(g_radioRoleConsole, SW_SHOW);
-        ShowWindow(g_radioRoleAgent, SW_SHOW);
-        ShowWindow(g_radioRoleServer, SW_SHOW);
+        ShowWindow(g_radioRoleFull, SW_HIDE);
+        ShowWindow(g_radioRoleConsole, SW_HIDE);
+        ShowWindow(g_radioRoleAgent, SW_HIDE);
+        ShowWindow(g_radioRoleServer, SW_HIDE);
         ShowWindow(g_editDir, SW_SHOW);
         ShowWindow(g_btnBrowse, SW_SHOW);
         ShowWindow(g_chkDesktop, SW_SHOW);
-        ShowWindow(g_chkFirewall, SW_SHOW);
+        ShowWindow(g_chkFirewall, SW_HIDE);
         ShowWindow(g_progressBar, SW_HIDE);
         ShowWindow(g_chkLaunch, SW_HIDE);
-        SetWindowTextW(g_btnInstall, L"Install");
-        SetWindowTextW(g_btnCancel, L"Cancel");
+        ShowWindow(g_btnUninstall, SW_SHOW);
+        SetWindowTextW(g_btnInstall, L"Install Platform");
+        SetWindowTextW(g_btnCancel, L"Exit");
         EnableWindow(g_btnInstall, TRUE);
     } else if (g_currentStep == Step::Installing) {
         ShowWindow(g_radioRoleFull, SW_HIDE);
@@ -642,6 +769,7 @@ static void updateControlVisibility() {
         ShowWindow(g_chkFirewall, SW_HIDE);
         ShowWindow(g_progressBar, SW_SHOW);
         ShowWindow(g_chkLaunch, SW_HIDE);
+        ShowWindow(g_btnUninstall, SW_HIDE);
         EnableWindow(g_btnInstall, FALSE);
         EnableWindow(g_btnCancel, FALSE);
     } else if (g_currentStep == Step::Complete) {
@@ -655,6 +783,7 @@ static void updateControlVisibility() {
         ShowWindow(g_chkFirewall, SW_HIDE);
         ShowWindow(g_progressBar, SW_HIDE);
         ShowWindow(g_chkLaunch, SW_SHOW);
+        ShowWindow(g_btnUninstall, SW_HIDE);
         SetWindowTextW(g_btnInstall, L"Finish");
         ShowWindow(g_btnCancel, SW_HIDE);
         EnableWindow(g_btnInstall, TRUE);
@@ -689,7 +818,7 @@ static void onPaint(HWND hwnd) {
 
     SelectObject(memDC, g_fontSmall);
     SetTextColor(memDC, RGB(224, 231, 255));
-    TextOutW(memDC, 24, 44, L"Enterprise University Laboratory Management Platform v1.0.0", 59);
+    TextOutW(memDC, 24, 44, L"Universal Laboratory Setup & Maintenance Platform v1.0.0", 56);
 
     // Body Card
     RECT cardRect = {20, 85, width - 20, height - 65};
@@ -700,13 +829,19 @@ static void onPaint(HWND hwnd) {
 
     if (g_currentStep == Step::Welcome) {
         SelectObject(memDC, g_fontBold);
-        TextOutW(memDC, 36, 95, L"Select Installation Role:", 25);
+        TextOutW(memDC, 36, 100, L"Ready to Install Karunya Monitoring System Platform", 51);
 
-        SelectObject(memDC, g_fontBold);
-        TextOutW(memDC, 36, 222, L"Destination Folder:", 19);
+        SelectObject(memDC, g_fontRegular);
+        SetTextColor(memDC, RGB(71, 85, 105));
+        TextOutW(memDC, 36, 126, L"All KMS components will be deployed and configured automatically on this computer:", 82);
+        TextOutW(memDC, 48, 150, L"• Central Server: Runs continuously 24/7 in background without prompts", 70);
+        TextOutW(memDC, 48, 172, L"• Faculty & Admin Console: Native desktop app for live laboratory control", 73);
+        TextOutW(memDC, 48, 194, L"• Student Workstation Agent: Silent background screen streaming service", 70);
+        TextOutW(memDC, 48, 216, L"• Complete Uninstaller: Instant clean removal tool available anytime", 68);
 
+        SetTextColor(memDC, RGB(15, 23, 42));
         SelectObject(memDC, g_fontBold);
-        TextOutW(memDC, 36, 285, L"Configuration Options:", 22);
+        TextOutW(memDC, 36, 252, L"Installation Directory:", 23);
     } else if (g_currentStep == Step::Installing) {
         SelectObject(memDC, g_fontBold);
         TextOutW(memDC, 36, 120, L"Installing KMS Components...", 28);
@@ -721,18 +856,8 @@ static void onPaint(HWND hwnd) {
 
         SelectObject(memDC, g_fontRegular);
         SetTextColor(memDC, RGB(71, 85, 105));
-        if (g_installRole == InstallRole::Console) {
-            TextOutW(memDC, 36, 150, L"Faculty Console is ready. Communicates with KMS Server API over secure HTTPS/WSS.", 81);
-            TextOutW(memDC, 36, 175, L"PostgreSQL is NOT required on this computer.", 44);
-        } else if (g_installRole == InstallRole::Agent) {
-            TextOutW(memDC, 36, 150, L"Student Agent is installed and registered in your interactive desktop session.", 78);
-            TextOutW(memDC, 36, 175, L"PostgreSQL is NOT required on this computer.", 44);
-        } else if (g_installRole == InstallRole::Server) {
-            TextOutW(memDC, 36, 150, L"KMS Server Host is ready. Authoritative database and API listeners configured.", 78);
-            TextOutW(memDC, 36, 175, L"Configure database credentials securely via KMS_DB_PASSWORD environment variable.", 81);
-        } else {
-            TextOutW(memDC, 36, 150, L"KMS Server, Native Desktop App, and Workstation Agent are ready for use.", 72);
-        }
+        TextOutW(memDC, 36, 150, L"KMS Server and Workstation Agent are now running continuously in the background.", 80);
+        TextOutW(memDC, 36, 175, L"Shortcuts have been created on your Desktop to open the Console or Uninstall.", 77);
     }
 
     // Bottom Divider
@@ -780,24 +905,20 @@ static LRESULT CALLBACK SetupWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 if (wcslen(buf) > 0) g_installPath = buf;
 
                 g_createDesktopShortcut = (SendMessageW(g_chkDesktop, BM_GETCHECK, 0, 0) == BST_CHECKED);
-                g_configFirewall = (SendMessageW(g_chkFirewall, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                g_configFirewall = true;
 
                 CreateThread(nullptr, 0, performInstallationThread, nullptr, 0, nullptr);
             } else if (g_currentStep == Step::Complete) {
                 bool shouldLaunch = (SendMessageW(g_chkLaunch, BM_GETCHECK, 0, 0) == BST_CHECKED);
                 if (shouldLaunch) {
-                    std::wstring exeName = L"kms-console.exe";
-                    if (g_installRole == InstallRole::Server) {
-                        exeName = L"kms-server.exe";
-                    } else if (g_installRole == InstallRole::Agent) {
-                        exeName = L"kms-agent.exe";
-                    }
-                    std::wstring exe = (fs::path(g_installPath) / "bin" / exeName).wstring();
+                    std::wstring exe = (fs::path(g_installPath) / "bin" / "kms-console.exe").wstring();
                     std::wstring binDir = (fs::path(g_installPath) / "bin").wstring();
                     ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, binDir.c_str(), SW_SHOWNORMAL);
                 }
                 PostQuitMessage(0);
             }
+        } else if (id == IDC_BTN_UNINSTALL) {
+            performDirectUninstallation(hwnd);
         } else if (id == IDC_BTN_CANCEL) {
             PostQuitMessage(0);
         } else if (id == IDC_BTN_BROWSE) {
@@ -1013,6 +1134,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
     SendMessageW(g_chkLaunch, BM_SETCHECK, BST_CHECKED, 0);
 
     // Bottom Action Buttons
+    g_btnUninstall = CreateWindowExW(
+        0, L"BUTTON", L"Uninstall KMS",
+        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+        36, winH - 50, 130, 32, g_hwnd, toHMenu(IDC_BTN_UNINSTALL), hInstance, nullptr
+    );
+    SendMessageW(g_btnUninstall, WM_SETFONT, (WPARAM)g_fontRegular, TRUE);
+
     g_btnInstall = CreateWindowExW(
         0, L"BUTTON", L"Install",
         WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,

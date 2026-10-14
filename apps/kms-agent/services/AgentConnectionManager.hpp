@@ -12,6 +12,7 @@
 #include <mutex>
 #include <condition_variable>
 #include <deque>
+#include <set>
 
 namespace kms::agent::services {
 
@@ -89,6 +90,18 @@ private:
     int m_backoffMs{1000};
     mutable std::mutex m_serverMutex;
     core::DiscoveredServer m_activeServer;
+
+    // Phase 9: idempotency — ignore duplicate commandId deliveries after
+    // retries/reconnects. Bounded LRU-ish set (cap 1000, clear-oldest-half).
+    mutable std::mutex m_seenCmdMutex;
+    std::set<std::string> m_seenCommandIds;
+    std::deque<std::string> m_seenCommandOrder;
+    bool haveSeenCommand(const std::string& id) const;
+    void markCommandSeen(const std::string& id);
+    void reportCommandOutcome(const std::string& deviceId, const std::string& token,
+                              const core::DiscoveredServer& server,
+                              const std::string& commandId, const std::string& status,
+                              const std::string& detail);
 };
 
 } // namespace kms::agent::services

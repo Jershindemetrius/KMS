@@ -93,9 +93,11 @@ static void removeRegistryEntries() {
     // Try HKCU (Current User)
     RegDeleteKeyW(HKEY_CURRENT_USER, subKey);
 
-    // Remove Student Agent auto-start Run key if present
+    // Remove Student Agent and Server auto-start Run keys if present
     RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", L"KarunyaMonitoringSystemAgent");
     RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", L"KarunyaMonitoringSystemAgent");
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", L"KarunyaMonitoringSystemServer");
+    RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", L"KarunyaMonitoringSystemServer");
 }
 
 // Remove Desktop and Start Menu Shortcuts
@@ -104,7 +106,9 @@ static void removeShortcuts() {
         L"Karunya Monitoring System.lnk",
         L"Karunya Monitoring System Console.lnk",
         L"Karunya Monitoring System Agent.lnk",
-        L"Karunya Monitoring System Server.lnk"
+        L"Karunya Monitoring System Server.lnk",
+        L"Uninstall Karunya Monitoring System.lnk",
+        L"Uninstall KMS.lnk"
     };
 
     // 1. Desktop Shortcut

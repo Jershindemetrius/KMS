@@ -356,20 +356,46 @@ AgentConnectionManager::AgentConnectionManager() {
                     core::LabSessionPolicy policy = AgentPolicyWatchdog::instance().getCurrentPolicy();
                     const auto& pObj = respVal["policy"];
                     if (pObj.hasKey("screenMonitoringEnabled")) policy.screenMonitoringEnabled = pObj["screenMonitoringEnabled"].asBool(policy.screenMonitoringEnabled);
-                    if (pObj.hasKey("screenMonitoringFps")) policy.screenMonitoringFps = pObj["screenMonitoringFps"].asInt(policy.screenMonitoringFps);
-                    if (pObj.hasKey("screenMonitoringWidth")) policy.screenMonitoringWidth = pObj["screenMonitoringWidth"].asInt(policy.screenMonitoringWidth);
-                    if (pObj.hasKey("screenMonitoringHeight")) policy.screenMonitoringHeight = pObj["screenMonitoringHeight"].asInt(policy.screenMonitoringHeight);
+                    // Phase 9: bound fps/dimensions (unbounded values exhaust CPU/RAM).
+                    if (pObj.hasKey("screenMonitoringFps")) {
+                        int fps = pObj["screenMonitoringFps"].asInt(policy.screenMonitoringFps);
+                        if (fps < 1) fps = 1;
+                        if (fps > 30) fps = 30;
+                        policy.screenMonitoringFps = fps;
+                    }
+                    if (pObj.hasKey("screenMonitoringWidth")) {
+                        int w = pObj["screenMonitoringWidth"].asInt(policy.screenMonitoringWidth);
+                        if (w < 160) w = 160;
+                        if (w > 1920) w = 1920;
+                        policy.screenMonitoringWidth = w;
+                    }
+                    if (pObj.hasKey("screenMonitoringHeight")) {
+                        int h = pObj["screenMonitoringHeight"].asInt(policy.screenMonitoringHeight);
+                        if (h < 144) h = 144;
+                        if (h > 1080) h = 1080;
+                        policy.screenMonitoringHeight = h;
+                    }
                     if (pObj.hasKey("clipboardAccess")) policy.clipboardAccess = (pObj["clipboardAccess"].asString() == "Deny") ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
                     if (pObj.hasKey("screenLock")) policy.screenLock = (pObj["screenLock"].asString() == "Allow") ? core::PolicyPermission::Allow : core::PolicyPermission::Deny;
                     if (pObj.hasKey("appSwitching")) policy.appSwitching = (pObj["appSwitching"].asString() == "Deny") ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
+                    // Phase 9: replace (not append) process lists — appending
+                    // every heartbeat grew them without bound and duplicates.
                     if (pObj.hasKey("blockedProcessNames") && pObj["blockedProcessNames"].isArray()) {
+                        policy.blockedProcessNames.clear();
                         for (const auto& item : pObj["blockedProcessNames"].asArray()) {
-                            policy.blockedProcessNames.push_back(item.asString());
+                            std::string name = item.asString();
+                            if (!name.empty() && name.size() <= 128 && policy.blockedProcessNames.size() < 256) {
+                                policy.blockedProcessNames.push_back(name);
+                            }
                         }
                     }
                     if (pObj.hasKey("allowedProcessNames") && pObj["allowedProcessNames"].isArray()) {
+                        policy.allowedProcessNames.clear();
                         for (const auto& item : pObj["allowedProcessNames"].asArray()) {
-                            policy.allowedProcessNames.push_back(item.asString());
+                            std::string name = item.asString();
+                            if (!name.empty() && name.size() <= 128 && policy.allowedProcessNames.size() < 256) {
+                                policy.allowedProcessNames.push_back(name);
+                            }
                         }
                     }
                     AgentPolicyWatchdog::instance().applyPolicy(policy);
@@ -378,22 +404,63 @@ AgentConnectionManager::AgentConnectionManager() {
                     AgentPolicyWatchdog::instance().resetToDefaultState();
                 }
 
-                // Execute real commands received from server
+                // Execute real commands received from server.
+                // Phase 9: per-command isolation (one malformed payload must not
+                // drop the rest of the batch), commandId dedup (no double
+                // execution after retries), strict validation, outcome reports.
                 if (respVal.hasKey("commands") && respVal["commands"].isArray()) {
+                    std::string hbDeviceId;
+                    try {
+                        hbDeviceId = m_registrationService.getDeviceInfo().deviceId;
+                    } catch (...) {}
                     for (const auto& cmdObj : respVal["commands"].asArray()) {
-                        std::string action = cmdObj["action"].asString();
+                      try {
+                        std::string action = cmdObj["action"].isString() ? cmdObj["action"].asString() : "";
                         std::string payload = cmdObj["payload"].isString() ? cmdObj["payload"].asString() : "";
+                        std::string commandId = cmdObj["commandId"].isString() ? cmdObj["commandId"].asString() : "";
+                        if (action.empty()) {
+                            if (!commandId.empty()) reportCommandOutcome(hbDeviceId, token, activeServer, commandId, "REJECTED", "missing action");
+                            continue;
+                        }
+                        // Idempotency: skip already-executed commandIds.
+                        if (!commandId.empty()) {
+                            if (haveSeenCommand(commandId)) {
+                                reportCommandOutcome(hbDeviceId, token, activeServer, commandId, "DELIVERED", "duplicate suppressed");
+                                continue;
+                            }
+                            markCommandSeen(commandId);
+                        }
                         KMS_LOG_INFO("Agent executing command from master: " + action);
 
                         auto mgr = platform::PlatformFactory::createSessionManager();
                         auto input = platform::PlatformFactory::createRemoteInput();
+                        auto finish = [&](const std::string& status, const std::string& detail) {
+                            if (!commandId.empty()) reportCommandOutcome(hbDeviceId, token, activeServer, commandId, status, detail);
+                        };
                         if (action == "lock") {
-                            if (mgr) { (void)mgr->lockScreen("Workstation locked by faculty"); }
-                        } else if (action == "unlock") {
-                            if (mgr) { (void)mgr->unlockScreen(); }
+                            if (mgr) {
+                                auto r = mgr->lockScreen("Workstation locked by faculty");
+                                finish(r.isOk() ? "EXECUTED" : "FAILED", r.isOk() ? "locked" : r.error().substr(0, 200));
+                            } else { finish("FAILED", "no session manager"); }
+                        } else if (action == "unlock" || action == "restore_normal") {
+                            // restore_normal (queued on session end): full
+                            // zero-residual restore, not just curtain dismiss.
+                            if (action == "restore_normal") {
+                                AgentPolicyWatchdog::instance().resetToDefaultState();
+                                if (mgr) { (void)mgr->unlockScreen(); }
+                                finish("EXECUTED", "restored normal state");
+                            } else if (mgr) {
+                                auto r = mgr->unlockScreen();
+                                finish(r.isOk() ? "EXECUTED" : "FAILED", r.isOk() ? "unlocked" : r.error().substr(0, 200));
+                            } else { finish("FAILED", "no session manager"); }
                         } else if (action == "input") {
                             // Faculty takeover input: coordinates arrive normalized
                             // 0..10000 relative to the displayed frame.
+                            // Phase 9: strict validation — unknown button/state
+                            // values are REJECTED (never defaulted to down/left,
+                            // which pinned keys down on typos).
+                            std::string outcome = "EXECUTED", outcomeDetail = "input applied";
+                            try {
                             auto p = core::json::Value::parse(payload);
                             std::string kind = p.hasKey("kind") ? p["kind"].asString() : "";
                             int x = p.hasKey("x") ? p["x"].asInt(0) : 0;

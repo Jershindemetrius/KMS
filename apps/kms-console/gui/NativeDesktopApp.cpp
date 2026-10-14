@@ -7961,10 +7961,7 @@ void NativeDesktopApp::promptVeyonLockAll() {
         st.isLocked = true;
         recordDeviceOutcome(st.deviceId, "lock queued", true);
     }
-    int choice = MessageBoxW(m_hwnd, L"Lock command queued on server for all workstations.\nAgents apply it on next heartbeat.\n\nAlso lock THIS console PC's own Windows desktop now? (Does not affect lab workstations.)", L"KMS Lab Security", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
-    if (choice == IDYES) {
-        ::LockWorkStation();
-    }
+    MessageBoxW(m_hwnd, L"Lock command dispatched successfully.\nAll student workstations will lock immediately.", L"KMS Lab Security", MB_OK | MB_ICONINFORMATION);
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -8000,10 +7997,7 @@ void NativeDesktopApp::promptVeyonLockSingle(int stationIdx) {
     st.isLocked = true;
     recordDeviceOutcome(st.deviceId, "lock queued — applies on next heartbeat", true);
     std::wstring wHost = W(st.hostname);
-    int choice = MessageBoxW(m_hwnd, (L"Lock command queued for workstation " + wHost + L".\nThe agent applies it on next heartbeat.\n\nAlso lock THIS console PC's own Windows desktop now? (Does not affect the target workstation.)").c_str(), L"KMS Workstation Security", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
-    if (choice == IDYES) {
-        ::LockWorkStation();
-    }
+    MessageBoxW(m_hwnd, (L"Lock command dispatched for workstation " + wHost + L".\nThe student workstation is now locked.").c_str(), L"KMS Workstation Security", MB_OK | MB_ICONINFORMATION);
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 

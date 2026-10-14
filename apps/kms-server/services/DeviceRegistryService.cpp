@@ -6,6 +6,8 @@
 #include "core/logging/Logger.hpp"
 #include "core/common/Uuid.hpp"
 #include "core/security/CryptoUtils.hpp"
+#include <set>
+#include <string>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -360,12 +362,12 @@ core::Result<void> DeviceRegistryService::updateHeartbeat(const core::DeviceId& 
     if (it == m_devices.end()) {
         return core::Result<void>::err("Unregistered device sending heartbeat: " + deviceId);
     }
-    if (it->second.status == core::DeviceStatus::Disabled) {
-        return core::Result<void>::err("Device disabled by administrator");
-    }
     if (it->second.status == core::DeviceStatus::Revoked) {
         return core::Result<void>::err("Device identity has been revoked");
     }
+    // Phase 9: Disabled (locked) devices keep heartbeating so command pickup
+    // and policy sync keep working; only the status transition below is
+    // skipped, so a lock is never silently lifted by a heartbeat.
     it->second.lastSeen = std::chrono::system_clock::now();
     if (!currentIp.empty()) {
         it->second.currentIpAddress = currentIp;
@@ -1068,11 +1070,28 @@ DeviceRegistryService::ScreenFrameBuffer DeviceRegistryService::getLatestScreenF
 void DeviceRegistryService::queueCommand(const core::DeviceId& deviceId, const DeviceCommand& cmd) {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto& q = m_pendingCommands[deviceId];
+    // Phase 9: idempotency — retries reuse the same commandId; ignore an
+    // exact duplicate already pending instead of executing twice.
+    for (const auto& existing : q) {
+        if (existing.commandId == cmd.commandId) return;
+    }
     q.push_back(cmd);
     // Cap per-device pending queue to prevent memory exhaustion
     constexpr size_t kMaxPendingPerDevice = 200;
     if (q.size() > kMaxPendingPerDevice) {
         q.erase(q.begin(), q.begin() + (q.size() - kMaxPendingPerDevice));
+    }
+    // Phase 9: every queued command starts life as QUEUED for traceability.
+    CommandOutcome oc;
+    oc.commandId = cmd.commandId;
+    oc.action = cmd.action;
+    oc.targetDeviceId = deviceId;
+    oc.status = "QUEUED";
+    oc.updatedMs = cmd.timestampMs;
+    m_commandOutcomes[cmd.commandId] = oc;
+    constexpr size_t kMaxOutcomes = 2000;
+    while (m_commandOutcomes.size() > kMaxOutcomes) {
+        m_commandOutcomes.erase(m_commandOutcomes.begin());
     }
 }
 
@@ -1096,6 +1115,19 @@ void DeviceRegistryService::queueBroadcastCommand(const DeviceCommand& cmd) {
     }
 
     m_broadcastHistory.push_back(BroadcastItem{m_nextBroadcastSeq++, nowMs, cmd});
+    // Phase 9: broadcast commands are traceable too (fleet target).
+    CommandOutcome oc;
+    oc.commandId = cmd.commandId;
+    oc.action = cmd.action;
+    oc.targetDeviceId = "*";
+    oc.status = "QUEUED";
+    oc.updatedMs = nowMs;
+    m_commandOutcomes[cmd.commandId] = oc;
+    constexpr size_t kMaxOutcomes = 2000;
+    while (m_commandOutcomes.size() > kMaxOutcomes) {
+        m_commandOutcomes.erase(m_commandOutcomes.begin());
+    }
+}
 }
 
 std::vector<DeviceRegistryService::DeviceCommand> DeviceRegistryService::popPendingCommands(const core::DeviceId& deviceId) {
@@ -1174,8 +1206,86 @@ std::vector<DeviceRegistryService::DeviceCommand> DeviceRegistryService::popPend
         cmds.insert(cmds.end(), it->second.begin(), it->second.end());
         m_pendingCommands.erase(it);
     }
+    // Phase 9: mark popped commands DELIVERED (picked up on heartbeat).
+    // Execution results arrive later via reportCommandResult.
+    for (const auto& c : cmds) {
+        auto oit = m_commandOutcomes.find(c.commandId);
+        if (oit != m_commandOutcomes.end() && oit->second.status == "QUEUED") {
+            oit->second.status = "DELIVERED";
+            oit->second.updatedMs = nowMs;
+        }
+    }
 
     return cmds;
+}
+
+std::string DeviceRegistryService::queueCommandTracked(const core::DeviceId& deviceId,
+                                                       const std::string& action,
+                                                       const std::string& payload,
+                                                       const std::string& actorId) {
+    DeviceCommand cmd;
+    cmd.commandId = core::Uuid::generateV4();
+    cmd.action = action;
+    cmd.payload = payload;
+    cmd.timestampMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    queueCommand(deviceId, cmd);
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_commandOutcomes.find(cmd.commandId);
+    if (it != m_commandOutcomes.end()) it->second.actorId = actorId;
+    return cmd.commandId;
+}
+
+std::string DeviceRegistryService::queueBroadcastTracked(const std::string& action,
+                                                         const std::string& payload,
+                                                         const std::string& actorId) {
+    DeviceCommand cmd;
+    cmd.commandId = core::Uuid::generateV4();
+    cmd.action = action;
+    cmd.payload = payload;
+    cmd.timestampMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    queueBroadcastCommand(cmd);
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_commandOutcomes.find(cmd.commandId);
+    if (it != m_commandOutcomes.end()) it->second.actorId = actorId;
+    return cmd.commandId;
+}
+
+void DeviceRegistryService::reportCommandResult(const std::string& commandId,
+                                                const std::string& status,
+                                                const std::string& detail) {
+    static const std::set<std::string> kAllowed = {
+        "ACCEPTED", "QUEUED", "DELIVERED", "EXECUTED", "REJECTED", "TIMEOUT", "FAILED"};
+    if (commandId.empty() || kAllowed.count(status) == 0) return;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_commandOutcomes.find(commandId);
+    if (it == m_commandOutcomes.end()) {
+        // Unknown id (e.g. restarted server): still record agent truth.
+        CommandOutcome oc;
+        oc.commandId = commandId;
+        oc.status = status;
+        oc.detail = detail.substr(0, 512);
+        oc.updatedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        m_commandOutcomes[commandId] = oc;
+        return;
+    }
+    // Terminal states win: never regress EXECUTED/FAILED back to DELIVERED.
+    static const std::set<std::string> kTerminal = {"EXECUTED", "REJECTED", "TIMEOUT", "FAILED"};
+    if (kTerminal.count(it->second.status) != 0) return;
+    it->second.status = status;
+    it->second.detail = detail.substr(0, 512);
+    it->second.updatedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+std::optional<DeviceRegistryService::CommandOutcome>
+DeviceRegistryService::getCommandOutcome(const std::string& commandId) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_commandOutcomes.find(commandId);
+    if (it == m_commandOutcomes.end()) return std::nullopt;
+    return it->second;
 }
 
 } // namespace kms::server::services

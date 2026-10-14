@@ -87,6 +87,27 @@ struct DeviceCommand {
     }
     [[nodiscard]] std::vector<DeviceCommand> popPendingCommands(const core::DeviceId& deviceId);
 
+    // Phase 9: traceable command outcomes. Queueing records QUEUED; agents
+    // report back via POST /devices/:id/command-results (accepted/delivered/
+    // executed/rejected/timeout/failed). Console polls per-command status.
+    struct CommandOutcome {
+        std::string commandId;
+        std::string action;
+        std::string targetDeviceId;
+        std::string status;  // QUEUED|ACCEPTED|DELIVERED|EXECUTED|REJECTED|TIMEOUT|FAILED
+        std::string detail;
+        std::string actorId;
+        int64_t updatedMs{0};
+    };
+    // Queue helpers returning the generated commandId for correlation.
+    std::string queueCommandTracked(const core::DeviceId& deviceId, const std::string& action,
+                                    const std::string& payload, const std::string& actorId);
+    std::string queueBroadcastTracked(const std::string& action, const std::string& payload,
+                                      const std::string& actorId);
+    void reportCommandResult(const std::string& commandId, const std::string& status,
+                             const std::string& detail);
+    [[nodiscard]] std::optional<CommandOutcome> getCommandOutcome(const std::string& commandId) const;
+
     // Real-time High-Definition Screen Frame Cache
     [[nodiscard]] core::Result<void> updateScreenFrame(const core::DeviceId& deviceId, std::vector<uint8_t> frameData, int width = 1280, int height = 720);
     [[nodiscard]] ScreenFrameBuffer getLatestScreenFrame(const core::DeviceId& deviceId) const;
@@ -108,6 +129,7 @@ struct DeviceCommand {
     std::map<std::string, core::DeviceId> m_frameAliasMap;     // Alias (IP, hostname, etc.) -> Canonical deviceId
     std::map<std::string, int64_t> m_frameAliasTimestamp;      // Alias -> Last seen epoch ms (TTL tracking)
     std::map<core::DeviceId, std::vector<DeviceCommand>> m_pendingCommands;
+    std::map<std::string, CommandOutcome> m_commandOutcomes; // commandId -> latest outcome (cap 2000)
     std::vector<BroadcastItem> m_broadcastHistory;
     uint64_t m_nextBroadcastSeq{1};
     std::map<core::DeviceId, uint64_t> m_deviceLastBroadcastSeq;
