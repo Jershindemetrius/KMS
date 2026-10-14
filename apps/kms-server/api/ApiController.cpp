@@ -632,6 +632,22 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         std::string deviceId = req.getPathParam("id");
         if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
+        auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
+        if (!devOpt.has_value()) return HttpResponse::error(404, "Device not found: " + deviceId);
+        // Phase 5: terminal/blocked states cannot be approved back to life.
+        if (devOpt->status == core::DeviceStatus::Revoked) {
+            return HttpResponse::error(409, "Device credentials have been revoked; re-register the workstation instead");
+        }
+        if (devOpt->status == core::DeviceStatus::Disabled) {
+            return HttpResponse::error(409, "Device is disabled; enable it before approving");
+        }
+        if (devOpt->status == core::DeviceStatus::Approved) {
+            core::json::Value already(core::json::Object{});
+            already["success"] = true;
+            already["deviceId"] = deviceId;
+            already["status"] = "Approved";
+            return HttpResponse::ok(already);
+        }
         auto res = DeviceRegistryService::instance().approveDevice(deviceId);
         if (!res.isOk()) {
             return HttpResponse::error(404, res.error());
@@ -656,6 +672,12 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         std::string deviceId = req.getPathParam("id");
         if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
+        auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
+        if (!devOpt.has_value()) return HttpResponse::error(404, "Device not found: " + deviceId);
+        // Phase 5: rejecting a revoked device is meaningless; report conflict.
+        if (devOpt->status == core::DeviceStatus::Revoked) {
+            return HttpResponse::error(409, "Device credentials have already been revoked");
+        }
         auto res = DeviceRegistryService::instance().rejectDevice(deviceId);
         if (!res.isOk()) {
             return HttpResponse::error(404, res.error());
@@ -687,6 +709,12 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(400, "userId is required for device assignment");
         }
 
+        // Phase 5: revoked workstations cannot be (re)assigned.
+        if (auto devOpt = DeviceRegistryService::instance().getDevice(deviceId)) {
+            if (devOpt->status == core::DeviceStatus::Revoked) {
+                return HttpResponse::error(409, "Device credentials have been revoked; re-register the workstation instead");
+            }
+        }
         auto res = DeviceRegistryService::instance().assignDeviceToUser(deviceId, userId, sess->userId);
         if (!res.isOk()) {
             int code = (res.error().find("Conflict") != std::string::npos) ? 409 : 400;
@@ -814,6 +842,12 @@ void ApiController::registerRoutes(HttpRouter& router) {
         std::string deviceId = req.getPathParam("id");
         if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
 
+        // Phase 5: enabling must not resurrect revoked credentials.
+        auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
+        if (!devOpt.has_value()) return HttpResponse::error(404, "Device not found: " + deviceId);
+        if (devOpt->status == core::DeviceStatus::Revoked) {
+            return HttpResponse::error(409, "Device credentials have been revoked; re-register the workstation instead");
+        }
         auto res = DeviceRegistryService::instance().enableDevice(deviceId, sess->userId);
         if (!res.isOk()) {
             return HttpResponse::error(404, res.error());
@@ -1361,6 +1395,19 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         std::string classId = req.getPathParam("id");
+        // Phase 5: an unknown class or a foreign class must not preview as an
+        // empty (all-zero) result — answer 404/403 so callers can tell a bad
+        // target from an empty CSV.
+        {
+            auto clsOpt = SessionCoordinatorService::instance().getClassById(classId);
+            if (!clsOpt.has_value()) {
+                return HttpResponse::error(404, "Class not found: " + classId);
+            }
+            if (sess->role == core::UserRole::Faculty &&
+                clsOpt->assignedFacultyId != sess->userId) {
+                return HttpResponse::error(403, "Forbidden: faculty may only preview rosters for their own classes");
+            }
+        }
         std::string csvData;
         if (req.headers.count("content-type") && req.headers.at("content-type").find("application/json") != std::string::npos) {
             auto body = req.json();
@@ -1569,6 +1616,19 @@ void ApiController::registerRoutes(HttpRouter& router) {
         auto body = req.json();
         std::string classId = body["classId"].asString();
         std::string title = body["title"].asString();
+        if (classId.empty()) {
+            return HttpResponse::error(400, "classId is required to start a session");
+        }
+        // Phase 5: one active session per class — concurrent starts conflict.
+        for (const auto& active : SessionCoordinatorService::instance().getActiveSessions()) {
+            if (active.classId == classId) {
+                core::json::Value conflict(core::json::Object{});
+                conflict["error"] = "SESSION_ALREADY_ACTIVE";
+                conflict["message"] = "An active session already exists for this class";
+                conflict["sessionId"] = active.sessionId;
+                return HttpResponse::json(409, conflict);
+            }
+        }
 
         core::LabSessionPolicy policy;
         policy.screenMonitoringEnabled = body["screenMonitoring"].asBool(true);
@@ -1603,9 +1663,26 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         std::string sessionId = req.getPathParam("id");
         if (sessionId.empty() && req.queryParams.count("id")) sessionId = req.queryParams.at("id");
+        // Phase 5: report the real outcome — 404 unknown, 409 already ended,
+        // 403 not yours (previously everything was 404).
+        {
+            bool found = false, completed = false;
+            for (const auto& s : SessionCoordinatorService::instance().getAllSessions()) {
+                if (s.sessionId == sessionId) {
+                    found = true;
+                    completed = (s.status != core::SessionStatus::Active);
+                    break;
+                }
+            }
+            if (!found) return HttpResponse::error(404, "Session not found: " + sessionId);
+            if (completed) return HttpResponse::error(409, "Session has already ended");
+        }
         auto res = SessionCoordinatorService::instance().endSession(sessionId, sess->userId);
         if (!res.isOk()) {
-            return HttpResponse::error(404, res.error());
+            int code = 400;
+            if (res.error().find("Forbidden") != std::string::npos) code = 403;
+            else if (res.error().find("not found") != std::string::npos) code = 404;
+            return HttpResponse::error(code, res.error());
         }
 
         AuditService::instance().recordEvent(sess->userId, sess->role, "SESSION_ENDED", "SUCCESS", "{}", "", req.clientIp);
@@ -1625,7 +1702,22 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
-        auto logs = AuditService::instance().getRecentEvents(50);
+        // Phase 5: support ?limit=N (default 50, cap 500) and ?search=text so
+        // the console audit tab can page and filter without refetching.
+        size_t limit = 50;
+        if (req.queryParams.count("limit")) {
+            try {
+                int asked = std::stoi(req.queryParams.at("limit"));
+                if (asked > 0) limit = static_cast<size_t>((std::min)(asked, 500));
+            } catch (...) {}
+        }
+        std::string search;
+        if (req.queryParams.count("search")) search = req.queryParams.at("search");
+        if (search.empty() && req.queryParams.count("q")) search = req.queryParams.at("q");
+
+        auto logs = search.empty() ? AuditService::instance().getRecentEvents(limit)
+                                   : AuditService::instance().searchEvents(search);
+        if (!search.empty() && logs.size() > limit) logs.resize(limit);
         core::json::Value arr(core::json::Array{});
         for (const auto& log : logs) {
             core::json::Value obj(core::json::Object{});
@@ -1884,13 +1976,21 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         auto createRes = AuthService::instance().createUser(u);
         if (!createRes.isOk()) {
-            return HttpResponse::error(400, createRes.error());
+            // Phase 5: uniqueness violations are conflicts, not bad requests.
+            int code = (createRes.error().find("already exists") != std::string::npos) ? 409 : 400;
+            return HttpResponse::error(code, createRes.error());
         }
 
+        // Phase 5: post-creation bindings are best-effort. A failed binding
+        // must not be reported as successful: collect warnings, keep the user
+        // record honest, and audit only what actually happened.
+        core::json::Value warningsArr(core::json::Array{});
         if (!requestedDeviceId.empty()) {
             auto devAssignRes = DeviceRegistryService::instance().assignDeviceToUser(requestedDeviceId, u.userId, sess->userId);
             if (!devAssignRes.isOk()) {
                 KMS_LOG_WARN("Could not assign device on user creation: " + devAssignRes.error());
+                warningsArr.push_back(core::json::Value("device binding failed: " + devAssignRes.error()));
+                u.assignedDeviceId.clear();
             }
         } else {
             // No existing device selected: provision one from the form's
@@ -1910,6 +2010,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
                     u.assignedClassId = requestedClassId;
                     u.assignedClassName = assignRes.currentClassName;
                     (void)AuthService::instance().updateUser(u);
+                } else {
+                    warningsArr.push_back(core::json::Value("class enrollment failed: " + assignRes.message));
                 }
             } else if (u.role == core::UserRole::Faculty) {
                 auto facAssignRes = SessionCoordinatorService::instance().assignFacultyToClass(requestedClassId, u.userId, sess->userId, sess->role);
@@ -1918,6 +2020,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
                     auto clOpt = SessionCoordinatorService::instance().getClassById(requestedClassId);
                     if (clOpt) u.assignedClassName = clOpt->courseCode + " (" + clOpt->section + ")";
                     (void)AuthService::instance().updateUser(u);
+                } else {
+                    warningsArr.push_back(core::json::Value("faculty assignment failed: " + facAssignRes.error()));
                 }
             }
         }
@@ -1946,6 +2050,9 @@ void ApiController::registerRoutes(HttpRouter& router) {
         resp["isActive"] = u.isActive;
         if (!temporaryPassword.empty()) {
             resp["temporaryPassword"] = temporaryPassword;
+        }
+        if (!warningsArr.asArray().empty()) {
+            resp["warnings"] = warningsArr;
         }
 
         return HttpResponse::ok(resp);
@@ -2353,6 +2460,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (!parseDeviceStatusValue(statusStr, status)) {
             return HttpResponse::error(400, "Invalid status. Allowed: Online, Offline, InSession, Approved, PendingApproval, Disabled");
         }
+        // Phase 5: disabling is an admin-only lifecycle transition; the
+        // generic status path must not let faculty bypass /disable.
+        if (status == core::DeviceStatus::Disabled && sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: only an administrator can disable a workstation");
+        }
 
         auto setRes = services::DeviceRegistryService::instance().setDeviceStatus(deviceId, status);
         if (!setRes.isOk()) {
@@ -2484,6 +2596,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
             if (!parseDeviceStatusValue(statusStr, parsed)) {
                 return HttpResponse::error(400, "Invalid status. Allowed: Online, Offline, InSession, Approved, PendingApproval, Disabled");
             }
+            // Phase 5: disabling via the generic update path is admin-only.
+            if (parsed == core::DeviceStatus::Disabled && sess->role != core::UserRole::Admin) {
+                return HttpResponse::error(403, "Forbidden: only an administrator can disable a workstation");
+            }
             dev.status = parsed;
         }
         if (body.hasKey("assignedSeat")) dev.assignedSeat = body["assignedSeat"].asString();
@@ -2563,7 +2679,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(400, "CSV content cannot be empty");
         }
 
-        auto res = BulkImportService::instance().importUsersFromCsv(csvData);
+        auto res = BulkImportService::instance().importFacultyCsv(csvData);
         if (!res.isOk()) {
             return HttpResponse::error(400, res.error());
         }
@@ -2596,7 +2712,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(400, "CSV content cannot be empty");
         }
 
-        auto res = BulkImportService::instance().importUsersFromCsv(csvData);
+        auto res = BulkImportService::instance().importStudentCsv(csvData);
         if (!res.isOk()) {
             return HttpResponse::error(400, res.error());
         }
@@ -3755,6 +3871,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (userId.empty() && req.queryParams.count("id")) userId = req.queryParams.at("id");
         if (userId.empty() && body.hasKey("userId")) userId = body["userId"].asString();
         if (userId.empty()) return HttpResponse::error(400, "userId is required");
+        // Phase 5: never apply an update to a different record than addressed.
+        if (body.hasKey("userId") && body["userId"].isString() && !body["userId"].asString().empty() &&
+            body["userId"].asString() != userId) {
+            return HttpResponse::error(400, "userId in path and body do not match");
+        }
 
         auto existing = AuthService::instance().getUserById(userId);
         if (!existing.has_value()) return HttpResponse::error(404, "User not found");
@@ -3786,18 +3907,34 @@ void ApiController::registerRoutes(HttpRouter& router) {
             if (u.role == core::UserRole::Student) {
                 if (newClassId != u.assignedClassId) {
                     if (newClassId.empty()) {
-                        (void)SessionCoordinatorService::instance().removeStudentFromClass(u.assignedClassId, u.userId, sess->userId, sess->role);
+                        auto rmRes = SessionCoordinatorService::instance().removeStudentFromClass(u.assignedClassId, u.userId, sess->userId, sess->role);
+                        if (!rmRes.isOk()) {
+                            return HttpResponse::error(400, "Failed to remove student from class: " + rmRes.error());
+                        }
                         u.assignedClassId.clear();
                         u.assignedClassName.clear();
                     } else {
+                        // Phase 5: only record the new class when the roster
+                        // write actually succeeded (conflicts stay 409).
                         if (!u.assignedClassId.empty()) {
-                            (void)SessionCoordinatorService::instance().transferStudentClass(u.userId, newClassId, sess->userId, sess->role);
+                            auto tRes = SessionCoordinatorService::instance().transferStudentClass(u.userId, newClassId, sess->userId, sess->role);
+                            if (!tRes.isOk()) {
+                                int code = (tRes.error().find("AlreadyAssigned") != std::string::npos ||
+                                            tRes.error().find("already assigned") != std::string::npos) ? 409 : 400;
+                                return HttpResponse::error(code, tRes.error());
+                            }
                         } else {
-                            (void)SessionCoordinatorService::instance().assignStudentToClass(newClassId, u.userId, sess->userId, sess->role);
+                            auto aRes = SessionCoordinatorService::instance().assignStudentToClass(newClassId, u.userId, sess->userId, sess->role);
+                            if (aRes.status != AssignStudentResult::Status::Ok &&
+                                aRes.status != AssignStudentResult::Status::IdempotentOk) {
+                                int code = (aRes.status == AssignStudentResult::Status::AlreadyAssignedConflict) ? 409 : 400;
+                                return HttpResponse::error(code, aRes.message);
+                            }
                         }
                         u.assignedClassId = newClassId;
                         auto clOpt = SessionCoordinatorService::instance().getClassById(newClassId);
                         if (clOpt) u.assignedClassName = clOpt->courseCode + " (" + clOpt->section + ")";
+                        else u.assignedClassName.clear();
                     }
                 }
             } else if (u.role == core::UserRole::Faculty) {
@@ -3807,10 +3944,14 @@ void ApiController::registerRoutes(HttpRouter& router) {
                         u.assignedClassId.clear();
                         u.assignedClassName.clear();
                     } else {
-                        (void)SessionCoordinatorService::instance().assignFacultyToClass(newClassId, u.userId, sess->userId, sess->role);
+                        auto fRes = SessionCoordinatorService::instance().assignFacultyToClass(newClassId, u.userId, sess->userId, sess->role);
+                        if (!fRes.isOk()) {
+                            return HttpResponse::error(400, fRes.error());
+                        }
                         u.assignedClassId = newClassId;
                         auto clOpt = SessionCoordinatorService::instance().getClassById(newClassId);
                         if (clOpt) u.assignedClassName = clOpt->courseCode + " (" + clOpt->section + ")";
+                        else u.assignedClassName.clear();
                     }
                 }
             }
@@ -3823,14 +3964,24 @@ void ApiController::registerRoutes(HttpRouter& router) {
                     (void)DeviceRegistryService::instance().unassignUser(u.userId, sess->userId);
                     u.assignedDeviceId.clear();
                 } else {
-                    (void)DeviceRegistryService::instance().assignDeviceToUser(newDevId, u.userId, sess->userId);
+                    auto dRes = DeviceRegistryService::instance().assignDeviceToUser(newDevId, u.userId, sess->userId);
+                    if (!dRes.isOk()) {
+                        int code = (dRes.error().find("Conflict") != std::string::npos ||
+                                    dRes.error().find("already assigned") != std::string::npos ||
+                                    dRes.error().find("Revoked") != std::string::npos) ? 409 : 400;
+                        return HttpResponse::error(code, dRes.error());
+                    }
                     u.assignedDeviceId = newDevId;
                 }
             }
         }
 
         auto updateRes = AuthService::instance().updateUser(u);
-        if (!updateRes.isOk()) return HttpResponse::error(400, updateRes.error());
+        if (!updateRes.isOk()) {
+            int code = (updateRes.error().find("already exists") != std::string::npos) ? 409 : 400;
+            return HttpResponse::error(code, updateRes.error());
+        }
+        AuditService::instance().recordEvent(sess->userId, sess->role, "USER_UPDATED", "SUCCESS", userId, "", req.clientIp);
 
         // Same provisioning as creation: MAC/IP/hostname edits on an unbound
         // user materialize a bound workstation instead of dying as strings.
@@ -3867,8 +4018,25 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (userId.empty() && req.queryParams.count("id")) userId = req.queryParams.at("id");
         if (userId.empty()) return HttpResponse::error(400, "userId is required");
 
+        // Phase 5: 404 for unknown records; release bindings first so no
+        // orphan device/class references survive the delete.
+        auto victim = AuthService::instance().getUserById(userId);
+        if (!victim.has_value()) return HttpResponse::error(404, "User not found: " + userId);
+        if (!victim->assignedDeviceId.empty()) {
+            (void)DeviceRegistryService::instance().unassignUser(userId, sess->userId);
+        }
+        if (!victim->assignedClassId.empty()) {
+            if (victim->role == core::UserRole::Student) {
+                (void)SessionCoordinatorService::instance().removeStudentFromClass(victim->assignedClassId, userId, sess->userId, sess->role);
+            } else if (victim->role == core::UserRole::Faculty) {
+                (void)SessionCoordinatorService::instance().removeFacultyFromClass(victim->assignedClassId, sess->userId, sess->role);
+            }
+        }
+
         auto delRes = AuthService::instance().deleteUser(userId);
         if (!delRes.isOk()) return HttpResponse::error(400, delRes.error());
+
+        AuditService::instance().recordEvent(sess->userId, sess->role, "USER_DELETED", "SUCCESS", userId, "", req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
@@ -3931,6 +4099,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (classId.empty() && req.queryParams.count("id")) classId = req.queryParams.at("id");
         if (classId.empty() && body.hasKey("classId")) classId = body["classId"].asString();
         if (classId.empty()) return HttpResponse::error(400, "classId is required");
+        // Phase 5: path/body mismatch must not silently update another class.
+        if (body.hasKey("classId") && body["classId"].isString() && !body["classId"].asString().empty() &&
+            body["classId"].asString() != classId) {
+            return HttpResponse::error(400, "classId in path and body do not match");
+        }
 
         auto existing = db::DatabaseManager::instance().getClassById(classId);
         if (!existing.has_value()) return HttpResponse::error(404, "Class not found");
@@ -3947,7 +4120,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
         else if (body.hasKey("timing")) c.scheduleTiming = body["timing"].asString(); // alias (KMS-D-014)
 
         auto saveRes = SessionCoordinatorService::instance().updateClass(c, sess->userId, sess->role);
-        if (!saveRes.isOk()) return HttpResponse::error(400, saveRes.error());
+        if (!saveRes.isOk()) {
+            // Phase 5: authorization failures are 403, not 400.
+            int code = (saveRes.error().find("Forbidden") != std::string::npos) ? 403 : 400;
+            return HttpResponse::error(code, saveRes.error());
+        }
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
@@ -3995,8 +4172,23 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
         if (deviceId.empty()) return HttpResponse::error(400, "deviceId is required");
 
+        auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
+        if (!devOpt.has_value()) return HttpResponse::error(404, "Device not found: " + deviceId);
+
         auto delRes = DeviceRegistryService::instance().deleteDevice(deviceId);
-        if (!delRes.isOk()) return HttpResponse::error(400, delRes.error());
+        if (!delRes.isOk()) {
+            int code = (delRes.error().find("not found") != std::string::npos) ? 404 : 400;
+            return HttpResponse::error(code, delRes.error());
+        }
+
+        // Phase 5: clear the user-side binding so no orphan reference survives.
+        if (!devOpt->currentUserId.empty()) {
+            if (auto uOpt = AuthService::instance().getUserById(devOpt->currentUserId)) {
+                core::UserRecord cleared = uOpt.value();
+                cleared.assignedDeviceId.clear();
+                (void)AuthService::instance().updateUser(cleared);
+            }
+        }
 
         AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_DELETE", "SUCCESS", "Workstation deleted and unregistered: " + deviceId, "", req.clientIp);
 

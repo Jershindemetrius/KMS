@@ -178,6 +178,11 @@ struct RosterPreviewItemModel {
     std::string message;
 };
 
+struct CsvImportSummaryModel {
+    int imported{0};
+    int failed{0};
+};
+
 struct RosterPreviewSummaryModel {
     size_t total{0};
     size_t valid{0};
@@ -304,6 +309,9 @@ public:
     [[nodiscard]] core::Result<void> deleteUser(const std::string& userId);
     [[nodiscard]] core::Result<void> changePasswordByEmail(const std::string& email, const std::string& oldPassword, const std::string& newPassword);
     [[nodiscard]] core::Result<void> importUsersCsv(const std::string& csvContent);
+    // Phase 5: summary variants so the GUI can distinguish success, partial
+    // success (imported>0 + failed>0), and failure.
+    [[nodiscard]] core::Result<CsvImportSummaryModel> importUsersCsvSummary(const std::string& csvContent);
 
     // Classes & Rosters (Canonical Academic APIs)
     [[nodiscard]] core::Result<std::vector<ClassModel>> fetchClasses();
@@ -331,12 +339,17 @@ public:
 
     // Audit
     [[nodiscard]] core::Result<std::vector<AuditModel>> fetchAuditLogs(size_t limit = 100);
+    // Phase 5: server-side ?search= filter for the audit tab.
+    [[nodiscard]] core::Result<std::vector<AuditModel>> fetchAuditLogsFiltered(size_t limit, const std::string& search);
     [[nodiscard]] core::Result<std::vector<AuditModel>> getRecentEvents(size_t count = 15);
     [[nodiscard]] core::Result<void> recordEvent(const std::string& userId, core::UserRole role, const std::string& action, const std::string& status, const std::string& details, const std::string& resourceId, const std::string& clientIp);
     
     // Bulk Import
     [[nodiscard]] core::Result<void> importFacultyCsv(const std::string& filePath);
     [[nodiscard]] core::Result<void> importStudentsCsv(const std::string& filePath);
+    // Phase 5: summary variants (see importUsersCsvSummary).
+    [[nodiscard]] core::Result<CsvImportSummaryModel> importFacultyCsvSummary(const std::string& filePath);
+    [[nodiscard]] core::Result<CsvImportSummaryModel> importStudentsCsvSummary(const std::string& filePath);
 
     // Remote Actions
     [[nodiscard]] core::Result<void> remoteLockAll();

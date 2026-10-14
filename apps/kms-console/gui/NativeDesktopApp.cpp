@@ -51,6 +51,12 @@ static constexpr int IDC_EDIT_PASSWORD = 2002;
 static constexpr int IDC_BTN_LOGIN = 2003;
 static constexpr int IDC_EDIT_SERVER_HOST = 2004;
 static constexpr int IDC_BTN_AUTODETECT = 2005;
+static constexpr int IDC_EDIT_SETUP_NAME = 2006;
+static constexpr int IDC_EDIT_SETUP_EMAIL = 2007;
+static constexpr int IDC_EDIT_SETUP_PASS = 2008;
+static constexpr int IDC_EDIT_SETUP_CONFIRM = 2009;
+static constexpr int IDC_BTN_SETUP_CREATE = 2010;
+static constexpr int IDC_BTN_SETUP_BACK = 2011;
 
 // Dialog IDs for custom interactive popups
 static constexpr int IDD_BTN_OK = 3001;
@@ -605,6 +611,53 @@ bool NativeDesktopApp::initialize(int nCmdShow) {
     );
     SendMessageW(m_btnLogin, WM_SETFONT, (WPARAM)m_fontBold, TRUE);
 
+    // Phase 4: explicit first-run setup controls (hidden unless requiresSetup).
+    m_editSetupName = CreateWindowExW(
+        0, L"EDIT", L"",
+        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_BORDER,
+        0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_EDIT_SETUP_NAME)), m_hInstance, nullptr
+    );
+    SendMessageW(m_editSetupName, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+    Edit_SetCueBannerTextFocused(m_editSetupName, L"Administrator display name", TRUE);
+
+    m_editSetupEmail = CreateWindowExW(
+        0, L"EDIT", L"",
+        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_BORDER,
+        0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_EDIT_SETUP_EMAIL)), m_hInstance, nullptr
+    );
+    SendMessageW(m_editSetupEmail, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+    Edit_SetCueBannerTextFocused(m_editSetupEmail, L"admin@karunya.edu", TRUE);
+
+    m_editSetupPass = CreateWindowExW(
+        0, L"EDIT", L"",
+        WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL | WS_BORDER,
+        0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_EDIT_SETUP_PASS)), m_hInstance, nullptr
+    );
+    SendMessageW(m_editSetupPass, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+    Edit_SetCueBannerTextFocused(m_editSetupPass, L"Password (min 8 chars, letters + digits)", TRUE);
+
+    m_editSetupConfirm = CreateWindowExW(
+        0, L"EDIT", L"",
+        WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL | WS_BORDER,
+        0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_EDIT_SETUP_CONFIRM)), m_hInstance, nullptr
+    );
+    SendMessageW(m_editSetupConfirm, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+    Edit_SetCueBannerTextFocused(m_editSetupConfirm, L"Confirm password", TRUE);
+
+    m_btnSetupCreate = CreateWindowExW(
+        0, L"BUTTON", L"Create Administrator",
+        WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+        0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SETUP_CREATE)), m_hInstance, nullptr
+    );
+    SendMessageW(m_btnSetupCreate, WM_SETFONT, (WPARAM)m_fontBold, TRUE);
+
+    m_btnSetupBack = CreateWindowExW(
+        0, L"BUTTON", L"Back to Sign In",
+        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+        0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_BTN_SETUP_BACK)), m_hInstance, nullptr
+    );
+    SendMessageW(m_btnSetupBack, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+
     RECT clientRc = {};
     GetClientRect(m_hwnd, &clientRc);
     onSize(clientRc.right - clientRc.left, clientRc.bottom - clientRc.top);
@@ -616,6 +669,9 @@ bool NativeDesktopApp::initialize(int nCmdShow) {
 
     SetTimer(m_hwnd, TIMER_REFRESH_ID, 2000, nullptr);
     SetTimer(m_hwnd, TIMER_ANIMATION_ID, 200, nullptr); // HTTP focus polling at up to 5 FPS
+
+    // Phase 4: detect first-run mode without blocking the UI thread.
+    probeSetupAsync();
 
     return true;
 }
@@ -713,6 +769,18 @@ LRESULT NativeDesktopApp::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
     case WM_TIMER:
         onTimer();
         return 0;
+    case WM_APP + 101:
+        handleLoginDone(wParam, lParam);
+        return 0;
+    case WM_APP + 102:
+        handleSetupDone(wParam, lParam);
+        return 0;
+    case WM_APP + 103:
+        handleRefreshDone(wParam, lParam);
+        return 0;
+    case WM_APP + 104:
+        handleHealthProbeDone(wParam, lParam);
+        return 0;
     case WM_COMMAND:
         onCommand(wParam, lParam);
         return 0;
@@ -738,9 +806,17 @@ LRESULT NativeDesktopApp::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
 
 void NativeDesktopApp::showLoginControls(bool show) {
     int cmd = show ? SW_SHOW : SW_HIDE;
-    if (m_editEmail) ShowWindow(m_editEmail, cmd);
-    if (m_editPassword) ShowWindow(m_editPassword, cmd);
-    if (m_btnLogin) ShowWindow(m_btnLogin, cmd);
+    bool setupMode = (m_authMode == AuthScreen::Setup);
+    if (m_editEmail) ShowWindow(m_editEmail, (show && !setupMode) ? SW_SHOW : SW_HIDE);
+    if (m_editPassword) ShowWindow(m_editPassword, (show && !setupMode) ? SW_SHOW : SW_HIDE);
+    if (m_btnLogin) ShowWindow(m_btnLogin, (show && !setupMode) ? SW_SHOW : SW_HIDE);
+    if (m_editSetupName) ShowWindow(m_editSetupName, (show && setupMode) ? SW_SHOW : SW_HIDE);
+    if (m_editSetupEmail) ShowWindow(m_editSetupEmail, (show && setupMode) ? SW_SHOW : SW_HIDE);
+    if (m_editSetupPass) ShowWindow(m_editSetupPass, (show && setupMode) ? SW_SHOW : SW_HIDE);
+    if (m_editSetupConfirm) ShowWindow(m_editSetupConfirm, (show && setupMode) ? SW_SHOW : SW_HIDE);
+    if (m_btnSetupCreate) ShowWindow(m_btnSetupCreate, (show && setupMode) ? SW_SHOW : SW_HIDE);
+    if (m_btnSetupBack) ShowWindow(m_btnSetupBack, (show && setupMode) ? SW_SHOW : SW_HIDE);
+    (void)cmd;
 }
 
 void NativeDesktopApp::onSize(int width, int height) {
@@ -750,12 +826,22 @@ void NativeDesktopApp::onSize(int width, int height) {
     if (!m_isAuthenticated) {
         int cardW = 480;
         int cardH = m_loginErrorMessage.empty() ? 360 : 434;
+        if (m_authMode == AuthScreen::Setup) cardH = m_loginErrorMessage.empty() ? 520 : 594;
         int cardX = (m_windowWidth - cardW) / 2;
         int cardY = (m_windowHeight - cardH) / 2 + 10;
 
-        if (m_editEmail) MoveWindow(m_editEmail, cardX + 35, cardY + 100, cardW - 70, 36, TRUE);
-        if (m_editPassword) MoveWindow(m_editPassword, cardX + 35, cardY + 168, cardW - 70, 36, TRUE);
-        if (m_btnLogin) MoveWindow(m_btnLogin, cardX + 35, cardY + 220, cardW - 70, 42, TRUE);
+        if (m_authMode == AuthScreen::Setup) {
+            if (m_editSetupName) MoveWindow(m_editSetupName, cardX + 35, cardY + 100, cardW - 70, 34, TRUE);
+            if (m_editSetupEmail) MoveWindow(m_editSetupEmail, cardX + 35, cardY + 168, cardW - 70, 34, TRUE);
+            if (m_editSetupPass) MoveWindow(m_editSetupPass, cardX + 35, cardY + 236, cardW - 70, 34, TRUE);
+            if (m_editSetupConfirm) MoveWindow(m_editSetupConfirm, cardX + 35, cardY + 304, cardW - 70, 34, TRUE);
+            if (m_btnSetupCreate) MoveWindow(m_btnSetupCreate, cardX + 35, cardY + 356, cardW - 70, 42, TRUE);
+            if (m_btnSetupBack) MoveWindow(m_btnSetupBack, cardX + 35, cardY + 408, cardW - 70, 32, TRUE);
+        } else {
+            if (m_editEmail) MoveWindow(m_editEmail, cardX + 35, cardY + 100, cardW - 70, 36, TRUE);
+            if (m_editPassword) MoveWindow(m_editPassword, cardX + 35, cardY + 168, cardW - 70, 36, TRUE);
+            if (m_btnLogin) MoveWindow(m_btnLogin, cardX + 35, cardY + 220, cardW - 70, 42, TRUE);
+        }
     }
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
@@ -763,13 +849,10 @@ void NativeDesktopApp::onSize(int width, int height) {
 void NativeDesktopApp::onTimer() {
     m_animationTick++;
     // Refresh only every ~12s (60 ticks at ~200ms) and only when no modal takeover
-    // is active (prevents UI thread blocking during interactive session).
+    // is active. Phase 4: refresh runs on a worker thread (refreshDataAsync)
+    // so the UI thread never blocks on network I/O here.
     if (m_animationTick % 60 == 0 && !m_focusModalActive && !m_isRemoteControlActive) {
-        static std::atomic<bool> s_refreshInProgress{false};
-        if (!s_refreshInProgress.exchange(true)) {
-            refreshDataFromServices();
-            s_refreshInProgress.store(false);
-        }
+        refreshDataAsync();
     }
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
@@ -778,6 +861,19 @@ void NativeDesktopApp::onCommand(WPARAM wParam, LPARAM /*lParam*/) {
     int id = LOWORD(wParam);
     if (id == IDC_BTN_LOGIN) {
         performLogin();
+        return;
+    }
+    if (id == IDC_BTN_SETUP_CREATE) {
+        beginSetupAsync();
+        return;
+    }
+    if (id == IDC_BTN_SETUP_BACK) {
+        m_authMode = AuthScreen::Login;
+        m_loginErrorMessage.clear();
+        showLoginControls(true);
+        onSize(m_windowWidth, m_windowHeight);
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
     }
 }
 
@@ -795,91 +891,738 @@ void NativeDesktopApp::onCommand(WPARAM wParam, LPARAM /*lParam*/) {
 }
 
 void NativeDesktopApp::performLogin() {
-    wchar_t wEmail[256] = {};
-    wchar_t wPass[256] = {};
-    GetWindowTextW(m_editEmail, wEmail, 256);
-    GetWindowTextW(m_editPassword, wPass, 256);
+    // Phase 4: validate on the UI thread, execute network off-thread.
+    beginLoginAsync();
+}
 
-    char szEmail[256] = {};
-    char szPass[256] = {};
-    WideCharToMultiByte(CP_UTF8, 0, wEmail, -1, szEmail, 256, nullptr, nullptr);
-    WideCharToMultiByte(CP_UTF8, 0, wPass, -1, szPass, 256, nullptr, nullptr);
+bool NativeDesktopApp::isValidLoginEmail(const std::string& email) {
+    if (email.empty() || email.size() > 254) return false;
+    size_t at = email.find('@');
+    if (at == std::string::npos || at == 0 || at + 1 >= email.size()) return false;
+    size_t dot = email.find('.', at + 1);
+    if (dot == std::string::npos || dot + 1 >= email.size()) return false;
+    if (email.find(' ') != std::string::npos) return false;
+    return true;
+}
 
-    std::string email = szEmail;
-    std::string pass = szPass;
+std::string NativeDesktopApp::validateSetupInput(const std::string& fullName,
+                                                 const std::string& email,
+                                                 const std::string& pass,
+                                                 const std::string& confirm) {
+    if (fullName.empty()) return "Please enter the administrator display name.";
+    if (!isValidLoginEmail(email)) return "Please enter a valid administrator email address.";
+    if (pass.size() < 8) return "Administrator password must be at least 8 characters long.";
+    bool hasLetter = false, hasDigitOrSpecial = false;
+    for (char c : pass) {
+        if (std::isalpha(static_cast<unsigned char>(c))) hasLetter = true;
+        else hasDigitOrSpecial = true;
+    }
+    if (!hasLetter || !hasDigitOrSpecial)
+        return "Administrator password must contain both letters and digits or special characters.";
+    if (pass != confirm) return "Administrator passwords do not match.";
+    return "";
+}
 
+std::string NativeDesktopApp::mapLoginError(const std::string& raw) {
+    if (raw.find("TLS") != std::string::npos ||
+        raw.find("certificate") != std::string::npos ||
+        raw.find("Certificate") != std::string::npos ||
+        raw.find("OpenSSL") != std::string::npos) {
+        return "Secure connection failed (TLS certificate error): " + raw;
+    }
+    if (raw.find("resolve") != std::string::npos ||
+        raw.find("connect") != std::string::npos ||
+        raw.find("Empty response") != std::string::npos ||
+        raw.find("Failed to send") != std::string::npos ||
+        raw.find("Unreachable") != std::string::npos ||
+        raw.find("refused") != std::string::npos) {
+        return "Server unreachable: " + raw;
+    }
+    if (raw.find("ACCOUNT_DISABLED") != std::string::npos)
+        return "Account has been disabled or deactivated by administrator.";
+    if (raw.find("Invalid email or password") != std::string::npos ||
+        raw.find("INVALID_CREDENTIALS") != std::string::npos)
+        return "Invalid email or password.";
+    if (raw.size() > 220) return raw.substr(0, 220) + "...";
+    return raw;
+}
+
+std::wstring NativeDesktopApp::connectionStateLine() const {
+    // Phase 4: five distinct states — never equate a configured endpoint with
+    // a reachable or secure server. All reads are cached (no blocking I/O).
+    std::string host = KmsApiClient::instance().getServerHost();
+    uint16_t port = KmsApiClient::instance().getServerPort();
+    bool tls = KmsApiClient::instance().isTlsEnabled();
+    bool reachable = KmsApiClient::instance().wasServerOnline();
+    std::string lastErr = KmsApiClient::instance().getLastConnectionError();
+    bool authed = m_isAuthenticated;
+    std::string ep = host + ":" + std::to_string(port);
+    std::string reach = reachable ? "Reachable" : "Unreachable";
+    std::string sec = tls ? "TLS-ON (verified)" : "TLS-OFF (plain HTTP)";
+    if (!reachable && (lastErr.find("TLS") != std::string::npos ||
+                       lastErr.find("certificate") != std::string::npos))
+        sec = "TLS-FAILED";
+    std::string auth = authed ? ("Auth:" + m_authRoleString + "/" + m_authEmail) : "Auth: signed-out";
+    std::string sess = authed ? "Session: active" : "Session: none";
+    std::string line = "Cfg:" + ep + " | " + reach + " | " + sec + " | " + auth + " | " + sess;
+    if (!reachable && !lastErr.empty()) line += " (" + lastErr.substr(0, 64) + ")";
+    return std::wstring(line.begin(), line.end());
+}
+
+// ================= Phase 5: admin list views + validation =================
+
+void NativeDesktopApp::markDataFresh() {
+    m_dataStale = false;
+    m_staleReason.clear();
+}
+
+void NativeDesktopApp::markDataStale(const std::string& reason) {
+    m_dataStale = true;
+    m_staleReason = reason;
+}
+
+void NativeDesktopApp::refreshAfterConflict() {
+    // Phase 5: a 409 means our snapshot lost a race — refresh before retry.
+    refreshDataAsync();
+}
+
+static std::string toLowerCopy(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+static bool matchesSearch(const std::string& haystack, const std::string& needleLower) {
+    if (needleLower.empty()) return true;
+    return toLowerCopy(haystack).find(needleLower) != std::string::npos;
+}
+
+std::vector<UserModel> NativeDesktopApp::filteredUsers(core::UserRole role, const AdminListView& view) const {
+    std::string needle = toLowerCopy(view.search);
+    std::vector<UserModel> out;
+    for (const auto& u : m_cachedUsers) {
+        if (u.role != role) continue;
+        if (view.statusFilter == 1 && !u.isActive) continue;
+        if (view.statusFilter == 2 && u.isActive) continue;
+        if (!needle.empty() && !matchesSearch(u.email, needle) && !matchesSearch(u.fullName, needle) &&
+            !matchesSearch(u.username, needle) && !matchesSearch(u.registrationNumber, needle) &&
+            !matchesSearch(u.department, needle))
+            continue;
+        out.push_back(u);
+    }
+    auto cmpEmail = [](const UserModel& a, const UserModel& b) { return toLowerCopy(a.email) < toLowerCopy(b.email); };
+    auto cmpName = [](const UserModel& a, const UserModel& b) { return toLowerCopy(a.fullName) < toLowerCopy(b.fullName); };
+    auto cmpReg = [](const UserModel& a, const UserModel& b) { return toLowerCopy(a.registrationNumber) < toLowerCopy(b.registrationNumber); };
+    auto apply = [&](auto cmp) {
+        std::sort(out.begin(), out.end(), cmp);
+        if (!view.ascending) std::reverse(out.begin(), out.end());
+    };
+    switch (view.sortKey) {
+    case 1: apply(cmpName); break;
+    case 2: apply(cmpReg); break;
+    default: apply(cmpEmail); break;
+    }
+    return out;
+}
+
+std::vector<ClassModel> NativeDesktopApp::filteredClasses(const AdminListView& view) const {
+    std::string needle = toLowerCopy(view.search);
+    std::vector<ClassModel> out;
+    for (const auto& c : m_cachedClasses) {
+        if (!needle.empty() && !matchesSearch(c.courseCode, needle) && !matchesSearch(c.courseName, needle) &&
+            !matchesSearch(c.section, needle) && !matchesSearch(c.labRoom, needle) &&
+            !matchesSearch(c.assignedFacultyName, needle) && !matchesSearch(c.assignedFacultyEmail, needle))
+            continue;
+        out.push_back(c);
+    }
+    auto apply = [&](auto cmp) {
+        std::sort(out.begin(), out.end(), cmp);
+        if (!view.ascending) std::reverse(out.begin(), out.end());
+    };
+    switch (view.sortKey) {
+    case 1:
+        apply([](const ClassModel& a, const ClassModel& b) { return toLowerCopy(a.courseName) < toLowerCopy(b.courseName); });
+        break;
+    case 2:
+        apply([](const ClassModel& a, const ClassModel& b) { return toLowerCopy(a.section) < toLowerCopy(b.section); });
+        break;
+    default:
+        apply([](const ClassModel& a, const ClassModel& b) { return toLowerCopy(a.courseCode) < toLowerCopy(b.courseCode); });
+        break;
+    }
+    return out;
+}
+
+std::vector<UiStationCard> NativeDesktopApp::filteredStations(const AdminListView& view) const {
+    std::string needle = toLowerCopy(view.search);
+    std::vector<UiStationCard> out;
+    for (const auto& s : m_stations) {
+        if (view.statusFilter == 1 && !s.isOnline) continue;
+        if (view.statusFilter == 2 && s.isOnline) continue;
+        if (!needle.empty() && !matchesSearch(s.hostname, needle) && !matchesSearch(s.deviceId, needle) &&
+            !matchesSearch(s.ipAddress, needle) && !matchesSearch(s.macAddress, needle) &&
+            !matchesSearch(s.studentName, needle) && !matchesSearch(s.studentReg, needle))
+            continue;
+        out.push_back(s);
+    }
+    auto apply = [&](auto cmp) {
+        std::sort(out.begin(), out.end(), cmp);
+        if (!view.ascending) std::reverse(out.begin(), out.end());
+    };
+    switch (view.sortKey) {
+    case 1:
+        apply([](const UiStationCard& a, const UiStationCard& b) { return toLowerCopy(a.hostname) < toLowerCopy(b.hostname); });
+        break;
+    case 2:
+        apply([](const UiStationCard& a, const UiStationCard& b) { return toLowerCopy(a.ipAddress) < toLowerCopy(b.ipAddress); });
+        break;
+    default:
+        apply([](const UiStationCard& a, const UiStationCard& b) {
+            bool aHas = !a.studentName.empty() && a.studentName != "Unassigned";
+            bool bHas = !b.studentName.empty() && b.studentName != "Unassigned";
+            if (aHas != bHas) return aHas > bHas;
+            return toLowerCopy(a.studentName) < toLowerCopy(b.studentName);
+        });
+        break;
+    }
+    return out;
+}
+
+std::vector<AuditModel> NativeDesktopApp::filteredAudits(const AdminListView& view) const {
+    std::string needle = toLowerCopy(view.search);
+    std::vector<AuditModel> out;
+    for (const auto& a : m_cachedAudits) {
+        if (!needle.empty() && !matchesSearch(a.action, needle) && !matchesSearch(a.userId, needle) &&
+            !matchesSearch(a.details, needle) && !matchesSearch(a.status, needle))
+            continue;
+        out.push_back(a);
+    }
+    if (!view.ascending) std::reverse(out.begin(), out.end());
+    return out;
+}
+
+bool NativeDesktopApp::isValidMacAddress(const std::string& mac) {
+    if (mac.empty()) return true; // optional field; emptiness is valid
+    std::string compact;
+    for (char c : mac) {
+        if (c == ':' || c == '-' || c == ' ') continue;
+        if (!std::isxdigit(static_cast<unsigned char>(c))) return false;
+        compact.push_back(c);
+    }
+    return compact.size() == 12;
+}
+
+std::string NativeDesktopApp::validateUserForm(const std::string& email, const std::string& password,
+                                              bool passwordRequired, const std::string& regNo) {
+    if (!isValidLoginEmail(email)) return "Please enter a valid Karunya Mail Address.";
+    if (passwordRequired || !password.empty()) {
+        if (password.size() < 8) return "Password must be at least 8 characters long.";
+        bool hasLetter = false, hasDigitOrSpecial = false;
+        for (char c : password) {
+            if (std::isalpha(static_cast<unsigned char>(c))) hasLetter = true;
+            else hasDigitOrSpecial = true;
+        }
+        if (!hasLetter || !hasDigitOrSpecial)
+            return "Password must contain both letters and digits or special characters.";
+    }
+    if (!regNo.empty() && regNo.size() > 64) return "Registration number is too long.";
+    return "";
+}
+
+std::string NativeDesktopApp::validateClassForm(const std::string& courseCode, const std::string& courseName) {
+    auto trim = [](std::string s) {
+        size_t b = s.find_first_not_of(" \t\r\n");
+        size_t e = s.find_last_not_of(" \t\r\n");
+        if (b == std::string::npos) return std::string{};
+        return s.substr(b, e - b + 1);
+    };
+    if (trim(courseCode).empty()) return "Course code is required.";
+    if (trim(courseName).empty()) return "Course name is required.";
+    if (trim(courseCode).size() > 32) return "Course code is too long (max 32).";
+    return "";
+}
+
+
+// Phase 4 completion message IDs (private to this translation unit).
+static constexpr UINT WM_KMS_LOGIN_DONE = WM_APP + 101;
+static constexpr UINT WM_KMS_SETUP_DONE = WM_APP + 102;
+static constexpr UINT WM_KMS_REFRESH_DONE = WM_APP + 103;
+static constexpr UINT WM_KMS_HEALTH_DONE = WM_APP + 104;
+
+struct KmsLoginDone {
+    bool ok{false};
+    bool requiresSetup{false};
+    AuthModel auth;
+    std::string error;
+};
+
+struct KmsSetupDone {
+    bool ok{false};
+    std::string error;
+    std::string email;
+};
+
+struct KmsRefreshDone {
+    bool ok{false};
+    std::vector<UserModel> users;
+    std::vector<ClassModel> classes;
+    std::vector<AuditModel> audits;
+    std::vector<SessionModel> sessions;
+    std::vector<UiStationCard> stations;
+    std::vector<std::string> gridIds;
+    api::StudentActiveSessionModel studentSession;
+    bool studentSessionValid{false};
+    // Phase 5: per-source failure flags — existing data stays visible but is
+    // labeled stale instead of being silently kept or wiped.
+    bool devicesFailed{false};
+    bool usersFailed{false};
+    bool classesFailed{false};
+    bool auditsFailed{false};
+    bool sessionsFailed{false};
+    std::string firstError;
+};
+
+struct KmsHealthDone {
+    bool ok{false};
+    bool requiresSetup{false};
+    std::string error;
+};
+
+static std::string readEditUtf8(HWND hEdit) {
+    if (!hEdit) return "";
+    wchar_t w[512] = {};
+    GetWindowTextW(hEdit, w, 512);
+    char b[1024] = {};
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, b, 1024, nullptr, nullptr);
+    std::string s = b;
+    size_t a = s.find_first_not_of(" \t\r\n");
+    size_t z = s.find_last_not_of(" \t\r\n");
+    if (a == std::string::npos) return "";
+    return s.substr(a, z - a + 1);
+}
+
+void NativeDesktopApp::beginLoginAsync() {
+    if (m_isAuthenticated) return;
+    if (m_loginInProgress.load()) {
+        m_loginErrorMessage = "Sign-in already in progress — please wait.";
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+    if (!m_loginGuard.tryAcquire()) {
+        m_loginErrorMessage = "Sign-in already in progress — please wait.";
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+    std::string email = readEditUtf8(m_editEmail);
+    std::string pass = readEditUtf8(m_editPassword);
     if (email.empty() || pass.empty()) {
+        m_loginGuard.release();
         m_loginErrorMessage = "Please enter both Karunya Mail Address and Password.";
         onSize(m_windowWidth, m_windowHeight);
         InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
     }
-
-    // Connect via authoritative KMS API Client (Rule 4, 18, 19)
-    auto healthRes = KmsApiClient::instance().checkHealth();
-    if (healthRes.isOk() && healthRes.value().requiresSetup) {
-        // If server is brand new and requires setup, register initial admin
-        auto setupRes = KmsApiClient::instance().setupAdmin(email, email, pass, "System Administrator");
-        if (!setupRes.isOk()) {
-            m_loginErrorMessage = "First-run setup failed: " + setupRes.error();
-            onSize(m_windowWidth, m_windowHeight);
-            InvalidateRect(m_hwnd, nullptr, FALSE);
+    if (!isValidLoginEmail(email)) {
+        m_loginGuard.release();
+        m_loginErrorMessage = "Please enter a valid Karunya Mail Address.";
+        onSize(m_windowWidth, m_windowHeight);
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+    m_loginInProgress.store(true);
+    m_loginErrorMessage = "Signing in — contacting authoritative server...";
+    if (m_btnLogin) {
+        SetWindowTextW(m_btnLogin, L"Signing in...");
+        EnableWindow(m_btnLogin, FALSE);
+    }
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+    HWND target = m_hwnd;
+    std::thread([target, email, pass]() {
+        auto* done = new KmsLoginDone();
+        // Health first: a fresh server reports requiresSetup. The client must
+        // NOT create the admin invisibly — it only reports the mode switch.
+        auto health = KmsApiClient::instance().checkHealth();
+        if (health.isOk() && health.value().requiresSetup) {
+            done->ok = false;
+            done->requiresSetup = true;
+            PostMessageW(target, WM_KMS_LOGIN_DONE, 0, reinterpret_cast<LPARAM>(done));
             return;
         }
-    }
+        auto loginRes = KmsApiClient::instance().login(email, pass);
+        if (!loginRes.isOk()) {
+            done->ok = false;
+            done->error = loginRes.error();
+            // Surface first-run mode when the server is fresh but the health
+            // probe raced setup state.
+            if (done->error.find("requiresSetup") != std::string::npos ||
+                done->error.find("setup-admin") != std::string::npos)
+                done->requiresSetup = true;
+            PostMessageW(target, WM_KMS_LOGIN_DONE, 0, reinterpret_cast<LPARAM>(done));
+            return;
+        }
+        // Phase 4: refresh authoritative user/session data after login — the
+        // login payload alone is not trusted for role/profile display.
+        auto meRes = KmsApiClient::instance().getMe();
+        if (meRes.isOk()) {
+            done->ok = true;
+            done->auth = meRes.value();
+            if (done->auth.token.empty()) done->auth.token = loginRes.value().token;
+            if (done->auth.role == core::UserRole::Unknown) done->auth.role = loginRes.value().role;
+        } else {
+            // getMe failed but login succeeded: keep the login record rather
+            // than failing closed on a transient profile read, unless the
+            // session itself is dead (401 flags expiry).
+            if (KmsApiClient::instance().consumeSessionExpired()) {
+                done->ok = false;
+                done->error = "Session expired immediately after login. Please sign in again.";
+            } else {
+                done->ok = true;
+                done->auth = loginRes.value();
+            }
+        }
+        PostMessageW(target, WM_KMS_LOGIN_DONE, 0, reinterpret_cast<LPARAM>(done));
+    }).detach();
+}
 
-    auto loginRes = KmsApiClient::instance().login(email, pass);
-    if (!loginRes.isOk()) {
-        m_loginErrorMessage = loginRes.error();
+void NativeDesktopApp::handleLoginDone(WPARAM /*wParam*/, LPARAM lParam) {
+    std::unique_ptr<KmsLoginDone> done(reinterpret_cast<KmsLoginDone*>(lParam));
+    m_loginGuard.release();
+    m_loginInProgress.store(false);
+    if (m_btnLogin) {
+        SetWindowTextW(m_btnLogin, L"Sign In to KMS");
+        EnableWindow(m_btnLogin, TRUE);
+    }
+    if (!done) {
+        m_loginErrorMessage = "Sign-in failed (internal error).";
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+    if (done->requiresSetup) {
+        m_requiresSetup = true;
+        m_authMode = AuthScreen::Setup;
+        m_loginErrorMessage = "First-run setup required: create the initial administrator account.";
+        if (m_editSetupEmail && readEditUtf8(m_editSetupEmail).empty() && m_editEmail) {
+            std::string prev = readEditUtf8(m_editEmail);
+            if (!prev.empty()) {
+                std::wstring w(prev.begin(), prev.end());
+                SetWindowTextW(m_editSetupEmail, w.c_str());
+            }
+        }
+        showLoginControls(true);
+        onSize(m_windowWidth, m_windowHeight);
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+    if (!done->ok) {
+        m_loginErrorMessage = mapLoginError(done->error);
         m_serverHost = KmsApiClient::instance().getServerHost() + ":" + std::to_string(KmsApiClient::instance().getServerPort());
         onSize(m_windowWidth, m_windowHeight);
         InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
     }
+    applyLoginSuccess(done->auth);
+}
 
-    auto sess = loginRes.value();
+void NativeDesktopApp::applyLoginSuccess(const AuthModel& authoritative) {
+    // Success is only displayed here — i.e. after the server authenticated.
+    if (authoritative.role == core::UserRole::Unknown) {
+        m_loginErrorMessage = "Your account has no supported KMS role.";
+        KmsApiClient::instance().clearAuth();
+        onSize(m_windowWidth, m_windowHeight);
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+    if (!authoritative.isActive) {
+        m_loginErrorMessage = "Account has been disabled or deactivated by administrator.";
+        KmsApiClient::instance().clearAuth();
+        onSize(m_windowWidth, m_windowHeight);
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
     m_isAuthenticated = true;
-    m_userRole = sess.role;
-    m_authEmail = sess.email.empty() ? sess.username : sess.email;
-    m_authFullName = sess.fullName.empty() ? m_authEmail : sess.fullName;
-    m_authRoleString = core::roleToString(sess.role);
-    m_authToken = sess.token;
+    m_userRole = authoritative.role;
+    m_authEmail = authoritative.email.empty() ? authoritative.username : authoritative.email;
+    m_authFullName = authoritative.fullName.empty() ? m_authEmail : authoritative.fullName;
+    m_authRoleString = core::roleToString(authoritative.role);
+    m_authToken = authoritative.token;
     m_loginErrorMessage.clear();
+    m_authMode = AuthScreen::Login;
+    m_requiresSetup = false;
+    markDataFresh();
     m_facultyPageIndex = m_studentPageIndex = m_classPageIndex = 0;
     m_auditPageIndex = m_devicePageIndex = 0;
     m_facultyStudentsPageIndex = m_handRaisePageIndex = 0;
+    m_pendingLogoutNotice.clear();
+    // Never leave the password in the edit control after authentication.
+    if (m_editPassword) SetWindowTextW(m_editPassword, L"");
     showLoginControls(false);
-
-    refreshDataFromServices();
+    // Role navigation loads from the authoritative role recorded above;
+    // data populates asynchronously so the window never freezes.
+    refreshDataAsync();
     // Phase 2 (KMS-D-012): a forced-change flag blocks the dashboard until
     // the password is actually rotated.
-    if (m_isAuthenticated && sess.mustChangePassword) {
+    if (authoritative.mustChangePassword) {
         promptChangePasswordModal();
     }
     onSize(m_windowWidth, m_windowHeight);
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
+void NativeDesktopApp::beginSetupAsync() {
+    if (m_isAuthenticated) return;
+    if (m_loginInProgress.load() || !m_setupGuard.tryAcquire()) {
+        m_loginErrorMessage = "Setup already in progress — please wait.";
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+    std::string name = readEditUtf8(m_editSetupName);
+    std::string email = readEditUtf8(m_editSetupEmail);
+    std::string pass = readEditUtf8(m_editSetupPass);
+    std::string confirm = readEditUtf8(m_editSetupConfirm);
+    std::string validation = validateSetupInput(name, email, pass, confirm);
+    if (!validation.empty()) {
+        m_setupGuard.release();
+        m_loginErrorMessage = validation;
+        onSize(m_windowWidth, m_windowHeight);
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+    m_loginInProgress.store(true);
+    m_loginErrorMessage = "Creating initial administrator...";
+    if (m_btnSetupCreate) {
+        SetWindowTextW(m_btnSetupCreate, L"Creating...");
+        EnableWindow(m_btnSetupCreate, FALSE);
+    }
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+    HWND target = m_hwnd;
+    std::thread([target, name, email, pass]() {
+        auto* done = new KmsSetupDone();
+        done->email = email;
+        auto res = KmsApiClient::instance().setupAdmin(email, email, pass, name);
+        done->ok = res.isOk();
+        if (!res.isOk()) done->error = res.error();
+        PostMessageW(target, WM_KMS_SETUP_DONE, 0, reinterpret_cast<LPARAM>(done));
+    }).detach();
+}
+
+void NativeDesktopApp::handleSetupDone(WPARAM /*wParam*/, LPARAM lParam) {
+    std::unique_ptr<KmsSetupDone> done(reinterpret_cast<KmsSetupDone*>(lParam));
+    m_setupGuard.release();
+    m_loginInProgress.store(false);
+    if (m_btnSetupCreate) {
+        SetWindowTextW(m_btnSetupCreate, L"Create Administrator");
+        EnableWindow(m_btnSetupCreate, TRUE);
+    }
+    if (!done) {
+        m_loginErrorMessage = "First-run setup failed (internal error).";
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+    if (!done->ok) {
+        // Server locks repeat setup with 403 — surface it, never retry blindly.
+        if (done->error.find("already") != std::string::npos ||
+            done->error.find("locked") != std::string::npos ||
+            done->error.find("exists") != std::string::npos) {
+            m_authMode = AuthScreen::Login;
+            m_requiresSetup = false;
+            m_loginErrorMessage = "Setup already completed. Please sign in with the administrator account.";
+        } else {
+            m_loginErrorMessage = "First-run setup failed: " + mapLoginError(done->error);
+        }
+        showLoginControls(true);
+        onSize(m_windowWidth, m_windowHeight);
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+    m_authMode = AuthScreen::Login;
+    m_requiresSetup = false;
+    m_loginErrorMessage = "Administrator created. Please sign in.";
+    if (m_editEmail && !done->email.empty()) {
+        std::wstring w(done->email.begin(), done->email.end());
+        SetWindowTextW(m_editEmail, w.c_str());
+    }
+    if (m_editSetupPass) SetWindowTextW(m_editSetupPass, L"");
+    if (m_editSetupConfirm) SetWindowTextW(m_editSetupConfirm, L"");
+    showLoginControls(true);
+    onSize(m_windowWidth, m_windowHeight);
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void NativeDesktopApp::probeSetupAsync() {
+    if (!m_healthGuard.tryAcquire()) return;
+    HWND target = m_hwnd;
+    std::thread([target]() {
+        auto* done = new KmsHealthDone();
+        auto res = KmsApiClient::instance().checkHealth();
+        done->ok = res.isOk();
+        if (res.isOk()) done->requiresSetup = res.value().requiresSetup;
+        else done->error = res.error();
+        PostMessageW(target, WM_KMS_HEALTH_DONE, 0, reinterpret_cast<LPARAM>(done));
+    }).detach();
+}
+
+void NativeDesktopApp::handleHealthProbeDone(WPARAM /*wParam*/, LPARAM lParam) {
+    std::unique_ptr<KmsHealthDone> done(reinterpret_cast<KmsHealthDone*>(lParam));
+    m_healthGuard.release();
+    if (!done || !done->ok) return;
+    if (done->requiresSetup && !m_isAuthenticated) {
+        m_requiresSetup = true;
+        m_authMode = AuthScreen::Setup;
+        m_loginErrorMessage = "First-run setup required: create the initial administrator account.";
+        showLoginControls(true);
+        onSize(m_windowWidth, m_windowHeight);
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
+}
+
+void NativeDesktopApp::refreshDataAsync() {
+    if (!m_isAuthenticated) return;
+    if (!m_refreshGuard.tryAcquire()) return;
+    HWND target = m_hwnd;
+    core::UserRole role = m_userRole;
+    std::thread([target, role]() {
+        auto* done = new KmsRefreshDone();
+        auto noteFailure = [&](bool& flag, const std::string& err) {
+            flag = true;
+            if (done->firstError.empty()) done->firstError = err;
+        };
+        auto devRes = KmsApiClient::instance().fetchDevices();
+        if (devRes.isOk()) {
+            for (const auto& d : devRes.value()) {
+                UiStationCard card;
+                card.deviceId = d.deviceId;
+                card.hostname = d.hostname;
+                card.ipAddress = d.currentIp;
+                card.macAddress = d.macAddress;
+                card.osInfo = d.os;
+                card.studentName = d.assignedSeat.empty() ? "Unassigned" : d.assignedSeat;
+                card.studentReg = d.assignedSeat.empty() ? "Unassigned" : d.assignedSeat;
+                card.isOnline = (d.status == "Online" || d.status == "InSession" || d.status == "Approved");
+                if (d.status == "Offline") card.isOnline = false;
+                card.isLocked = (d.status == "Disabled");
+                card.handRaised = false;
+                card.canInjectMouse = d.canInjectMouse;
+                card.canInjectKeyboard = d.canInjectKeyboard;
+                done->stations.push_back(card);
+                if (!card.deviceId.empty()) done->gridIds.push_back(card.deviceId);
+            }
+            std::sort(done->stations.begin(), done->stations.end(), [](const UiStationCard& a, const UiStationCard& b) {
+                bool aHasSeat = !a.studentName.empty() && a.studentName != "Unassigned";
+                bool bHasSeat = !b.studentName.empty() && b.studentName != "Unassigned";
+                if (aHasSeat && bHasSeat) {
+                    if (a.studentName != b.studentName) return a.studentName < b.studentName;
+                } else if (aHasSeat) return true;
+                else if (bHasSeat) return false;
+                return a.hostname < b.hostname;
+            });
+            done->ok = true;
+        } else {
+            noteFailure(done->devicesFailed, devRes.error());
+        }
+        auto userRes = KmsApiClient::instance().fetchUsers();
+        if (userRes.isOk()) done->users = userRes.value();
+        else noteFailure(done->usersFailed, userRes.error());
+        auto classRes = KmsApiClient::instance().fetchClasses();
+        if (classRes.isOk()) done->classes = classRes.value();
+        else noteFailure(done->classesFailed, classRes.error());
+        auto auditRes = KmsApiClient::instance().fetchAuditLogs(50);
+        if (auditRes.isOk()) done->audits = auditRes.value();
+        else noteFailure(done->auditsFailed, auditRes.error());
+        auto sessRes = KmsApiClient::instance().fetchSessions();
+        if (sessRes.isOk()) done->sessions = sessRes.value();
+        else noteFailure(done->sessionsFailed, sessRes.error());
+        if (role == core::UserRole::Student) {
+            auto stuSess = KmsApiClient::instance().fetchStudentActiveSession();
+            if (stuSess.isOk()) {
+                done->studentSession = stuSess.value();
+                done->studentSessionValid = true;
+            }
+        }
+        PostMessageW(target, WM_KMS_REFRESH_DONE, 0, reinterpret_cast<LPARAM>(done));
+    }).detach();
+}
+
+void NativeDesktopApp::handleRefreshDone(WPARAM /*wParam*/, LPARAM lParam) {
+    std::unique_ptr<KmsRefreshDone> done(reinterpret_cast<KmsRefreshDone*>(lParam));
+    m_refreshGuard.release();
+    if (!done) return;
+    // A 401 on any token-bearing call flags a dead session — force logout
+    // rather than lingering on stale data.
+    checkSessionExpiry();
+    if (!m_isAuthenticated) return;
+    if (!done->stations.empty() || done->ok) {
+        m_stations.swap(done->stations);
+        api::FrameRefreshManager::instance().setGridDevices(done->gridIds);
+    }
+    if (!done->users.empty()) m_cachedUsers = std::move(done->users);
+    if (!done->classes.empty()) m_cachedClasses = std::move(done->classes);
+    if (!done->audits.empty()) m_cachedAudits = std::move(done->audits);
+    if (!done->sessions.empty()) m_cachedSessions = std::move(done->sessions);
+    // Phase 5: keep existing data visible on failure, but label it stale.
+    if (done->devicesFailed || done->usersFailed || done->classesFailed ||
+        done->auditsFailed || done->sessionsFailed) {
+        markDataStale(done->firstError.empty() ? "refresh failed" : done->firstError);
+    } else {
+        markDataFresh();
+    }
+    if (done->studentSessionValid) {
+        m_studentSession = done->studentSession;
+        m_ruleClipboardLocked = m_studentSession.blockClipboard;
+        m_ruleAppSwitchLocked = m_studentSession.blockAppSwitching;
+    }
+    checkSessionExpiry();
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void NativeDesktopApp::applyLogoutCleanup(const char* /*noticeOrNull*/) {
+    m_isAuthenticated = false;
+    m_userRole = core::UserRole::Unknown;
+    m_authEmail.clear();
+    m_authFullName.clear();
+    m_authRoleString.clear();
+    m_authToken.clear();
+    m_loginErrorMessage.clear();
+    m_authMode = AuthScreen::Login;
+    m_requiresSetup = false;
+    m_loginInProgress.store(false);
+    m_focusModalActive = false;
+    m_focusStationIndex = -1;
+    m_isRemoteControlActive = false;
+    m_takeoverLeftDown = m_takeoverRightDown = m_takeoverMiddleDown = false;
+    m_stations.clear();
+    m_cachedUsers.clear();
+    m_cachedClasses.clear();
+    m_cachedAudits.clear();
+    m_cachedSessions.clear();
+    m_studentSession = api::StudentActiveSessionModel{};
+    m_studentHandRaised = false;
+    m_pendingLogoutNotice.clear();
+    markDataFresh();
+    m_activeAdminTab = AdminTab::FacultyData;
+    m_activeFacultyTab = FacultyTab::LiveGrid;
+    m_activeStudentTab = StudentTab::ActiveSession;
+    m_facultyPageIndex = m_studentPageIndex = m_classPageIndex = 0;
+    m_auditPageIndex = m_devicePageIndex = 0;
+    m_facultyStudentsPageIndex = m_handRaisePageIndex = 0;
+    m_scrollOffsetY = 0;
+    api::FrameRefreshManager::instance().clearFocusedDevice();
+}
+
 void NativeDesktopApp::performLogout() {
+    // Phase 4: best-effort server invalidation, then wipe ALL sensitive
+    // in-memory state so no stale screen/data survives logout or role change.
     if (m_isAuthenticated) {
         (void)KmsApiClient::instance().recordEvent(
             m_authEmail, m_userRole, "LOGOUT", "SUCCESS",
             "Native desktop logout: " + m_authEmail, "", "127.0.0.1"
         );
     }
-    m_isAuthenticated = false;
-    m_userRole = core::UserRole::Unknown;
-    m_authEmail.clear();
-    m_authFullName.clear();
-    m_authRoleString.clear();
-    m_loginErrorMessage.clear();
-    m_focusModalActive = false;
-    m_isRemoteControlActive = false;
-    m_takeoverLeftDown = m_takeoverRightDown = m_takeoverMiddleDown = false;
-    m_stations.clear();
-    api::FrameRefreshManager::instance().clearFocusedDevice();
     (void)KmsApiClient::instance().logout();
     KmsApiClient::instance().clearAuth();
+    if (m_editPassword) SetWindowTextW(m_editPassword, L"");
+    if (m_editSetupPass) SetWindowTextW(m_editSetupPass, L"");
+    if (m_editSetupConfirm) SetWindowTextW(m_editSetupConfirm, L"");
+    applyLogoutCleanup(nullptr);
 
     showLoginControls(true);
     onSize(m_windowWidth, m_windowHeight);
@@ -1173,10 +1916,11 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
     if (!m_isAuthenticated) {
         int cardW = 480;
         int cardH = m_loginErrorMessage.empty() ? 360 : 434;
+        if (m_authMode == AuthScreen::Setup) cardH = m_loginErrorMessage.empty() ? 520 : 594;
         int cardX = (m_windowWidth - cardW) / 2;
         int cardY = (m_windowHeight - cardH) / 2 + 10;
 
-        RECT settingsBtnRc = {cardX + 35, cardY + 308, cardX + cardW - 35, cardY + 342};
+        RECT settingsBtnRc = {cardX + 35, cardY + cardH - 86, cardX + cardW - 35, cardY + cardH - 52};
         if (x >= settingsBtnRc.left && x <= settingsBtnRc.right && y >= settingsBtnRc.top && y <= settingsBtnRc.bottom) {
             promptServerSettingsModal();
             return;
@@ -1318,8 +2062,17 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
                 promptBulkImportFacultyModal();
                 return;
             }
-            auto facultiesRes = KmsApiClient::instance().getUsersByRole(core::UserRole::Faculty);
-            auto faculties = facultiesRes.valueOr({});
+            if (x >= 400 && x <= 570 && y >= 115 && y <= 150) {
+                promptFacultyListView();
+                return;
+            }
+            // Phase 4: hit-test against the cached snapshot — tab clicks and row
+            // clicks must never issue network I/O (no UI freeze) and switching
+            // tabs performs no action at all (destructive actions live only
+            // behind explicit modal confirmations).
+            // Phase 5: same search/filter/sort view as the render path, so the
+            // clicked row maps to the same stable userId the operator sees.
+            std::vector<UserModel> faculties = filteredUsers(core::UserRole::Faculty, m_facultyView);
             const size_t pageSize = 12;
             size_t startIdx = clampListPage(m_facultyPageIndex, faculties.size(), pageSize);
             size_t endIdx = (std::min)(startIdx + pageSize, faculties.size());
@@ -1352,8 +2105,13 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
                 promptBulkImportStudentModal();
                 return;
             }
-            auto studentsRes = KmsApiClient::instance().getUsersByRole(core::UserRole::Student);
-            auto students = studentsRes.valueOr({});
+            if (x >= 400 && x <= 570 && y >= 115 && y <= 150) {
+                promptStudentListView();
+                return;
+            }
+            // Phase 4: cached hit-test (see FacultyData above).
+            // Phase 5: same filtered view as render path.
+            std::vector<UserModel> students = filteredUsers(core::UserRole::Student, m_studentView);
             const size_t pageSize = 12;
             size_t startIdx = clampListPage(m_studentPageIndex, students.size(), pageSize);
             size_t endIdx = (std::min)(startIdx + pageSize, students.size());
@@ -1390,8 +2148,13 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
                 promptAssignStudentModal();
                 return;
             }
-            auto classesRes = KmsApiClient::instance().getAllClasses();
-            auto classes = classesRes.valueOr({});
+            if (x >= 530 && x <= 700 && y >= 115 && y <= 150) {
+                promptClassListView();
+                return;
+            }
+            // Phase 4: cached hit-test (no network on the click path).
+            // Phase 5: same filtered view as render path.
+            std::vector<ClassModel> classes = filteredClasses(m_classView);
             const size_t pageSize = 10;
             size_t startIdx = clampListPage(m_classPageIndex, classes.size(), pageSize);
             size_t endIdx = (std::min)(startIdx + pageSize, classes.size());
@@ -1420,22 +2183,29 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
                 return;
             }
         } else if (m_activeAdminTab == AdminTab::DeviceRegistry) {
-            if (x >= 190 && x <= 340 && y >= 115 && y <= 150) {
+            if (x >= 240 && x <= 390 && y >= 115 && y <= 145) {
                 promptRegisterDeviceModal();
                 return;
             }
-            if (x >= 350 && x <= 480 && y >= 115 && y <= 150) {
-                refreshDataFromServices();
+            if (x >= 400 && x <= 530 && y >= 115 && y <= 145) {
+                refreshDataAsync();
                 InvalidateRect(m_hwnd, nullptr, FALSE);
                 return;
             }
-            if (x >= 490 && x <= 680 && y >= 115 && y <= 150) {
+            if (x >= 540 && x <= 700 && y >= 115 && y <= 145) {
                 promptClearTestDevicesModal();
                 return;
             }
+            if (x >= 710 && x <= 860 && y >= 115 && y <= 145) {
+                promptDeviceListView();
+                return;
+            }
 
+            // Phase 5: same filtered view as the render path — stable
+            // deviceId targets, never visible row indices.
+            std::vector<UiStationCard> stations = filteredStations(m_deviceView);
             const size_t pageSize = 10;
-            size_t totalCount = m_stations.size();
+            size_t totalCount = stations.size();
             size_t totalPages = (totalCount + pageSize - 1) / pageSize;
             if (totalPages == 0) totalPages = 1;
             if (m_devicePageIndex >= static_cast<int>(totalPages)) m_devicePageIndex = static_cast<int>(totalPages) - 1;
@@ -1448,13 +2218,13 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
             int rowY = 158 + 38;
             for (size_t i = 0; i < visibleCount; ++i) {
                 size_t stationIdx = startIdx + i;
-                if (stationIdx < m_stations.size() && y >= rowY && y <= rowY + 36) {
+                if (stationIdx < stations.size() && y >= rowY && y <= rowY + 36) {
                     if (x >= m_windowWidth - 200 && x <= m_windowWidth - 115) {
-                        promptEditDeviceModal(m_stations[stationIdx].deviceId);
+                        promptEditDeviceModal(stations[stationIdx].deviceId);
                         return;
                     }
                     if (x >= m_windowWidth - 105 && x <= m_windowWidth - 25) {
-                        promptDeleteDeviceModal(m_stations[stationIdx].deviceId);
+                        promptDeleteDeviceModal(stations[stationIdx].deviceId);
                         return;
                     }
                 }
@@ -1480,14 +2250,19 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
             }
         } else if (m_activeAdminTab == AdminTab::AuditLogs) {
             // Phase 2 (KMS-D-003): audit pager clicks (rows are display-only).
-            auto auditRes = KmsApiClient::instance().fetchAuditLogs(50);
-            auto audits = auditRes.valueOr({});
+            // Phase 4: cached (no network on the click path).
+            // Phase 5: same filtered view as the render path.
+            if (x >= 20 && x <= 190 && y >= 115 && y <= 150) {
+                promptAuditListView();
+                return;
+            }
+            std::vector<AuditModel> audits = filteredAudits(m_auditView);
             const size_t auditPageSize = 12;
             size_t auditStart = clampListPage(m_auditPageIndex, audits.size(), auditPageSize);
             size_t auditEnd = (std::min)(auditStart + auditPageSize, audits.size());
             size_t auditVisible = (auditEnd > auditStart) ? (auditEnd - auditStart) : 0;
             int auditTableH = 40 + static_cast<int>(auditVisible == 0 ? 1 : auditVisible) * 36;
-            if (handleListPagerClick(x, y, 120 + auditTableH + 12, m_auditPageIndex, audits.size(), auditPageSize)) {
+            if (handleListPagerClick(x, y, 158 + auditTableH + 12, m_auditPageIndex, audits.size(), auditPageSize)) {
                 return;
             }
         } else if (m_activeAdminTab == AdminTab::Profile) {
@@ -1715,9 +2490,14 @@ void NativeDesktopApp::renderLoginScreen(HDC hdc, int width, int height) {
     RECT subRc = {120, 84, width - 40, 112};
     DrawTextW(hdc, L"Department of Computer Science & Engineering — Enterprise Laboratory Platform", -1, &subRc, DT_LEFT | DT_SINGLELINE);
 
-    // 2. Centered Floating SaaS Login Card on Clean White Canvas
+    // 2. Centered Floating SaaS Login/Setup Card on Clean White Canvas
+    // Phase 4: explicit first-run setup screen (never an invisible side effect
+    // of ordinary login). Connection pill shows five distinct states from
+    // cached client state only — paint never performs network I/O.
     int cardW = 480;
     int cardH = m_loginErrorMessage.empty() ? 360 : 434;
+    bool setupMode = (m_authMode == AuthScreen::Setup);
+    if (setupMode) cardH = m_loginErrorMessage.empty() ? 520 : 594;
     int cardX = (width - cardW) / 2;
     int cardY = (height - cardH) / 2 + 10;
 
@@ -1730,36 +2510,63 @@ void NativeDesktopApp::renderLoginScreen(HDC hdc, int width, int height) {
 
     SetTextColor(hdc, RGB(15, 23, 42));
     SelectObject(hdc, m_fontHeader);
-    TextOutW(hdc, cardX + 85, cardY + 18, L"Sign In to Workspace", 20);
+    if (setupMode) {
+        TextOutW(hdc, cardX + 85, cardY + 18, L"First-Run Setup", 15);
+    } else {
+        TextOutW(hdc, cardX + 85, cardY + 18, L"Sign In to Workspace", 20);
+    }
 
     SelectObject(hdc, m_fontSmall);
     SetTextColor(hdc, RGB(100, 116, 139));
-    TextOutW(hdc, cardX + 85, cardY + 40, L"Karunya Campus Multi-System Platform", 36);
+    if (setupMode) {
+        TextOutW(hdc, cardX + 85, cardY + 40, L"Create the initial administrator", 32);
+    } else {
+        TextOutW(hdc, cardX + 85, cardY + 40, L"Karunya Campus Multi-System Platform", 36);
+    }
 
-    // Form Field Labels
+    // Form Field Labels (child EDIT controls are positioned in onSize)
     SetTextColor(hdc, RGB(51, 65, 85));
     SelectObject(hdc, m_fontBold);
-    TextOutW(hdc, cardX + 35, cardY + 76, L"Karunya Mail Address:", 21);
-    TextOutW(hdc, cardX + 35, cardY + 144, L"Account Password:", 17);
+    if (setupMode) {
+        TextOutW(hdc, cardX + 35, cardY + 76, L"Display Name:", 13);
+        TextOutW(hdc, cardX + 35, cardY + 144, L"Administrator Email:", 22);
+        TextOutW(hdc, cardX + 35, cardY + 212, L"Password:", 9);
+        TextOutW(hdc, cardX + 35, cardY + 280, L"Confirm Password:", 17);
+    } else {
+        TextOutW(hdc, cardX + 35, cardY + 76, L"Karunya Mail Address:", 21);
+        TextOutW(hdc, cardX + 35, cardY + 144, L"Account Password:", 17);
+    }
 
-    // Status pill under Sign In button
-    RECT statusRc = {cardX + 35, cardY + 270, cardX + cardW - 35, cardY + 298};
-    m_serverHost = KmsApiClient::instance().getServerHost() + ":" + std::to_string(KmsApiClient::instance().getServerPort());
-    std::wstring srvText = L"● Server: " + std::wstring(m_serverHost.begin(), m_serverHost.end());
-    drawPillBadge(hdc, statusRc, srvText, RGB(240, 253, 244), RGB(22, 163, 74), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
+    if (m_loginInProgress.load()) {
+        RECT busyRc = {cardX + 35, cardY + (setupMode ? 452 : 270), cardX + cardW - 35, cardY + (setupMode ? 478 : 296)};
+        drawPillBadge(hdc, busyRc, L"● Working — window stays responsive...", RGB(238, 242, 255), RGB(37, 99, 235), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
+    }
+
+    // Status pill under the action button: five distinct connection states.
+    RECT statusRc = {cardX + 35, cardY + (setupMode ? 486 : 270), cardX + cardW - 35, cardY + (setupMode ? 512 : 298)};
+    if (!m_loginInProgress.load()) {
+        std::wstring connLine = connectionStateLine();
+        bool reachable = KmsApiClient::instance().wasServerOnline();
+        drawPillBadge(hdc, statusRc, connLine,
+                      reachable ? RGB(240, 253, 244) : RGB(254, 242, 242),
+                      reachable ? RGB(22, 163, 74) : RGB(220, 38, 38),
+                      m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6);
+    }
 
     // Campus Server Connection Settings Button
-    RECT settingsBtnRc = {cardX + 35, cardY + 308, cardX + cardW - 35, cardY + 342};
+    RECT settingsBtnRc = {cardX + 35, cardY + cardH - 86, cardX + cardW - 35, cardY + cardH - 52};
     drawModernButton(hdc, settingsBtnRc, L"⚙️ Campus Server Connection Settings", RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 6, RGB(203, 213, 225));
 
     // Error message card
     if (!m_loginErrorMessage.empty()) {
-        RECT errRc = {cardX + 35, cardY + 352, cardX + cardW - 35, cardY + 420};
-        drawSoftCard(hdc, errRc, 8, RGB(254, 242, 242), RGB(254, 202, 202));
-        SetTextColor(hdc, RGB(220, 38, 38));
+        RECT errRc = {cardX + 35, cardY + cardH - 42, cardX + cardW - 35, cardY + cardH - 8};
+        bool working = m_loginInProgress.load();
+        drawSoftCard(hdc, errRc, 8, working ? RGB(238, 242, 255) : RGB(254, 242, 242),
+                     working ? RGB(199, 210, 254) : RGB(254, 202, 202));
+        SetTextColor(hdc, working ? RGB(37, 99, 235) : RGB(220, 38, 38));
         SelectObject(hdc, m_fontSmallBold ? m_fontSmallBold : m_fontSmall);
         std::wstring wErr(m_loginErrorMessage.begin(), m_loginErrorMessage.end());
-        RECT errTextRc = {cardX + 45, cardY + 354, cardX + cardW - 45, cardY + 418};
+        RECT errTextRc = {cardX + 45, cardY + cardH - 40, cardX + cardW - 45, cardY + cardH - 10};
         DrawTextW(hdc, wErr.c_str(), -1, &errTextRc, DT_CENTER | DT_VCENTER | DT_WORDBREAK);
     }
 
@@ -1873,18 +2680,44 @@ void NativeDesktopApp::renderStatusBar(HDC hdc, int width, int height) {
 
     SetBkMode(hdc, TRANSPARENT);
 
-    // Emerald Online Dot
-    drawStatusDot(hdc, 24, height - 16, 4, RGB(16, 185, 129));
+    // Phase 4: five distinct states from cached client/auth state. Paint never
+    // performs network I/O (previously getAllClasses() blocked every frame).
+    bool reachable = KmsApiClient::instance().wasServerOnline();
+    bool tls = KmsApiClient::instance().isTlsEnabled();
+    std::string lastErr = KmsApiClient::instance().getLastConnectionError();
+    drawStatusDot(hdc, 24, height - 16, 4, reachable ? RGB(16, 185, 129) : RGB(239, 68, 68));
 
     SetTextColor(hdc, RGB(71, 85, 105));
     SelectObject(hdc, m_fontSmall);
 
-    auto classesRes = KmsApiClient::instance().getAllClasses();
-    auto classes = classesRes.valueOr({});
-    std::wstring sessionInfo = classes.empty() ? L"Standby (No Active Class)" : (std::wstring(classes[0].courseCode.begin(), classes[0].courseCode.end()) + L" — " + std::wstring(classes[0].section.begin(), classes[0].section.end()));
-
-    std::wstring statusText = L"KMS Core Online  |  Transport: TCP/IP (Native C++20)  |  Registered Workstations: " +
-                              std::to_wstring(m_stations.size()) + L"  |  Active Session: " + sessionInfo + L"  |  UI: Modern Inter Web Theme";
+    std::string ep = KmsApiClient::instance().getServerHost() + ":" + std::to_string(KmsApiClient::instance().getServerPort());
+    std::wstring wEp(ep.begin(), ep.end());
+    std::wstring wReach = reachable ? L"Reachable" : L"Unreachable";
+    std::wstring wSec = tls ? L"TLS-ON verified" : L"TLS-OFF plain HTTP";
+    if (!reachable && (lastErr.find("TLS") != std::string::npos || lastErr.find("certificate") != std::string::npos))
+        wSec = L"TLS-FAILED";
+    std::wstring wAuth;
+    if (m_isAuthenticated) {
+        std::string a = "Auth:" + m_authRoleString + "/" + m_authEmail;
+        wAuth = std::wstring(a.begin(), a.end());
+    } else {
+        wAuth = L"Auth: signed-out";
+    }
+    std::wstring wSess = m_isAuthenticated ? L"Session: active" : L"Session: none";
+    std::wstring statusText = L"Cfg:" + wEp + L" | " + wReach + L" | " + wSec + L" | " + wAuth + L" | " + wSess +
+                              L"  |  Workstations: " + std::to_wstring(m_stations.size());
+    // Phase 5: stale-data label — existing data stays visible on refresh
+    // failure, but the operator must be able to tell.
+    if (m_dataStale) {
+        std::string why = m_staleReason.size() > 40 ? m_staleReason.substr(0, 40) : m_staleReason;
+        statusText += L"  |  Data: STALE (" + std::wstring(why.begin(), why.end()) + L")";
+    } else {
+        statusText += L"  |  Data: fresh";
+    }
+    if (!reachable && !lastErr.empty()) {
+        std::string shortErr = lastErr.substr(0, 48);
+        statusText += L"  (" + std::wstring(shortErr.begin(), shortErr.end()) + L")";
+    }
     TextOutW(hdc, 36, height - 24, statusText.c_str(), static_cast<int>(statusText.size()));
 }
 
@@ -1923,12 +2756,22 @@ void NativeDesktopApp::renderAdminFacultyTab(HDC hdc, int width, int /*height*/)
     RECT btnCsvRc = {190, 115, 390, 150};
     drawModernButton(hdc, btnCsvRc, L"📁 Bulk Import Faculty (CSV)", RGB(5, 150, 105), RGB(255, 255, 255), m_fontBold, 8);
 
-    auto facultiesRes = KmsApiClient::instance().getUsersByRole(core::UserRole::Faculty);
-    auto faculties = facultiesRes.valueOr({});
+    RECT btnFindRc = {400, 115, 570, 150};
+    drawModernButton(hdc, btnFindRc, L"🔍 Search & Sort", RGB(241, 245, 249), RGB(51, 65, 85), m_fontBold, 8, RGB(203, 213, 225));
 
-    // Summary Tag
-    RECT statPillRc = {width - 200, 118, width - 20, 146};
-    drawPillBadge(hdc, statPillRc, L"Registered: " + std::to_wstring(faculties.size()) + L" Faculty", RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
+    // Phase 4: paint from the cached snapshot refreshed by refreshDataAsync —
+    // render paths must never block on network I/O.
+    // Phase 5: search/filter/sort applied; targets identified by stable
+    // userId (never the visible row index).
+    std::vector<UserModel> faculties = filteredUsers(core::UserRole::Faculty, m_facultyView);
+
+    // Summary Tag (+ stale / filter badges)
+    std::wstring statText = L"Registered: " + std::to_wstring(faculties.size()) + L" Faculty";
+    if (!m_facultyView.search.empty() || m_facultyView.statusFilter != 0)
+        statText += L" (filtered)";
+    if (m_dataStale) statText += L" [STALE]";
+    RECT statPillRc = {width - 260, 118, width - 20, 146};
+    drawPillBadge(hdc, statPillRc, statText, RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
 
     // Data Table Container Card (Phase 2, KMS-D-003: paged like devices tab)
     const size_t pageSize = 12;
@@ -1960,7 +2803,10 @@ void NativeDesktopApp::renderAdminFacultyTab(HDC hdc, int width, int /*height*/)
         RECT emptyRc = {20, rowY, width - 20, rowY + 50};
         SetTextColor(hdc, RGB(148, 163, 184));
         SelectObject(hdc, m_fontRegular);
-        DrawTextW(hdc, L"No faculty records registered yet. Click '+ Add Faculty' or '📁 Bulk Import Faculty (CSV)' to enroll faculty.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        // Phase 5: distinguish empty from filtered-empty.
+        bool filteredOut = !m_facultyView.search.empty() || m_facultyView.statusFilter != 0;
+        DrawTextW(hdc, filteredOut ? L"No faculty match the current search/filter. Adjust '🔍 Search & Sort' or add records."
+                                   : L"No faculty records registered yet. Click '+ Add Faculty' or '📁 Bulk Import Faculty (CSV)' to enroll faculty.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     } else {
         for (size_t i = 0; i < visibleCount; ++i) {
             const auto& f = faculties[startIdx + i];
@@ -1984,7 +2830,12 @@ void NativeDesktopApp::renderAdminFacultyTab(HDC hdc, int width, int /*height*/)
             TextOutW(hdc, 700, rowY + 8, wClass.c_str(), static_cast<int>(wClass.size()));
 
             RECT statusPillRc = {width - 310, rowY + 6, width - 215, rowY + 28};
-            drawPillBadge(hdc, statusPillRc, L"● Active", RGB(236, 253, 245), RGB(5, 150, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 10);
+            // Phase 5: real activation state (was hard-coded "Active").
+            if (f.isActive) {
+                drawPillBadge(hdc, statusPillRc, L"● Active", RGB(236, 253, 245), RGB(5, 150, 105), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 10);
+            } else {
+                drawPillBadge(hdc, statusPillRc, L"● Inactive", RGB(254, 242, 242), RGB(220, 38, 38), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 10);
+            }
 
             // Action Buttons: Edit & Delete
             RECT btnEditRc = {width - 200, rowY + 5, width - 115, rowY + 31};
@@ -2008,11 +2859,19 @@ void NativeDesktopApp::renderAdminStudentTab(HDC hdc, int width, int /*height*/)
     RECT btnCsvRc = {190, 115, 390, 150};
     drawModernButton(hdc, btnCsvRc, L"📁 Bulk Import Student (CSV)", RGB(5, 150, 105), RGB(255, 255, 255), m_fontBold, 8);
 
-    auto studentsRes = KmsApiClient::instance().getUsersByRole(core::UserRole::Student);
-    auto students = studentsRes.valueOr({});
+    RECT btnFindRc = {400, 115, 570, 150};
+    drawModernButton(hdc, btnFindRc, L"🔍 Search & Sort", RGB(241, 245, 249), RGB(51, 65, 85), m_fontBold, 8, RGB(203, 213, 225));
 
-    RECT statPillRc = {width - 200, 118, width - 20, 146};
-    drawPillBadge(hdc, statPillRc, L"Enrolled: " + std::to_wstring(students.size()) + L" Students", RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
+    // Phase 4: paint from cache (see renderAdminFacultyTab).
+    // Phase 5: search/filter/sort applied.
+    std::vector<UserModel> students = filteredUsers(core::UserRole::Student, m_studentView);
+
+    std::wstring statText = L"Enrolled: " + std::to_wstring(students.size()) + L" Students";
+    if (!m_studentView.search.empty() || m_studentView.statusFilter != 0)
+        statText += L" (filtered)";
+    if (m_dataStale) statText += L" [STALE]";
+    RECT statPillRc = {width - 260, 118, width - 20, 146};
+    drawPillBadge(hdc, statPillRc, statText, RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
 
     int tableY = 165;
     const size_t studentPageSize = 12;
@@ -2043,7 +2902,9 @@ void NativeDesktopApp::renderAdminStudentTab(HDC hdc, int width, int /*height*/)
         RECT emptyRc = {20, rowY, width - 20, rowY + 50};
         SetTextColor(hdc, RGB(148, 163, 184));
         SelectObject(hdc, m_fontRegular);
-        DrawTextW(hdc, L"No student records enrolled yet. Click '+ Add Student' or '📁 Bulk Import Student (CSV)' to enroll students.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        bool filteredOut = !m_studentView.search.empty() || m_studentView.statusFilter != 0;
+        DrawTextW(hdc, filteredOut ? L"No students match the current search/filter. Adjust '🔍 Search & Sort' or enroll students."
+                                   : L"No student records enrolled yet. Click '+ Add Student' or '📁 Bulk Import Student (CSV)' to enroll students.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     } else {
         for (size_t i = 0; i < studentVisible; ++i) {
             const auto& s = students[studentStartIdx + i];
@@ -2071,7 +2932,12 @@ void NativeDesktopApp::renderAdminStudentTab(HDC hdc, int width, int /*height*/)
             TextOutW(hdc, 770, rowY + 8, wIp.c_str(), static_cast<int>(wIp.size()));
 
             RECT statusPillRc = {width - 310, rowY + 6, width - 215, rowY + 28};
-            drawPillBadge(hdc, statusPillRc, L"● Enrolled", RGB(239, 246, 255), RGB(29, 78, 216), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 10);
+            // Phase 5: real activation state (was hard-coded "Enrolled").
+            if (s.isActive) {
+                drawPillBadge(hdc, statusPillRc, L"● Enrolled", RGB(239, 246, 255), RGB(29, 78, 216), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 10);
+            } else {
+                drawPillBadge(hdc, statusPillRc, L"● Inactive", RGB(254, 242, 242), RGB(220, 38, 38), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 10);
+            }
 
             // Action Buttons: Edit & Delete
             RECT btnEditRc = {width - 200, rowY + 5, width - 115, rowY + 31};
@@ -2098,11 +2964,18 @@ void NativeDesktopApp::renderAdminClassesTab(HDC hdc, int width, int /*height*/)
     RECT btnAssignStudentRc = {350, 115, 520, 150};
     drawModernButton(hdc, btnAssignStudentRc, L"👥 Assign Students", RGB(217, 119, 6), RGB(255, 255, 255), m_fontBold, 8);
 
-    auto classesRes = KmsApiClient::instance().getAllClasses();
-    auto classes = classesRes.valueOr({});
+    RECT btnFindRc = {530, 115, 700, 150};
+    drawModernButton(hdc, btnFindRc, L"🔍 Search & Sort", RGB(241, 245, 249), RGB(51, 65, 85), m_fontBold, 8, RGB(203, 213, 225));
 
-    RECT statPillRc = {width - 200, 118, width - 20, 146};
-    drawPillBadge(hdc, statPillRc, L"Active Classes: " + std::to_wstring(classes.size()), RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
+    // Phase 4: paint from cache (see renderAdminFacultyTab).
+    // Phase 5: search/sort applied.
+    std::vector<ClassModel> classes = filteredClasses(m_classView);
+
+    std::wstring statText = L"Active Classes: " + std::to_wstring(classes.size());
+    if (!m_classView.search.empty()) statText += L" (filtered)";
+    if (m_dataStale) statText += L" [STALE]";
+    RECT statPillRc = {width - 260, 118, width - 20, 146};
+    drawPillBadge(hdc, statPillRc, statText, RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
 
     int tableY = 165;
     const size_t classPageSize = 10;
@@ -2133,7 +3006,9 @@ void NativeDesktopApp::renderAdminClassesTab(HDC hdc, int width, int /*height*/)
         RECT emptyRc = {20, rowY, width - 20, rowY + 50};
         SetTextColor(hdc, RGB(148, 163, 184));
         SelectObject(hdc, m_fontRegular);
-        DrawTextW(hdc, L"No academic lab classes created yet. Click '+ Create Class' to register a new course and laboratory section.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(hdc, m_classView.search.empty()
+                                   ? L"No academic lab classes created yet. Click '+ Create Class' to register a new course and laboratory section."
+                                   : L"No classes match the current search. Adjust '🔍 Search & Sort' or create classes.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     } else {
         for (size_t i = 0; i < classVisible; ++i) {
             const auto& c = classes[classStartIdx + i];
@@ -2183,8 +3058,10 @@ void NativeDesktopApp::renderAdminClassesTab(HDC hdc, int width, int /*height*/)
 }
 
 void NativeDesktopApp::renderAdminDevicesTab(HDC hdc, int width, int /*height*/) {
+    // Phase 5: search/filter/sort view over the cached snapshot.
+    std::vector<UiStationCard> stations = filteredStations(m_deviceView);
     const size_t pageSize = 10;
-    size_t totalCount = m_stations.size();
+    size_t totalCount = stations.size();
     size_t totalPages = (totalCount + pageSize - 1) / pageSize;
     if (totalPages == 0) totalPages = 1;
     if (m_devicePageIndex >= static_cast<int>(totalPages)) m_devicePageIndex = static_cast<int>(totalPages) - 1;
@@ -2195,17 +3072,24 @@ void NativeDesktopApp::renderAdminDevicesTab(HDC hdc, int width, int /*height*/)
     size_t visibleCount = (endIdx > startIdx) ? (endIdx - startIdx) : 0;
 
     // Top stat pills & Action Buttons
-    RECT p1 = {20, 115, 180, 145};
-    drawPillBadge(hdc, p1, L"Total Stations: " + std::to_wstring(totalCount), RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
+    std::wstring devStatText = L"Total Stations: " + std::to_wstring(totalCount);
+    if (!m_deviceView.search.empty() || m_deviceView.statusFilter != 0)
+        devStatText += L" (filtered)";
+    if (m_dataStale) devStatText += L" [STALE]";
+    RECT p1 = {20, 115, 230, 145};
+    drawPillBadge(hdc, p1, devStatText, RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
 
-    RECT btnAddDevRc = {190, 115, 340, 145};
+    RECT btnAddDevRc = {240, 115, 390, 145};
     drawModernButton(hdc, btnAddDevRc, L"+ Register Station", RGB(37, 99, 235), RGB(255, 255, 255), m_fontBold, 8);
 
-    RECT btnRefRc = {350, 115, 480, 145};
+    RECT btnRefRc = {400, 115, 530, 145};
     drawModernButton(hdc, btnRefRc, L"🔄 Refresh Status", RGB(241, 245, 249), RGB(71, 85, 105), m_fontBold, 8, RGB(203, 213, 225));
 
-    RECT btnClearTestRc = {490, 115, 680, 145};
+    RECT btnClearTestRc = {540, 115, 700, 145};
     drawModernButton(hdc, btnClearTestRc, L"🧹 Clear Test Stations", RGB(254, 243, 199), RGB(180, 83, 9), m_fontBold, 8, RGB(253, 230, 138));
+
+    RECT btnDevFindRc = {710, 115, 860, 145};
+    drawModernButton(hdc, btnDevFindRc, L"🔍 Search & Sort", RGB(241, 245, 249), RGB(51, 65, 85), m_fontBold, 8, RGB(203, 213, 225));
 
     int tableY = 158;
     int tableH = 40 + static_cast<int>(visibleCount == 0 ? 1 : visibleCount) * 36;
@@ -2232,11 +3116,13 @@ void NativeDesktopApp::renderAdminDevicesTab(HDC hdc, int width, int /*height*/)
         RECT emptyRc = {20, rowY, width - 20, rowY + 50};
         SetTextColor(hdc, RGB(148, 163, 184));
         SelectObject(hdc, m_fontRegular);
-        DrawTextW(hdc, L"No lab workstations registered yet. Workstations appear when students are imported with IP/MAC or native agents connect.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        bool devFilteredOut = !m_deviceView.search.empty() || m_deviceView.statusFilter != 0;
+        DrawTextW(hdc, devFilteredOut ? L"No workstations match the current search/filter. Adjust '🔍 Search & Sort'."
+                                       : L"No lab workstations registered yet. Workstations appear when students are imported with IP/MAC or native agents connect.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     } else {
         for (size_t i = 0; i < visibleCount; ++i) {
             size_t stationIdx = startIdx + i;
-            const auto& st = m_stations[stationIdx];
+            const auto& st = stations[stationIdx];
             RECT rowRc = {20, rowY, width - 20, rowY + 36};
             if (i % 2 == 1) {
                 HBRUSH zebraBrush = CreateSolidBrush(RGB(248, 250, 252));
@@ -2305,10 +3191,21 @@ void NativeDesktopApp::renderAdminDevicesTab(HDC hdc, int width, int /*height*/)
 }
 
 void NativeDesktopApp::renderAdminAuditTab(HDC hdc, int width, int /*height*/) {
-    int tableY = 120;
+    // Phase 5: search/order view + explicit Search button (table starts at 158).
+    RECT btnAuditFindRc = {20, 115, 190, 150};
+    drawModernButton(hdc, btnAuditFindRc, L"🔍 Search & Order", RGB(241, 245, 249), RGB(51, 65, 85), m_fontBold, 8, RGB(203, 213, 225));
+
+    std::wstring auditStat = L"Events: " + std::to_wstring(filteredAudits(m_auditView).size());
+    if (!m_auditView.search.empty()) auditStat += L" (filtered)";
+    if (m_dataStale) auditStat += L" [STALE]";
+    RECT auditStatRc = {width - 260, 118, width - 20, 146};
+    drawPillBadge(hdc, auditStatRc, auditStat, RGB(241, 245, 249), RGB(51, 65, 85), m_fontSmallBold ? m_fontSmallBold : m_fontSmall, 8);
+
+    int tableY = 158;
     // Phase 2 (KMS-D-003): page the full 50-row audit window, not just 12 rows.
-    auto eventsRes = KmsApiClient::instance().fetchAuditLogs(50);
-    auto events = eventsRes.valueOr({});
+    // Phase 4: paint from cache — render paths must never block on network I/O.
+    // Phase 5: search/order applied.
+    std::vector<AuditModel> events = filteredAudits(m_auditView);
 
     const size_t auditPageSize = 12;
     size_t auditStartIdx = clampListPage(m_auditPageIndex, events.size(), auditPageSize);
@@ -2331,6 +3228,13 @@ void NativeDesktopApp::renderAdminAuditTab(HDC hdc, int width, int /*height*/) {
     TextOutW(hdc, 1080, tableY + 10, L"OUTCOME", 7);
 
     int rowY = tableY + 38;
+    if (auditVisible == 0) {
+        RECT emptyRc = {20, rowY, width - 20, rowY + 50};
+        SetTextColor(hdc, RGB(148, 163, 184));
+        SelectObject(hdc, m_fontRegular);
+        DrawTextW(hdc, m_auditView.search.empty() ? L"No audit events recorded yet."
+                                                  : L"No audit events match the current search.", -1, &emptyRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
     for (size_t i = 0; i < auditVisible; ++i) {
         const auto& ev = events[auditStartIdx + i];
         RECT rowRc = {20, rowY, width - 20, rowY + 36};
@@ -3567,9 +4471,18 @@ static LRESULT CALLBACK KmsModalWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             return 0;
         } else if (id == IDD_BTN_OK || id == IDOK) {
             if (state && state->config && state->config->onSave) {
-                if (state->config->onSave(hwnd)) {
+                // Phase 5: prevent duplicate submissions — disable the commit
+                // button while the (possibly network-blocking) save runs.
+                // Re-enabled if validation keeps the dialog open.
+                HWND hOk = GetDlgItem(hwnd, IDD_BTN_OK);
+                if (!hOk) hOk = GetDlgItem(hwnd, IDOK);
+                if (hOk) EnableWindow(hOk, FALSE);
+                bool saved = state->config->onSave(hwnd);
+                if (saved) {
                     state->confirmed = true;
                     DestroyWindow(hwnd);
+                } else if (hOk) {
+                    EnableWindow(hOk, TRUE);
                 }
             } else {
                 if (state) state->confirmed = true;
@@ -3955,6 +4868,115 @@ int NativeDesktopApp::showKmsAlert(HWND hParent, const std::wstring& title, cons
 #define MessageBoxW(hWnd, lpText, lpCaption, uType) \
     (NativeDesktopApp::showKmsAlert((hWnd), (lpCaption), (lpText), (uType)))
 
+void NativeDesktopApp::promptListViewModal(const std::wstring& title, AdminListView& view,
+                                           const std::vector<std::wstring>& sortOptions,
+                                           bool offerStatusFilter, const std::wstring& statusAll,
+                                           const std::wstring& statusOn, const std::wstring& statusOff,
+                                           int& pageIndex) {
+    HWND hSearch = nullptr, hSortCombo = nullptr, hDirCombo = nullptr, hStatusCombo = nullptr;
+    std::wstring initialSearch(view.search.begin(), view.search.end());
+
+    KmsModalConfig cfg;
+    cfg.title = title;
+    cfg.width = 520;
+    cfg.height = offerStatusFilter ? 400 : 360;
+    cfg.parentHwnd = m_hwnd;
+    cfg.hInstance = m_hInstance;
+    cfg.fontRegular = m_fontRegular;
+    cfg.fontBold = m_fontBold;
+
+    cfg.onInit = [&](HWND hDlg) {
+        createModernLabel(hDlg, 30, 18, 460, 18, L"Search text (matches key columns):", m_hInstance, m_fontBold);
+        hSearch = createModernEdit(hDlg, 30, 40, 460, 34, IDD_EDIT_1, m_hInstance, m_fontRegular,
+                                   L"Type to filter...", initialSearch.c_str());
+        createModernLabel(hDlg, 30, 86, 220, 18, L"Sort by:", m_hInstance, m_fontBold);
+        hSortCombo = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+                                     30, 108, 220, 200, hDlg, toHMenu(IDD_EDIT_2), m_hInstance, nullptr);
+        SendMessageW(hSortCombo, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+        for (const auto& opt : sortOptions) SendMessageW(hSortCombo, CB_ADDSTRING, 0, (LPARAM)opt.c_str());
+        SendMessageW(hSortCombo, CB_SETCURSEL, (WPARAM)view.sortKey, 0);
+        createModernLabel(hDlg, 270, 86, 220, 18, L"Direction:", m_hInstance, m_fontBold);
+        hDirCombo = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+                                    270, 108, 220, 200, hDlg, toHMenu(IDD_EDIT_3), m_hInstance, nullptr);
+        SendMessageW(hDirCombo, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+        SendMessageW(hDirCombo, CB_ADDSTRING, 0, (LPARAM)L"Ascending");
+        SendMessageW(hDirCombo, CB_ADDSTRING, 0, (LPARAM)L"Descending");
+        SendMessageW(hDirCombo, CB_SETCURSEL, view.ascending ? 0 : 1, 0);
+        if (offerStatusFilter) {
+            createModernLabel(hDlg, 30, 152, 460, 18, L"Status filter:", m_hInstance, m_fontBold);
+            hStatusCombo = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+                                           30, 174, 460, 200, hDlg, toHMenu(IDD_EDIT_4), m_hInstance, nullptr);
+            SendMessageW(hStatusCombo, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+            SendMessageW(hStatusCombo, CB_ADDSTRING, 0, (LPARAM)statusAll.c_str());
+            SendMessageW(hStatusCombo, CB_ADDSTRING, 0, (LPARAM)statusOn.c_str());
+            SendMessageW(hStatusCombo, CB_ADDSTRING, 0, (LPARAM)statusOff.c_str());
+            SendMessageW(hStatusCombo, CB_SETCURSEL, (WPARAM)view.statusFilter, 0);
+        }
+        int btnY = offerStatusFilter ? 300 : 260;
+        createModernButtonControl(hDlg, 230, btnY, 130, 36, IDD_BTN_OK, L"Apply", m_hInstance, m_fontBold, true);
+        createModernButtonControl(hDlg, 370, btnY, 120, 36, IDD_BTN_CANCEL, L"Cancel", m_hInstance, m_fontRegular);
+        SetFocus(hSearch);
+    };
+
+    cfg.onSave = [&](HWND /*hDlg*/) -> bool {
+        wchar_t wSearch[256] = {};
+        GetWindowTextW(hSearch, wSearch, 256);
+        char bSearch[512] = {};
+        WideCharToMultiByte(CP_UTF8, 0, wSearch, -1, bSearch, 512, nullptr, nullptr);
+        view.search = bSearch;
+        int sortSel = static_cast<int>(SendMessageW(hSortCombo, CB_GETCURSEL, 0, 0));
+        if (sortSel >= 0) view.sortKey = sortSel;
+        int dirSel = static_cast<int>(SendMessageW(hDirCombo, CB_GETCURSEL, 0, 0));
+        if (dirSel >= 0) view.ascending = (dirSel == 0);
+        if (offerStatusFilter && hStatusCombo) {
+            int stSel = static_cast<int>(SendMessageW(hStatusCombo, CB_GETCURSEL, 0, 0));
+            if (stSel >= 0 && stSel <= 2) view.statusFilter = stSel;
+        }
+        pageIndex = 0; // filtered views restart at page one
+        return true;
+    };
+
+    if (runKmsModalDialog(cfg)) {
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
+}
+
+void NativeDesktopApp::promptFacultyListView() {
+    promptListViewModal(L"Faculty Directory — Search, Filter & Sort", m_facultyView,
+                        {L"Email", L"Full Name", L"Registration No."}, true,
+                        L"All faculty", L"Active only", L"Inactive only", m_facultyPageIndex);
+}
+
+void NativeDesktopApp::promptStudentListView() {
+    promptListViewModal(L"Student Roster — Search, Filter & Sort", m_studentView,
+                        {L"Email", L"Full Name", L"Registration No."}, true,
+                        L"All students", L"Active only", L"Inactive only", m_studentPageIndex);
+}
+
+void NativeDesktopApp::promptClassListView() {
+    promptListViewModal(L"Classes & Labs — Search & Sort", m_classView,
+                        {L"Course Code", L"Course Name", L"Section"}, false, L"", L"", L"", m_classPageIndex);
+}
+
+void NativeDesktopApp::promptDeviceListView() {
+    promptListViewModal(L"Lab Workstations — Search, Filter & Sort", m_deviceView,
+                        {L"Assigned Seat", L"Hostname", L"IP Address"}, true,
+                        L"All workstations", L"Online only", L"Offline only", m_devicePageIndex);
+}
+
+void NativeDesktopApp::promptAuditListView() {
+    promptListViewModal(L"Audit Logs — Search & Order", m_auditView,
+                        {L"Newest first", L"Oldest first"}, false, L"", L"", L"", m_auditPageIndex);
+    // Audit sort options map onto direction: key 0 = newest, 1 = oldest.
+    if (m_auditView.sortKey == 1) m_auditView.ascending = true;
+    else m_auditView.ascending = false;
+    // Phase 5: push the search server-side too so paging covers matches
+    // beyond the cached 50-row window.
+    if (!m_auditView.search.empty()) {
+        auto res = KmsApiClient::instance().fetchAuditLogsFiltered(50, m_auditView.search);
+        if (res.isOk()) m_cachedAudits = res.value();
+    }
+}
 // 1. Add Faculty (Manual Input) Modal
 void NativeDesktopApp::promptAddFacultyModal() {
     HWND hEmail = nullptr, hPass = nullptr, hCoord = nullptr, hDept = nullptr, hClassCombo = nullptr;
@@ -4017,9 +5039,15 @@ void NativeDesktopApp::promptAddFacultyModal() {
         WideCharToMultiByte(CP_UTF8, 0, szD, -1, bufD, 256, nullptr, nullptr);
 
         std::string sMail = bufMail, sP = bufP;
-        if (sMail.empty() || sP.empty()) {
-            MessageBoxW(hDlg, L"Karunya Mail and Password (DOB) are required.", L"Validation Error", MB_OK | MB_ICONWARNING);
-            return false;
+        // Phase 5: client-side validation mirrors server rules (format +
+        // strength) so obvious mistakes never reach the network.
+        {
+            std::string validation = validateUserForm(sMail, sP, true);
+            if (!validation.empty()) {
+                std::wstring wErr(validation.begin(), validation.end());
+                MessageBoxW(hDlg, wErr.c_str(), L"Validation Error", MB_OK | MB_ICONWARNING);
+                return false;
+            }
         }
 
         int selClass = static_cast<int>(SendMessageW(hClassCombo, CB_GETCURSEL, 0, 0));
@@ -4041,6 +5069,13 @@ void NativeDesktopApp::promptAddFacultyModal() {
             MessageBoxW(hDlg, L"Faculty member successfully registered in KMS.", L"Success", MB_OK | MB_ICONINFORMATION);
             return true;
         } else {
+            // Phase 5: a conflict means our snapshot lost a race — refresh so
+            // the retry runs against current data.
+            if (res.error().find("already exists") != std::string::npos ||
+                res.error().find("Conflict") != std::string::npos ||
+                res.error().find("already assigned") != std::string::npos) {
+                refreshAfterConflict();
+            }
             std::wstring wErr(res.error().begin(), res.error().end());
             MessageBoxW(hDlg, wErr.c_str(), L"Error", MB_OK | MB_ICONERROR);
             return false;
@@ -4048,7 +5083,8 @@ void NativeDesktopApp::promptAddFacultyModal() {
     };
 
     runKmsModalDialog(cfg);
-    refreshDataFromServices();
+    // Phase 5: refresh off the UI thread (never freeze on slow/offline servers).
+    refreshDataAsync();
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -4129,9 +5165,18 @@ void NativeDesktopApp::promptBulkImportFacultyModal() {
         char bufPath[MAX_PATH * 2] = {};
         WideCharToMultiByte(CP_UTF8, 0, selectedPath.c_str(), -1, bufPath, sizeof(bufPath), nullptr, nullptr);
 
-        auto res = KmsApiClient::instance().importFacultyCsv(bufPath);
+        auto res = KmsApiClient::instance().importFacultyCsvSummary(bufPath);
         if (res.isOk()) {
-            MessageBoxW(hDlg, L"Faculty CSV File Upload & Import Completed Successfully!", L"KMS Faculty Bulk Import", MB_OK | MB_ICONINFORMATION);
+            auto summary = res.value();
+            // Phase 5: distinguish success / partial success / failure.
+            if (summary.failed == 0) {
+                MessageBoxW(hDlg, (L"Faculty CSV File Upload & Import Completed Successfully!\n\nImported: " + std::to_wstring(summary.imported)).c_str(), L"KMS Faculty Bulk Import", MB_OK | MB_ICONINFORMATION);
+            } else if (summary.imported > 0) {
+                MessageBoxW(hDlg, (L"Faculty import partially completed.\n\nImported: " + std::to_wstring(summary.imported) + L"\nFailed: " + std::to_wstring(summary.failed) + L"\n\nOnly valid rows were committed.").c_str(), L"KMS Faculty Bulk Import — Partial Success", MB_OK | MB_ICONWARNING);
+            } else {
+                MessageBoxW(hDlg, (L"Faculty import failed — no rows were committed.\n\nFailed: " + std::to_wstring(summary.failed)).c_str(), L"KMS Faculty Bulk Import — Failed", MB_OK | MB_ICONERROR);
+                return false;
+            }
             return true;
         } else {
             std::wstring wErr(res.error().begin(), res.error().end());
@@ -4141,7 +5186,8 @@ void NativeDesktopApp::promptBulkImportFacultyModal() {
     };
 
     runKmsModalDialog(cfg);
-    refreshDataFromServices();
+    // Phase 5: refresh off the UI thread (never freeze on slow/offline servers).
+    refreshDataAsync();
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -4212,9 +5258,17 @@ void NativeDesktopApp::promptAddStudentModal() {
         WideCharToMultiByte(CP_UTF8, 0, szIp, -1, bufIp, 256, nullptr, nullptr);
 
         std::string sMail = bufMail, sR = bufR, sP = bufP;
-        if (sMail.empty() || sR.empty() || sP.empty()) {
-            MessageBoxW(hDlg, L"Karunya Mail, Register No, and Password (DOB) are required.", L"Validation Error", MB_OK | MB_ICONWARNING);
-            return false;
+        // Phase 5: full client-side validation (email, register no,
+        // password strength, MAC shape) before any network call.
+        {
+            std::string validation = validateUserForm(sMail, sP, true, sR);
+            if (sR.empty()) validation = "Register No is required.";
+            else if (!isValidMacAddress(bufM)) validation = "MAC address must be 12 hex digits (e.g. 00:1A:2B:3C:4D:01).";
+            if (!validation.empty()) {
+                std::wstring wErr(validation.begin(), validation.end());
+                MessageBoxW(hDlg, wErr.c_str(), L"Validation Error", MB_OK | MB_ICONWARNING);
+                return false;
+            }
         }
 
         int selClass = static_cast<int>(SendMessageW(hClassCombo, CB_GETCURSEL, 0, 0));
@@ -4244,6 +5298,14 @@ void NativeDesktopApp::promptAddStudentModal() {
             }
             return true;
         } else {
+            // Phase 5: a conflict means our snapshot lost a race — refresh so
+            // the retry runs against current data.
+            if (res.error().find("already exists") != std::string::npos ||
+                res.error().find("Conflict") != std::string::npos ||
+                res.error().find("ALREADY") != std::string::npos ||
+                res.error().find("already assigned") != std::string::npos) {
+                refreshAfterConflict();
+            }
             std::wstring wErr(res.error().begin(), res.error().end());
             MessageBoxW(hDlg, wErr.c_str(), L"Error", MB_OK | MB_ICONERROR);
             return false;
@@ -4251,7 +5313,8 @@ void NativeDesktopApp::promptAddStudentModal() {
     };
 
     runKmsModalDialog(cfg);
-    refreshDataFromServices();
+    // Phase 5: refresh off the UI thread (never freeze on slow/offline servers).
+    refreshDataAsync();
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -4332,9 +5395,18 @@ void NativeDesktopApp::promptBulkImportStudentModal() {
         char bufPath[MAX_PATH * 2] = {};
         WideCharToMultiByte(CP_UTF8, 0, selectedPath.c_str(), -1, bufPath, sizeof(bufPath), nullptr, nullptr);
 
-        auto res = KmsApiClient::instance().importStudentsCsv(bufPath);
+        auto res = KmsApiClient::instance().importStudentsCsvSummary(bufPath);
         if (res.isOk()) {
-            MessageBoxW(hDlg, L"Student CSV File Upload & Import Completed Successfully!", L"KMS Student Bulk Import", MB_OK | MB_ICONINFORMATION);
+            auto summary = res.value();
+            // Phase 5: distinguish success / partial success / failure.
+            if (summary.failed == 0) {
+                MessageBoxW(hDlg, (L"Student CSV File Upload & Import Completed Successfully!\n\nImported: " + std::to_wstring(summary.imported)).c_str(), L"KMS Student Bulk Import", MB_OK | MB_ICONINFORMATION);
+            } else if (summary.imported > 0) {
+                MessageBoxW(hDlg, (L"Student import partially completed.\n\nImported: " + std::to_wstring(summary.imported) + L"\nFailed: " + std::to_wstring(summary.failed) + L"\n\nOnly valid rows were committed.").c_str(), L"KMS Student Bulk Import — Partial Success", MB_OK | MB_ICONWARNING);
+            } else {
+                MessageBoxW(hDlg, (L"Student import failed — no rows were committed.\n\nFailed: " + std::to_wstring(summary.failed)).c_str(), L"KMS Student Bulk Import — Failed", MB_OK | MB_ICONERROR);
+                return false;
+            }
             return true;
         } else {
             std::wstring wErr(res.error().begin(), res.error().end());
@@ -4344,7 +5416,8 @@ void NativeDesktopApp::promptBulkImportStudentModal() {
     };
 
     runKmsModalDialog(cfg);
-    refreshDataFromServices();
+    // Phase 5: refresh off the UI thread (never freeze on slow/offline servers).
+    refreshDataAsync();
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -4422,7 +5495,10 @@ void NativeDesktopApp::promptCreateClassModal() {
         WideCharToMultiByte(CP_UTF8, 0, szT, -1, bufT, 256, nullptr, nullptr);
 
         if (!bufC[0] || !bufN[0]) {
-            MessageBoxW(hDlg, L"Course Code and Course Name are required.", L"Validation Error", MB_OK | MB_ICONWARNING);
+            // Phase 5: trimmed/length-checked validation (server re-checks).
+            std::string validation = validateClassForm(bufC, bufN);
+            std::wstring wErr(validation.begin(), validation.end());
+            MessageBoxW(hDlg, wErr.c_str(), L"Validation Error", MB_OK | MB_ICONWARNING);
             return false;
         }
 
@@ -4450,7 +5526,8 @@ void NativeDesktopApp::promptCreateClassModal() {
     };
 
     runKmsModalDialog(cfg);
-    refreshDataFromServices();
+    // Phase 5: refresh off the UI thread (never freeze on slow/offline servers).
+    refreshDataAsync();
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -4536,6 +5613,14 @@ void NativeDesktopApp::promptAssignFacultyModal() {
             MessageBoxW(hDlg, L"Faculty instructor assigned to class successfully.", L"Success", MB_OK | MB_ICONINFORMATION);
             return true;
         } else {
+            // Phase 5: a conflict means our snapshot lost a race — refresh so
+            // the retry runs against current data.
+            if (res.error().find("already exists") != std::string::npos ||
+                res.error().find("Conflict") != std::string::npos ||
+                res.error().find("ALREADY") != std::string::npos ||
+                res.error().find("already assigned") != std::string::npos) {
+                refreshAfterConflict();
+            }
             std::wstring wErr(res.error().begin(), res.error().end());
             MessageBoxW(hDlg, wErr.c_str(), L"Error", MB_OK | MB_ICONERROR);
             return false;
@@ -4543,7 +5628,8 @@ void NativeDesktopApp::promptAssignFacultyModal() {
     };
 
     runKmsModalDialog(cfg);
-    refreshDataFromServices();
+    // Phase 5: refresh off the UI thread (never freeze on slow/offline servers).
+    refreshDataAsync();
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -4786,7 +5872,8 @@ void NativeDesktopApp::promptManageClassRosterModal(const std::string& classId) 
     };
 
     runKmsModalDialog(cfg);
-    refreshDataFromServices();
+    // Phase 5: refresh off the UI thread (never freeze on slow/offline servers).
+    refreshDataAsync();
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -4900,13 +5987,18 @@ void NativeDesktopApp::promptBulkImportClassRosterModal(const std::string& class
         auto commitRes = KmsApiClient::instance().commitRosterCsv(classId, loadedCsvData);
         if (commitRes.isOk()) {
             auto res = commitRes.value();
-            std::wstring summaryMsg = L"Class Roster Import Completed!\n\n"
-                                     L"• Successfully Assigned: " + std::to_wstring(res.assigned) + L"\n"
-                                     L"• Skipped (Already Assigned): " + std::to_wstring(res.skippedAlreadyAssigned) + L"\n"
-                                     L"• Not Found: " + std::to_wstring(res.notFound) + L"\n"
-                                     L"• Invalid Role: " + std::to_wstring(res.invalidRole) + L"\n"
-                                     L"• Duplicates: " + std::to_wstring(res.duplicates);
-            MessageBoxW(hDlg, summaryMsg.c_str(), L"Roster Import Summary", MB_OK | MB_ICONINFORMATION);
+            // Phase 5: distinguish full success from partial success.
+            bool partial = (res.notFound + res.invalidRole + res.duplicates + res.skippedAlreadyAssigned) > 0;
+            std::wstring summaryMsg = partial ? L"Class Roster Import Partially Completed!\n\n"
+                                              : L"Class Roster Import Completed!\n\n";
+            summaryMsg += L"• Successfully Assigned: " + std::to_wstring(res.assigned) + L"\n"
+                          L"• Skipped (Already Assigned): " + std::to_wstring(res.skippedAlreadyAssigned) + L"\n"
+                          L"• Not Found: " + std::to_wstring(res.notFound) + L"\n"
+                          L"• Invalid Role: " + std::to_wstring(res.invalidRole) + L"\n"
+                          L"• Duplicates: " + std::to_wstring(res.duplicates);
+            if (partial) summaryMsg += L"\n\nOnly valid rows were committed; the roster is unchanged for all other rows.";
+            MessageBoxW(hDlg, summaryMsg.c_str(), partial ? L"Roster Import — Partial Success" : L"Roster Import Summary", MB_OK | (partial ? MB_ICONWARNING : MB_ICONINFORMATION));
+            refreshAfterConflict();
             return true;
         } else {
             std::wstring wErr(commitRes.error().begin(), commitRes.error().end());
@@ -4916,7 +6008,8 @@ void NativeDesktopApp::promptBulkImportClassRosterModal(const std::string& class
     };
 
     runKmsModalDialog(cfg);
-    refreshDataFromServices();
+    // Phase 5: refresh off the UI thread (never freeze on slow/offline servers).
+    refreshDataAsync();
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -4932,10 +6025,15 @@ void NativeDesktopApp::promptEditFacultyModal(const std::string& userId) {
     }
     UserModel u = uOpt.value();
 
-    HWND hEmail = nullptr, hCoord = nullptr, hDept = nullptr, hClass = nullptr, hPass = nullptr, hActiveBtn = nullptr;
+    HWND hEmail = nullptr, hCoord = nullptr, hDept = nullptr, hClassCombo = nullptr, hPass = nullptr, hActiveBtn = nullptr;
     // Phase 2: admin disable/enable (see student modal).
     bool newActive = u.isActive;
     constexpr int IDD_TOGGLE_ACTIVE = 3104;
+    // Phase 5: class chosen from the real roster (stable classId), never free
+    // text — free text used to write display names into assignedClassId and
+    // diverge the user record from every roster.
+    std::vector<std::string> editFacultyClassIds;
+    editFacultyClassIds.push_back("");
 
     KmsModalConfig cfg;
     cfg.title = L"Edit Faculty Member Details";
@@ -4959,9 +6057,23 @@ void NativeDesktopApp::promptEditFacultyModal(const std::string& userId) {
         createModernLabel(hDlg, 30, 146, 480, 18, L"Department:", m_hInstance, m_fontBold);
         hDept = createModernEdit(hDlg, 30, 166, 480, 34, IDD_EDIT_3, m_hInstance, m_fontRegular, L"Department", wDept.c_str());
 
-        std::wstring wClass(u.assignedClassName.begin(), u.assignedClassName.end());
         createModernLabel(hDlg, 30, 210, 480, 18, L"Assigned Class / Section:", m_hInstance, m_fontBold);
-        hClass = createModernEdit(hDlg, 30, 230, 480, 34, IDD_EDIT_4, m_hInstance, m_fontRegular, L"e.g. CS3012 - Section A", wClass.c_str());
+        hClassCombo = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+                                      30, 230, 480, 200, hDlg, toHMenu(IDD_EDIT_4), m_hInstance, nullptr);
+        SendMessageW(hClassCombo, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+        SendMessageW(hClassCombo, CB_ADDSTRING, 0, (LPARAM)L"-- Unassigned / Remove --");
+        {
+            int preselect = 0;
+            for (const auto& c : m_cachedClasses) {
+                std::wstring itemText = std::wstring(c.courseCode.begin(), c.courseCode.end()) + L" — " +
+                                        std::wstring(c.courseName.begin(), c.courseName.end()) + L" (" +
+                                        std::wstring(c.section.begin(), c.section.end()) + L")";
+                SendMessageW(hClassCombo, CB_ADDSTRING, 0, (LPARAM)itemText.c_str());
+                editFacultyClassIds.push_back(c.classId);
+                if (c.classId == u.assignedClassId) preselect = static_cast<int>(editFacultyClassIds.size()) - 1;
+            }
+            SendMessageW(hClassCombo, CB_SETCURSEL, (WPARAM)preselect, 0);
+        }
 
         createModernLabel(hDlg, 30, 274, 480, 18, L"New Password / DOB (leave blank to keep current):", m_hInstance, m_fontBold);
         hPass = createModernEdit(hDlg, 30, 294, 480, 34, IDD_EDIT_5, m_hInstance, m_fontRegular, L"Leave blank to keep current password", L"", true);
@@ -4988,26 +6100,39 @@ void NativeDesktopApp::promptEditFacultyModal(const std::string& userId) {
     };
 
     cfg.onSave = [&](HWND hDlg) -> bool {
-        wchar_t szC[256] = {}, szD[256] = {}, szCl[256] = {}, szP[256] = {};
+        wchar_t szC[256] = {}, szD[256] = {}, szP[256] = {};
         GetWindowTextW(hCoord, szC, 256);
         GetWindowTextW(hDept, szD, 256);
-        GetWindowTextW(hClass, szCl, 256);
         GetWindowTextW(hPass, szP, 256);
 
-        char bufC[256] = {}, bufD[256] = {}, bufCl[256] = {}, bufP[256] = {};
+        char bufC[256] = {}, bufD[256] = {}, bufP[256] = {};
         WideCharToMultiByte(CP_UTF8, 0, szC, -1, bufC, 256, nullptr, nullptr);
         WideCharToMultiByte(CP_UTF8, 0, szD, -1, bufD, 256, nullptr, nullptr);
-        WideCharToMultiByte(CP_UTF8, 0, szCl, -1, bufCl, 256, nullptr, nullptr);
         WideCharToMultiByte(CP_UTF8, 0, szP, -1, bufP, 256, nullptr, nullptr);
+
+        // Phase 5: validate the optional new password before mutating
+        // anything, so a weak password never leaves a half-updated record.
+        if (bufP[0]) {
+            std::string pwValidation = validateUserForm(u.email, bufP, true);
+            if (!pwValidation.empty()) {
+                std::wstring wErr(pwValidation.begin(), pwValidation.end());
+                MessageBoxW(hDlg, wErr.c_str(), L"Validation Error", MB_OK | MB_ICONWARNING);
+                return false;
+            }
+        }
 
         if (bufC[0]) {
             u.fullName = bufC;
             u.courseCoordinator = bufC;
         }
         if (bufD[0]) u.department = bufD;
-        if (bufCl[0]) {
-            u.assignedClassName = bufCl;
-            u.assignedClassId = bufCl;
+        {
+            int selClass = static_cast<int>(SendMessageW(hClassCombo, CB_GETCURSEL, 0, 0));
+            if (selClass >= 0 && static_cast<size_t>(selClass) < editFacultyClassIds.size()) {
+                // Empty choice unassigns; the server clears both roster sides.
+                u.assignedClassId = editFacultyClassIds[selClass];
+                u.assignedClassName.clear();
+            }
         }
         u.isActive = newActive;
 
@@ -5024,6 +6149,14 @@ void NativeDesktopApp::promptEditFacultyModal(const std::string& userId) {
             MessageBoxW(hDlg, L"Faculty details updated successfully and synchronized across campus network.", L"Success", MB_OK | MB_ICONINFORMATION);
             return true;
         } else {
+            // Phase 5: a conflict means our snapshot lost a race — refresh so
+            // the retry runs against current data.
+            if (res.error().find("already exists") != std::string::npos ||
+                res.error().find("Conflict") != std::string::npos ||
+                res.error().find("ALREADY") != std::string::npos ||
+                res.error().find("already assigned") != std::string::npos) {
+                refreshAfterConflict();
+            }
             std::wstring wErr(res.error().begin(), res.error().end());
             MessageBoxW(hDlg, wErr.c_str(), L"Error", MB_OK | MB_ICONERROR);
             return false;
@@ -5031,7 +6164,8 @@ void NativeDesktopApp::promptEditFacultyModal(const std::string& userId) {
     };
 
     runKmsModalDialog(cfg);
-    refreshDataFromServices();
+    // Phase 5: refresh off the UI thread (never freeze on slow/offline servers).
+    refreshDataAsync();
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -5049,7 +6183,8 @@ void NativeDesktopApp::promptDeleteFacultyModal(const std::string& userId) {
         auto res = KmsApiClient::instance().deleteUser(userId);
         if (res.isOk()) {
             MessageBoxW(m_hwnd, L"Faculty account permanently deleted and synchronized.", L"Deleted", MB_OK | MB_ICONINFORMATION);
-            refreshDataFromServices();
+            // Phase 5: refresh off the UI thread.
+            refreshDataAsync();
             InvalidateRect(m_hwnd, nullptr, FALSE);
         } else {
             std::wstring wErr(res.error().begin(), res.error().end());
@@ -5066,11 +6201,14 @@ void NativeDesktopApp::promptEditStudentModal(const std::string& userId) {
     }
     UserModel u = uOpt.value();
 
-    HWND hEmail = nullptr, hReg = nullptr, hClass = nullptr, hMac = nullptr, hIp = nullptr, hPass = nullptr, hActiveBtn = nullptr;
+    HWND hEmail = nullptr, hReg = nullptr, hClassCombo = nullptr, hMac = nullptr, hIp = nullptr, hPass = nullptr, hActiveBtn = nullptr;
     // Phase 2: admin disable/enable was impossible from the GUI (isActive was
     // fetched and echoed back unchanged, and updateUser never sent it).
     bool newActive = u.isActive;
     constexpr int IDD_TOGGLE_ACTIVE = 3104;
+    // Phase 5: class dropdown with stable IDs (see faculty edit modal).
+    std::vector<std::string> editStudentClassIds;
+    editStudentClassIds.push_back("");
 
     KmsModalConfig cfg;
     cfg.title = L"Edit Student Record";
@@ -5090,9 +6228,23 @@ void NativeDesktopApp::promptEditStudentModal(const std::string& userId) {
         createModernLabel(hDlg, 30, 82, 480, 18, L"Register Number:", m_hInstance, m_fontBold);
         hReg = createModernEdit(hDlg, 30, 102, 480, 34, IDD_EDIT_2, m_hInstance, m_fontRegular, L"Register Number", wReg.c_str());
 
-        std::wstring wClass(u.assignedClassName.begin(), u.assignedClassName.end());
         createModernLabel(hDlg, 30, 146, 480, 18, L"Assigned Class / Section:", m_hInstance, m_fontBold);
-        hClass = createModernEdit(hDlg, 30, 166, 480, 34, IDD_EDIT_3, m_hInstance, m_fontRegular, L"Class Section", wClass.c_str());
+        hClassCombo = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+                                      30, 166, 480, 200, hDlg, toHMenu(IDD_EDIT_3), m_hInstance, nullptr);
+        SendMessageW(hClassCombo, WM_SETFONT, (WPARAM)m_fontRegular, TRUE);
+        SendMessageW(hClassCombo, CB_ADDSTRING, 0, (LPARAM)L"-- Unassigned / Remove --");
+        {
+            int preselect = 0;
+            for (const auto& c : m_cachedClasses) {
+                std::wstring itemText = std::wstring(c.courseCode.begin(), c.courseCode.end()) + L" — " +
+                                        std::wstring(c.courseName.begin(), c.courseName.end()) + L" (" +
+                                        std::wstring(c.section.begin(), c.section.end()) + L")";
+                SendMessageW(hClassCombo, CB_ADDSTRING, 0, (LPARAM)itemText.c_str());
+                editStudentClassIds.push_back(c.classId);
+                if (c.classId == u.assignedClassId) preselect = static_cast<int>(editStudentClassIds.size()) - 1;
+            }
+            SendMessageW(hClassCombo, CB_SETCURSEL, (WPARAM)preselect, 0);
+        }
 
         std::wstring wMac(u.macAddress.begin(), u.macAddress.end());
         createModernLabel(hDlg, 30, 210, 480, 18, L"Workstation MAC Address:", m_hInstance, m_fontBold);
@@ -5128,21 +6280,31 @@ void NativeDesktopApp::promptEditStudentModal(const std::string& userId) {
     };
 
     cfg.onSave = [&](HWND hDlg) -> bool {
-        wchar_t szMail[256] = {}, szR[256] = {}, szCl[256] = {}, szM[256] = {}, szIp[256] = {}, szP[256] = {};
+        wchar_t szMail[256] = {}, szR[256] = {}, szM[256] = {}, szIp[256] = {}, szP[256] = {};
         GetWindowTextW(hEmail, szMail, 256);
         GetWindowTextW(hReg, szR, 256);
-        GetWindowTextW(hClass, szCl, 256);
         GetWindowTextW(hMac, szM, 256);
         GetWindowTextW(hIp, szIp, 256);
         GetWindowTextW(hPass, szP, 256);
 
-        char bufMail[256] = {}, bufR[256] = {}, bufCl[256] = {}, bufM[256] = {}, bufIp[256] = {}, bufP[256] = {};
+        char bufMail[256] = {}, bufR[256] = {}, bufM[256] = {}, bufIp[256] = {}, bufP[256] = {};
         WideCharToMultiByte(CP_UTF8, 0, szMail, -1, bufMail, 256, nullptr, nullptr);
         WideCharToMultiByte(CP_UTF8, 0, szR, -1, bufR, 256, nullptr, nullptr);
-        WideCharToMultiByte(CP_UTF8, 0, szCl, -1, bufCl, 256, nullptr, nullptr);
         WideCharToMultiByte(CP_UTF8, 0, szM, -1, bufM, 256, nullptr, nullptr);
         WideCharToMultiByte(CP_UTF8, 0, szIp, -1, bufIp, 256, nullptr, nullptr);
         WideCharToMultiByte(CP_UTF8, 0, szP, -1, bufP, 256, nullptr, nullptr);
+
+        // Phase 5: validate everything editable before mutating anything.
+        {
+            std::string validation = validateUserForm(bufMail[0] ? bufMail : u.email, bufP, false,
+                                                      bufR[0] ? bufR : u.registrationNumber);
+            if (!isValidMacAddress(bufM)) validation = "MAC address must be 12 hex digits (e.g. 00:1A:2B:3C:4D:01) or left empty.";
+            if (!validation.empty()) {
+                std::wstring wErr(validation.begin(), validation.end());
+                MessageBoxW(hDlg, wErr.c_str(), L"Validation Error", MB_OK | MB_ICONWARNING);
+                return false;
+            }
+        }
 
         if (bufMail[0]) {
             u.email = bufMail;
@@ -5152,9 +6314,12 @@ void NativeDesktopApp::promptEditStudentModal(const std::string& userId) {
             u.registrationNumber = bufR;
             u.fullName = std::string(bufR) + " (" + u.email.substr(0, u.email.find('@')) + ")";
         }
-        if (bufCl[0]) {
-            u.assignedClassName = bufCl;
-            u.assignedClassId = bufCl;
+        {
+            int selClass = static_cast<int>(SendMessageW(hClassCombo, CB_GETCURSEL, 0, 0));
+            if (selClass >= 0 && static_cast<size_t>(selClass) < editStudentClassIds.size()) {
+                u.assignedClassId = editStudentClassIds[selClass];
+                u.assignedClassName.clear();
+            }
         }
         if (bufM[0]) u.macAddress = bufM;
         if (bufIp[0]) u.ipOrHostname = bufIp;
@@ -5173,6 +6338,14 @@ void NativeDesktopApp::promptEditStudentModal(const std::string& userId) {
             MessageBoxW(hDlg, L"Student record updated successfully and synchronized across campus network.", L"Success", MB_OK | MB_ICONINFORMATION);
             return true;
         } else {
+            // Phase 5: a conflict means our snapshot lost a race — refresh so
+            // the retry runs against current data.
+            if (res.error().find("already exists") != std::string::npos ||
+                res.error().find("Conflict") != std::string::npos ||
+                res.error().find("ALREADY") != std::string::npos ||
+                res.error().find("already assigned") != std::string::npos) {
+                refreshAfterConflict();
+            }
             std::wstring wErr(res.error().begin(), res.error().end());
             MessageBoxW(hDlg, wErr.c_str(), L"Error", MB_OK | MB_ICONERROR);
             return false;
@@ -5180,7 +6353,8 @@ void NativeDesktopApp::promptEditStudentModal(const std::string& userId) {
     };
 
     runKmsModalDialog(cfg);
-    refreshDataFromServices();
+    // Phase 5: refresh off the UI thread (never freeze on slow/offline servers).
+    refreshDataAsync();
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -5198,7 +6372,8 @@ void NativeDesktopApp::promptDeleteStudentModal(const std::string& userId) {
         auto res = KmsApiClient::instance().deleteUser(userId);
         if (res.isOk()) {
             MessageBoxW(m_hwnd, L"Student account permanently deleted and synchronized.", L"Deleted", MB_OK | MB_ICONINFORMATION);
-            refreshDataFromServices();
+            // Phase 5: refresh off the UI thread.
+            refreshDataAsync();
             InvalidateRect(m_hwnd, nullptr, FALSE);
         } else {
             std::wstring wErr(res.error().begin(), res.error().end());
@@ -5290,7 +6465,10 @@ void NativeDesktopApp::promptEditClassModal(const std::string& classId) {
         WideCharToMultiByte(CP_UTF8, 0, szT, -1, bufT, 256, nullptr, nullptr);
 
         if (!bufC[0] || !bufN[0]) {
-            MessageBoxW(hDlg, L"Course Code and Course Name are required.", L"Validation Error", MB_OK | MB_ICONWARNING);
+            // Phase 5: trimmed/length-checked validation (server re-checks).
+            std::string validation = validateClassForm(bufC, bufN);
+            std::wstring wErr(validation.begin(), validation.end());
+            MessageBoxW(hDlg, wErr.c_str(), L"Validation Error", MB_OK | MB_ICONWARNING);
             return false;
         }
 
@@ -5309,6 +6487,14 @@ void NativeDesktopApp::promptEditClassModal(const std::string& classId) {
             MessageBoxW(hDlg, L"Class details updated successfully and synchronized across network.", L"Success", MB_OK | MB_ICONINFORMATION);
             return true;
         } else {
+            // Phase 5: a conflict means our snapshot lost a race — refresh so
+            // the retry runs against current data.
+            if (res.error().find("already exists") != std::string::npos ||
+                res.error().find("Conflict") != std::string::npos ||
+                res.error().find("ALREADY") != std::string::npos ||
+                res.error().find("already assigned") != std::string::npos) {
+                refreshAfterConflict();
+            }
             std::wstring wErr(res.error().begin(), res.error().end());
             MessageBoxW(hDlg, wErr.c_str(), L"Error", MB_OK | MB_ICONERROR);
             return false;
@@ -5316,7 +6502,8 @@ void NativeDesktopApp::promptEditClassModal(const std::string& classId) {
     };
 
     runKmsModalDialog(cfg);
-    refreshDataFromServices();
+    // Phase 5: refresh off the UI thread (never freeze on slow/offline servers).
+    refreshDataAsync();
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -5335,7 +6522,8 @@ void NativeDesktopApp::promptDeleteClassModal(const std::string& classId) {
         auto res = KmsApiClient::instance().deleteClass(classId);
         if (res.isOk()) {
             MessageBoxW(m_hwnd, L"Class permanently deleted and synchronized.", L"Deleted", MB_OK | MB_ICONINFORMATION);
-            refreshDataFromServices();
+            // Phase 5: refresh off the UI thread.
+            refreshDataAsync();
             InvalidateRect(m_hwnd, nullptr, FALSE);
         } else {
             std::wstring wErr(res.error().begin(), res.error().end());
@@ -5412,6 +6600,14 @@ void NativeDesktopApp::promptEditDeviceModal(const std::string& deviceId) {
             MessageBoxW(hDlg, L"Workstation details updated successfully and synchronized.", L"Success", MB_OK | MB_ICONINFORMATION);
             return true;
         } else {
+            // Phase 5: a conflict means our snapshot lost a race — refresh so
+            // the retry runs against current data.
+            if (res.error().find("already exists") != std::string::npos ||
+                res.error().find("Conflict") != std::string::npos ||
+                res.error().find("ALREADY") != std::string::npos ||
+                res.error().find("already assigned") != std::string::npos) {
+                refreshAfterConflict();
+            }
             std::wstring wErr(res.error().begin(), res.error().end());
             MessageBoxW(hDlg, wErr.c_str(), L"Error", MB_OK | MB_ICONERROR);
             return false;
@@ -5419,7 +6615,8 @@ void NativeDesktopApp::promptEditDeviceModal(const std::string& deviceId) {
     };
 
     runKmsModalDialog(cfg);
-    refreshDataFromServices();
+    // Phase 5: refresh off the UI thread (never freeze on slow/offline servers).
+    refreshDataAsync();
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -5432,7 +6629,8 @@ void NativeDesktopApp::promptDeleteDeviceModal(const std::string& deviceId) {
         auto res = KmsApiClient::instance().deleteDevice(deviceId);
         if (res.isOk()) {
             MessageBoxW(m_hwnd, L"Workstation deleted and synchronized successfully.", L"Deleted", MB_OK | MB_ICONINFORMATION);
-            refreshDataFromServices();
+            // Phase 5: refresh off the UI thread.
+            refreshDataAsync();
             InvalidateRect(m_hwnd, nullptr, FALSE);
         } else {
             std::wstring wErr(res.error().begin(), res.error().end());
@@ -5522,7 +6720,8 @@ void NativeDesktopApp::promptConfigureSectionTimingModal() {
     };
 
     runKmsModalDialog(cfg);
-    refreshDataFromServices();
+    // Phase 5: refresh off the UI thread (never freeze on slow/offline servers).
+    refreshDataAsync();
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -5574,6 +6773,14 @@ void NativeDesktopApp::promptChangePasswordModal() {
             MessageBoxW(hDlg, L"Password successfully changed.", L"Success", MB_OK | MB_ICONINFORMATION);
             return true;
         } else {
+            // Phase 5: a conflict means our snapshot lost a race — refresh so
+            // the retry runs against current data.
+            if (res.error().find("already exists") != std::string::npos ||
+                res.error().find("Conflict") != std::string::npos ||
+                res.error().find("ALREADY") != std::string::npos ||
+                res.error().find("already assigned") != std::string::npos) {
+                refreshAfterConflict();
+            }
             std::wstring wErr(res.error().begin(), res.error().end());
             MessageBoxW(hDlg, wErr.c_str(), L"Error", MB_OK | MB_ICONERROR);
             return false;
@@ -5581,7 +6788,8 @@ void NativeDesktopApp::promptChangePasswordModal() {
     };
 
     runKmsModalDialog(cfg);
-    refreshDataFromServices();
+    // Phase 5: refresh off the UI thread (never freeze on slow/offline servers).
+    refreshDataAsync();
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -6065,6 +7273,12 @@ void NativeDesktopApp::promptRegisterDeviceModal() {
             MessageBoxW(hDlg, L"Hostname is required.", L"Validation Error", MB_OK | MB_ICONWARNING);
             return false;
         }
+        // Phase 5: MAC shape check (server re-validates; typos used to create
+        // orphan PendingApproval entries that never match an agent).
+        if (!isValidMacAddress(bufMac)) {
+            MessageBoxW(hDlg, L"MAC address must be 12 hex digits (e.g. 00:1A:2B:3C:4D:5F) or left empty.", L"Validation Error", MB_OK | MB_ICONWARNING);
+            return false;
+        }
 
         DeviceModel newDev;
         newDev.deviceId = core::Uuid::generateV4();
@@ -6085,6 +7299,14 @@ void NativeDesktopApp::promptRegisterDeviceModal() {
             MessageBoxW(hDlg, L"Workstation registered successfully and synchronized to database.", L"Success", MB_OK | MB_ICONINFORMATION);
             return true;
         } else {
+            // Phase 5: a conflict means our snapshot lost a race — refresh so
+            // the retry runs against current data.
+            if (res.error().find("already exists") != std::string::npos ||
+                res.error().find("Conflict") != std::string::npos ||
+                res.error().find("ALREADY") != std::string::npos ||
+                res.error().find("already assigned") != std::string::npos) {
+                refreshAfterConflict();
+            }
             std::wstring wErr(res.error().begin(), res.error().end());
             MessageBoxW(hDlg, wErr.c_str(), L"Error", MB_OK | MB_ICONERROR);
             return false;
@@ -6092,7 +7314,8 @@ void NativeDesktopApp::promptRegisterDeviceModal() {
     };
 
     runKmsModalDialog(cfg);
-    refreshDataFromServices();
+    // Phase 5: refresh off the UI thread (never freeze on slow/offline servers).
+    refreshDataAsync();
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -6110,7 +7333,8 @@ void NativeDesktopApp::promptClearTestDevicesModal() {
             auto res = KmsApiClient::instance().deleteDevice(id);
             if (res.isOk()) deletedCount++;
         }
-        refreshDataFromServices();
+        // Phase 5: refresh off the UI thread.
+        refreshDataAsync();
         m_devicePageIndex = 0;
         InvalidateRect(m_hwnd, nullptr, FALSE);
         std::wstring finMsg = L"Successfully cleaned up " + std::to_wstring(deletedCount) + L" test workstations.";

@@ -11,6 +11,7 @@
 #include <sstream>
 #include <cstring>
 #include <cstdlib>
+#include <cstdio>
 #include <algorithm>
 #include <cctype>
 #include <fstream>
@@ -1269,6 +1270,9 @@ core::Result<UserModel> KmsApiClient::getUserById(const std::string& userId) {
     u.assignedClassName = json["assignedClassName"].asStringOr("");
     u.assignedClassId = json["assignedClassId"].asStringOr("");
     u.assignedDeviceId = json["assignedDeviceId"].asStringOr("");
+    // Phase 5: isActive was dropped here, so deactivation was invisible to
+    // the console (and every status pill read active).
+    u.isActive = json["isActive"].asBool(true);
     return core::Result<UserModel>::ok(u);
 }
 
@@ -1289,6 +1293,8 @@ core::Result<UserModel> KmsApiClient::getUserByEmail(const std::string& email) {
     u.assignedClassName = json["assignedClassName"].asStringOr("");
     u.assignedClassId = json["assignedClassId"].asStringOr("");
     u.assignedDeviceId = json["assignedDeviceId"].asStringOr("");
+    // Phase 5: see getUserById — isActive must round-trip.
+    u.isActive = json["isActive"].asBool(true);
     return core::Result<UserModel>::ok(u);
 }
 
@@ -1362,10 +1368,56 @@ core::Result<void> KmsApiClient::changePasswordByEmail(const std::string& email,
 }
 
 core::Result<void> KmsApiClient::importUsersCsv(const std::string& csvContent) {
+    auto r = importUsersCsvSummary(csvContent);
+    return r.isOk() ? core::Result<void>::ok() : core::Result<void>::err(r.error());
+}
+
+core::Result<CsvImportSummaryModel> KmsApiClient::importUsersCsvSummary(const std::string& csvContent) {
     core::json::Value body(core::json::Object{});
     body["csv"] = csvContent;
     auto r = request("POST", "/api/v1/users/import", body.serialize());
-    return (r.statusCode == 200 || r.statusCode == 201) ? core::Result<void>::ok() : core::Result<void>::err("Failed to import CSV");
+    if (r.statusCode != 200 && r.statusCode != 201) {
+        return core::Result<CsvImportSummaryModel>::err(extractErrorMessage(r));
+    }
+    CsvImportSummaryModel summary;
+    auto json = core::json::Value::parse(r.body);
+    if (json.isObject()) {
+        // Phase 5: accept both the GUI schema (imported/failed) and the
+        // legacy bulk keys (importedCount/failedCount).
+        summary.imported = json["imported"].asInt(json["importedCount"].asInt(0));
+        summary.failed = json["failed"].asInt(json["failedCount"].asInt(0));
+    }
+    return core::Result<CsvImportSummaryModel>::ok(summary);
+}
+
+core::Result<void> KmsApiClient::importFacultyCsv(const std::string& filePath) {
+    auto r = importFacultyCsvSummary(filePath);
+    return r.isOk() ? core::Result<void>::ok() : core::Result<void>::err(r.error());
+}
+
+core::Result<CsvImportSummaryModel> KmsApiClient::importFacultyCsvSummary(const std::string& filePath) {
+    std::ifstream file(filePath);
+    if (!file.is_open()) {
+        return core::Result<CsvImportSummaryModel>::err("Cannot open faculty CSV file");
+    }
+    std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    file.close();
+    return importUsersCsvSummary(content);
+}
+
+core::Result<void> KmsApiClient::importStudentsCsv(const std::string& filePath) {
+    auto r = importStudentsCsvSummary(filePath);
+    return r.isOk() ? core::Result<void>::ok() : core::Result<void>::err(r.error());
+}
+
+core::Result<CsvImportSummaryModel> KmsApiClient::importStudentsCsvSummary(const std::string& filePath) {
+    std::ifstream file(filePath);
+    if (!file.is_open()) {
+        return core::Result<CsvImportSummaryModel>::err("Cannot open student CSV file");
+    }
+    std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    file.close();
+    return importUsersCsvSummary(content);
 }
 
 core::Result<std::vector<ClassModel>> KmsApiClient::fetchClasses() {
@@ -1732,13 +1784,37 @@ core::Result<void> KmsApiClient::configureActiveTiming(const std::string& course
 }
 
 core::Result<std::vector<AuditModel>> KmsApiClient::fetchAuditLogs(size_t limit) {
-    auto r = request("GET", "/api/v1/audit?limit=" + std::to_string(limit));
+    return fetchAuditLogsFiltered(limit, "");
+}
+
+core::Result<std::vector<AuditModel>> KmsApiClient::fetchAuditLogsFiltered(size_t limit, const std::string& search) {
+    std::string path = "/api/v1/audit?limit=" + std::to_string(limit);
+    if (!search.empty()) {
+        std::string encoded;
+        for (unsigned char c : search) {
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                c == '-' || c == '_' || c == '.' || c == '~') {
+                encoded.push_back(static_cast<char>(c));
+            } else if (c == ' ') {
+                encoded += "%20";
+            } else {
+                char buf[4];
+                std::snprintf(buf, sizeof(buf), "%%%02X", c);
+                encoded += buf;
+            }
+        }
+        path += "&search=" + encoded;
+    }
+    auto r = request("GET", path);
     if (r.statusCode != 200) {
         return core::Result<std::vector<AuditModel>>::err("Failed to fetch audit logs");
     }
     auto json = core::json::Value::parse(r.body);
     core::json::Array items;
-    if (json.isObject() && json.hasKey("logs") && json["logs"].isArray()) {
+    // Phase 5: server sends "auditLogs" (legacy "logs" accepted too).
+    if (json.isObject() && json.hasKey("auditLogs") && json["auditLogs"].isArray()) {
+        items = json["auditLogs"].asArray();
+    } else if (json.isObject() && json.hasKey("logs") && json["logs"].isArray()) {
         items = json["logs"].asArray();
     } else if (json.isArray()) {
         items = json.asArray();
@@ -1749,12 +1825,14 @@ core::Result<std::vector<AuditModel>> KmsApiClient::fetchAuditLogs(size_t limit)
         AuditModel a;
         a.eventId = item["eventId"].asStringOr("");
         a.timestamp = item["timestamp"].asStringOr("");
-        a.userId = item["userId"].asStringOr("");
-        a.role = item["role"].asStringOr("");
+        // Phase 5: server stamps actorId/actorRole/outcome (legacy
+        // userId/role/status accepted too).
+        a.userId = item["actorId"].asStringOr(item["userId"].asStringOr(""));
+        a.role = item["actorRole"].asStringOr(item["role"].asStringOr(""));
         a.action = item["action"].asStringOr("");
-        a.status = item["status"].asStringOr("");
-        a.details = item["details"].asStringOr("");
-        a.clientIp = item["clientIp"].asStringOr("");
+        a.status = item["outcome"].asStringOr(item["status"].asStringOr(""));
+        a.details = item["details"].asStringOr(item["targetDeviceId"].asStringOr(""));
+        a.clientIp = item["ipAddress"].asStringOr(item["clientIp"].asStringOr(""));
         list.push_back(a);
     }
     return core::Result<std::vector<AuditModel>>::ok(list);
@@ -1775,26 +1853,6 @@ core::Result<void> KmsApiClient::recordEvent(const std::string& userId, core::Us
     body["clientIp"] = clientIp;
     auto r = request("POST", "/api/v1/audit/events", body.serialize());
     return (r.statusCode == 200 || r.statusCode == 201) ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
-}
-
-core::Result<void> KmsApiClient::importFacultyCsv(const std::string& filePath) {
-    std::ifstream file(filePath);
-    if (!file.is_open()) {
-        return core::Result<void>::err("Cannot open faculty CSV file");
-    }
-    std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    file.close();
-    return importUsersCsv(content);
-}
-
-core::Result<void> KmsApiClient::importStudentsCsv(const std::string& filePath) {
-    std::ifstream file(filePath);
-    if (!file.is_open()) {
-        return core::Result<void>::err("Cannot open student CSV file");
-    }
-    std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    file.close();
-    return importUsersCsv(content);
 }
 
 core::Result<void> KmsApiClient::remoteLockAll() {

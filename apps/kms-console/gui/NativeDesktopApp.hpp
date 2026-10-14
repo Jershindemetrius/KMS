@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 #include <memory>
+#include <atomic>
 #include <cstdint>
 #include "core/common/Types.hpp"
 #include "KmsApiClient.hpp"
@@ -122,6 +123,69 @@ private:
     void performLogin();
     void performLogout();
     void showLoginControls(bool show);
+    // Phase 4: async auth workflow (background network, UI-thread completion).
+    // performLogin()/performSetupAdmin() only validate + dispatch; workers run
+    // on a detached thread and report back via WM_KMS_* messages handled on
+    // the UI thread. Success is never shown until the server authenticates.
+    enum class AuthScreen { Login, Setup };
+    void beginLoginAsync();
+    void beginSetupAsync();
+    void probeSetupAsync();
+    void refreshDataAsync();
+    void handleLoginDone(WPARAM wParam, LPARAM lParam);
+    void handleSetupDone(WPARAM wParam, LPARAM lParam);
+    void handleRefreshDone(WPARAM wParam, LPARAM lParam);
+    void handleHealthProbeDone(WPARAM wParam, LPARAM lParam);
+    void applyLoginSuccess(const AuthModel& authoritative);
+    void applyLogoutCleanup(const char* noticeOrNull);
+    static bool isValidLoginEmail(const std::string& email);
+    static std::string validateSetupInput(const std::string& fullName,
+                                          const std::string& email,
+                                          const std::string& pass,
+                                          const std::string& confirm);
+    static std::string mapLoginError(const std::string& raw);
+    std::wstring connectionStateLine() const;
+
+    // Phase 5: administrator list views (search/filter/sort) + stale-data
+    // tracking. Views hold UI-only state; filtering helpers below always
+    // return stable identifiers (never row indices) for mutation targets.
+    struct AdminListView {
+        std::string search;   // case-insensitive substring over key fields
+        int sortKey{0};       // 0 = default (name/email), 1..n per-tab columns
+        bool ascending{true};
+        int statusFilter{0};  // 0 = all, 1 = active/online only, 2 = inactive/offline only
+    };
+    AdminListView m_facultyView;
+    AdminListView m_studentView;
+    AdminListView m_classView;
+    AdminListView m_deviceView;
+    AdminListView m_auditView;
+    bool m_dataStale{false};
+    std::string m_staleReason;
+    void markDataFresh();
+    void markDataStale(const std::string& reason);
+    std::vector<UserModel> filteredUsers(core::UserRole role, const AdminListView& view) const;
+    std::vector<ClassModel> filteredClasses(const AdminListView& view) const;
+    std::vector<UiStationCard> filteredStations(const AdminListView& view) const;
+    std::vector<AuditModel> filteredAudits(const AdminListView& view) const;
+    void promptListViewModal(const std::wstring& title, AdminListView& view,
+                             const std::vector<std::wstring>& sortOptions,
+                             bool offerStatusFilter, const std::wstring& statusAll,
+                             const std::wstring& statusOn, const std::wstring& statusOff,
+                             int& pageIndex);
+    void promptFacultyListView();
+    void promptStudentListView();
+    void promptClassListView();
+    void promptDeviceListView();
+    void promptAuditListView();
+    // Phase 5: shared form validation (mirrors server-side rules).
+    static bool isValidMacAddress(const std::string& mac);
+    static std::string validateUserForm(const std::string& email, const std::string& password,
+                                        bool passwordRequired, const std::string& regNo = "");
+    static std::string validateClassForm(const std::string& courseCode, const std::string& courseName);
+    // Phase 5: after a 409/conflict, refresh the affected snapshot so the
+    // operator retries against current data instead of a stale view.
+    void refreshAfterConflict();
 
     // Top Header & Status Bar
     void renderLoginScreen(HDC hdc, int width, int height);
@@ -245,6 +309,21 @@ private:
     HWND m_editEmail{nullptr};
     HWND m_editPassword{nullptr};
     HWND m_btnLogin{nullptr};
+    // Phase 4: explicit first-run setup controls (hidden unless the server
+    // reports requiresSetup). Setup is never an invisible login side effect.
+    HWND m_editSetupName{nullptr};
+    HWND m_editSetupEmail{nullptr};
+    HWND m_editSetupPass{nullptr};
+    HWND m_editSetupConfirm{nullptr};
+    HWND m_btnSetupCreate{nullptr};
+    HWND m_btnSetupBack{nullptr};
+    AuthScreen m_authMode{AuthScreen::Login};
+    bool m_requiresSetup{false};
+    std::atomic<bool> m_loginInProgress{false};
+    SingleFlightGuard m_loginGuard;
+    SingleFlightGuard m_setupGuard;
+    SingleFlightGuard m_refreshGuard;
+    SingleFlightGuard m_healthGuard;
 
     std::string m_serverHost{"127.0.0.1:8080"};
     std::string m_authToken;

@@ -23,6 +23,7 @@
 #include <memory>
 #include <chrono>
 #include <thread>
+#include <mutex>
 #include <iostream>
 #include <algorithm>
 #include <cstdlib>
@@ -228,46 +229,67 @@ public:
 
                     if (key == XK_Return) {
                         if (!m_isAuthenticated) {
-                            performLogin();
+                            // Phase 4: async dispatch — the event thread never
+                            // blocks; the worker marks dirty and the loop below
+                            // re-renders.
+                            if (m_authMode == 1) performSetup();
+                            else performLogin();
                             render();
                         }
                     } else if (key == XK_Tab) {
                         if (!m_isAuthenticated) {
-                            m_loginFocusField = (m_loginFocusField == 1) ? 2 : 1;
+                            if (m_authMode == 1) {
+                                // Cycle setup fields 10 -> 11 -> 12 -> 13.
+                                if (m_loginFocusField < 10 || m_loginFocusField > 13) m_loginFocusField = 10;
+                                else m_loginFocusField = (m_loginFocusField == 13) ? 10 : (m_loginFocusField + 1);
+                            } else {
+                                m_loginFocusField = (m_loginFocusField == 1) ? 2 : 1;
+                            }
                             render();
                         }
                     } else if (key == XK_BackSpace) {
                         if (!m_isAuthenticated) {
-                            if (m_loginFocusField == 1 && !m_loginEmail.empty()) {
-                                m_loginEmail.pop_back();
-                                render();
-                            } else if (m_loginFocusField == 2 && !m_loginPass.empty()) {
-                                m_loginPass.pop_back();
-                                render();
+                            {
+                                std::lock_guard<std::mutex> lock(m_stateMutex);
+                                if (m_loginFocusField == 1 && !m_loginEmail.empty()) m_loginEmail.pop_back();
+                                else if (m_loginFocusField == 2 && !m_loginPass.empty()) m_loginPass.pop_back();
+                                else if (m_loginFocusField == 10 && !m_setupName.empty()) m_setupName.pop_back();
+                                else if (m_loginFocusField == 11 && !m_setupEmail.empty()) m_setupEmail.pop_back();
+                                else if (m_loginFocusField == 12 && !m_setupPass.empty()) m_setupPass.pop_back();
+                                else if (m_loginFocusField == 13 && !m_setupConfirm.empty()) m_setupConfirm.pop_back();
                             }
+                            render();
                         }
                     } else if (count > 0 && !m_isAuthenticated) {
                         char ch = buf[0];
                         if (ch >= 32 && ch <= 126) {
-                            if (m_loginFocusField == 1) {
-                                m_loginEmail.push_back(ch);
-                                render();
-                            } else if (m_loginFocusField == 2) {
-                                m_loginPass.push_back(ch);
-                                render();
+                            {
+                                std::lock_guard<std::mutex> lock(m_stateMutex);
+                                if (m_loginFocusField == 1) m_loginEmail.push_back(ch);
+                                else if (m_loginFocusField == 2) m_loginPass.push_back(ch);
+                                else if (m_loginFocusField == 10) m_setupName.push_back(ch);
+                                else if (m_loginFocusField == 11) m_setupEmail.push_back(ch);
+                                else if (m_loginFocusField == 12) m_setupPass.push_back(ch);
+                                else if (m_loginFocusField == 13) m_setupConfirm.push_back(ch);
                             }
+                            render();
                         }
                     }
                 }
             }
 
-            // Periodic refresh every ~1.5s
+            // Phase 4: worker threads publish via m_stateDirty; X calls stay
+            // on this thread. Periodic refresh is async (never blocks here).
+            if (m_stateDirty.exchange(false)) {
+                render();
+            }
+            // Periodic refresh every ~12s (was 1.5s synchronous — froze the
+            // event loop on every tick when the server was slow/offline).
             static auto lastRefresh = std::chrono::steady_clock::now();
             auto now = std::chrono::steady_clock::now();
-            if (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastRefresh).count() > 1500) {
+            if (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastRefresh).count() > 12000) {
                 lastRefresh = now;
-                refreshData();
-                render();
+                refreshDataAsync();
             }
 
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -324,10 +346,54 @@ private:
     // Phase 2 (KMS-D-003/D-010): Linux devices pager index.
     int m_devicePageIndex{0};
 
-    int m_loginFocusField{1}; // 1 = email, 2 = password
+    int m_loginFocusField{1}; // 1 = email, 2 = password (login); 10-13 = setup fields
     std::string m_loginEmail{""};
     std::string m_loginPass{""};
     std::string m_loginErrorMessage;
+    // Phase 4: explicit first-run setup + async auth (mirrors Win32).
+    // 0 = login screen, 1 = setup screen. Network runs on worker threads;
+    // m_stateDirty tells the X11 loop to re-render (X calls stay on the
+    // event thread so the window never freezes).
+    int m_authMode{0};
+    bool m_requiresSetup{false};
+    std::atomic<bool> m_loginInProgress{false};
+    std::atomic<bool> m_stateDirty{false};
+    kms::console::api::SingleFlightGuard m_loginGuard;
+    kms::console::api::SingleFlightGuard m_setupGuard;
+    kms::console::api::SingleFlightGuard m_refreshGuard;
+    std::mutex m_stateMutex;
+    std::string m_setupName;
+    std::string m_setupEmail;
+    std::string m_setupPass;
+    std::string m_setupConfirm;
+    std::vector<kms::console::api::UserModel> m_cachedUsers;
+    std::vector<kms::console::api::ClassModel> m_cachedClasses;
+    std::vector<kms::console::api::AuditModel> m_cachedAudits;
+    // Phase 5: stale-snapshot label (existing data stays visible on failure).
+    bool m_dataStale{false};
+    std::string m_staleReason;
+    // Phase 5: two-step destructive confirmation (X11 has no modal dialogs).
+    // First DELETE click arms (kind+stable id, 15s window); only a second
+    // click on the same target executes. Tab/logout paths clear the arm.
+    int m_pendingDeleteKind{0}; // 0 = none, 1 = user, 2 = class, 3 = device
+    std::string m_pendingDeleteId;
+    std::chrono::steady_clock::time_point m_pendingDeleteAt{};
+    std::string m_adminNotice;
+    bool confirmDeleteArmed(int kind, const std::string& id, const std::string& label) {
+        auto now = std::chrono::steady_clock::now();
+        if (m_pendingDeleteKind == kind && m_pendingDeleteId == id &&
+            std::chrono::duration_cast<std::chrono::seconds>(now - m_pendingDeleteAt).count() <= 15) {
+            m_pendingDeleteKind = 0;
+            m_pendingDeleteId.clear();
+            m_adminNotice.clear();
+            return true;
+        }
+        m_pendingDeleteKind = kind;
+        m_pendingDeleteId = id;
+        m_pendingDeleteAt = now;
+        m_adminNotice = "Confirm delete " + label + " — click DELETE again within 15s.";
+        return false;
+    }
 
     std::string m_activeCourseCode{"CS3012"};
     std::string m_activeCourseName{"Operating Systems & Networking Laboratory"};
@@ -501,7 +567,19 @@ private:
         if (!m_isAuthenticated) return;
         if (!KmsApiClient::instance().consumeSessionExpired()) return;
         performLogout();
+        std::lock_guard<std::mutex> lock(m_stateMutex);
         m_loginErrorMessage = "Session expired — please sign in again.";
+    }
+
+    void refreshDataAsync() {
+        // Phase 4: never block the X11 event thread on network I/O.
+        if (!m_isAuthenticated) return;
+        if (!m_refreshGuard.tryAcquire()) return;
+        std::thread([this]() {
+            refreshData();
+            m_refreshGuard.release();
+            markDirty();
+        }).detach();
     }
 
     void refreshData() {
@@ -511,8 +589,11 @@ private:
         if (!m_isAuthenticated) return;
         std::vector<kms::console::api::DeviceModel> devices;
         if (devRes.isOk()) devices = devRes.value();
-        m_stations.clear();
+        // Build off-thread, then publish under lock so the event/render
+        // thread never observes a half-rebuilt grid.
+        std::vector<UiStationCard> fresh;
         std::vector<std::string> gridDeviceIds;
+        bool handRaised = m_studentHandRaised;
 
         for (const auto& d : devices) {
             UiStationCard card;
@@ -526,13 +607,36 @@ private:
 
             card.isOnline = d.isOnline;
             card.isLocked = d.isLocked;
-            card.handRaised = m_studentHandRaised;
-            m_stations.push_back(card);
+            card.handRaised = handRaised;
+            fresh.push_back(card);
             gridDeviceIds.push_back(d.deviceId);
         }
 
         kms::console::api::FrameRefreshManager::instance().setGridDevices(gridDeviceIds);
 
+        auto usersRes = KmsApiClient::instance().fetchUsers();
+        auto classesRes = KmsApiClient::instance().fetchClasses();
+        auto auditsRes = KmsApiClient::instance().fetchAuditLogs(50);
+        {
+            std::lock_guard<std::mutex> lock(m_stateMutex);
+            m_stations.swap(fresh);
+            if (usersRes.isOk()) m_cachedUsers = usersRes.value();
+            if (classesRes.isOk()) m_cachedClasses = classesRes.value();
+            if (auditsRes.isOk()) m_cachedAudits = auditsRes.value();
+            // Phase 5: keep old data visible on failure, but label it stale.
+            if (!devRes.isOk() || !usersRes.isOk() || !classesRes.isOk() || !auditsRes.isOk()) {
+                m_dataStale = true;
+                m_staleReason = "refresh failed";
+                if (!devRes.isOk()) m_staleReason = devRes.error();
+                else if (!usersRes.isOk()) m_staleReason = usersRes.error();
+            } else {
+                m_dataStale = false;
+                m_staleReason.clear();
+            }
+        }
+        checkSessionExpiry();
+
+        std::lock_guard<std::mutex> lock(m_stateMutex);
         std::sort(m_stations.begin(), m_stations.end(), [](const UiStationCard& a, const UiStationCard& b) {
             bool aHasSeat = !a.studentName.empty() && a.studentName != "Unassigned";
             bool bHasSeat = !b.studentName.empty() && b.studentName != "Unassigned";
@@ -549,42 +653,185 @@ private:
         });
     }
 
+    static std::string mapLoginError(const std::string& raw) {
+        if (raw.find("TLS") != std::string::npos || raw.find("certificate") != std::string::npos ||
+            raw.find("OpenSSL") != std::string::npos)
+            return "Secure connection failed (TLS): " + raw;
+        if (raw.find("resolve") != std::string::npos || raw.find("connect") != std::string::npos ||
+            raw.find("Empty response") != std::string::npos || raw.find("Failed to send") != std::string::npos)
+            return "Server unreachable: " + raw;
+        if (raw.find("ACCOUNT_DISABLED") != std::string::npos)
+            return "Account disabled by administrator.";
+        if (raw.find("Invalid email or password") != std::string::npos || raw.find("INVALID_CREDENTIALS") != std::string::npos)
+            return "Invalid email or password.";
+        return raw.size() > 220 ? raw.substr(0, 220) + "..." : raw;
+    }
+
+    static bool validEmail(const std::string& email) {
+        if (email.empty() || email.size() > 254) return false;
+        size_t at = email.find('@');
+        if (at == std::string::npos || at == 0 || at + 1 >= email.size()) return false;
+        size_t dot = email.find('.', at + 1);
+        if (dot == std::string::npos || dot + 1 >= email.size()) return false;
+        return email.find(' ') == std::string::npos;
+    }
+
+    void markDirty() { m_stateDirty.store(true); }
+
     void performLogin() {
-        // Phase 2 (KMS-D-010): first-run bootstrap, mirroring Win32. Without
-        // this a Linux console could never initialize a fresh server.
-        auto healthRes = KmsApiClient::instance().checkHealth();
-        if (healthRes.isOk() && healthRes.value().requiresSetup) {
-            auto setupRes = KmsApiClient::instance().setupAdmin(m_loginEmail, m_loginEmail, m_loginPass, "System Administrator");
-            if (!setupRes.isOk()) {
-                m_loginErrorMessage = "First-run setup failed: " + setupRes.error();
-                render();
+        // Phase 4: validate on the event thread, run network on a worker.
+        if (m_isAuthenticated || m_loginInProgress.load()) return;
+        if (!m_loginGuard.tryAcquire()) return;
+        std::string email, pass;
+        {
+            std::lock_guard<std::mutex> lock(m_stateMutex);
+            email = m_loginEmail;
+            pass = m_loginPass;
+        }
+        if (email.empty() || pass.empty()) {
+            m_loginGuard.release();
+            std::lock_guard<std::mutex> lock(m_stateMutex);
+            m_loginErrorMessage = "Please enter both Karunya Mail Address and Password.";
+            markDirty();
+            return;
+        }
+        if (!validEmail(email)) {
+            m_loginGuard.release();
+            std::lock_guard<std::mutex> lock(m_stateMutex);
+            m_loginErrorMessage = "Please enter a valid Karunya Mail Address.";
+            markDirty();
+            return;
+        }
+        m_loginInProgress.store(true);
+        {
+            std::lock_guard<std::mutex> lock(m_stateMutex);
+            m_loginErrorMessage = "Signing in — contacting server...";
+        }
+        markDirty();
+        std::thread([this, email, pass]() {
+            auto healthRes = KmsApiClient::instance().checkHealth();
+            if (healthRes.isOk() && healthRes.value().requiresSetup) {
+                // Explicit setup screen — never an invisible side effect.
+                m_loginGuard.release();
+                m_loginInProgress.store(false);
+                std::lock_guard<std::mutex> lock(m_stateMutex);
+                m_requiresSetup = true;
+                m_authMode = 1;
+                if (m_setupEmail.empty()) m_setupEmail = email;
+                m_loginErrorMessage = "First-run setup required: create the initial administrator.";
+                markDirty();
                 return;
             }
-        }
-        auto localRes = KmsApiClient::instance().login(m_loginEmail, m_loginPass);
-        if (localRes.isOk()) {
-            auto sess = localRes.value();
+            auto localRes = KmsApiClient::instance().login(email, pass);
+            if (!localRes.isOk()) {
+                m_loginGuard.release();
+                m_loginInProgress.store(false);
+                std::lock_guard<std::mutex> lock(m_stateMutex);
+                m_loginErrorMessage = mapLoginError(localRes.error());
+                markDirty();
+                return;
+            }
+            // Authoritative refresh (getMe) before showing success.
+            auto meRes = KmsApiClient::instance().getMe();
+            kms::console::api::AuthModel auth = localRes.value();
+            if (meRes.isOk()) {
+                auth = meRes.value();
+                if (auth.token.empty()) auth.token = localRes.value().token;
+                if (auth.role == kms::core::UserRole::Unknown) auth.role = localRes.value().role;
+            } else if (KmsApiClient::instance().consumeSessionExpired()) {
+                m_loginGuard.release();
+                m_loginInProgress.store(false);
+                std::lock_guard<std::mutex> lock(m_stateMutex);
+                m_loginErrorMessage = "Session expired immediately after login. Please sign in again.";
+                markDirty();
+                return;
+            }
+            m_loginGuard.release();
+            m_loginInProgress.store(false);
+            std::lock_guard<std::mutex> lock(m_stateMutex);
+            if (auth.role == kms::core::UserRole::Unknown || !auth.isActive) {
+                KmsApiClient::instance().clearAuth();
+                m_loginErrorMessage = !auth.isActive ? "Account disabled by administrator."
+                                                     : "Your account has no supported KMS role.";
+                markDirty();
+                return;
+            }
             m_isAuthenticated = true;
-            m_userRole = sess.role;
-            m_authEmail = sess.email.empty() ? sess.username : sess.email;
-            m_authFullName = sess.fullName.empty() ? m_authEmail : sess.fullName;
-            m_authRoleString = kms::core::roleToString(sess.role);
+            m_userRole = auth.role;
+            m_authEmail = auth.email.empty() ? auth.username : auth.email;
+            m_authFullName = auth.fullName.empty() ? m_authEmail : auth.fullName;
+            m_authRoleString = kms::core::roleToString(auth.role);
             m_loginErrorMessage.clear();
+            m_authMode = 0;
+            m_requiresSetup = false;
+            m_loginPass.clear();
             m_devicePageIndex = 0;
-
             if (m_userRole == kms::core::UserRole::Admin) m_activeAdminTab = AdminTab::FacultyData;
             else if (m_userRole == kms::core::UserRole::Faculty) m_activeFacultyTab = FacultyTab::LiveGrid;
             else m_activeStudentTab = StudentTab::ActiveSession;
-
             KmsApiClient::instance().recordEvent(
-                sess.userId, sess.role, "LOGIN_SUCCESS", "SUCCESS",
+                auth.userId, auth.role, "LOGIN_SUCCESS", "SUCCESS",
                 "Native Linux X11 sign-in: " + m_authEmail, "", ""
             );
-            refreshData();
+            markDirty();
+            refreshDataAsync();
             checkSessionExpiry();
-        } else {
-            m_loginErrorMessage = localRes.error();
+            markDirty();
+        }).detach();
+    }
+
+    void performSetup() {
+        // Phase 4: explicit first-run setup with validation + error messages.
+        if (m_isAuthenticated || m_loginInProgress.load()) return;
+        if (!m_setupGuard.tryAcquire()) return;
+        std::string name, email, pass, confirm;
+        {
+            std::lock_guard<std::mutex> lock(m_stateMutex);
+            name = m_setupName; email = m_setupEmail; pass = m_setupPass; confirm = m_setupConfirm;
         }
+        std::string validation;
+        if (name.empty()) validation = "Please enter the administrator display name.";
+        else if (!validEmail(email)) validation = "Please enter a valid administrator email address.";
+        else if (pass.size() < 8) validation = "Administrator password must be at least 8 characters long.";
+        else if (pass != confirm) validation = "Administrator passwords do not match.";
+        if (!validation.empty()) {
+            m_setupGuard.release();
+            std::lock_guard<std::mutex> lock(m_stateMutex);
+            m_loginErrorMessage = validation;
+            markDirty();
+            return;
+        }
+        m_loginInProgress.store(true);
+        {
+            std::lock_guard<std::mutex> lock(m_stateMutex);
+            m_loginErrorMessage = "Creating initial administrator...";
+        }
+        markDirty();
+        std::thread([this, name, email, pass]() {
+            auto res = KmsApiClient::instance().setupAdmin(email, email, pass, name);
+            m_setupGuard.release();
+            m_loginInProgress.store(false);
+            std::lock_guard<std::mutex> lock(m_stateMutex);
+            if (!res.isOk()) {
+                if (res.error().find("already") != std::string::npos ||
+                    res.error().find("locked") != std::string::npos ||
+                    res.error().find("exists") != std::string::npos) {
+                    m_authMode = 0;
+                    m_requiresSetup = false;
+                    m_loginErrorMessage = "Setup already completed. Please sign in.";
+                } else {
+                    m_loginErrorMessage = "First-run setup failed: " + mapLoginError(res.error());
+                }
+            } else {
+                m_authMode = 0;
+                m_requiresSetup = false;
+                m_loginEmail = email;
+                m_loginErrorMessage = "Administrator created. Please sign in.";
+                m_setupPass.clear();
+                m_setupConfirm.clear();
+            }
+            markDirty();
+        }).detach();
     }
 
     void performLogout() {
@@ -594,24 +841,52 @@ private:
                 "Native Linux X11 logout: " + m_authEmail, "", ""
             );
         }
+        // Phase 2 (KMS-D-010): invalidate server-side (previously the token
+        // leaked server-side after Linux logout).
+        (void)KmsApiClient::instance().logout();
+        KmsApiClient::instance().clearAuth();
+        // Phase 4: wipe all sensitive in-memory state; no stale screen survives.
+        std::lock_guard<std::mutex> lock(m_stateMutex);
         m_isAuthenticated = false;
         m_userRole = kms::core::UserRole::Unknown;
         m_authEmail.clear();
         m_authFullName.clear();
         m_authRoleString.clear();
+        m_loginPass.clear();
+        m_setupPass.clear();
+        m_setupConfirm.clear();
         m_stations.clear();
+        m_cachedUsers.clear();
+        m_cachedClasses.clear();
+        m_cachedAudits.clear();
+        m_authMode = 0;
+        m_requiresSetup = false;
+        m_loginInProgress.store(false);
+        m_pendingDeleteKind = 0;
+        m_pendingDeleteId.clear();
+        m_adminNotice.clear();
+        m_dataStale = false;
+        m_staleReason.clear();
         m_focusModalActive = false;
         m_isRemoteControlActive = false;
         m_leftDown = false; m_rightDown = false; m_middleDown = false;
         m_devicePageIndex = 0;
+        m_activeAdminTab = AdminTab::FacultyData;
+        m_activeFacultyTab = FacultyTab::LiveGrid;
+        m_activeStudentTab = StudentTab::ActiveSession;
         kms::console::api::FrameRefreshManager::instance().clearFocusedDevice();
-        // Phase 2 (KMS-D-010): invalidate server-side (previously the token
-        // leaked server-side after Linux logout).
-        (void)KmsApiClient::instance().logout();
-        KmsApiClient::instance().clearAuth();
+        markDirty();
     }
 
     void render() {
+        // Phase 5: expire armed-delete confirmations (15s window).
+        if (m_pendingDeleteKind != 0 &&
+            std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::steady_clock::now() - m_pendingDeleteAt).count() > 15) {
+            m_pendingDeleteKind = 0;
+            m_pendingDeleteId.clear();
+            m_adminNotice.clear();
+        }
         unsigned long bgSlate = getColor(248, 250, 252);
         drawRect(0, 0, m_width, m_height, bgSlate);
 
@@ -659,40 +934,79 @@ private:
         drawString(120, 68, "KARUNYA MONITORING SYSTEM (KMS) - NATIVE DESKTOP", cDark);
         drawString(120, 90, "Department of Computer Science & Engineering - Linux Native Client", cGray);
 
-        // Centered Login Card
+        // Centered Login / Setup Card (Phase 4: explicit setup screen).
+        bool setupMode = (m_authMode == 1);
         int cardW = 460;
-        int cardH = 340;
+        int cardH = setupMode ? 470 : 340;
         int cardX = (m_width - cardW) / 2;
         int cardY = (m_height - cardH) / 2 + 10;
 
         drawRect(cardX, cardY, cardW, cardH, cWhite, cBorder);
-        drawString(cardX + 35, cardY + 40, "Sign In to KMS Workspace", cDark);
-        drawString(cardX + 35, cardY + 65, "Multi-Machine Campus Platform", cGray);
+        drawString(cardX + 35, cardY + 40, setupMode ? "First-Run Setup: Create Administrator" : "Sign In to KMS Workspace", cDark);
+        drawString(cardX + 35, cardY + 65, setupMode ? "Server reports no admin exists" : "Multi-Machine Campus Platform", cGray);
 
-        // Email Input
-        unsigned long emailBorder = (m_loginFocusField == 1) ? cBlue : cBorder;
-        drawString(cardX + 35, cardY + 100, "Karunya Mail", cDark);
-        drawRect(cardX + 35, cardY + 110, cardW - 70, 32, getColor(241, 245, 249), emailBorder);
-        drawString(cardX + 45, cardY + 131, m_loginEmail + (m_loginFocusField == 1 ? "|" : ""), cDark);
+        if (setupMode) {
+            // 10 = name, 11 = email, 12 = pass, 13 = confirm
+            drawString(cardX + 35, cardY + 95, "Display Name", cDark);
+            drawRect(cardX + 35, cardY + 105, cardW - 70, 30, getColor(241, 245, 249), (m_loginFocusField == 10) ? cBlue : cBorder);
+            drawString(cardX + 45, cardY + 125, m_setupName + (m_loginFocusField == 10 ? "|" : ""), cDark);
 
-        // Password Input
-        unsigned long passBorder = (m_loginFocusField == 2) ? cBlue : cBorder;
-        drawString(cardX + 35, cardY + 165, "Password", cDark);
-        drawRect(cardX + 35, cardY + 175, cardW - 70, 32, getColor(241, 245, 249), passBorder);
-        drawString(cardX + 45, cardY + 196, std::string(m_loginPass.length(), '*') + (m_loginFocusField == 2 ? "|" : ""), cDark);
+            drawString(cardX + 35, cardY + 150, "Administrator Email", cDark);
+            drawRect(cardX + 35, cardY + 160, cardW - 70, 30, getColor(241, 245, 249), (m_loginFocusField == 11) ? cBlue : cBorder);
+            drawString(cardX + 45, cardY + 180, m_setupEmail + (m_loginFocusField == 11 ? "|" : ""), cDark);
 
-        // Sign In Button [ cardX + 35, cardY + 225, cardW - 70, 38 ]
-        drawRect(cardX + 35, cardY + 225, cardW - 70, 38, cBlue);
-        drawString(cardX + 180, cardY + 248, "Sign In to KMS", cWhite);
+            drawString(cardX + 35, cardY + 205, "Password (min 8 chars)", cDark);
+            drawRect(cardX + 35, cardY + 215, cardW - 70, 30, getColor(241, 245, 249), (m_loginFocusField == 12) ? cBlue : cBorder);
+            drawString(cardX + 45, cardY + 235, std::string(m_setupPass.length(), '*') + (m_loginFocusField == 12 ? "|" : ""), cDark);
 
-        // Login / setup error line (Phase 2, KMS-D-010).
+            drawString(cardX + 35, cardY + 260, "Confirm Password", cDark);
+            drawRect(cardX + 35, cardY + 270, cardW - 70, 30, getColor(241, 245, 249), (m_loginFocusField == 13) ? cBlue : cBorder);
+            drawString(cardX + 45, cardY + 290, std::string(m_setupConfirm.length(), '*') + (m_loginFocusField == 13 ? "|" : ""), cDark);
+
+            // Create [310..348], Back [354..384]
+            drawRect(cardX + 35, cardY + 310, cardW - 70, 38, m_loginInProgress.load() ? cGray : cBlue);
+            drawString(cardX + 150, cardY + 333, m_loginInProgress.load() ? "Creating..." : "Create Administrator", cWhite);
+            drawRect(cardX + 35, cardY + 354, cardW - 70, 30, getColor(241, 245, 249), cBorder);
+            drawString(cardX + 175, cardY + 374, "Back to Sign In", cGray);
+        } else {
+            // Email Input
+            unsigned long emailBorder = (m_loginFocusField == 1) ? cBlue : cBorder;
+            drawString(cardX + 35, cardY + 100, "Karunya Mail", cDark);
+            drawRect(cardX + 35, cardY + 110, cardW - 70, 32, getColor(241, 245, 249), emailBorder);
+            drawString(cardX + 45, cardY + 131, m_loginEmail + (m_loginFocusField == 1 ? "|" : ""), cDark);
+
+            // Password Input
+            unsigned long passBorder = (m_loginFocusField == 2) ? cBlue : cBorder;
+            drawString(cardX + 35, cardY + 165, "Password", cDark);
+            drawRect(cardX + 35, cardY + 175, cardW - 70, 32, getColor(241, 245, 249), passBorder);
+            drawString(cardX + 45, cardY + 196, std::string(m_loginPass.length(), '*') + (m_loginFocusField == 2 ? "|" : ""), cDark);
+
+            // Sign In Button [ cardX + 35, cardY + 225, cardW - 70, 38 ]
+            drawRect(cardX + 35, cardY + 225, cardW - 70, 38, m_loginInProgress.load() ? cGray : cBlue);
+            drawString(cardX + 180, cardY + 248, m_loginInProgress.load() ? "Signing in..." : "Sign In to KMS", cWhite);
+        }
+
+        // Connection states: configured endpoint vs reachability vs TLS vs
+        // auth vs session — cached reads only, never network I/O in paint.
+        {
+            std::string ep = KmsApiClient::instance().getServerHost() + ":" + std::to_string(KmsApiClient::instance().getServerPort());
+            bool reachable = KmsApiClient::instance().wasServerOnline();
+            bool tls = KmsApiClient::instance().isTlsEnabled();
+            std::string connLine = "Cfg:" + ep + " | " + (reachable ? "Reachable" : "Unreachable") +
+                                   " | " + (tls ? "TLS-ON" : "TLS-OFF") + " | Auth:signed-out | Session:none";
+            drawString(cardX + 35, cardY + cardH - 48, connLine.substr(0, 62), reachable ? getColor(5, 150, 105) : getColor(220, 38, 38));
+        }
+
+        // Login / setup error line (Phase 2, KMS-D-010; Phase 4 loading state).
         if (!m_loginErrorMessage.empty()) {
-            drawString(cardX + 35, cardY + 272, m_loginErrorMessage.substr(0, 62), getColor(220, 38, 38));
+            bool working = m_loginInProgress.load();
+            drawString(cardX + 35, cardY + cardH - 28, m_loginErrorMessage.substr(0, 62),
+                       working ? cBlue : getColor(220, 38, 38));
         }
 
         // Settings Button
-        drawRect(cardX + 35, cardY + 292, cardW - 70, 32, getColor(241, 245, 249), cBorder);
-        drawString(cardX + 110, cardY + 312, "Campus Server Connection Settings", cGray);
+        drawRect(cardX + 35, cardY + cardH + 8, cardW - 70, 32, getColor(241, 245, 249), cBorder);
+        drawString(cardX + 110, cardY + cardH + 28, "Campus Server Connection Settings", cGray);
     }
 
     void renderTopNav() {
@@ -765,18 +1079,24 @@ private:
     void renderStatusBar() {
         unsigned long cWhite = getColor(255, 255, 255);
         unsigned long cBorder = getColor(226, 232, 240);
-        unsigned long cGreen = getColor(16, 185, 129);
+        // Phase 4: distinct states from cached reads only (no paint-path I/O).
+        bool reachable = KmsApiClient::instance().wasServerOnline();
+        bool tls = KmsApiClient::instance().isTlsEnabled();
+        unsigned long dot = reachable ? getColor(16, 185, 129) : getColor(239, 68, 68);
 
         drawRect(0, m_height - 32, m_width, 32, cWhite, cBorder);
-        drawRect(20, m_height - 20, 8, 8, cGreen);
+        drawRect(20, m_height - 20, 8, 8, dot);
 
-        std::string sessInfo = (m_activeCourseCode.empty() || m_activeCourseCode == "No active laboratory session.")
-                               ? "Standby (No Active Class)"
-                               : (m_activeCourseCode + " - " + m_activeSection);
-
-        std::string statusText = "KMS Core Online | Transport: TCP/IP (Native C++20) | Registered Workstations: " +
-                                 std::to_string(m_stations.size()) + " | Active Session: " + sessInfo + " | UI: Modern Inter Native Theme";
-        drawString(36, m_height - 12, statusText, getColor(71, 85, 105));
+        std::string ep = KmsApiClient::instance().getServerHost() + ":" + std::to_string(KmsApiClient::instance().getServerPort());
+        std::string auth = m_isAuthenticated ? ("Auth:" + m_authRoleString + "/" + m_authEmail) : "Auth:signed-out";
+        std::string sess = m_isAuthenticated ? "Session:active" : "Session:none";
+        std::string statusText = "Cfg:" + ep + " | " + (reachable ? "Reachable" : "Unreachable") +
+                                 " | " + (tls ? "TLS-ON" : "TLS-OFF") + " | " + auth + " | " + sess +
+                                 " | Stations: " + std::to_string(m_stations.size());
+        // Phase 5: surface armed-delete confirmations and stale snapshots.
+        if (!m_adminNotice.empty()) statusText += " | " + m_adminNotice.substr(0, 60);
+        if (m_dataStale) statusText += " | Data: STALE";
+        drawString(36, m_height - 12, statusText.substr(0, 200), getColor(71, 85, 105));
     }
 
     void renderAdminDashboard() {
@@ -804,9 +1124,13 @@ private:
         drawRect(190, 115, 210, 36, cGreen);
         drawString(210, 137, "Bulk Import Faculty (CSV)", cWhite);
 
-        auto facultiesRes = KmsApiClient::instance().getUsersByRole(kms::core::UserRole::Faculty);
+        // Phase 4: paint from the cached snapshot (no paint-path network I/O).
         std::vector<kms::console::api::UserModel> faculties;
-        if (facultiesRes.isOk()) faculties = facultiesRes.value();
+        {
+            std::lock_guard<std::mutex> lock(m_stateMutex);
+            for (const auto& u : m_cachedUsers)
+                if (u.role == kms::core::UserRole::Faculty) faculties.push_back(u);
+        }
         std::string statStr = "Registered: " + std::to_string(faculties.size()) + " Faculty";
         drawString(m_width - 180, 137, statStr, getColor(51, 65, 85));
 
@@ -827,7 +1151,8 @@ private:
             const auto& f = faculties[i];
             drawString(35, rowY + 24, f.email, cDark);
             drawString(305, rowY + 24, f.fullName, cDark);
-            drawString(550, rowY + 24, "Active", cGreen);
+            // Phase 5: real activation state (was hard-coded "Active").
+            drawString(550, rowY + 24, f.isActive ? "Active" : "Inactive", f.isActive ? cGreen : getColor(220, 38, 38));
             drawString(680, rowY + 24, f.courseCoordinator.empty() ? "Faculty Instructor" : f.courseCoordinator, getColor(100, 116, 139));
 
             // Row Action buttons: [ Edit ] [ Delete ]
@@ -854,9 +1179,13 @@ private:
         drawRect(190, 115, 210, 36, cGreen);
         drawString(210, 137, "Bulk Import Students (CSV)", cWhite);
 
-        auto studentsRes = KmsApiClient::instance().getUsersByRole(kms::core::UserRole::Student);
+        // Phase 4: paint from the cached snapshot (no paint-path network I/O).
         std::vector<kms::console::api::UserModel> students;
-        if (studentsRes.isOk()) students = studentsRes.value();
+        {
+            std::lock_guard<std::mutex> lock(m_stateMutex);
+            for (const auto& u : m_cachedUsers)
+                if (u.role == kms::core::UserRole::Student) students.push_back(u);
+        }
         std::string statStr = "Registered: " + std::to_string(students.size()) + " Students";
         drawString(m_width - 180, 137, statStr, getColor(51, 65, 85));
 
@@ -877,7 +1206,8 @@ private:
             drawString(35, rowY + 24, s.registrationNumber.empty() ? "Seat 01" : s.registrationNumber, cDark);
             drawString(225, rowY + 24, s.fullName, cDark);
             drawString(455, rowY + 24, s.email, getColor(100, 116, 139));
-            drawString(715, rowY + 24, "Enrolled", cGreen);
+            // Phase 5: real activation state (was hard-coded "Enrolled").
+            drawString(715, rowY + 24, s.isActive ? "Enrolled" : "Inactive", s.isActive ? cGreen : getColor(220, 38, 38));
 
             drawRect(m_width - 195, rowY + 6, 80, 26, getColor(238, 242, 255), getColor(199, 210, 254));
             drawString(m_width - 170, rowY + 23, "Edit", cBlue);
@@ -1582,10 +1912,53 @@ private:
 
     void handleMouseClick(int x, int y, unsigned int button = 1) {
         if (!m_isAuthenticated) {
+            bool setupMode = (m_authMode == 1);
             int cardW = 460;
-            int cardH = 340;
+            int cardH = setupMode ? 470 : 340;
             int cardX = (m_width - cardW) / 2;
             int cardY = (m_height - cardH) / 2 + 10;
+
+            if (setupMode) {
+                // Setup field focus rows.
+                if (x >= cardX + 35 && x <= cardX + cardW - 35 && y >= cardY + 105 && y <= cardY + 135) {
+                    m_loginFocusField = 10;
+                    render();
+                    return;
+                }
+                if (x >= cardX + 35 && x <= cardX + cardW - 35 && y >= cardY + 160 && y <= cardY + 190) {
+                    m_loginFocusField = 11;
+                    render();
+                    return;
+                }
+                if (x >= cardX + 35 && x <= cardX + cardW - 35 && y >= cardY + 215 && y <= cardY + 245) {
+                    m_loginFocusField = 12;
+                    render();
+                    return;
+                }
+                if (x >= cardX + 35 && x <= cardX + cardW - 35 && y >= cardY + 270 && y <= cardY + 300) {
+                    m_loginFocusField = 13;
+                    render();
+                    return;
+                }
+                // Create Administrator button.
+                if (x >= cardX + 35 && x <= cardX + cardW - 35 && y >= cardY + 310 && y <= cardY + 348) {
+                    performSetup();
+                    render();
+                    return;
+                }
+                // Back to Sign In button.
+                if (x >= cardX + 35 && x <= cardX + cardW - 35 && y >= cardY + 354 && y <= cardY + 384) {
+                    {
+                        std::lock_guard<std::mutex> lock(m_stateMutex);
+                        m_authMode = 0;
+                        m_loginFocusField = 1;
+                        m_loginErrorMessage.clear();
+                    }
+                    render();
+                    return;
+                }
+                return;
+            }
 
             // Email focus
             if (x >= cardX + 35 && x <= cardX + cardW - 35 && y >= cardY + 110 && y <= cardY + 142) {
@@ -1999,7 +2372,7 @@ private:
                         target ? "Assistance requested by student" : "Assistance request withdrawn by student", "", ""
                     );
                 }
-                refreshData();
+                refreshDataAsync();
                 render();
                 return;
             }
@@ -2008,16 +2381,26 @@ private:
         // Admin Tab Actions
         if (m_userRole == kms::core::UserRole::Admin) {
             if (m_activeAdminTab == AdminTab::FacultyData) {
-                auto facultiesRes = KmsApiClient::instance().getUsersByRole(kms::core::UserRole::Faculty);
-                if (facultiesRes.isOk()) {
-                    const auto& faculties = facultiesRes.value();
+                // Phase 5: hit-test the cached snapshot (same rows as paint),
+                // never a fresh fetch that can reorder under us (TOCTOU).
+                std::vector<kms::console::api::UserModel> faculties;
+                {
+                    std::lock_guard<std::mutex> lock(m_stateMutex);
+                    for (const auto& u : m_cachedUsers)
+                        if (u.role == kms::core::UserRole::Faculty) faculties.push_back(u);
+                }
+                {
                     int tableY = 165;
                     int rowY = tableY + 38;
                     for (size_t i = 0; i < faculties.size(); ++i) {
                         // Delete button
                         if (x >= m_width - 105 && x <= m_width - 25 && y >= rowY + 6 && y <= rowY + 32) {
-                            (void)KmsApiClient::instance().deleteUser(faculties[i].userId);
-                            refreshData();
+                            if (confirmDeleteArmed(1, faculties[i].userId, faculties[i].email)) {
+                                (void)KmsApiClient::instance().deleteUser(faculties[i].userId);
+                                refreshDataAsync();
+                            } else {
+                                refreshDataAsync();
+                            }
                             render();
                             return;
                         }
@@ -2025,15 +2408,23 @@ private:
                     }
                 }
             } else if (m_activeAdminTab == AdminTab::StudentData) {
-                auto studentsRes = KmsApiClient::instance().getUsersByRole(kms::core::UserRole::Student);
-                if (studentsRes.isOk()) {
-                    const auto& students = studentsRes.value();
+                std::vector<kms::console::api::UserModel> students;
+                {
+                    std::lock_guard<std::mutex> lock(m_stateMutex);
+                    for (const auto& u : m_cachedUsers)
+                        if (u.role == kms::core::UserRole::Student) students.push_back(u);
+                }
+                {
                     int tableY = 165;
                     int rowY = tableY + 38;
                     for (size_t i = 0; i < students.size(); ++i) {
                         if (x >= m_width - 105 && x <= m_width - 25 && y >= rowY + 6 && y <= rowY + 32) {
-                            (void)KmsApiClient::instance().deleteUser(students[i].userId);
-                            refreshData();
+                            if (confirmDeleteArmed(1, students[i].userId, students[i].email)) {
+                                (void)KmsApiClient::instance().deleteUser(students[i].userId);
+                                refreshDataAsync();
+                            } else {
+                                refreshDataAsync();
+                            }
                             render();
                             return;
                         }
@@ -2041,9 +2432,12 @@ private:
                     }
                 }
             } else if (m_activeAdminTab == AdminTab::Classes) {
-                auto classesRes = KmsApiClient::instance().getAllClasses();
-                if (classesRes.isOk()) {
-                    const auto& classes = classesRes.value();
+                std::vector<kms::console::api::ClassModel> classes;
+                {
+                    std::lock_guard<std::mutex> lock(m_stateMutex);
+                    classes = m_cachedClasses;
+                }
+                {
                     int tableY = 165;
                     int rowY = tableY + 38;
                     for (size_t i = 0; i < classes.size(); ++i) {
@@ -2051,13 +2445,14 @@ private:
                             if (x >= m_width - 255 && x <= m_width - 190) { // Roster
                                 auto rosterRes = KmsApiClient::instance().getClassStudents(classes[i].classId);
                                 KMS_LOG_INFO("Class " + classes[i].courseCode + " enrolled count: " + std::to_string(rosterRes.valueOr({}).size()));
-                                refreshData();
                                 render();
                                 return;
                             }
                             if (x >= m_width - 105 && x <= m_width - 25) { // Delete
-                                (void)KmsApiClient::instance().deleteClass(classes[i].classId);
-                                refreshData();
+                                if (confirmDeleteArmed(2, classes[i].classId, classes[i].courseCode)) {
+                                    (void)KmsApiClient::instance().deleteClass(classes[i].classId);
+                                    refreshDataAsync();
+                                }
                                 render();
                                 return;
                             }
@@ -2068,7 +2463,7 @@ private:
             } else if (m_activeAdminTab == AdminTab::DeviceRegistry) {
                 // Refresh Status button
                 if (x >= 190 && x <= 340 && y >= 205 && y <= 239) {
-                    refreshData();
+                    refreshDataAsync();
                     render();
                     return;
                 }
@@ -2085,9 +2480,17 @@ private:
                 int rowY = tableY + 38;
                 for (size_t i = 0; i < visibleCount; ++i) {
                     size_t idx = startIdx + i;
-                    if (x >= m_width - 105 && x <= m_width - 25 && y >= rowY + 6 && y <= rowY + 32) {
-                        (void)KmsApiClient::instance().deleteDevice(m_stations[idx].deviceId);
-                        refreshData();
+                    std::string targetId;
+                    {
+                        // Phase 5: snapshot under lock — stable deviceId target.
+                        std::lock_guard<std::mutex> lock(m_stateMutex);
+                        if (idx < m_stations.size()) targetId = m_stations[idx].deviceId;
+                    }
+                    if (!targetId.empty() && x >= m_width - 105 && x <= m_width - 25 && y >= rowY + 6 && y <= rowY + 32) {
+                        if (confirmDeleteArmed(3, targetId, targetId)) {
+                            (void)KmsApiClient::instance().deleteDevice(targetId);
+                            refreshDataAsync();
+                        }
                         render();
                         return;
                     }

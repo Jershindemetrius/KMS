@@ -162,6 +162,11 @@ enum class ServerState {
     std::string m_authFullName;
     std::string m_authRoleString;
     std::string m_loginErrorMessage;
+    // Phase 4: loading guard (prevent duplicate requests) + first-run flag.
+    // Network is already async (NSURLSession); the setup screen is an explicit
+    // NSAlert sheet — never an invisible side effect of ordinary login.
+    BOOL m_loginInProgress;
+    BOOL m_requiresSetup;
 
     AdminTab m_activeAdminTab;
     FacultyTab m_activeFacultyTab;
@@ -201,6 +206,9 @@ enum class ServerState {
 - (void)loadLogoImage;
 - (void)checkServerReadiness;
 - (void)performLogin;
+- (void)promptFirstRunSetupWithEmail:(NSString *)email;
+- (void)continueMacLoginWithEmail:(NSString *)email password:(NSString *)pass;
+- (void)applyMacLoginRecord:(NSDictionary *)userRecord fallbackEmail:(NSString *)email;
 - (void)continueMacLoginWithEmail:(NSString *)email password:(NSString *)pass;
 - (void)performLogout;
 - (void)refreshData;
@@ -467,10 +475,17 @@ enum class ServerState {
 
 - (void)checkServerReadiness {
     [[MacKmsApiClient sharedClient] checkHealth:^(BOOL online, NSDictionary * _Nullable healthData, NSString *statusString) {
-        (void)healthData;
+        BOOL requiresSetup = [healthData isKindOfClass:[NSDictionary class]] && [healthData[@"requiresSetup"] boolValue];
+        self->m_requiresSetup = requiresSetup;
         if (online && [statusString isEqualToString:@"CONNECTED"]) {
             self->m_serverState = ServerState::Ready;
-            self->m_loginErrorMessage.clear();
+            if (!self->m_isAuthenticated && requiresSetup) {
+                // Phase 4: surface first-run mode explicitly; do not create
+                // anything until the operator completes the setup sheet.
+                self->m_loginErrorMessage = "First-run setup required: sign-in will open administrator setup.";
+            } else if (!self->m_isAuthenticated) {
+                self->m_loginErrorMessage.clear();
+            }
             if (self->m_isAuthenticated) {
                 [self refreshData];
             }
@@ -819,15 +834,29 @@ enum class ServerState {
 }
 
 - (void)handleSessionExpired {
+    // Phase 4: wipe cached role data so no stale screen survives expiry.
     m_isAuthenticated = NO;
     m_userRole = kms::core::UserRole::Unknown;
     m_authEmail.clear();
     m_authFullName.clear();
     m_authRoleString.clear();
     m_loginErrorMessage = "Session expired. Please sign in again.";
+    m_loginInProgress = NO;
     m_focusModalActive = NO;
     m_isRemoteControlActive = NO;
+    m_stations.clear();
+    m_adminUsers.clear();
+    m_adminClasses.clear();
+    m_auditEvents.clear();
+    m_facultyClasses.clear();
+    m_facultyRoster.clear();
+    m_activeAdminTab = AdminTab::FacultyData;
+    m_activeFacultyTab = FacultyTab::LiveGrid;
+    m_activeStudentTab = StudentTab::ActiveSession;
+    [[MacKmsApiClient sharedClient] clearAuth];
     [self.passwordField setStringValue:@""];
+    [self.signInButton setEnabled:YES];
+    [self.signInButton setTitle:@"Sign In to KMS"];
     [self updateControlsVisibility];
     [self setNeedsDisplay:YES];
 }
@@ -1007,73 +1036,118 @@ enum class ServerState {
         [self setNeedsDisplay:YES];
         return;
     }
-
+    // Phase 4: prevent duplicate login requests; loading state stays until
+    // the server answers (success is never shown before authentication).
+    if (m_loginInProgress) {
+        m_loginErrorMessage = "Sign-in already in progress — please wait.";
+        [self setNeedsDisplay:YES];
+        return;
+    }
+    m_loginInProgress = YES;
     [self.signInButton setEnabled:NO];
     [self.signInButton setTitle:@"Authenticating..."];
-    // Phase 2 (KMS-D-010): first-run bootstrap, mirroring Win32/Linux.
+    // Phase 4: requiresSetup opens the explicit setup sheet — ordinary login
+    // never creates the administrator as a side effect.
     [[MacKmsApiClient sharedClient] checkHealth:^(BOOL online, NSDictionary *healthData, NSString *statusString) {
         (void)online; (void)statusString;
         BOOL requiresSetup = [healthData isKindOfClass:[NSDictionary class]] && [healthData[@"requiresSetup"] boolValue];
+        self->m_requiresSetup = requiresSetup;
         if (!requiresSetup) {
             [self continueMacLoginWithEmail:email password:pass];
             return;
         }
-        [[MacKmsApiClient sharedClient] setupAdminWithEmail:email password:pass fullName:@"System Administrator" completion:^(BOOL sOK, NSString * _Nullable sErr, NSInteger sCode) {
-            (void)sCode;
-            if (!sOK) {
-                [self.signInButton setEnabled:YES];
-                [self.signInButton setTitle:@"Sign In to KMS"];
-                self->m_loginErrorMessage = (sErr && sErr.length > 0) ? [sErr UTF8String] : "First-run setup failed.";
-                [self layoutLoginControls];
-                [self setNeedsDisplay:YES];
-                return;
+        self->m_loginInProgress = NO;
+        [self.signInButton setEnabled:YES];
+        [self.signInButton setTitle:@"Sign In to KMS"];
+        self->m_loginErrorMessage = "First-run setup required: create the initial administrator account.";
+        [self layoutLoginControls];
+        [self setNeedsDisplay:YES];
+        [self promptFirstRunSetupWithEmail:email];
+    }];
+}
+
+// Phase 4: explicit first-run setup sheet with validation and clear errors.
+// Repeat setup is locked server-side (403); the message is surfaced as-is.
+- (void)promptFirstRunSetupWithEmail:(NSString *)email {
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"First-Run Setup — Create Initial Administrator"];
+    [alert setInformativeText:@"The server reports no administrator exists. Fill all fields (password: min 8 chars, letters + digits)."];
+    [alert addButtonWithTitle:@"Create Administrator"];
+    [alert addButtonWithTitle:@"Cancel"];
+
+    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 340, 170)];
+    NSTextField *nameField = [[NSTextField alloc] initWithFrame:NSMakeRect(120, 136, 220, 24)];
+    [nameField setPlaceholderString:@"System Administrator"];
+    NSTextField *mailField = [[NSTextField alloc] initWithFrame:NSMakeRect(120, 104, 220, 24)];
+    [mailField setStringValue:email ? email : @""];
+    NSSecureTextField *passField = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(120, 72, 220, 24)];
+    NSSecureTextField *confirmField = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(120, 40, 220, 24)];
+    NSArray *labels = @[@"Display Name:", @"Admin Email:", @"Password:", @"Confirm:"];
+    for (int i = 0; i < 4; i++) {
+        NSTextField *lbl = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 136 - i * 32, 115, 22)];
+        [lbl setStringValue:labels[i]];
+        [lbl setBezeled:NO]; [lbl setDrawsBackground:NO]; [lbl setEditable:NO]; [lbl setSelectable:NO];
+        [lbl setFont:[NSFont systemFontOfSize:12]];
+        [acc addSubview:lbl];
+    }
+    [acc addSubview:nameField]; [acc addSubview:mailField];
+    [acc addSubview:passField]; [acc addSubview:confirmField];
+    [alert setAccessoryView:acc];
+
+    NSModalResponse resp = [alert runModal];
+    if (resp != NSAlertFirstButtonReturn) {
+        [self setNeedsDisplay:YES];
+        return;
+    }
+    NSString *name = [[nameField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *mail = [[mailField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *pw = [passField stringValue];
+    NSString *cf = [confirmField stringValue];
+    NSString *validation = nil;
+    if (name.length == 0) validation = @"Please enter the administrator display name.";
+    else if ([mail rangeOfString:@"@"].location == NSNotFound || [mail rangeOfString:@"."].location == NSNotFound) validation = @"Please enter a valid administrator email address.";
+    else if (pw.length < 8) validation = @"Administrator password must be at least 8 characters long.";
+    else if (![pw isEqualToString:cf]) validation = @"Administrator passwords do not match.";
+    if (validation) {
+        self->m_loginErrorMessage = [validation UTF8String];
+        [self setNeedsDisplay:YES];
+        return;
+    }
+    [self.signInButton setEnabled:NO];
+    [self.signInButton setTitle:@"Creating..."];
+    [[MacKmsApiClient sharedClient] setupAdminWithEmail:mail password:pw fullName:name completion:^(BOOL sOK, NSString * _Nullable sErr, NSInteger sCode) {
+        (void)sCode;
+        [self.signInButton setEnabled:YES];
+        [self.signInButton setTitle:@"Sign In to KMS"];
+        if (!sOK) {
+            NSString *msg = (sErr && sErr.length > 0) ? sErr : @"First-run setup failed.";
+            if ([msg rangeOfString:@"already" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [msg rangeOfString:@"locked" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+                self->m_loginErrorMessage = "Setup already completed. Please sign in with the administrator account.";
+                self->m_requiresSetup = NO;
+            } else {
+                self->m_loginErrorMessage = [msg UTF8String];
             }
-            [self continueMacLoginWithEmail:email password:pass];
-        }];
+            [self layoutLoginControls];
+            [self setNeedsDisplay:YES];
+            return;
+        }
+        self->m_requiresSetup = NO;
+        self->m_loginErrorMessage = "Administrator created. Please sign in.";
+        [self.emailField setStringValue:mail];
+        [self.passwordField setStringValue:@""];
+        [self layoutLoginControls];
+        [self setNeedsDisplay:YES];
     }];
 }
 
 - (void)continueMacLoginWithEmail:(NSString *)email password:(NSString *)pass {
 
     [[MacKmsApiClient sharedClient] loginWithEmail:email password:pass completion:^(BOOL success, NSDictionary * _Nullable userRecord, NSString * _Nullable errorMessage, NSInteger statusCode) {
-        [self.signInButton setEnabled:YES];
-        [self.signInButton setTitle:@"Sign In to KMS"];
-
-        if (success && userRecord) {
-            self->m_isAuthenticated = YES;
-            NSString *em = userRecord[@"email"];
-            self->m_authEmail = (em && [em isKindOfClass:[NSString class]]) ? [em UTF8String] : [email UTF8String];
-            NSString *fn = userRecord[@"fullName"];
-            self->m_authFullName = (fn && [fn isKindOfClass:[NSString class]]) ? [fn UTF8String] : self->m_authEmail;
-            
-            NSString *rl = userRecord[@"role"];
-            std::string roleStr = (rl && [rl isKindOfClass:[NSString class]]) ? [rl UTF8String] : "Unknown";
-            self->m_authRoleString = roleStr;
-
-            if (roleStr == "Admin") {
-                self->m_userRole = kms::core::UserRole::Admin;
-                self->m_activeAdminTab = AdminTab::FacultyData;
-            } else if (roleStr == "Faculty") {
-                self->m_userRole = kms::core::UserRole::Faculty;
-                self->m_activeFacultyTab = FacultyTab::LiveGrid;
-            } else if (roleStr == "Student") {
-                self->m_userRole = kms::core::UserRole::Student;
-                self->m_activeStudentTab = StudentTab::ActiveSession;
-            } else {
-                self->m_userRole = kms::core::UserRole::Unknown;
-                self->m_loginErrorMessage = "Your account has no supported KMS role.";
-                [[MacKmsApiClient sharedClient] clearAuth];
-                self->m_isAuthenticated = NO;
-                [self updateControlsVisibility];
-                [self setNeedsDisplay:YES];
-                return;
-            }
-
-            self->m_loginErrorMessage.clear();
-            [self updateControlsVisibility];
-            [self refreshData];
-            [self setNeedsDisplay:YES];
-        } else {
+        if (!success || !userRecord) {
+            self->m_loginInProgress = NO;
+            [self.signInButton setEnabled:YES];
+            [self.signInButton setTitle:@"Sign In to KMS"];
             if (statusCode == 401) {
                 self->m_loginErrorMessage = "Invalid Karunya Mail Address or Password.";
             } else if (errorMessage && errorMessage.length > 0) {
@@ -1083,8 +1157,71 @@ enum class ServerState {
             }
             [self layoutLoginControls];
             [self setNeedsDisplay:YES];
+            return;
         }
+        // Phase 4: refresh authoritative user/session data (/auth/me
+        // equivalent) before showing success — the login payload alone is not
+        // trusted for role/profile display.
+        [[MacKmsApiClient sharedClient] fetchCurrentUser:^(BOOL meOK, NSDictionary * _Nullable meRecord, NSString * _Nullable meError, NSInteger meCode) {
+            (void)meError;
+            self->m_loginInProgress = NO;
+            [self.signInButton setEnabled:YES];
+            [self.signInButton setTitle:@"Sign In to KMS"];
+            NSDictionary *authoritative = (meOK && meRecord) ? meRecord : userRecord;
+            if (!meOK && meCode == 401) {
+                self->m_loginErrorMessage = "Session expired immediately after login. Please sign in again.";
+                [[MacKmsApiClient sharedClient] clearAuth];
+                [self layoutLoginControls];
+                [self setNeedsDisplay:YES];
+                return;
+            }
+            [self applyMacLoginRecord:authoritative fallbackEmail:email];
+        }];
     }];
+}
+
+// Phase 4: single place where post-authentication state is established — only
+// ever called with a server-authenticated record.
+- (void)applyMacLoginRecord:(NSDictionary *)userRecord fallbackEmail:(NSString *)email {
+    if (!userRecord) {
+        self->m_loginErrorMessage = "Invalid Karunya Mail Address or Password.";
+        [self layoutLoginControls];
+        [self setNeedsDisplay:YES];
+        return;
+    }
+    // Only reached with a server-authenticated record.
+    self->m_isAuthenticated = YES;
+    NSString *em = userRecord[@"email"];
+    self->m_authEmail = (em && [em isKindOfClass:[NSString class]]) ? [em UTF8String] : [email UTF8String];
+    NSString *fn = userRecord[@"fullName"];
+    self->m_authFullName = (fn && [fn isKindOfClass:[NSString class]]) ? [fn UTF8String] : self->m_authEmail;
+    NSString *rl = userRecord[@"role"];
+    std::string roleStr = (rl && [rl isKindOfClass:[NSString class]]) ? [rl UTF8String] : "Unknown";
+    self->m_authRoleString = roleStr;
+    if (roleStr == "Admin") {
+        self->m_userRole = kms::core::UserRole::Admin;
+        self->m_activeAdminTab = AdminTab::FacultyData;
+    } else if (roleStr == "Faculty") {
+        self->m_userRole = kms::core::UserRole::Faculty;
+        self->m_activeFacultyTab = FacultyTab::LiveGrid;
+    } else if (roleStr == "Student") {
+        self->m_userRole = kms::core::UserRole::Student;
+        self->m_activeStudentTab = StudentTab::ActiveSession;
+    } else {
+        self->m_userRole = kms::core::UserRole::Unknown;
+        self->m_loginErrorMessage = "Your account has no supported KMS role.";
+        [[MacKmsApiClient sharedClient] clearAuth];
+        self->m_isAuthenticated = NO;
+        [self updateControlsVisibility];
+        [self setNeedsDisplay:YES];
+        return;
+    }
+
+    [self.passwordField setStringValue:@""];
+    self->m_loginErrorMessage.clear();
+    [self updateControlsVisibility];
+    [self refreshData];
+    [self setNeedsDisplay:YES];
 }
 
 - (void)performLogout {
@@ -1092,16 +1229,40 @@ enum class ServerState {
         (void)success;
     }];
 
+    // Phase 4: clear all sensitive in-memory state (cached role data, tabs,
+    // session strings) so stale screens cannot remain accessible.
     m_isAuthenticated = NO;
     m_userRole = kms::core::UserRole::Unknown;
     m_authEmail.clear();
     m_authFullName.clear();
     m_authRoleString.clear();
     m_loginErrorMessage.clear();
+    m_loginInProgress = NO;
+    m_requiresSetup = NO;
     m_focusModalActive = NO;
     m_isRemoteControlActive = NO;
+    m_studentHandRaised = NO;
+    m_studentHasActiveSession = NO;
+    m_stations.clear();
+    m_adminUsers.clear();
+    m_adminClasses.clear();
+    m_auditEvents.clear();
+    m_facultyClasses.clear();
+    m_facultyRoster.clear();
+    m_activeCourseCode.clear();
+    m_activeCourseName.clear();
+    m_activeSection.clear();
+    m_activeTiming.clear();
+    m_activeRoom.clear();
+    m_activeFacultyName.clear();
+    m_activeFacultyEmail.clear();
+    m_activeAdminTab = AdminTab::FacultyData;
+    m_activeFacultyTab = FacultyTab::LiveGrid;
+    m_activeStudentTab = StudentTab::ActiveSession;
 
     [self.passwordField setStringValue:@""];
+    [self.signInButton setEnabled:YES];
+    [self.signInButton setTitle:@"Sign In to KMS"];
     [self updateControlsVisibility];
     [self setNeedsDisplay:YES];
 }
@@ -1190,12 +1351,19 @@ enum class ServerState {
     drawText(@"Karunya Mail Address:", NSMakeRect(cardX + 35, cardY + 74, cardW - 70, 18), [NSFont boldSystemFontOfSize:13], NSColorFromRGB(51, 65, 85), NSTextAlignmentLeft);
     drawText(@"Account Password:", NSMakeRect(cardX + 35, cardY + 134, cardW - 70, 18), [NSFont boldSystemFontOfSize:13], NSColorFromRGB(51, 65, 85), NSTextAlignmentLeft);
 
-    // Status Pill
+    // Status Pill: configured endpoint vs reachability (Phase 4 — never
+    // equate configuration with a reachable server).
     NSRect statusRc = NSMakeRect(cardX + 35, cardY + 252, cardW - 70, 24);
-    NSString *statusStr = ([m_configuredHost isEqualToString:@"127.0.0.1"] || [m_configuredHost isEqualToString:@"localhost"])
-        ? @"● Campus Multi-System Standalone"
-        : [NSString stringWithFormat:@"● Campus Multi-System Server (%@:%u)", m_configuredHost, m_configuredPort];
-    drawPill(statusRc, statusStr, NSColorFromRGB(248, 250, 252), NSColorFromRGB(100, 116, 139), [NSFont systemFontOfSize:12 weight:NSFontWeightMedium]);
+    BOOL macReachable = (m_serverState == ServerState::Ready);
+    NSString *statusStr = [NSString stringWithFormat:@"%@ (%@:%u) | %@",
+                           macReachable ? @"● Reachable" : @"○ Unreachable",
+                           m_configuredHost ? m_configuredHost : @"?",
+                           m_configuredPort,
+                           m_requiresSetup ? @"first-run setup required" : @"configured endpoint"];
+    drawPill(statusRc, statusStr,
+             macReachable ? NSColorFromRGB(240, 253, 244) : NSColorFromRGB(254, 242, 242),
+             macReachable ? NSColorFromRGB(22, 163, 74) : NSColorFromRGB(220, 38, 38),
+             [NSFont systemFontOfSize:12 weight:NSFontWeightMedium]);
 
     // Error Message Card
     if (!m_loginErrorMessage.empty()) {
@@ -1291,12 +1459,18 @@ enum class ServerState {
     NSRect statusRc = NSMakeRect(0, height - 32, width, 32);
     drawRoundedCard(statusRc, 0, [NSColor whiteColor], NSColorFromRGB(226, 232, 240), 1.0);
 
-    drawDot(NSMakePoint(24, height - 16), 4, NSColorFromRGB(16, 185, 129));
+    // Phase 4: distinct connection states — configured endpoint, reachability,
+    // authentication/session — never equating configuration with reachability.
+    BOOL reachable = (m_serverState == ServerState::Ready);
+    drawDot(NSMakePoint(24, height - 16), 4, reachable ? NSColorFromRGB(16, 185, 129) : NSColorFromRGB(239, 68, 68));
 
-    NSString *sessInfo = (m_activeCourseCode.empty() || m_activeCourseCode == "No active laboratory session.") ? @"Standby (No Active Class)" : [NSString stringWithFormat:@"%s — %s", m_activeCourseCode.c_str(), m_activeSection.c_str()];
-
-    NSString *statusText = [NSString stringWithFormat:@"KMS Core Online  |  Transport: TCP/IP (Native C++20)  |  Registered Workstations: %zu  |  Active Session: %@  |  UI: Modern Inter Web Theme",
-                            m_stations.size(), sessInfo];
+    NSString *ep = [NSString stringWithFormat:@"%@:%u", m_configuredHost ? m_configuredHost : @"?", m_configuredPort];
+    NSString *auth = m_isAuthenticated
+        ? [NSString stringWithFormat:@"Auth:%s/%s", m_authRoleString.c_str(), m_authEmail.c_str()]
+        : @"Auth:signed-out";
+    NSString *sess = m_isAuthenticated ? @"Session:active" : @"Session:none";
+    NSString *statusText = [NSString stringWithFormat:@"Cfg:%@ | %@ | %@ | %@ | Stations:%zu",
+                            ep, reachable ? @"Reachable" : @"Unreachable", auth, sess, m_stations.size()];
     drawText(statusText, NSMakeRect(36, height - 24, width - 60, 18), [NSFont systemFontOfSize:12], NSColorFromRGB(71, 85, 105), NSTextAlignmentLeft);
 }
 
@@ -2561,11 +2735,26 @@ enum class ServerState {
     [alert setAccessoryView:acc];
 
     if ([alert runModal] == NSAlertFirstButtonReturn) {
-        NSString *sMail = [mail stringValue];
+        NSString *sMail = [[mail stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         NSString *sName = [name stringValue];
         NSString *sPwd = [pwd stringValue];
 
-        if (sMail.length > 0 && sPwd.length > 0) {
+        // Phase 5: client-side validation mirrors the server (format +
+        // strength) so obvious mistakes never reach the network.
+        NSString *validation = nil;
+        if ([sMail rangeOfString:@"@"].location == NSNotFound || [sMail rangeOfString:@"."].location == NSNotFound) {
+            validation = @"Please enter a valid Karunya Mail Address.";
+        } else if (sPwd.length < 8) {
+            validation = @"Password must be at least 8 characters long.";
+        }
+        if (validation) {
+            NSAlert *verr = [[NSAlert alloc] init];
+            [verr setMessageText:@"Validation Error"];
+            [verr setInformativeText:validation];
+            [verr runModal];
+            return;
+        }
+        {
             NSDictionary *userDict = @{
                 @"email": sMail,
                 @"fullName": (sName.length > 0 ? sName : sMail),
@@ -2578,6 +2767,12 @@ enum class ServerState {
                 if (success) {
                     [self refreshData];
                 } else {
+                    // Phase 5: a conflict means our snapshot lost a race —
+                    // refresh so the retry runs against current data.
+                    if ((errorMessage && [errorMessage rangeOfString:@"already exists" options:NSCaseInsensitiveSearch].location != NSNotFound) ||
+                        (errorMessage && [errorMessage rangeOfString:@"Conflict" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
+                        [self refreshData];
+                    }
                     NSAlert *err = [[NSAlert alloc] init];
                     [err setMessageText:@"Failed to Add Faculty"];
                     [err setInformativeText:errorMessage ? errorMessage : @"API error creating faculty member."];
@@ -3018,12 +3213,28 @@ enum class ServerState {
     [alert setAccessoryView:acc];
 
     if ([alert runModal] == NSAlertFirstButtonReturn) {
-        NSString *sReg = [reg stringValue];
+        NSString *sReg = [[reg stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         NSString *sName = [name stringValue];
-        NSString *sMail = [mail stringValue];
+        NSString *sMail = [[mail stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         NSString *sPwd = [pwd stringValue];
 
-        if (sMail.length > 0 && sPwd.length > 0) {
+        // Phase 5: client-side validation mirrors the server.
+        NSString *validation = nil;
+        if ([sMail rangeOfString:@"@"].location == NSNotFound || [sMail rangeOfString:@"."].location == NSNotFound) {
+            validation = @"Please enter a valid Karunya Mail Address.";
+        } else if (sReg.length == 0) {
+            validation = @"Register No is required.";
+        } else if (sPwd.length < 8) {
+            validation = @"Password must be at least 8 characters long.";
+        }
+        if (validation) {
+            NSAlert *verr = [[NSAlert alloc] init];
+            [verr setMessageText:@"Validation Error"];
+            [verr setInformativeText:validation];
+            [verr runModal];
+            return;
+        }
+        {
             NSDictionary *userDict = @{
                 @"email": sMail,
                 @"fullName": (sName.length > 0 ? sName : sMail),
@@ -3037,6 +3248,10 @@ enum class ServerState {
                 if (success) {
                     [self refreshData];
                 } else {
+                    if ((errorMessage && [errorMessage rangeOfString:@"already exists" options:NSCaseInsensitiveSearch].location != NSNotFound) ||
+                        (errorMessage && [errorMessage rangeOfString:@"Conflict" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
+                        [self refreshData];
+                    }
                     NSAlert *err = [[NSAlert alloc] init];
                     [err setMessageText:@"Failed to Add Student"];
                     [err setInformativeText:errorMessage ? errorMessage : @"API error creating student user."];
