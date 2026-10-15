@@ -248,6 +248,7 @@ public:
     [[nodiscard]] uint16_t getServerPort() const;
     [[nodiscard]] std::string getBaseUrl() const;
     [[nodiscard]] std::string getAuthToken() const;
+    void setAuthToken(const std::string& token);
     [[nodiscard]] bool isAuthenticated() const;
     [[nodiscard]] AuthModel getCurrentUser() const;
     void clearAuth();

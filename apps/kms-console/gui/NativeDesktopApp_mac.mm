@@ -209,7 +209,7 @@ enum class ServerState {
 - (void)promptFirstRunSetupWithEmail:(NSString *)email;
 - (void)continueMacLoginWithEmail:(NSString *)email password:(NSString *)pass;
 - (void)applyMacLoginRecord:(NSDictionary *)userRecord fallbackEmail:(NSString *)email;
-- (void)continueMacLoginWithEmail:(NSString *)email password:(NSString *)pass;
+- (void)promptForcedPasswordChangeModalForEmail:(NSString *)email currentPassword:(NSString *)currentPassword record:(NSDictionary *)userRecord;
 - (void)performLogout;
 - (void)refreshData;
 - (void)updateControlsVisibility;
@@ -1180,6 +1180,92 @@ enum class ServerState {
     }];
 }
 
+- (void)promptForcedPasswordChangeModalForEmail:(NSString *)email currentPassword:(NSString *)currentPassword record:(NSDictionary *)userRecord {
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Password Change Required"];
+    [alert setInformativeText:@"This account requires an initial password change before accessing KMS."];
+    [alert addButtonWithTitle:@"Update Password"];
+    [alert addButtonWithTitle:@"Cancel"];
+
+    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 340, 115)];
+
+    NSSecureTextField *oldPwd = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, 80, 340, 24)];
+    [oldPwd setPlaceholderString:@"Current / Temporary Password"];
+    if (currentPassword && currentPassword.length > 0) {
+        [oldPwd setStringValue:currentPassword];
+    }
+
+    NSSecureTextField *newPwd = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, 45, 340, 24)];
+    [newPwd setPlaceholderString:@"New Password (min 6 characters)"];
+
+    NSSecureTextField *confPwd = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, 10, 340, 24)];
+    [confPwd setPlaceholderString:@"Confirm New Password"];
+
+    [acc addSubview:oldPwd];
+    [acc addSubview:newPwd];
+    [acc addSubview:confPwd];
+    [alert setAccessoryView:acc];
+
+    if ([alert runModal] != NSAlertFirstButtonReturn) {
+        // User cancelled or dismissed: fail-close and log out
+        self->m_loginErrorMessage = "Password change is required before using KMS. Please log in and update your password.";
+        [[MacKmsApiClient sharedClient] clearAuth];
+        self->m_isAuthenticated = NO;
+        [self.passwordField setStringValue:@""];
+        [self updateControlsVisibility];
+        [self setNeedsDisplay:YES];
+        return;
+    }
+
+    NSString *sOld = [oldPwd stringValue];
+    NSString *sNew = [newPwd stringValue];
+    NSString *sConf = [confPwd stringValue];
+
+    if (![sNew isEqualToString:sConf]) {
+        NSAlert *err = [[NSAlert alloc] init];
+        [err setMessageText:@"Password Mismatch"];
+        [err setInformativeText:@"The new password and confirm password do not match."];
+        [err runModal];
+        [self promptForcedPasswordChangeModalForEmail:email currentPassword:currentPassword record:userRecord];
+        return;
+    }
+
+    if (sNew.length < 6) {
+        NSAlert *err = [[NSAlert alloc] init];
+        [err setMessageText:@"Password Too Short"];
+        [err setInformativeText:@"New password must be at least 6 characters long."];
+        [err runModal];
+        [self promptForcedPasswordChangeModalForEmail:email currentPassword:currentPassword record:userRecord];
+        return;
+    }
+
+    [[MacKmsApiClient sharedClient] changePasswordOld:sOld new:sNew completion:^(BOOL success, NSString * _Nullable errorMessage) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (success) {
+                NSAlert *ok = [[NSAlert alloc] init];
+                [ok setMessageText:@"Password Successfully Changed"];
+                [ok setInformativeText:@"Your permanent password has been set. Signing in with new credentials..."];
+                [ok runModal];
+
+                [self.passwordField setStringValue:sNew];
+                [self continueMacLoginWithEmail:email password:sNew];
+            } else {
+                NSAlert *err = [[NSAlert alloc] init];
+                [err setMessageText:@"Failed to Change Password"];
+                [err setInformativeText:errorMessage ? errorMessage : @"Current password was incorrect or did not meet complexity requirements."];
+                [err runModal];
+
+                self->m_loginErrorMessage = "Password change failed. Please sign in again and update your password.";
+                [[MacKmsApiClient sharedClient] clearAuth];
+                self->m_isAuthenticated = NO;
+                [self.passwordField setStringValue:@""];
+                [self updateControlsVisibility];
+                [self setNeedsDisplay:YES];
+            }
+        });
+    }];
+}
+
 // Phase 4: single place where post-authentication state is established — only
 // ever called with a server-authenticated record.
 - (void)applyMacLoginRecord:(NSDictionary *)userRecord fallbackEmail:(NSString *)email {
@@ -1192,12 +1278,8 @@ enum class ServerState {
 
     NSNumber *mcp = userRecord[@"mustChangePassword"];
     if (mcp && [mcp boolValue]) {
-        self->m_loginErrorMessage = "Password change required before accessing KMS. Please update password.";
-        [[MacKmsApiClient sharedClient] clearAuth];
-        self->m_isAuthenticated = NO;
-        [self.passwordField setStringValue:@""];
-        [self updateControlsVisibility];
-        [self setNeedsDisplay:YES];
+        NSString *currentPass = [self.passwordField stringValue];
+        [self promptForcedPasswordChangeModalForEmail:email currentPassword:currentPass record:userRecord];
         return;
     }
 

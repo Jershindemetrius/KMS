@@ -1,4 +1,5 @@
 #include "SessionCoordinatorService.hpp"
+#include <iostream>
 #include "AuthService.hpp"
 #include "AuditService.hpp"
 #include "database/src/DatabaseManager.hpp"
@@ -12,11 +13,11 @@ namespace kms::server::services {
 
 static std::string trimString(std::string_view s) {
     size_t start = 0;
-    while (start < s.size() && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r' || s[start] == '\n' || s[start] == '"')) {
+    while (start < s.size() && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r' || s[start] == '\n')) {
         start++;
     }
     size_t end = s.size();
-    while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t' || s[end - 1] == '\r' || s[end - 1] == '\n' || s[end - 1] == '"')) {
+    while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t' || s[end - 1] == '\r' || s[end - 1] == '\n')) {
         end--;
     }
     return std::string(s.substr(start, end - start));

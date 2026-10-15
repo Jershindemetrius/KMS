@@ -167,6 +167,11 @@ std::string KmsApiClient::getAuthToken() const {
     return m_authToken;
 }
 
+void KmsApiClient::setAuthToken(const std::string& token) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_authToken = token;
+}
+
 bool KmsApiClient::isAuthenticated() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return !m_authToken.empty();
@@ -756,15 +761,18 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
 
     // Mark server as online on successful response
     if (res.statusCode > 0) {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        m_serverOnline = true;
-        m_lastConnectionError.clear();
-        // Phase 2 (KMS-D-005): a 401 answered to a token-bearing request means
-        // the session died server-side (expiry/revocation). Login failures
         SessionExpiredCallback onExpired;
-        if (res.statusCode == 401 && !token.empty()) {
-            m_sessionExpired = true;
-            onExpired = m_sessionExpiredCallback;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_serverOnline = true;
+            m_lastConnectionError.clear();
+            // Phase 2 (KMS-D-005): a 401 answered to a token-bearing request means
+            // the session died server-side (expiry/revocation). Login failures
+            // without a token must never trigger session expiration.
+            if (res.statusCode == 401 && !token.empty()) {
+                m_sessionExpired = true;
+                onExpired = m_sessionExpiredCallback;
+            }
         }
         if (onExpired) {
             onExpired();

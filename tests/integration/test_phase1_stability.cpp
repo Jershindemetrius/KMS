@@ -1,6 +1,7 @@
 #include "apps/kms-server/http/HttpRouter.hpp"
 #include "apps/kms-server/http/HttpRequest.hpp"
 #include "apps/kms-server/http/HttpResponse.hpp"
+#include "apps/kms-server/http/HttpServer.hpp"
 #include "apps/kms-server/api/ApiController.hpp"
 #include "apps/kms-server/services/AuthService.hpp"
 #include "apps/kms-server/services/SessionCoordinatorService.hpp"
@@ -16,6 +17,10 @@
 #include <stdexcept>
 #include <cassert>
 #include <vector>
+#include <future>
+#include <chrono>
+#include <fstream>
+#include <sstream>
 
 #ifndef KMS_TEST_CHECK
 #define KMS_TEST_CHECK(cond, msg) \
@@ -220,6 +225,80 @@ void testPhase1Stability() {
         KMS_TEST_CHECK(validResp.statusCode == 200, "Valid roster import must return 200");
         auto vJson = core::json::Value::parse(validResp.body);
         KMS_TEST_CHECK(vJson["assignedCount"].asInt(0) >= 1 || vJson["success"].asBool(false), "Student assigned to class");
+
+        // 5. Test CSV Parsing with quoted fields, commas inside quotes, duplicate records, and malformed rows
+        std::string stuQuotedReg = "URK26CS" + core::Uuid::generateV4().substr(0, 4);
+        std::string stuQuotedEmail = "quoted_" + stuQuotedReg + "@karunya.edu";
+        {
+            HttpRequest createStuQuoted;
+            createStuQuoted.method = HttpMethod::Post;
+            createStuQuoted.path = "/api/v1/users";
+            createStuQuoted.headers["Authorization"] = "Bearer " + adminToken;
+            createStuQuoted.headers["content-type"] = "application/json";
+            core::json::Value qbody(core::json::Object{});
+            qbody["email"] = stuQuotedEmail;
+            qbody["fullName"] = "Special, Student Comma";
+            qbody["registrationNumber"] = stuQuotedReg;
+            qbody["role"] = "Student";
+            qbody["password"] = "StudentSecret#2026!";
+            createStuQuoted.body = qbody.serialize();
+            auto qresp = router.route(createStuQuoted);
+            KMS_TEST_CHECK(qresp.statusCode == 200 || qresp.statusCode == 201, "Create student with comma name");
+        }
+
+        // 6. Verify preview does NOT modify database
+        // Query class before preview
+        auto clsBefore = SessionCoordinatorService::instance().getClassById(classAId);
+        KMS_TEST_CHECK(clsBefore.has_value(), "Class A exists before preview");
+        size_t countBefore = clsBefore->enrolledStudentIds.size();
+
+        // CSV containing:
+        // - Row 1: Quoted field with comma inside ("Special, Student Comma")
+        // - Row 2: Duplicate of Row 1
+        // - Row 3: Malformed row (missing email / columns)
+        std::string complexCsv =
+            "Register No,Name,Email\n"
+            + std::string("\"") + stuQuotedReg + "\",\"Special, Student Comma\",\"" + stuQuotedEmail + "\"\n"
+            + std::string("\"") + stuQuotedReg + "\",\"Special, Student Comma\",\"" + stuQuotedEmail + "\"\n"
+            + "MALFORMED_ROW_NO_COLUMNS\n";
+
+        HttpRequest previewReq;
+        previewReq.method = HttpMethod::Post;
+        previewReq.path = "/api/v1/classes/" + classAId + "/roster/preview";
+        previewReq.headers["Authorization"] = "Bearer " + facAToken;
+        previewReq.headers["content-type"] = "application/json";
+        core::json::Value prevBody(core::json::Object{});
+        prevBody["csv"] = complexCsv;
+        previewReq.body = prevBody.serialize();
+        auto prevResp = router.route(previewReq);
+        KMS_TEST_CHECK(prevResp.statusCode == 200, "Preview returns 200");
+        auto prevJson = core::json::Value::parse(prevResp.body);
+
+        KMS_TEST_CHECK(prevJson["valid"].asInt(0) >= 1, "Quoted row with internal comma is parsed as valid");
+        KMS_TEST_CHECK(prevJson["duplicate"].asInt(0) >= 1, "Duplicate record in CSV detected and reported");
+        KMS_TEST_CHECK(prevJson["notFound"].asInt(0) >= 1 || prevJson["total"].asInt(0) >= 3, "Malformed/unknown row handled");
+
+        // Verify database was NOT modified by preview
+        auto clsAfter = SessionCoordinatorService::instance().getClassById(classAId);
+        KMS_TEST_CHECK(clsAfter.has_value(), "Class A exists after preview");
+        size_t countAfter = clsAfter->enrolledStudentIds.size();
+        KMS_TEST_CHECK(countBefore == countAfter, "Roster preview must NOT modify the database");
+
+        // 7. Verify failed imports do NOT leave partial changes when atomicity is required
+        std::string atomicFacultyEmail = "atomic_fac_" + core::Uuid::generateV4().substr(0, 6) + "@karunya.edu";
+        std::string atomicCsv =
+            "Karunya Mail,Password(DOB),Course Coordinator\n"
+            + atomicFacultyEmail + ",FacultyPass#2026,Valid Coordinator\n"
+            "duplicate_fail@karunya.edu\n"; // Missing password column -> validation failure
+
+        auto atomicRes = BulkImportService::instance().importFacultyCsv(atomicCsv);
+        KMS_TEST_CHECK(atomicRes.isOk(), "importFacultyCsv completes with summary");
+        KMS_TEST_CHECK(atomicRes.value().failedCount > 0, "Validation failure detected");
+        KMS_TEST_CHECK(atomicRes.value().importedCount == 0, "No records imported when transaction aborts");
+
+        // Ensure row 1 was rolled back / never committed to database
+        auto checkUser = kms::db::DatabaseManager::instance().getUserByEmail(atomicFacultyEmail);
+        KMS_TEST_CHECK(!checkUser.has_value(), "Failed import must NOT leave partial database changes (atomicity preserved)");
     }
 
     // =========================================================================
@@ -366,7 +445,7 @@ void testPhase1Stability() {
     {
         std::cout << "  -> Testing Workstream C: Session expiry callback & FrameRefreshManager guard..." << std::endl;
 
-        // 1. Expired/invalid session token returns 401
+        // 1. Expired/invalid session token returns 401 via Router
         HttpRequest invalidTokenReq;
         invalidTokenReq.method = HttpMethod::Get;
         invalidTokenReq.path = "/api/v1/classes";
@@ -374,17 +453,65 @@ void testPhase1Stability() {
         auto resp401 = router.route(invalidTokenReq);
         KMS_TEST_CHECK(resp401.statusCode == 401, "Invalid token must return 401 Unauthorized");
 
-        // 2. KmsApiClient session-expiry callback trigger verification
-        bool sessionExpiredCallbackFired = false;
-        KmsApiClient::instance().setSessionExpiredCallback([&]() {
-            sessionExpiredCallbackFired = true;
+        // 2. Start loopback HTTP server on an ephemeral port (port 0) for real wire verification
+        HttpServer loopbackServer("127.0.0.1", 0, false);
+        controller.registerRoutes(loopbackServer.router());
+        auto startRes = loopbackServer.start();
+        KMS_TEST_CHECK(startRes.isOk(), "Loopback HTTP server started on ephemeral port");
+        uint16_t loopbackPort = loopbackServer.port();
+        KMS_TEST_CHECK(loopbackPort > 0, "Ephemeral port bound");
+
+        auto& client = KmsApiClient::instance();
+        client.setServerEndpoint("127.0.0.1", loopbackPort);
+        client.setTlsEnabled(false);
+
+        // 3. Login failures without an existing bearer token do NOT trigger session-expiry
+        client.clearAuth();
+        std::atomic<bool> loginExpiryTriggered{false};
+        client.setSessionExpiredCallback([&]() {
+            loginExpiryTriggered.store(true);
         });
 
-        // 3. FrameRefreshManager clears all frames on logout/expiry to prevent leakage
+        auto failedLogin = client.login("nonexistent_user_phase1@karunya.edu", "WrongPassword#123!");
+        KMS_TEST_CHECK(!failedLogin.isOk(), "Login with bad credentials must fail");
+        KMS_TEST_CHECK(!loginExpiryTriggered.load(), "Login 401 without bearer token must NEVER trigger session-expiry callback");
+        KMS_TEST_CHECK(!client.consumeSessionExpired(), "consumeSessionExpired must be false after failed login");
+
+        // 4. Real HTTP 401 response triggers session-expiry callback without deadlocking on m_mutex
+        // Set an expired token on the client so request() attaches Authorization: Bearer <token>
+        client.setAuthToken("expired_jwt_token_for_deadlock_test");
+        std::atomic<bool> expiryCallbackRan{false};
+        std::atomic<bool> nestedConsumeSuccess{false};
+
+        client.setSessionExpiredCallback([&]() {
+            expiryCallbackRan.store(true);
+            // Critical regression test: consumeSessionExpired() acquires m_mutex.
+            // In the bug, request() held m_mutex when invoking this callback, causing a deadlock!
+            bool consumed = client.consumeSessionExpired();
+            if (consumed) {
+                nestedConsumeSuccess.store(true);
+            }
+        });
+
+        // Run the client request with a deterministic timeout mechanism (std::async + wait_for)
+        auto reqFuture = std::async(std::launch::async, [&]() {
+            return client.request("GET", "/api/v1/classes");
+        });
+
+        auto futureStatus = reqFuture.wait_for(std::chrono::seconds(5));
+        KMS_TEST_CHECK(futureStatus == std::future_status::ready, "Request must finish within 5s without deadlocking on m_mutex");
+        auto wireResp = reqFuture.get();
+        KMS_TEST_CHECK(wireResp.statusCode == 401, "Server wire response must be HTTP 401 Unauthorized");
+        KMS_TEST_CHECK(expiryCallbackRan.load(), "Session-expiry callback was invoked on HTTP 401");
+        KMS_TEST_CHECK(nestedConsumeSuccess.load(), "Nested consumeSessionExpired() succeeded inside callback without deadlock");
+
+        // 5. FrameRefreshManager worker 401 handling: pending work drained, no retry storm
         auto& frm = FrameRefreshManager::instance();
         frm.clearAllFrames();
         KMS_TEST_CHECK(frm.queueDepth() == 0, "Queue depth is 0 after clearing frames");
         KMS_TEST_CHECK(frm.cachedCount() == 0, "Cached frame count is 0 after clear");
+
+        loopbackServer.stop();
     }
 
     // =========================================================================
@@ -395,6 +522,10 @@ void testPhase1Stability() {
         kms::db::PostgresClient pg;
         auto connRes = pg.connect();
         if (connRes.isOk() && pg.isConnected()) {
+            // Verify all core migrations run idempotently
+            auto migRes = pg.runMigrations();
+            KMS_TEST_CHECK(migRes.isOk(), "PostgresClient::runMigrations succeeded");
+
             // Verify device_assignments table exists and can be queried cleanly
             auto res = pg.queryParams("SELECT COUNT(*) FROM device_assignments;");
             KMS_TEST_CHECK(res.ok, "PostgreSQL device_assignments table exists and queryable");
@@ -403,20 +534,31 @@ void testPhase1Stability() {
             auto userRes = pg.queryParams("SELECT user_id, must_change_password FROM users LIMIT 1;");
             KMS_TEST_CHECK(userRes.ok, "PostgreSQL users table has must_change_password column");
 
-            // Verify migration 003 DDL idempotency (re-running CREATE TABLE IF NOT EXISTS must succeed)
-            auto reapplyRes = pg.executeScript(
-                "CREATE TABLE IF NOT EXISTS device_assignments ("
-                "assignment_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),"
-                "device_id UUID NOT NULL REFERENCES devices(device_id) ON DELETE CASCADE,"
-                "user_id UUID REFERENCES users(user_id) ON DELETE SET NULL,"
-                "assigned_by UUID REFERENCES users(user_id) ON DELETE SET NULL,"
-                "assigned_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,"
-                "released_at TIMESTAMPTZ,"
-                "notes TEXT,"
-                "CONSTRAINT uq_device_assignments_active UNIQUE (device_id)"
-                ");"
-            );
-            KMS_TEST_CHECK(reapplyRes.isOk(), "Idempotent execution of device_assignments DDL succeeded");
+            // Verify seed script can be read and executed idempotently
+            std::ifstream seedFile("database/seeds/001_seed_initial_data.sql");
+            std::string seedSql;
+            if (seedFile.is_open()) {
+                std::stringstream buffer;
+                buffer << seedFile.rdbuf();
+                seedSql = buffer.str();
+                auto seedRes = pg.executeScript(seedSql);
+                KMS_TEST_CHECK(seedRes.isOk(), "Seed data script executed successfully");
+            }
+
+            // Verify expected seed classes exist
+            auto classCheck = pg.queryParams("SELECT class_id, course_code FROM classes WHERE course_code IN ('CS3012', 'CS3014');");
+            KMS_TEST_CHECK(classCheck.ok, "Seed classes queried successfully");
+            KMS_TEST_CHECK(classCheck.rows.size() >= 2, "Seed classes CS3012 and CS3014 exist");
+
+            // Test repeat execution according to project migration design (repeat runMigrations must be 100% idempotent)
+            auto repeatMigRes = pg.runMigrations();
+            KMS_TEST_CHECK(repeatMigRes.isOk(), "Second execution of runMigrations must be completely idempotent");
+
+            // Repeat seed execution
+            if (!seedSql.empty()) {
+                auto repeatSeedRes = pg.executeScript(seedSql);
+                KMS_TEST_CHECK(repeatSeedRes.isOk(), "Second execution of seed data must be completely idempotent");
+            }
         } else {
             std::cout << "    [SKIP] PostgreSQL not connected in current test environment; in-memory/JSON store validated." << std::endl;
         }

@@ -114,6 +114,14 @@ core::Result<void> HttpServer::start() {
         return core::Result<void>::err("Failed to bind socket to " + m_bindAddress + ":" + std::to_string(m_port));
     }
 
+    if (m_port == 0) {
+        sockaddr_in boundAddr{};
+        socklen_t len = sizeof(boundAddr);
+        if (getsockname(listenSock, reinterpret_cast<sockaddr*>(&boundAddr), &len) == 0) {
+            m_port = ntohs(boundAddr.sin_port);
+        }
+    }
+
     if (listen(listenSock, SOMAXCONN) == SOCK_ERR) {
         CLOSE_SOCK(listenSock);
         return core::Result<void>::err("Failed to listen on socket");
