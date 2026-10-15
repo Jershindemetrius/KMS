@@ -183,8 +183,14 @@ static void test_3_1_backend_selection_and_production_validation() {
         pgNoPass.database.storageBackend = "postgres";
         pgNoPass.database.password = "";
         pgNoPass.network.enableTls = true;
-        pgNoPass.network.tlsCertPath = "CMakeLists.txt";
-        pgNoPass.network.tlsKeyPath = "CMakeLists.txt";
+        std::string existingFile = fs::exists("CMakeLists.txt") ? "CMakeLists.txt"
+            : (fs::exists("../CMakeLists.txt") ? "../CMakeLists.txt" : phase3Temp("p3_dummy_cert"));
+        if (!fs::exists(existingFile)) {
+            std::ofstream out(existingFile);
+            out << "dummy";
+        }
+        pgNoPass.network.tlsCertPath = existingFile;
+        pgNoPass.network.tlsKeyPath = existingFile;
         KMS_TEST_CHECK(!pgNoPass.validate(true).isOk(), "Production must reject empty DB password");
 
         ServerConfig pgRemotePrefer = pgNoPass;

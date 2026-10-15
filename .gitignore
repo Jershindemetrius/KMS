@@ -49,6 +49,7 @@ _deps/
 *.zip
 *.tar.gz
 *.tar.bz2
+*.run
 
 # ── OS generated files ────────────────────────────────────────────
 .DS_Store
@@ -83,3 +84,6 @@ installer/macos/KMS-Setup-*.command
 __pycache__/
 *.pyc
 *.pyo
+
+# ── Agent artifacts ─────────────────────────────────────────────────
+.agents/
