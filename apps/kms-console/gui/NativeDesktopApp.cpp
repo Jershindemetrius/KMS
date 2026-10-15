@@ -1983,21 +1983,13 @@ void NativeDesktopApp::refreshDataFromServices() {
 }
 
 bool NativeDesktopApp::focusStreamRect(int& sx, int& sy, int& sw, int& sh) const {
-    int modalW = (m_windowWidth - 60 < 1160) ? (m_windowWidth - 60) : 1160;
-    int modalH = (m_windowHeight - 60 < 780) ? (m_windowHeight - 60) : 780;
-    int modalX = (m_windowWidth - modalW) / 2;
-    int modalY = (m_windowHeight - modalH) / 2;
-    int availW = modalW - 40;
-    int availH = modalH - 130;
-    sw = availW;
-    sh = availW * 9 / 16;
-    if (sh > availH) {
-        sh = availH;
-        sw = availH * 16 / 9;
-    }
-    sx = modalX + 20 + (availW - sw) / 2;
-    sy = modalY + 62 + (availH - sh) / 2;
-    return sw > 0 && sh > 0;
+    auto L = focusModalLayout(m_windowWidth, m_windowHeight);
+    if (!L.valid || L.streamW <= 0 || L.streamH <= 0) return false;
+    sx = L.streamX;
+    sy = L.streamY;
+    sw = L.streamW;
+    sh = L.streamH;
+    return true;
 }
 
 bool NativeDesktopApp::normalizeToRemote(int x, int y, int& nx, int& ny) const {

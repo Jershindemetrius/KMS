@@ -63,6 +63,21 @@ core::Result<void> WindowsRemoteInput::resetInputState() {
     }
     m_heldKeys.clear();
 
+    // Release all physical/virtual modifier keys to avoid stuck keys on session disconnect
+    const WORD modifiers[] = { VK_CONTROL, VK_LCONTROL, VK_RCONTROL,
+                               VK_SHIFT,   VK_LSHIFT,   VK_RSHIFT,
+                               VK_MENU,    VK_LMENU,    VK_RMENU,
+                               VK_LWIN,    VK_RWIN };
+    for (WORD vk : modifiers) {
+        if (GetAsyncKeyState(vk) & 0x8000) {
+            INPUT input{};
+            input.type = INPUT_KEYBOARD;
+            input.ki.wVk = vk;
+            input.ki.dwFlags = KEYEVENTF_KEYUP;
+            (void)callSendInput(m_hooks, 1, &input);
+        }
+    }
+
     for (MouseButton btn : m_heldButtons) {
         INPUT input{};
         input.type = INPUT_MOUSE;

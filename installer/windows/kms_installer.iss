@@ -68,20 +68,24 @@ Source: "..\..\out\build\x64-release\apps\kms-tools\kms-certgen.exe"; DestDir: "
 ; (or KMS_ADMIN_INITIAL_PASSWORD). PostgreSQL deployments run migrations
 ; 001 + 002 and the seeds in database/seeds/.
 
+; Assets & Migrations
+Source: "..\..\assets\*"; DestDir: "{app}\assets"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\..\database\migrations\*"; DestDir: "{app}\database\migrations"; Flags: ignoreversion recursesubdirs createallsubdirs
+
 ; Documentation
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 ; Start Menu Shortcuts
-Name: "{autoprograms}\{#MyAppName}\KMS Server"; Filename: "{app}\bin\{#MyAppExeName}"; Components: server
-Name: "{autoprograms}\{#MyAppName}\KMS Faculty Console"; Filename: "{app}\bin\kms-console.exe"; Components: server
-Name: "{autoprograms}\{#MyAppName}\KMS Workstation Agent"; Filename: "{app}\bin\{#MyAgentExeName}"; Components: agent
+Name: "{autoprograms}\{#MyAppName}\KMS Server"; Filename: "{app}\bin\{#MyAppExeName}"; WorkingDir: "{app}\bin"; IconFilename: "{app}\assets\kms_logo.ico"; Components: server
+Name: "{autoprograms}\{#MyAppName}\KMS Faculty Console"; Filename: "{app}\bin\kms-console.exe"; WorkingDir: "{app}\bin"; IconFilename: "{app}\assets\kms_logo.ico"; Components: server
+Name: "{autoprograms}\{#MyAppName}\KMS Workstation Agent"; Filename: "{app}\bin\{#MyAgentExeName}"; WorkingDir: "{app}\bin"; IconFilename: "{app}\assets\kms_logo.ico"; Components: agent
 Name: "{autoprograms}\{#MyAppName}\Uninstall KMS"; Filename: "{uninstallexe}"
 
 ; Desktop Shortcuts
-Name: "{autodesktop}\KMS Server"; Filename: "{app}\bin\{#MyAppExeName}"; Tasks: desktopicon; Components: server
-Name: "{autodesktop}\KMS Faculty Console"; Filename: "{app}\bin\kms-console.exe"; Tasks: desktopicon; Components: server
-Name: "{autodesktop}\KMS Workstation Agent"; Filename: "{app}\bin\{#MyAgentExeName}"; Tasks: desktopiconagent; Components: agent
+Name: "{autodesktop}\KMS Server"; Filename: "{app}\bin\{#MyAppExeName}"; WorkingDir: "{app}\bin"; IconFilename: "{app}\assets\kms_logo.ico"; Tasks: desktopicon; Components: server
+Name: "{autodesktop}\KMS Faculty Console"; Filename: "{app}\bin\kms-console.exe"; WorkingDir: "{app}\bin"; IconFilename: "{app}\assets\kms_logo.ico"; Tasks: desktopicon; Components: server
+Name: "{autodesktop}\KMS Workstation Agent"; Filename: "{app}\bin\{#MyAgentExeName}"; WorkingDir: "{app}\bin"; IconFilename: "{app}\assets\kms_logo.ico"; Tasks: desktopiconagent; Components: agent
 
 [Tasks]
 Name: "desktopicon"; Description: "Create Desktop shortcuts for KMS Server & Faculty Console"; GroupDescription: "Additional Shortcuts:"; Components: server

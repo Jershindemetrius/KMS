@@ -78,3 +78,8 @@ KMS-Setup-*.exe
 setup.exe
 installer/linux/KMS-Setup-*.run
 installer/macos/KMS-Setup-*.command
+
+# ── Python caches ───────────────────────────────────────────────────
+__pycache__/
+*.pyc
+*.pyo
