@@ -179,7 +179,9 @@ int main(int argc, char* argv[]) {
         // suites (FK-safe order; roles + schema_migrations preserved).
         // Unreachable PG => skip; PG-dependent suites fail on their own.
 #ifdef KMS_POSTGRES_SUPPORT
-        {
+        static bool s_pgChecked = false;
+        static bool s_pgReachable = false;
+        if (!s_pgChecked) {
             kms::db::PostgresConfig pg;
             if (const char* h = std::getenv("KMS_DB_HOST")) pg.host = h;
             if (const char* p = std::getenv("KMS_DB_PORT")) {
@@ -187,9 +189,30 @@ int main(int argc, char* argv[]) {
             }
             if (const char* n = std::getenv("KMS_DB_NAME")) pg.dbName = n;
             if (const char* u = std::getenv("KMS_DB_USER")) pg.user = u;
-            // DatabaseManager::initialize reads the same variable (plus DPAPI
-            // fallback), which is how the suites themselves connect.
             if (const char* pw = std::getenv("KMS_DB_PASSWORD")) pg.password = pw;
+            pg.connectTimeoutSeconds = 1;
+
+            kms::db::PostgresClient pgc(pg);
+            if (pgc.connect().isOk()) {
+                s_pgReachable = true;
+                pgc.disconnect();
+            } else {
+                s_pgReachable = false;
+                std::cout << "[test-hermetic] PostgreSQL unreachable (1s probe); skipping PG wipe for all suites." << std::endl;
+            }
+            s_pgChecked = true;
+        }
+
+        if (s_pgReachable) {
+            kms::db::PostgresConfig pg;
+            if (const char* h = std::getenv("KMS_DB_HOST")) pg.host = h;
+            if (const char* p = std::getenv("KMS_DB_PORT")) {
+                try { pg.port = static_cast<uint16_t>(std::stoi(p)); } catch (...) {}
+            }
+            if (const char* n = std::getenv("KMS_DB_NAME")) pg.dbName = n;
+            if (const char* u = std::getenv("KMS_DB_USER")) pg.user = u;
+            if (const char* pw = std::getenv("KMS_DB_PASSWORD")) pg.password = pw;
+            pg.connectTimeoutSeconds = 2;
             kms::db::PostgresClient pgc(pg);
             if (pgc.connect().isOk()) {
                 static const char* const kTables[] = {
@@ -200,8 +223,6 @@ int main(int argc, char* argv[]) {
                     (void)pgc.executeParams(std::string("DELETE FROM ") + t, {});
                 }
                 pgc.disconnect();
-            } else {
-                std::cout << "[test-hermetic] PostgreSQL unreachable; skipping PG wipe." << std::endl;
             }
         }
 #endif
