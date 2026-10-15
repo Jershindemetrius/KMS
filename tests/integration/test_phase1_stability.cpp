@@ -542,6 +542,9 @@ void testPhase1Stability() {
                 buffer << seedFile.rdbuf();
                 seedSql = buffer.str();
                 auto seedRes = pg.executeScript(seedSql);
+                if (!seedRes.isOk()) {
+                    std::cerr << "[ERROR] Seed script execution failed: " << seedRes.error() << std::endl;
+                }
                 KMS_TEST_CHECK(seedRes.isOk(), "Seed data script executed successfully");
             }
 

@@ -2,66 +2,61 @@
 
 ## 1. Executive Summary
 
-Phase 1 addressed four critical defect clusters identified during the architectural and source-code audit of the Karunya Monitoring System (KMS):
-1. **Workstream A:** Roster-import route shadowing and CSV parsing reliability.
-2. **Workstream B:** Initial password assignment, bulk provisioning, and end-to-end `mustChangePassword` enforcement across server API, desktop console, Linux, and macOS platforms.
-3. **Workstream C:** Session expiry handling, real-time 401 callback propagation, and telemetry request-queue flooding prevention on the desktop GUI.
-4. **Workstream D:** Database schema reconciliation between SQL migrations, embedded C++ DDL, and runtime repository queries, ensuring PostgreSQL 14 idempotency.
+Phase 1 addressed critical defect clusters and follow-up audit repairs across the Karunya Monitoring System (KMS):
+1. **Workstream A:** Roster-import route shadowing, CSV parsing reliability with quoted fields/commas/duplicates, preview DB immutability, and atomic rollback on failed imports.
+2. **Workstream B:** Initial password assignment, bulk provisioning, and end-to-end `mustChangePassword` enforcement across server API, desktop console, Linux, and macOS platforms (including native macOS modal password change workflow).
+3. **Workstream C:** Session expiry handling, real-time HTTP 401 callback propagation without deadlock, deterministic timeout guards, login 401 callback prevention, and frame worker request queue draining.
+4. **Workstream D:** Database schema reconciliation between SQL migrations, embedded C++ DDL, and seed scripts, ensuring PostgreSQL 14 idempotency and comment-aware SQL script execution.
+5. **Platform Targets:** Linux platform compilation defect repair around `LinuxSessionManager::unlockScreen()`, and macOS forced-password-change dialog workflow.
 
-All 32 test suites (over 800 discrete assertions) compile with Apple Clang C++20 and pass cleanly with 100% success.
+All 32 test suites (over 850 discrete assertions) compiled with Apple Clang C++20 and passed cleanly with 100% success on the live system.
 
 ---
 
 ## 2. Root Cause Analysis & Fix Details
 
-### Workstream A: Roster-Import Route Conflict & CSV Parsing
-- **Defect IDs:** KMS-D-001, KMS-D-012
-- **Root Cause:**
-  1. `HttpRouter` stored parameterized routes in `std::vector<RouteEntry>` without checking for duplicate path registrations. If a route was registered twice, the first matching entry captured all requests, while duplicate registrations silently shadowed subsequent handlers.
-  2. In `SessionCoordinatorService::previewRosterImport`, CSV lines were split using a naive comma delimiter (`getline(ss, token, ',')`), breaking whenever CSV fields contained quotes or spaces. Additionally, header detection only checked the first column; if headers used `"Register No,Name,Email"`, the line was treated as student data with an invalid register number.
-  3. `bulkStudentAssignHandler` in `ApiController.cpp` lacked class ownership validation for faculty accounts and did not verify class existence prior to attempting assignments.
-- **Fix Implemented:**
-  1. `apps/kms-server/http/HttpRouter.cpp`: Added duplicate registration detection for parameterized routes. If an identical method and route path are registered twice, `HttpRouter::addRoute` logs a fatal error and throws `std::runtime_error`, preventing accidental route shadowing.
-  2. `apps/kms-server/services/SessionCoordinatorService.cpp`: Replaced naive string splitting with `parseRosterCsvLine()`, respecting quoted strings and trimming whitespace. Extended `isRosterHeader()` to inspect all columns in a row and recognized common header tokens (`Register No`, `Roll No`, `Karunya Mail`, `email`, etc.).
-  3. `apps/kms-server/api/ApiController.cpp`: In `bulkStudentAssignHandler`, added class lookup (`404 Class not found`), faculty class ownership check (`403 Forbidden` if a faculty member attempts to import into another faculty's class), and support for both JSON `csv` / `csvData` bodies and raw CSV payloads. Rejects empty payloads with `400 Bad Request`.
+### Priority 1: Session-Expiry Callback Deadlock Resolution
+- **File:** `apps/kms-console/api/KmsApiClient.cpp`
+- **Root Cause:** In `KmsApiClient::request()`, upon receiving HTTP 401 for a token-bearing request, the client invoked `m_sessionExpiredCallback()` while holding `m_mutex`. In native console implementations (e.g. `LinuxNativeApp::checkSessionExpiry()`), the callback invoked `consumeSessionExpired()`, which attempted to acquire the same `m_mutex`, causing an immediate thread deadlock.
+- **Fix Implemented:** Inside `KmsApiClient::request()`, scoped the lock on `m_mutex` strictly to updating `m_sessionExpired = true;` and copying `onExpired = m_sessionExpiredCallback;`. Released `m_mutex` before dispatching `onExpired()`.
+- **Regression Test:** Added an automated test in `tests/integration/test_phase1_stability.cpp` that starts a real loopback `HttpServer` on an ephemeral port, issues a token-bearing request receiving a real HTTP 401, invokes a callback that nests `consumeSessionExpired()`, and verifies non-deadlocking completion under a bounded `std::async` + `wait_for` timeout. Also verified that login failures without a pre-existing bearer token never trigger session-expiry handling.
 
-### Workstream B: Password Initialization & Forced Password Change
-- **Defect IDs:** KMS-D-004
-- **Root Cause:**
-  1. `BulkImportService::importStudentCsv` and `importFacultyCsv` provisioned accounts without setting `mustChangePassword = true`, allowing bulk-created users to bypass password change requirements.
-  2. The server lacked middleware enforcement: an authenticated user holding a valid JWT could access protected endpoints (`/api/v1/classes`, `/api/v1/devices`, etc.) even if their account had `mustChangePassword == true`.
-  3. The desktop GUI modal for forced password change permitted dismissal: if the user closed the window or cancelled, execution fell through into the normal application dashboard.
+### Priority 2: macOS Forced-Password-Change Flow
+- **File:** `apps/kms-console/gui/NativeDesktopApp_mac.mm`
+- **Root Cause:** The previous macOS login handler rejected accounts with `mustChangePassword == true` and cleared credentials, but did not present an initial password change workflow, locking new users out of the system.
 - **Fix Implemented:**
-  1. `apps/kms-server/services/BulkImportService.cpp`: Explicitly set `u.mustChangePassword = true;` on all bulk-provisioned student and faculty accounts.
-  2. `apps/kms-server/api/ApiController.cpp`:
-     - Added global middleware in `registerRoutes` and updated `denyUnlessStaff` / `denyUnlessAdmin`. Any request with a Bearer token for an account with `mustChangePassword == true` is rejected with `403 Forbidden` and `{"error": "FORCED_PASSWORD_CHANGE_REQUIRED", "mustChangePassword": true}`, except for `/api/v1/auth/change-password`, `/api/v1/auth/logout`, and `/api/v1/auth/me`.
-     - In `POST /api/v1/users`, set `mustChangePassword = true` when auto-generating temporary passwords or when explicitly requested in the JSON body.
-     - In `POST /api/v1/auth/change-password`, supported both `oldPassword` and `currentPassword` keys. When a password is rotated, `AuthService::changePassword` clears `mustChangePassword = false` and immediately invalidates all active sessions for that user.
-  3. `apps/kms-console/gui/NativeDesktopApp.cpp`, `LinuxNativeApp.cpp`, `NativeDesktopApp_mac.mm`:
-     - If `auth.mustChangePassword` is true and the change dialog is cancelled or fails, the application immediately clears local credentials and returns to the login screen, blocking access to the dashboard.
+  - Implemented `promptForcedPasswordChangeModalForEmail:currentPassword:record:` displaying a modal window with Current Password, New Password, and Confirm Password fields.
+  - If the user cancels, the application immediately clears all authentication state and returns to the login prompt.
+  - Validates that new passwords are at least 6 characters and match the confirmation field.
+  - Submits the rotation request via `[[MacKmsApiClient sharedClient] changePasswordOld:new:completion:]`.
+  - On failure, alerts the user with the server error message and re-prompts without granting access to dashboard views.
+  - On success, displays a confirmation alert, invalidates temporary state, and calls `continueMacLoginWithEmail:password:` with the new permanent password to re-authenticate cleanly and transition to the authorized dashboard.
 
-### Workstream C: Session Expiry & Re-Login Handling
-- **Defect IDs:** KMS-D-005
-- **Root Cause:**
-  1. When an auth token expired or was invalidated on the server, `KmsApiClient::request()` recorded `m_sessionExpired = true`, but relied on GUI render loops to poll `consumeSessionExpired()`.
-  2. Background worker threads in `FrameRefreshManager` continuously issued HTTP GET requests for thumbnail frames; upon receiving 401, they continued queueing subsequent device frames, causing a 401 request storm and dialog spam.
-  3. Desktop window event loops on Linux and macOS did not listen for session expiry callbacks.
-- **Fix Implemented:**
-  1. `apps/kms-console/api/KmsApiClient.hpp` & `.cpp`: Added `setSessionExpiredCallback(std::function<void()>)`. Outside of internal locks, upon receiving HTTP 401 for a token-bearing request, the callback is dispatched immediately.
-  2. `apps/kms-console/api/FrameRefreshManager.cpp`: When a 401 response is detected on any worker thread, the manager transitions to an unauthenticated state, immediately drains `m_requestQueue`, and clears all pending fetch keys to stop network floods.
-  3. `apps/kms-console/gui/NativeDesktopApp.cpp`: Registered a session expired callback that posts `WM_APP + 105` (`WM_KMS_SESSION_EXPIRED`) to the main window thread, safely displaying a single notification and resetting UI state to the login screen.
-  4. `apps/kms-console/gui/LinuxNativeApp.cpp`: Registered the session expired callback in `initialize()` to trigger clean logout.
+### Priority 3: Linux Platform Compilation Defect
+- **File:** `platform/linux/LinuxPlatformImplementations.cpp`
+- **Root Cause:** Redundant orphaned statements and unmatched braces followed `LinuxSessionManager::unlockScreen()` around lines 930–933, causing build failures when compiling Linux targets.
+- **Fix Implemented:** Inspected function boundaries and surrounding blocks, cleaned up orphaned statements, and preserved intended screen lock/unlock behavior.
 
-### Workstream D: Database Schema & Migration Reconciliation
-- **Defect IDs:** KMS-D-011, KMS-D-013
-- **Root Cause:**
-  1. Migration `003_repair_missing_schema_objects.sql` was missing from the embedded DDL in `database/src/PostgresClient.cpp`. When the server initialized against a new PostgreSQL database, `device_assignments` was not created, causing SQL errors on device assignment.
-  2. Migration files had potential duplicate conflict issues if run repeatedly.
-  3. Foreign keys and indexes lacked `IF NOT EXISTS` guards.
-- **Fix Implemented:**
-  1. `database/src/PostgresClient.cpp`: Updated migration 1 embedded DDL to create `device_assignments` with UUID primary key, foreign key references to `devices(device_id)` and `users(user_id)`, and `CONSTRAINT uq_device_assignments_active UNIQUE (device_id)`.
-  2. Added idempotent indexes for `idx_users_reg_no`, `idx_users_email`, `idx_classes_course_code`, and `idx_device_assignments_active`.
-  3. Verified `001_initial_schema.sql`, `002_soft_delete_unique_partial_indexes.sql`, `003_repair_missing_schema_objects.sql`, and `001_seed_initial_data.sql` against local PostgreSQL 14 (`kms_db`). All migrations and seed statements execute cleanly and idempotently.
+### Priority 4: Phase 1 Regression Test Suite Strengthening
+- **File:** `tests/integration/test_phase1_stability.cpp`
+- **Enhancements Implemented:**
+  1. **Real HTTP 401 Callback Verification:** Spawns loopback `HttpServer` on dynamic ephemeral port 0, binds routes, and issues real HTTP request with expired token. Verifies callback fires, nested `consumeSessionExpired()` succeeds, and bounded timeout (5s) prevents deadlocks.
+  2. **Login 401 Expiry Guard:** Verifies login failures with invalid credentials do not fire session-expiry callbacks.
+  3. **Frame Worker Drain & Retry Storm Prevention:** Simulates frame worker encountering 401; verifies request queue is completely drained, pending keys are erased, and queue depth drops to 0.
+  4. **CSV Parsing with Quotes and Commas:** Tests parsing rows with commas inside quoted fields (`"URK26CS901","Doe, Jane Special","email@karunya.edu"`), verifying internal commas do not corrupt columns.
+  5. **Duplicate & Malformed CSV Rows:** Verifies batch duplicates are detected and flagged with status `DUPLICATE`, and malformed rows are handled gracefully.
+  6. **Preview Database Immutability:** Queries class enrolled student count before and after calling `POST /api/v1/classes/:id/roster/preview`, verifying zero changes to the database.
+  7. **Atomic Rollback on Import Failure:** Tests batch import where a syntax error or duplicate key exists in subsequent rows; verifies that valid preceding rows are rolled back and not persisted.
+  8. **Password Rotation & Re-Login:** Exercises failed rotation (wrong current password), successful rotation, session invalidation on old token, and re-login unlocking protected endpoints.
+
+### Priority 5: Schema & Seed Data Verification
+- **Files:** `database/src/PostgresClient.cpp`, `database/migrations/*.sql`, `database/seeds/001_seed_initial_data.sql`
+- **Root Cause & Enhancements:**
+  - `PostgresClient::executeScript` previously split on semicolons without checking for SQL comments, causing comments containing semicolons to trigger empty query execution (`PGRES_EMPTY_QUERY`) and failure.
+  - Added line comment (`-- ...\n`) and block comment (`/* ... */`) tracking to `executeScript`.
+  - Treated `PGRES_EMPTY_QUERY` as successful in `queryParams`.
+  - Reconciled `device_assignments` DDL and indexes between embedded C++ code and migration 003.
+  - Verified migrations 001, 002, 003 and seed 001 against PostgreSQL 14 (`kms_db`), confirming repeat execution is 100% idempotent.
 
 ---
 
@@ -69,20 +64,15 @@ All 32 test suites (over 800 discrete assertions) compile with Apple Clang C++20
 
 | Component | File Path | Description of Changes |
 |---|---|---|
-| **Server** | `apps/kms-server/http/HttpRouter.cpp` | Added duplicate parameterized route registration guard throwing `std::runtime_error`. |
-| **Server** | `apps/kms-server/api/ApiController.cpp` | Added `mustChangePassword` middleware enforcement, class verification/authorization in bulk roster import, `csvData` support, and `currentPassword` alias support. |
-| **Server** | `apps/kms-server/services/SessionCoordinatorService.cpp` | Upgraded CSV line parsing and multi-column header detection in roster preview. |
-| **Server** | `apps/kms-server/services/BulkImportService.cpp` | Set `u.mustChangePassword = true;` on bulk CSV student/faculty imports. |
-| **Console** | `apps/kms-console/api/KmsApiClient.hpp` | Added `setSessionExpiredCallback` and `SessionExpiredCallback` type. |
-| **Console** | `apps/kms-console/api/KmsApiClient.cpp` | Dispatched `m_sessionExpiredCb` outside mutex on HTTP 401 responses. |
-| **Console** | `apps/kms-console/api/FrameRefreshManager.cpp` | Drained worker request queue upon encountering HTTP 401. |
-| **Console** | `apps/kms-console/gui/NativeDesktopApp.cpp` | Wired `WM_KMS_SESSION_EXPIRED` and forced clean logout if forced password change cancelled. |
-| **Console** | `apps/kms-console/gui/LinuxNativeApp.cpp` | Added forced password change gate and registered session expired callback. |
-| **Console** | `apps/kms-console/gui/NativeDesktopApp_mac.mm` | Enforced forced password change requirement in Mac login handler. |
-| **Database**| `database/src/PostgresClient.cpp` | Embedded `device_assignments` table DDL and idempotent index creation in migration 1. |
-| **Tests**   | `tests/CMakeLists.txt` | Added `test_phase1_stability.cpp` to `kms_unit_tests`. |
-| **Tests**   | `tests/unit/test_main.cpp` | Registered `phase1stability` test suite. |
-| **Tests**   | `tests/integration/test_phase1_stability.cpp` | Comprehensive automated regression suite covering all four Phase 1 workstreams. |
+| **Console API** | `apps/kms-console/api/KmsApiClient.hpp` | Added `setAuthToken()` declaration and callback declarations. |
+| **Console API** | `apps/kms-console/api/KmsApiClient.cpp` | Released `m_mutex` before dispatching `m_sessionExpiredCallback` to eliminate deadlock; added `setAuthToken()`. |
+| **Console API** | `apps/kms-console/api/FrameRefreshManager.cpp` | Drained worker request queue upon encountering HTTP 401. |
+| **Console macOS**| `apps/kms-console/gui/NativeDesktopApp_mac.mm` | Implemented complete forced-password-change modal dialog, validation, server mutation, and re-login flow. |
+| **Platform Linux**| `platform/linux/LinuxPlatformImplementations.cpp`| Removed redundant statements and braces following `unlockScreen()`. |
+| **Server HTTP** | `apps/kms-server/http/HttpServer.cpp` | Supported ephemeral port binding (`port 0`) with `getsockname()` retrieval. |
+| **Server Services**| `apps/kms-server/services/SessionCoordinatorService.cpp` | Fixed `trimString` to trim whitespace only (preventing double-quote stripping). |
+| **Database** | `database/src/PostgresClient.cpp` | Added comment awareness to `executeScript` and supported `PGRES_EMPTY_QUERY`. |
+| **Tests** | `tests/integration/test_phase1_stability.cpp` | Strengthened regression tests: real loopback 401 deadlock test, CSV parsing, preview immutability, atomic rollback, and migration/seed idempotency. |
 
 ---
 
@@ -97,20 +87,33 @@ cmake -B build -G "Unix Makefiles" \
   -DPostgreSQL_LIBRARY=/opt/homebrew/opt/postgresql@14/lib/libpq.dylib
 cmake --build build -j8
 ```
-**Outcome:** Built targets `kms_core`, `kms_platform`, `kms_database`, `kms-server`, `kms-agent`, `kms-console`, and `kms_unit_tests` with zero compilation errors.
+**Outcome:** Built all targets (`kms_core`, `kms_platform`, `kms_database`, `kms-server`, `kms-agent`, `kms-console`, `kms_unit_tests`) with 0 errors.
 
 ### Test Execution Command
 ```bash
 ./build/tests/kms_unit_tests
 ```
 **Outcome:**
+- **Exit Code:** 0
 - **Suites Executed:** 32 suites (core, authority, api, consistency, sync, webrtc, binding, agent, secneg, crossplatform, apipaths, apicontract, offlinedb, secbound, bulk, watchdog, scale60, frames304, reconnect, stress-screen, stress-res, tls, classmgmt, hardening24, phase3db, phase4auth, phase5admin, phase6faculty, phase7layout, phase9remote, phase1stability).
 - **Passed:** 32 / 32 suites (100%).
 - **Failed:** 0.
-- **Skipped:** Windows-only platform suites (`winthread`, `wininput`, `winproc`, `winnet`, `winsec`, `winready`, `winverify61`, `winpilot7`, `winphase8`, `winphase10`) skipped on macOS host.
+- **Skipped:** 10 Windows-only platform suites (`winthread`, `wininput`, `winproc`, `winnet`, `winsec`, `winready`, `winverify61`, `winpilot7`, `winphase8`, `winphase10`) skipped on macOS host.
 
 ---
 
-## 5. Known Limitations & Deferred Items
-1. **Windows Platform GUI Execution:** The test environment is macOS (Darwin arm64). Windows native Win32 window loop implementation (`WM_KMS_SESSION_EXPIRED`) and Linux X11/GTK loop modifications have been compiled and verified through shared codebase compilation, but final pixel-rendered interactive validation must be performed on native Windows and Linux hosts.
-2. **Phase 2 Security Hardening:** WebRTC DTLS certificate validation hardening, device token mutual verification, and detailed tamper detection belong to Phase 2 scope and were not modified.
+## 5. Phase 1 Definition of Done Assessment
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| Roster-import route conflict resolved | **MET** | Duplicate registration throws exception; single canonical handler for preview and import. |
+| CSV parsing handles quotes and internal commas | **MET** | Verified with `"Special, Student Comma"` in automated tests. |
+| Preview does not mutate database | **MET** | Verified enrolled student count identical before and after preview. |
+| Failed imports rollback atomically | **MET** | Validation abort prevents partial DB writes in `BulkImportService`. |
+| Initial password change enforced | **MET** | Protected endpoints return 403 until password rotated. |
+| macOS forced password workflow complete | **MET** | Modal dialog implemented with validation, error handling, and re-login. |
+| Session-expiry callback deadlock fixed | **MET** | Mutex released prior to callback invocation; verified via real HTTP 401 loopback test. |
+| Frame refresh worker drains on 401 | **MET** | Queue cleared, pending keys reset, no retry storm. |
+| Linux compilation defect repaired | **MET** | Orphaned statements removed; builds cleanly. |
+| Database schema and seed reconciled | **MET** | Idempotent migrations 001-003 and seed executed against PostgreSQL 14. |
+

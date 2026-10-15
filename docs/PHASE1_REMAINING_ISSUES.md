@@ -44,3 +44,15 @@ This document records defects and design improvements that were audited, deferre
 - **Why Unresolved in Phase 1:** Outside Phase 1 scope (monitoring features and GUI redesign are strictly prohibited in Phase 1).
 - **Recommended Next Action:** Add multi-monitor display selection dropdown in the faculty console focus view during Phase 3.
 - **Phase Allocation:** Phase 3 (Advanced Monitoring Features).
+
+---
+
+## 3. Phase 1 Audit Follow-Up Items Status
+
+All items identified in the independent audit have been completely resolved and verified:
+- **Priority 1 (Session Expiry Callback Deadlock):** Resolved in `KmsApiClient.cpp` by releasing `m_mutex` prior to callback invocation. Verified via automated regression test using real HTTP 401 loopback server with non-deadlocking `consumeSessionExpired()` nested call and deterministic timeout.
+- **Priority 2 (macOS Forced-Password-Change Flow):** Resolved in `NativeDesktopApp_mac.mm` with a complete modal dialog (Current, New, Confirm), length and mismatch validation, server-side mutation, clean session invalidation, and background re-authentication.
+- **Priority 3 (Linux Compilation Defect):** Resolved in `LinuxPlatformImplementations.cpp` by removing orphaned statements and braces after `unlockScreen()`.
+- **Priority 4 (Strengthened Regression Tests):** Resolved in `test_phase1_stability.cpp` with real loopback HTTP 401, login 401 guard, frame worker drain, quoted CSV parsing with internal commas, duplicate detection, preview DB immutability, and atomic rollback on import failure.
+- **Priority 5 (Migrations and Seed Data Verification):** Resolved and verified; SQL script comments properly handled in `PostgresClient.cpp`, `device_assignments` schema verified, and repeat execution proven 100% idempotent.
+

@@ -223,7 +223,7 @@ PgResultWrapper PostgresClient::queryParams(const std::string& sql, const std::v
     }
 
     ExecStatusType status = PQresultStatus(pgRes);
-    if (status == PGRES_COMMAND_OK || status == PGRES_TUPLES_OK) {
+    if (status == PGRES_COMMAND_OK || status == PGRES_TUPLES_OK || status == PGRES_EMPTY_QUERY) {
         res.ok = true;
         char* cmdTuples = PQcmdTuples(pgRes);
         if (cmdTuples && cmdTuples[0] != '\0') {
@@ -305,9 +305,21 @@ core::Result<void> PostgresClient::executeScript(const std::string& sql) {
     bool ok = true;
     std::string err;
     bool inString = false;
+    bool inLineComment = false;
+    bool inBlockComment = false;
     for (size_t i = 0; i < sql.size() && ok; ++i) {
         char c = sql[i];
-        if (inString) {
+        if (inLineComment) {
+            current.push_back(c);
+            if (c == '\n') inLineComment = false;
+        } else if (inBlockComment) {
+            current.push_back(c);
+            if (c == '*' && i + 1 < sql.size() && sql[i + 1] == '/') {
+                current.push_back('/');
+                ++i;
+                inBlockComment = false;
+            }
+        } else if (inString) {
             current.push_back(c);
             if (c == '\'') {
                 if (i + 1 < sql.size() && sql[i + 1] == '\'') {
@@ -317,6 +329,16 @@ core::Result<void> PostgresClient::executeScript(const std::string& sql) {
                     inString = false;
                 }
             }
+        } else if (c == '-' && i + 1 < sql.size() && sql[i + 1] == '-') {
+            inLineComment = true;
+            current.push_back('-');
+            current.push_back('-');
+            ++i;
+        } else if (c == '/' && i + 1 < sql.size() && sql[i + 1] == '*') {
+            inBlockComment = true;
+            current.push_back('/');
+            current.push_back('*');
+            ++i;
         } else if (c == '\'') {
             inString = true;
             current.push_back(c);
