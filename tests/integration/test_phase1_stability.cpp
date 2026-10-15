@@ -4,6 +4,7 @@
 #include "apps/kms-server/http/HttpServer.hpp"
 #include "apps/kms-server/api/ApiController.hpp"
 #include "apps/kms-server/services/AuthService.hpp"
+#include "apps/kms-server/services/DeviceRegistryService.hpp"
 #include "apps/kms-server/services/SessionCoordinatorService.hpp"
 #include "apps/kms-server/services/BulkImportService.hpp"
 #include "apps/kms-console/api/KmsApiClient.hpp"
@@ -21,6 +22,10 @@
 #include <chrono>
 #include <fstream>
 #include <sstream>
+#include <thread>
+#include <atomic>
+#include <memory>
+#include <algorithm>
 
 #ifndef KMS_TEST_CHECK
 #define KMS_TEST_CHECK(cond, msg) \
@@ -38,6 +43,36 @@ using namespace kms::server::http;
 using namespace kms::server::api;
 using namespace kms::server::services;
 using namespace kms::console::api;
+// Priority 2: Genuinely bounded test execution helper.
+// Under standard C++, std::future returned by std::async blocks in its destructor
+// if the worker thread stalls or deadlocks. This helper runs the target function
+// on a worker thread, and if the operation does not finish within timeout, safely
+// detaches the worker thread so the test runner process can NEVER hang indefinitely.
+template <typename F>
+bool runWithBoundedTimeout(std::chrono::milliseconds timeout, F&& func) {
+    auto finished = std::make_shared<std::atomic<bool>>(false);
+    std::thread worker([finished, f = std::forward<F>(func)]() mutable {
+        f();
+        finished->store(true);
+    });
+
+    auto start = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - start < timeout) {
+        if (finished->load()) {
+            if (worker.joinable()) {
+                worker.join();
+            }
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+
+    // Stalled or deadlocked! Detach the worker thread so destruction does not block.
+    if (worker.joinable()) {
+        worker.detach();
+    }
+    return false;
+}
 
 void testPhase1Stability() {
     std::cout << "[INFO] Starting testPhase1Stability..." << std::endl;
@@ -493,77 +528,246 @@ void testPhase1Stability() {
             }
         });
 
-        // Run the client request with a deterministic timeout mechanism (std::async + wait_for)
-        auto reqFuture = std::async(std::launch::async, [&]() {
-            return client.request("GET", "/api/v1/classes");
+        // First, verify that our genuinely bounded timeout helper isolates stalled/deadlocked operations
+        // without allowing future destruction or thread joining to hang the test process indefinitely.
+        bool stalledResult = runWithBoundedTimeout(std::chrono::milliseconds(200), []() {
+            std::this_thread::sleep_for(std::chrono::seconds(10));
+        });
+        KMS_TEST_CHECK(!stalledResult, "Genuinely bounded timeout helper must isolate stalled operations without hanging test suite");
+
+        // Now run the real wire HTTP 401 request with bounded timeout
+        KmsApiClient::HttpResponseRaw wireResp;
+        bool reqCompleted = runWithBoundedTimeout(std::chrono::seconds(5), [&]() {
+            wireResp = client.request("GET", "/api/v1/classes");
         });
 
-        auto futureStatus = reqFuture.wait_for(std::chrono::seconds(5));
-        KMS_TEST_CHECK(futureStatus == std::future_status::ready, "Request must finish within 5s without deadlocking on m_mutex");
-        auto wireResp = reqFuture.get();
+        KMS_TEST_CHECK(reqCompleted, "Real 401 request must complete within 5s without deadlocking on m_mutex");
         KMS_TEST_CHECK(wireResp.statusCode == 401, "Server wire response must be HTTP 401 Unauthorized");
         KMS_TEST_CHECK(expiryCallbackRan.load(), "Session-expiry callback was invoked on HTTP 401");
         KMS_TEST_CHECK(nestedConsumeSuccess.load(), "Nested consumeSessionExpired() succeeded inside callback without deadlock");
 
-        // 5. FrameRefreshManager worker 401 handling: pending work drained, no retry storm
+        // 5. Test the real FrameRefreshManager 401 path (Priority 3)
+        // Set up testable FrameRefreshManager worker and request path
+        std::cout << "  -> Testing Workstream C (Priority 3): Real FrameRefreshManager HTTP 401 queue drain & error state..." << std::endl;
         auto& frm = FrameRefreshManager::instance();
         frm.clearAllFrames();
-        KMS_TEST_CHECK(frm.queueDepth() == 0, "Queue depth is 0 after clearing frames");
-        KMS_TEST_CHECK(frm.cachedCount() == 0, "Cached frame count is 0 after clear");
+
+        // Ensure client still has an invalid/expired token
+        client.setAuthToken("expired_jwt_frame_token_xyz");
+
+        std::atomic<bool> frame401SessionExpired{false};
+        client.setSessionExpiredCallback([&]() {
+            frame401SessionExpired.store(true);
+            client.clearAuth();
+        });
+        // Register devices in DeviceRegistryService so /api/v1/devices/:id/screen resolves the device
+        // and returns HTTP 401 Unauthorized when evaluated against an invalid/expired user bearer token
+        for (int d = 1; d <= 3; ++d) {
+            core::DeviceInfo dev;
+            dev.deviceId = "dev-real-401-" + std::to_string(d);
+            dev.hostname = "PC-REAL-401-" + std::to_string(d);
+            dev.status = core::DeviceStatus::Online;
+            dev.authToken = "device_internal_token_" + std::to_string(d);
+            (void)kms::server::services::DeviceRegistryService::instance().registerOrUpdateDevice(dev);
+        }
+
+        // Queue multiple pending screen-frame requests
+        frm.setGridDevices({"dev-real-401-1", "dev-real-401-2", "dev-real-401-3"});
+
+        // Start worker pool and scheduler
+        frm.start();
+        KMS_TEST_CHECK(frm.isRunning(), "FrameRefreshManager worker pool started");
+
+        // Wait for worker to receive actual HTTP 401 from loopback server and report Error state
+        bool frameErrorDetected = false;
+        auto frmWaitStart = std::chrono::steady_clock::now();
+        while (std::chrono::steady_clock::now() - frmWaitStart < std::chrono::seconds(5)) {
+            auto st1 = frm.frameStatus("dev-real-401-1");
+            if (st1.state == FrameState::Error && st1.statusText == "UNAUTHORIZED (401)") {
+                frameErrorDetected = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+
+        KMS_TEST_CHECK(frameErrorDetected, "FrameRefreshManager worker received wire 401 and reported Error state");
+        auto stFinal = frm.frameStatus("dev-real-401-1");
+        KMS_TEST_CHECK(stFinal.state == FrameState::Error, "Reported state is FrameState::Error");
+        KMS_TEST_CHECK(stFinal.statusText == "UNAUTHORIZED (401)", "Reported statusText is UNAUTHORIZED (401)");
+
+        // Verifies that pending work is drained and pending keys are removed
+        KMS_TEST_CHECK(frm.queueDepth() == 0, "Queue depth is 0: pending work was drained on HTTP 401");
+
+        // Verifies that repeated unauthorized requests are not generated indefinitely
+        // Wait longer than the 600ms grid refresh interval
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        KMS_TEST_CHECK(frm.queueDepth() == 0, "No new unauthorized frame requests generated after session expiry");
+        KMS_TEST_CHECK(frm.inFlightCount() == 0, "No in-flight frame requests remaining");
+
+        // Clean up all worker threads and test resources reliably
+        frm.stop();
+        frm.clearAllFrames();
+        frm.setGridDevices({});
+        KMS_TEST_CHECK(!frm.isRunning(), "FrameRefreshManager safely stopped and all worker threads joined");
 
         loopbackServer.stop();
     }
 
     // =========================================================================
-    // WORKSTREAM D: Database Schema & Idempotent Migrations
+    // WORKSTREAM D: Database Schema & Idempotent Migrations (Isolated Disposable Schema)
     // =========================================================================
     {
-        std::cout << "  -> Testing Workstream D: PostgreSQL schema idempotency & device_assignments..." << std::endl;
+        std::cout << "  -> Testing Workstream D (Priority 4): PostgreSQL isolated clean schema, migrations & seed..." << std::endl;
         kms::db::PostgresClient pg;
         auto connRes = pg.connect();
-        if (connRes.isOk() && pg.isConnected()) {
-            // Verify all core migrations run idempotently
-            auto migRes = pg.runMigrations();
-            KMS_TEST_CHECK(migRes.isOk(), "PostgresClient::runMigrations succeeded");
-
-            // Verify device_assignments table exists and can be queried cleanly
-            auto res = pg.queryParams("SELECT COUNT(*) FROM device_assignments;");
-            KMS_TEST_CHECK(res.ok, "PostgreSQL device_assignments table exists and queryable");
-
-            // Verify users table must_change_password column exists
-            auto userRes = pg.queryParams("SELECT user_id, must_change_password FROM users LIMIT 1;");
-            KMS_TEST_CHECK(userRes.ok, "PostgreSQL users table has must_change_password column");
-
-            // Verify seed script can be read and executed idempotently
-            std::ifstream seedFile("database/seeds/001_seed_initial_data.sql");
-            std::string seedSql;
-            if (seedFile.is_open()) {
-                std::stringstream buffer;
-                buffer << seedFile.rdbuf();
-                seedSql = buffer.str();
-                auto seedRes = pg.executeScript(seedSql);
-                if (!seedRes.isOk()) {
-                    std::cerr << "[ERROR] Seed script execution failed: " << seedRes.error() << std::endl;
-                }
-                KMS_TEST_CHECK(seedRes.isOk(), "Seed data script executed successfully");
-            }
-
-            // Verify expected seed classes exist
-            auto classCheck = pg.queryParams("SELECT class_id, course_code FROM classes WHERE course_code IN ('CS3012', 'CS3014');");
-            KMS_TEST_CHECK(classCheck.ok, "Seed classes queried successfully");
-            KMS_TEST_CHECK(classCheck.rows.size() >= 2, "Seed classes CS3012 and CS3014 exist");
-
-            // Test repeat execution according to project migration design (repeat runMigrations must be 100% idempotent)
-            auto repeatMigRes = pg.runMigrations();
-            KMS_TEST_CHECK(repeatMigRes.isOk(), "Second execution of runMigrations must be completely idempotent");
-
-            // Repeat seed execution
-            if (!seedSql.empty()) {
-                auto repeatSeedRes = pg.executeScript(seedSql);
-                KMS_TEST_CHECK(repeatSeedRes.isOk(), "Second execution of seed data must be completely idempotent");
-            }
+        if (!connRes.isOk() || !pg.isConnected()) {
+            std::cout << "    [SKIP] PostgreSQL is unavailable (cannot connect). "
+                      << "To run this isolated database test, execute: "
+                      << "brew services start postgresql@14 (or pg_ctl -D /opt/homebrew/var/postgresql@14 start) "
+                      << "and ensure database 'kms_db' exists for user 'postgres'." << std::endl;
         } else {
-            std::cout << "    [SKIP] PostgreSQL not connected in current test environment; in-memory/JSON store validated." << std::endl;
+            // 1. Create unique disposable test schema
+            std::string rawUuid = core::Uuid::generateV4();
+            std::string schemaSuffix;
+            for (char c : rawUuid) {
+                if (c == '-') schemaSuffix.push_back('_');
+                else schemaSuffix.push_back(c);
+            }
+            std::string schemaName = "kms_iso_test_" + schemaSuffix;
+
+            // Ensure clean start: create isolated disposable schema and set search_path
+            auto createSchemaRes = pg.executeParams("CREATE SCHEMA " + schemaName + ";");
+            KMS_TEST_CHECK(createSchemaRes.isOk(), "Created isolated disposable test schema");
+
+            auto setSearchPathRes = pg.executeParams("SET search_path TO " + schemaName + ", public;");
+            KMS_TEST_CHECK(setSearchPathRes.isOk(), "Set search_path to isolated test schema");
+
+            // Verify clean state: zero tables exist in this schema
+            auto cleanCheck = pg.queryParams(
+                "SELECT COUNT(*) as count FROM information_schema.tables WHERE table_schema = '" + schemaName + "';"
+            );
+            KMS_TEST_CHECK(cleanCheck.ok && !cleanCheck.rows.empty(), "Clean schema table query");
+            KMS_TEST_CHECK(cleanCheck.rows[0].get("count") == "0", "Isolated schema must start completely empty (0 tables)");
+
+            // 2. Read and apply each required migration in sequence: 001, 002, 003
+            std::vector<std::string> migrationFiles = {
+                "database/migrations/001_initial_schema.sql",
+                "database/migrations/002_soft_delete_unique_partial_indexes.sql",
+                "database/migrations/003_repair_missing_schema_objects.sql"
+            };
+
+            for (const auto& mFile : migrationFiles) {
+                std::ifstream f(mFile);
+                KMS_TEST_CHECK(f.is_open(), ("Migration file must exist: " + mFile).c_str());
+                std::stringstream buf;
+                buf << f.rdbuf();
+                std::string sql = buf.str();
+                auto execRes = pg.executeScript(sql);
+                if (!execRes.isOk()) {
+                    std::cerr << "[ERROR] Migration " << mFile << " failed: " << execRes.error() << std::endl;
+                }
+                KMS_TEST_CHECK(execRes.isOk(), ("Migration " + mFile + " executed successfully").c_str());
+            }
+
+            // Verify schema_migrations table exists and records versions 1, 2, 3
+            auto migVersions = pg.queryParams("SELECT version FROM schema_migrations ORDER BY version ASC;");
+            KMS_TEST_CHECK(migVersions.ok, "schema_migrations queried");
+            KMS_TEST_CHECK(migVersions.rows.size() >= 3, "All 3 migrations recorded in schema_migrations");
+
+            // 3. Verify expected tables, columns, indexes, and constraints
+            std::vector<std::string> expectedTables = {
+                "schema_migrations", "roles", "users", "classes", "devices",
+                "device_assignments", "monitoring_sessions", "audit_logs", "kms_metadata"
+            };
+            for (const auto& tbl : expectedTables) {
+                auto tblRes = pg.queryParams(
+                    "SELECT table_name FROM information_schema.tables WHERE table_schema = '" + schemaName + "' AND table_name = '" + tbl + "';"
+                );
+                KMS_TEST_CHECK(tblRes.ok && !tblRes.rows.empty(), ("Expected table " + tbl + " exists in schema").c_str());
+            }
+
+            // Verify specific columns (users.must_change_password, users.deleted, users.revision)
+            auto colCheck = pg.queryParams(
+                "SELECT column_name FROM information_schema.columns WHERE table_schema = '" + schemaName + "' AND table_name = 'users' AND column_name IN ('must_change_password', 'deleted', 'revision');"
+            );
+            KMS_TEST_CHECK(colCheck.ok && colCheck.rows.size() == 3, "users table contains must_change_password, deleted, revision");
+
+            // Verify device_assignments columns
+            auto daColCheck = pg.queryParams(
+                "SELECT column_name FROM information_schema.columns WHERE table_schema = '" + schemaName + "' AND table_name = 'device_assignments' AND column_name IN ('assignment_id', 'device_id', 'user_id', 'is_active');"
+            );
+            KMS_TEST_CHECK(daColCheck.ok && daColCheck.rows.size() == 4, "device_assignments table contains required columns");
+
+            // Verify indexes exist
+            auto idxCheck = pg.queryParams(
+                "SELECT indexname FROM pg_indexes WHERE schemaname = '" + schemaName + "' AND indexname IN ('idx_users_username_active', 'idx_users_email_active', 'idx_device_assignments_user', 'idx_device_assignments_device');"
+            );
+            KMS_TEST_CHECK(idxCheck.ok && idxCheck.rows.size() == 4, "Expected partial and foreign key lookup indexes exist");
+
+            // Verify foreign key constraints on device_assignments
+            auto fkCheck = pg.queryParams(
+                "SELECT constraint_name FROM information_schema.table_constraints WHERE table_schema = '" + schemaName + "' AND table_name = 'device_assignments' AND constraint_type = 'FOREIGN KEY';"
+            );
+            KMS_TEST_CHECK(fkCheck.ok && fkCheck.rows.size() >= 2, "device_assignments has foreign key constraints");
+
+            // 4. Read and execute seed records
+            std::string seedSql;
+            {
+                std::ifstream sf("database/seeds/001_seed_initial_data.sql");
+                KMS_TEST_CHECK(sf.is_open(), "Seed file database/seeds/001_seed_initial_data.sql must exist");
+                std::stringstream sbuf;
+                sbuf << sf.rdbuf();
+                seedSql = sbuf.str();
+            }
+            auto seedRes = pg.executeScript(seedSql);
+            KMS_TEST_CHECK(seedRes.isOk(), "Seed data script executed successfully on isolated clean schema");
+
+            // Verify seed roles
+            auto roleCheck = pg.queryParams("SELECT role_name FROM roles WHERE role_name IN ('Admin', 'Faculty', 'Student');");
+            KMS_TEST_CHECK(roleCheck.ok && roleCheck.rows.size() == 3, "Seed roles Admin, Faculty, Student exist");
+
+            // Verify seed classes
+            auto classCheck = pg.queryParams("SELECT course_code, course_name FROM classes WHERE course_code IN ('CS3012', 'CS3014');");
+            KMS_TEST_CHECK(classCheck.ok && classCheck.rows.size() == 2, "Seed classes CS3012 and CS3014 exist");
+
+            // 5. Repeated migration and seed execution (100% idempotent)
+            for (const auto& mFile : migrationFiles) {
+                std::ifstream f(mFile);
+                std::stringstream buf;
+                buf << f.rdbuf();
+                auto repeatRes = pg.executeScript(buf.str());
+                KMS_TEST_CHECK(repeatRes.isOk(), ("Repeated migration " + mFile + " must be 100% idempotent").c_str());
+            }
+            auto repeatSeedRes = pg.executeScript(seedSql);
+            KMS_TEST_CHECK(repeatSeedRes.isOk(), "Repeated seed data execution must be 100% idempotent");
+
+            // 6. Failure handling and transaction rollback behavior
+            auto txRes = pg.beginTransaction();
+            KMS_TEST_CHECK(txRes.isOk(), "Begin transaction for rollback test");
+            std::string rollbackUserId = "rb_user_" + rawUuid.substr(0, 8);
+            auto insRes = pg.executeParams(
+                "INSERT INTO users (user_id, username, password_hash, full_name, email, role) VALUES ('"
+                + rollbackUserId + "', 'rbuser', 'hash', 'Rollback User', 'rb@karunya.edu', 'Student');"
+            );
+            KMS_TEST_CHECK(insRes.isOk(), "Insert user inside transaction succeeded");
+            auto rbRes = pg.rollbackTransaction();
+            KMS_TEST_CHECK(rbRes.isOk(), "Rollback transaction succeeded");
+
+            auto verifyRb = pg.queryParams("SELECT user_id FROM users WHERE user_id = '" + rollbackUserId + "';");
+            KMS_TEST_CHECK(verifyRb.ok && verifyRb.rows.empty(), "Rolled back record must not exist in table");
+
+            // Test statement error causing rollback
+            auto txErrRes = pg.beginTransaction();
+            KMS_TEST_CHECK(txErrRes.isOk(), "Begin transaction for error rollback test");
+            auto badStmtRes = pg.executeParams("INSERT INTO non_existent_table_xyz VALUES (123);");
+            KMS_TEST_CHECK(!badStmtRes.isOk(), "Invalid statement correctly failed inside transaction");
+            (void)pg.rollbackTransaction();
+
+            // 7. Clean up: reset search path and drop disposable isolated schema
+            (void)pg.executeParams("SET search_path TO public;");
+            auto dropRes = pg.executeParams("DROP SCHEMA IF EXISTS " + schemaName + " CASCADE;");
+            KMS_TEST_CHECK(dropRes.isOk(), "Isolated test schema dropped cleanly without affecting production");
+            std::cout << "    [PASS] Isolated PostgreSQL test schema created, migrated, validated, and dropped." << std::endl;
         }
     }
 

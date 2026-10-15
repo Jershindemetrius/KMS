@@ -22,8 +22,8 @@ target_link_libraries(kms_database PUBLIC
 )
 
 if(PostgreSQL_FOUND)
-    target_include_directories(kms_database PUBLIC ${PostgreSQL_INCLUDE_DIRS})
-    target_link_libraries(kms_database PUBLIC ${PostgreSQL_LIBRARIES})
+    target_include_directories(kms_database PUBLIC ${PostgreSQL_INCLUDE_DIRS} ${PostgreSQL_INCLUDE_DIR})
+    target_link_libraries(kms_database PUBLIC ${PostgreSQL_LIBRARIES} ${PostgreSQL_LIBRARY})
 endif()
 
 target_compile_features(kms_database PUBLIC cxx_std_20)

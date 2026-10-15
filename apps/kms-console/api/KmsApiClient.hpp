@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <mutex>
 #include <atomic>
+#include <functional>
 
 namespace kms::console::api {
 

@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <chrono>
 #include <algorithm>
+#include <cstring>
 
 namespace kms::db {
 
