@@ -106,6 +106,20 @@ int runChildWorkerScenario(const std::string& scenario, int argc, char* argv[]) 
         return 0;
     }
 
+    if (scenario == "exit-code-test") {
+        int code = 0;
+        for (int i = 1; i < argc; ++i) {
+            std::string arg = argv[i] ? argv[i] : "";
+            if (arg.rfind("--code=", 0) == 0) {
+                try {
+                    code = std::stoi(arg.substr(7));
+                } catch (...) {}
+            }
+        }
+        std::cout << "EXITING_WITH_" << code << std::endl;
+        return code;
+    }
+
     if (scenario == "http-401-deadlock") {
         uint16_t port = 0;
         for (int i = 1; i < argc; ++i) {
@@ -162,11 +176,14 @@ int runChildWorkerScenario(const std::string& scenario, int argc, char* argv[]) 
     return 1;
 }
 
-// Priority 2 & 3: Safe Subprocess Runner.
-// On POSIX: Uses fork() + dup2() + execv() so only async-signal-safe system calls are made
-// in the child prior to execv. The new process image is completely clean and single-threaded.
-// On Windows: Uses CreateProcessA + WaitForSingleObject + TerminateProcess.
-// A timed-out test cannot hang, cannot access destroyed stack variables, and is reaped cleanly.
+// Priority 1, 2 & 3: Safe Subprocess Runner.
+// On POSIX:
+// 1. Prebuilds child arguments and argument pointer array in the parent BEFORE calling fork().
+// 2. Child performs strictly async-signal-safe system calls (close, dup2, execv, _exit).
+//    Zero dynamic memory allocations (malloc/new), zero std:: allocations, zero mutexes in child.
+// 3. Parent enforces hard timeout, SIGKILL, and waitpid() reap (no zombie processes, no descriptor leaks).
+// On Windows:
+// Uses CreateProcessA + WaitForSingleObject + TerminateProcess (zero thread detachment).
 SubprocessResult runWorkerSubprocess(const std::string& scenario,
                                     const std::vector<std::string>& extraArgs,
                                     std::chrono::milliseconds timeout) {
@@ -174,9 +191,32 @@ SubprocessResult runWorkerSubprocess(const std::string& scenario,
     std::string execPath = getCurrentExecutablePath();
 
 #ifndef _WIN32
+    // 1. Construct all child argument strings and pointer array in the PARENT
+    // before calling fork(). This guarantees that in the child between fork() and execv(),
+    // NO heap allocations, NO C++ standard-library calls, and NO mutex locks are executed.
+    std::string workerArg = "--child-worker=" + scenario;
+    std::vector<std::string> argStorage;
+    argStorage.reserve(2 + extraArgs.size());
+    argStorage.push_back(execPath);
+    argStorage.push_back(workerArg);
+    for (const auto& a : extraArgs) {
+        argStorage.push_back(a);
+    }
+
+    std::vector<char*> rawArgs;
+    rawArgs.reserve(argStorage.size() + 1);
+    for (auto& s : argStorage) {
+        rawArgs.push_back(s.data());
+    }
+    rawArgs.push_back(nullptr);
+
     int pipefd[2];
     if (pipe(pipefd) != 0) {
-        throw std::runtime_error("Failed to create pipe for worker subprocess");
+        result.completed = false;
+        result.timedOut = false;
+        result.exitCode = -1;
+        result.diagnostic = "Failed to create pipe for worker subprocess: " + std::string(strerror(errno));
+        return result;
     }
 
     std::cout.flush();
@@ -184,35 +224,36 @@ SubprocessResult runWorkerSubprocess(const std::string& scenario,
 
     pid_t pid = fork();
     if (pid < 0) {
+        int forkErr = errno;
         close(pipefd[0]);
         close(pipefd[1]);
-        throw std::runtime_error("Failed to fork worker subprocess");
+        result.completed = false;
+        result.timedOut = false;
+        result.exitCode = -1;
+        result.diagnostic = "Failed to fork worker subprocess: " + std::string(strerror(forkErr));
+        return result;
     }
 
     if (pid == 0) {
         // --- CHILD PROCESS ---
+        // STRICT ASYNC-SIGNAL-SAFE OPERATIONS ONLY:
+        // No heap allocations, no mutexes, no C++ standard library calls!
+        close(pipefd[0]);
         dup2(pipefd[1], STDOUT_FILENO);
         dup2(pipefd[1], STDERR_FILENO);
-        close(pipefd[0]);
-        close(pipefd[1]);
-
-        std::string workerArg = "--child-worker=" + scenario;
-        std::vector<const char*> args;
-        args.push_back(execPath.c_str());
-        args.push_back(workerArg.c_str());
-        for (const auto& a : extraArgs) {
-            args.push_back(a.c_str());
+        if (pipefd[1] > STDERR_FILENO) {
+            close(pipefd[1]);
         }
-        args.push_back(nullptr);
 
-        // execv completely replaces process image.
-        // Clean single-threaded execution, zero parent locks or threads inherited.
-        execv(execPath.c_str(), const_cast<char* const*>(args.data()));
+        // execv completely replaces process image using prebuilt arguments.
+        execv(execPath.c_str(), rawArgs.data());
+
+        // If execv returns, it failed. Must use _exit (async-signal-safe).
         _exit(127);
     }
 
     // --- PARENT PROCESS ---
-    close(pipefd[1]);
+    close(pipefd[1]); // Close unused write end in parent
 
     auto start = std::chrono::steady_clock::now();
     bool childFinished = false;
@@ -231,16 +272,22 @@ SubprocessResult runWorkerSubprocess(const std::string& scenario,
             }
             break;
         } else if (res < 0) {
+            if (errno == ECHILD) {
+                childFinished = true;
+                result.completed = true;
+                result.timedOut = false;
+                result.exitCode = -1;
+            }
             break;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
 
     if (!childFinished) {
-        // Terminate deadlocked or stalled child process with SIGKILL
+        // Hard-terminate stalled or deadlocked child process with SIGKILL
         kill(pid, SIGKILL);
         int status = 0;
-        waitpid(pid, &status, 0); // Reap child process
+        waitpid(pid, &status, 0); // Reap child process to prevent zombies
         result.completed = false;
         result.timedOut = true;
         result.exitCode = -1;
@@ -275,7 +322,11 @@ SubprocessResult runWorkerSubprocess(const std::string& scenario,
     HANDLE hRead = NULL;
     HANDLE hWrite = NULL;
     if (!CreatePipe(&hRead, &hWrite, &sa, 0)) {
-        throw std::runtime_error("Failed to create pipe for Windows worker subprocess");
+        result.completed = false;
+        result.timedOut = false;
+        result.exitCode = -1;
+        result.diagnostic = "Failed to create pipe for Windows worker subprocess";
+        return result;
     }
     SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
 
@@ -311,7 +362,11 @@ SubprocessResult runWorkerSubprocess(const std::string& scenario,
 
     if (!created) {
         CloseHandle(hRead);
-        throw std::runtime_error("Failed to launch child worker process on Windows");
+        result.completed = false;
+        result.timedOut = false;
+        result.exitCode = -1;
+        result.diagnostic = "Failed to launch child worker process on Windows";
+        return result;
     }
 
     DWORD waitRes = WaitForSingleObject(pi.hProcess, static_cast<DWORD>(timeout.count()));
@@ -790,13 +845,35 @@ void testPhase1Stability() {
         // Set an expired token on the client so request() attaches Authorization: Bearer <token>
         client.setAuthToken("expired_jwt_token_for_deadlock_test");
 
-        // Priority 2 & 3: Safe Subprocess Isolation Tests.
+        // Priority 1, 2 & 3: Safe Subprocess Isolation Tests.
         // First, verify that our safe worker subprocess isolates stalled/deadlocked operations
         // and hard-terminates them (SIGKILL on POSIX / TerminateProcess on Windows) without thread detachment.
         std::cout << "  -> Testing Workstream C: Subprocess isolation on deliberate stall..." << std::endl;
         SubprocessResult stalledResult = runWorkerSubprocess("deliberate-stall", {}, std::chrono::milliseconds(200));
         KMS_TEST_CHECK(stalledResult.timedOut, "Worker subprocess must be terminated on timeout without hanging test suite");
         KMS_TEST_CHECK(!stalledResult.completed, "Stalled subprocess must not report completed");
+
+        // Regression test: verify successful child execution and exit code 0 reporting
+        std::cout << "  -> Testing Workstream C: Subprocess execution with exit code 0..." << std::endl;
+        SubprocessResult zeroResult = runWorkerSubprocess("exit-code-test", {"--code=0"}, std::chrono::seconds(2));
+        KMS_TEST_CHECK(zeroResult.completed, "Subprocess with exit code 0 completed successfully");
+        KMS_TEST_CHECK(!zeroResult.timedOut, "Subprocess with exit code 0 did not time out");
+        KMS_TEST_CHECK(zeroResult.exitCode == 0, "Subprocess reported exit code 0");
+        KMS_TEST_CHECK(zeroResult.diagnostic.find("EXITING_WITH_0") != std::string::npos, "Subprocess output captured 'EXITING_WITH_0'");
+
+        // Regression test: verify non-zero exit code reporting and diagnostic capture
+        std::cout << "  -> Testing Workstream C: Subprocess execution with custom exit code 42..." << std::endl;
+        SubprocessResult customResult = runWorkerSubprocess("exit-code-test", {"--code=42"}, std::chrono::seconds(2));
+        KMS_TEST_CHECK(customResult.completed, "Subprocess with custom exit code completed");
+        KMS_TEST_CHECK(!customResult.timedOut, "Subprocess with custom exit code did not time out");
+        KMS_TEST_CHECK(customResult.exitCode == 42, "Subprocess reported exact exit code 42");
+        KMS_TEST_CHECK(customResult.diagnostic.find("EXITING_WITH_42") != std::string::npos, "Subprocess output captured 'EXITING_WITH_42'");
+
+        // Regression test: verify unknown worker scenario reporting
+        SubprocessResult unknownResult = runWorkerSubprocess("nonexistent-scenario", {}, std::chrono::seconds(2));
+        KMS_TEST_CHECK(unknownResult.completed, "Unknown worker scenario completed");
+        KMS_TEST_CHECK(unknownResult.exitCode == 1, "Unknown worker scenario exited with code 1");
+        KMS_TEST_CHECK(unknownResult.diagnostic.find("Unknown child worker scenario") != std::string::npos, "Diagnostic captured unknown scenario error");
 
         // Now run the real wire HTTP 401 request inside a dedicated child worker process with hard bounded timeout.
         // The child process re-launches the test executable with --child-worker=http-401-deadlock --port=<port>.
@@ -899,23 +976,39 @@ void testPhase1Stability() {
     // WORKSTREAM D: Database Safety Guards & Safe Migrations Validation
     // =========================================================================
     {
-        // Priority 1: Automated tests proving test harness refuses destructive cleanup on regular application databases
-        std::cout << "  -> Testing Workstream D (Priority 1): Database safety guards against destructive cleanup on regular application databases..." << std::endl;
+        // Priority 1 & 2: Automated tests proving test harness refuses destructive cleanup on regular and misleading application databases
+        std::cout << "  -> Testing Workstream D (Priority 1 & 2): Database safety guards against destructive cleanup on regular and misleading databases..." << std::endl;
         KMS_TEST_CHECK(!kms::db::TestDatabaseSafety::isDesignatedTestDatabase("kms_db"), "Regular application database 'kms_db' must NEVER be identified as a test database");
         KMS_TEST_CHECK(!kms::db::TestDatabaseSafety::isDesignatedTestDatabase("postgres"), "System database 'postgres' must NEVER be identified as a test database");
         KMS_TEST_CHECK(!kms::db::TestDatabaseSafety::isDesignatedTestDatabase("kms_dev"), "Development database 'kms_dev' must NEVER be identified as a test database");
         KMS_TEST_CHECK(!kms::db::TestDatabaseSafety::isDesignatedTestDatabase("kms_prod"), "Production database 'kms_prod' must NEVER be identified as a test database");
         KMS_TEST_CHECK(!kms::db::TestDatabaseSafety::isDesignatedTestDatabase(""), "Empty database name must NEVER be identified as a test database");
-        KMS_TEST_CHECK(kms::db::TestDatabaseSafety::isDesignatedTestDatabase("kms_test_db"), "Database 'kms_test_db' is positively identified as a test database");
-        KMS_TEST_CHECK(kms::db::TestDatabaseSafety::isDesignatedTestDatabase("kms_unit_test"), "Database 'kms_unit_test' is positively identified as a test database");
 
-        // Verify validateOrRefuseDestructiveCleanup refuses regular application database
-        kms::db::PostgresConfig regConfig;
-        regConfig.dbName = "kms_db";
+        // Misleading names containing "test" as substring or in non-test contexts
+        KMS_TEST_CHECK(!kms::db::TestDatabaseSafety::isDesignatedTestDatabase("production_test_archive"), "Misleading database 'production_test_archive' must be refused");
+        KMS_TEST_CHECK(!kms::db::TestDatabaseSafety::isDesignatedTestDatabase("contest_analytics"), "Misleading database 'contest_analytics' must be refused");
+        KMS_TEST_CHECK(!kms::db::TestDatabaseSafety::isDesignatedTestDatabase("customer_data"), "Regular database 'customer_data' must be refused");
+        KMS_TEST_CHECK(!kms::db::TestDatabaseSafety::isDesignatedTestDatabase("contest"), "Non-test database 'contest' must be refused");
+        KMS_TEST_CHECK(!kms::db::TestDatabaseSafety::isDesignatedTestDatabase("protest_db"), "Non-test database 'protest_db' must be refused");
+
+        // Approved designated names under strict naming policy
+        KMS_TEST_CHECK(kms::db::TestDatabaseSafety::isDesignatedTestDatabase("kms_test_db"), "Database 'kms_test_db' is positively identified as a test database");
+        KMS_TEST_CHECK(kms::db::TestDatabaseSafety::isDesignatedTestDatabase("kms_test"), "Database 'kms_test' is positively identified as a test database");
+        KMS_TEST_CHECK(kms::db::TestDatabaseSafety::isDesignatedTestDatabase("kms_unit_test"), "Database 'kms_unit_test' is positively identified as a test database");
+        KMS_TEST_CHECK(kms::db::TestDatabaseSafety::isDesignatedTestDatabase("kms_test_ci"), "Prefix 'kms_test_ci' is positively identified as a test database");
+        KMS_TEST_CHECK(kms::db::TestDatabaseSafety::isDesignatedTestDatabase("isolated_test_db"), "Suffix 'isolated_test_db' is positively identified as a test database");
+
+        // Verify validateOrRefuseDestructiveCleanup refuses regular and misleading databases
+        std::vector<std::string> refusedDbs = {"kms_db", "production_test_archive", "contest_analytics", "customer_data"};
+        bool allowed = false;
         std::string refuseReason;
-        bool allowed = kms::db::TestDatabaseSafety::validateOrRefuseDestructiveCleanup(regConfig, refuseReason);
-        KMS_TEST_CHECK(!allowed, "validateOrRefuseDestructiveCleanup MUST refuse regular application database 'kms_db'");
-        KMS_TEST_CHECK(!refuseReason.empty(), "Refusal reason must be provided when refusing destructive cleanup");
+        for (const auto& refusedDb : refusedDbs) {
+            kms::db::PostgresConfig badConfig;
+            badConfig.dbName = refusedDb;
+            allowed = kms::db::TestDatabaseSafety::validateOrRefuseDestructiveCleanup(badConfig, refuseReason);
+            KMS_TEST_CHECK(!allowed, "validateOrRefuseDestructiveCleanup MUST refuse database '" + refusedDb + "'");
+            KMS_TEST_CHECK(!refuseReason.empty(), "Refusal reason must be provided when refusing destructive cleanup for '" + refusedDb + "'");
+        }
 
         // Verify refusal when KMS_ALLOW_DESTRUCTIVE_TEST_CLEANUP=1 is missing
         kms::db::PostgresConfig testConfig;

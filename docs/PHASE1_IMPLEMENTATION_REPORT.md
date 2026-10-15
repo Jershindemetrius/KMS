@@ -18,35 +18,36 @@ Phase 1 addresses critical defect clusters, architectural stability requirements
 
 ## 2. Root Cause Analysis & Fix Details
 
-### Priority 1: PostgreSQL Data Protection Architecture
+### Priority 1: PostgreSQL Data Protection & Strict Naming Architecture
 - **Files:** `database/src/PostgresClient.hpp`, `database/src/PostgresClient.cpp`, `tests/unit/test_main.cpp`, `tests/integration/test_phase1_stability.cpp`
 - **Audit Finding:**
   - `resetTestDatabase()` in `test_main.cpp` previously connected using `KMS_DB_*` and ran `DELETE FROM` on `device_assignments`, `monitoring_sessions`, `audit_logs`, `devices`, `classes`, `users`, `kms_metadata` whenever PostgreSQL was reachable.
-  - This defaulted to wiping `kms_db`, which may be a shared development or production database.
+  - Substring checks for `"test"` previously permitted misleading names (such as `contest_analytics` or `production_test_archive`).
 - **Fix Implemented:**
-  - Implemented `kms::db::TestDatabaseSafety`:
+  - Implemented strict `kms::db::TestDatabaseSafety`:
     ```cpp
     bool TestDatabaseSafety::isDesignatedTestDatabase(const std::string& dbName);
     bool TestDatabaseSafety::validateOrRefuseDestructiveCleanup(
         const PostgresConfig& config, std::string& outReason);
     ```
-  - Prohibited databases: `"kms_db"`, `"kms_dev"`, `"kms_development"`, `"kms_prod"`, `"kms_production"`, `"kms_staging"`, `"kms"`, `"postgres"`, `"template0"`, `"template1"`.
-  - Allowed test databases: Must explicitly contain `"test"` (e.g. `kms_test_db`, `kms_test`, `kms_unit_test`).
-  - Strict authorization: `KMS_ALLOW_DESTRUCTIVE_TEST_CLEANUP=1` must be explicitly set in the environment.
-  - Updated `resetTestDatabase()`:
+  - **Strict Naming Policy Rules:**
+    1. Valid identifier length (3-63 chars) and character set `[A-Za-z0-9_]`.
+    2. Prohibited keywords (case-insensitive substring filter): `"prod"`, `"production"`, `"live"`, `"archive"`, `"analytics"`, `"customer"`, `"client"`, `"dev"`, `"development"`, `"stage"`, `"staging"`, `"corp"`, `"internal"`, `"kms_db"`, `"postgres"`, `"template"`. Any presence immediately and unconditionally refuses the database.
+    3. Designated naming patterns:
+       - Approved exact names: `"kms_test"`, `"kms_test_db"`, `"kms_unit_test"`, `"kms_integration_test"`, `"kms_e2e_test"`.
+       - Strict prefix: `"kms_test_"`.
+       - Strict word-delimited suffix: `"_test_db"` or `"_test"` (word-boundary preceded by `_`).
+       - Optional operator-vetted allowlist: `KMS_TEST_DB_ALLOWLIST`.
+  - **Strict Authorization:** `KMS_ALLOW_DESTRUCTIVE_TEST_CLEANUP=1` must be explicitly set in the environment.
+  - **Updated `resetTestDatabase()`:**
     - Reads `KMS_TEST_DB_NAME` (NOT `KMS_DB_NAME`).
     - If `KMS_TEST_DB_NAME` is not set, logs `[test-safety] PostgreSQL destructive cleanup skipped: KMS_TEST_DB_NAME is not set. Regular application database 'kms_db' is protected.` and skips all PostgreSQL connections.
-    - If `KMS_TEST_DB_NAME` is set, calls `validateOrRefuseDestructiveCleanup()`. If refused, it skips and logs the refusal reason.
-  - Automated tests in `test_phase1_stability.cpp` verify:
-    1. `isDesignatedTestDatabase("kms_db") == false`
-    2. `isDesignatedTestDatabase("postgres") == false`
-    3. `isDesignatedTestDatabase("kms_dev") == false`
-    4. `isDesignatedTestDatabase("kms_prod") == false`
-    5. `isDesignatedTestDatabase("") == false`
-    6. `isDesignatedTestDatabase("kms_test_db") == true`
-    7. `validateOrRefuseDestructiveCleanup` on `"kms_db"` returns `false` and descriptive refusal reason.
-    8. `validateOrRefuseDestructiveCleanup` on `"kms_test_db"` without `KMS_ALLOW_DESTRUCTIVE_TEST_CLEANUP=1` returns `false`.
-    9. `validateOrRefuseDestructiveCleanup` returns `true` only when both test database name and authorization flag are set.
+    - If `KMS_TEST_DB_NAME` is set, calls `validateOrRefuseDestructiveCleanup()`. If refused, skips cleanup and outputs the refusal reason.
+  - **Automated Verification:**
+    - Verified refusal for: `"kms_db"`, `"postgres"`, `"kms_dev"`, `"kms_prod"`, `""`.
+    - Verified refusal for misleading names: `"production_test_archive"`, `"contest_analytics"`, `"customer_data"`, `"contest"`, `"protest_db"`.
+    - Verified approval for designated test names: `"kms_test_db"`, `"kms_test"`, `"kms_unit_test"`, `"kms_test_ci"`, `"isolated_test_db"`.
+    - Verified `validateOrRefuseDestructiveCleanup` refuses `"kms_db"`, `"production_test_archive"`, `"contest_analytics"`, `"customer_data"` even if `KMS_ALLOW_DESTRUCTIVE_TEST_CLEANUP=1`.
 
 ### Priority 2: Windows Timeout Process Isolation
 - **Files:** `tests/integration/test_phase1_stability.cpp`
@@ -67,11 +68,12 @@ Phase 1 addresses critical defect clusters, architectural stability requirements
     - Subsequent tests are completely unaffected.
     - Return value explicitly marks `result.timedOut = true` and `result.completed = false`.
 
-### Priority 3: Multithread-Safe POSIX Subprocess Isolation
+### Priority 3: Multithread-Safe POSIX Subprocess Isolation & Async-Signal Safety
 - **Files:** `tests/unit/test_main.cpp`, `tests/integration/test_phase1_stability.cpp`
 - **Audit Finding:**
   - The previous POSIX implementation called `fork()` and executed arbitrary C++ test lambdas directly in the child process.
-  - In a multithreaded test executable (active HTTP loopback server threads, logger mutexes, libpq client pools), POSIX `fork()` duplicates only the calling thread. Any mutex held by another thread at the moment of `fork()` remains permanently locked in the child, causing potential deadlocks in heap allocations or logging.
+  - In a multithreaded test executable (active HTTP loopback server threads, logger mutexes, libpq client pools), POSIX `fork()` duplicates only the calling thread. Any mutex held by another thread at the moment of `fork()` remains permanently locked in the child, causing deadlocks in heap allocations or logging.
+  - Furthermore, constructing `std::string` or `std::vector` inside the child process between `fork()` and `execv()` violates async-signal-safety.
 - **Fix Implemented:**
   - Introduced a dedicated child-process worker entrypoint in `test_main.cpp`:
     ```cpp
@@ -81,16 +83,19 @@ Phase 1 addresses critical defect clusters, architectural stability requirements
         }
     }
     ```
-  - Supported child worker scenarios:
-    1. `"deliberate-stall"`: Deliberately sleeps for 10 seconds to test timeout termination.
-    2. `"http-401-deadlock"`: Connects `KmsApiClient` to the specified `--port`, sets expired bearer token, sets session expired callback nesting `consumeSessionExpired()`, performs `GET /api/v1/classes`, verifies 401 response and callback execution, and exits with code 0.
-  - In `runWorkerSubprocess()`:
-    1. Child redirects stdout/stderr via `dup2(pipefd[1], STDOUT_FILENO)` and `dup2(pipefd[1], STDERR_FILENO)`.
-    2. Immediately invokes `execv(execPath, args)`.
-    3. Between `fork()` and `execv()`, ONLY async-signal-safe system calls are made.
+  - **Async-Signal-Safe Fork/Exec Pattern:**
+    1. Parent prebuilds all argument strings (`argStorage`) and raw pointer arrays (`rawArgs`) *before* calling `fork()`.
+    2. Child performs strictly async-signal-safe operations: `close(pipefd[0])`, `dup2(pipefd[1], STDOUT_FILENO)`, `dup2(pipefd[1], STDERR_FILENO)`, `execv(execPath, rawArgs.data())`, and `_exit(127)`.
+    3. Zero heap allocations, zero standard library container calls, and zero mutex locks in the child between `fork()` and `execv()`.
     4. `execv` completely replaces the process image with a clean, single-threaded execution.
-    5. Parent monitors the child with `waitpid(WNOHANG)`. If timed out, terminates child with `kill(pid, SIGKILL)` and reaps with `waitpid(pid, &status, 0)`.
-    6. Captures child diagnostic output through the pipe.
+    5. Parent monitors the child with `waitpid(WNOHANG)`. On timeout, terminates child with `kill(pid, SIGKILL)` and reaps with `waitpid(pid, &status, 0)` to prevent zombies.
+    6. Robust descriptor handling: pipe descriptors are closed immediately on error or completion to prevent descriptor leaks.
+  - **Automated Verification:**
+    - Deliberate stall scenario: 10s sleep terminated in <200ms via SIGKILL; child reaped; parent responsive.
+    - Exit code 0 scenario: normal completion and diagnostic capture.
+    - Custom exit code 42 scenario: non-zero exit code and diagnostic captured.
+    - Unknown scenario: exit code 1 and error diagnostic captured.
+    - Real HTTP 401 callback deadlock scenario: executes wire request against loopback server, invokes nested `consumeSessionExpired()`, exits with code 0 in ~40ms.
 
 ### Priority 4: Safe Database Migration & Validation
 - **Files:** `tests/integration/test_phase1_stability.cpp`

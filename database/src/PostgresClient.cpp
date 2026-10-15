@@ -1804,8 +1804,16 @@ core::Result<void> PostgresClient::exportToJson(const std::string& targetJsonPat
 }
 
 bool TestDatabaseSafety::isDesignatedTestDatabase(const std::string& dbName) {
-    if (dbName.empty()) {
+    // Must not be empty, and must fit within PostgreSQL identifier limits (1-63 chars)
+    if (dbName.empty() || dbName.size() < 3 || dbName.size() > 63) {
         return false;
+    }
+
+    // Must consist solely of valid PostgreSQL unquoted identifier characters [A-Za-z0-9_]
+    for (char c : dbName) {
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_') {
+            return false;
+        }
     }
 
     std::string lower = dbName;
@@ -1813,19 +1821,82 @@ bool TestDatabaseSafety::isDesignatedTestDatabase(const std::string& dbName) {
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     }
 
-    // Protected application and system databases - strictly prohibited from destructive cleanup
-    static const char* const kProtectedDatabases[] = {
-        "kms_db", "kms_dev", "kms_development", "kms_prod", "kms_production",
-        "kms_staging", "kms", "postgres", "template0", "template1"
+    // 1. Prohibited Substring Filter:
+    // Any database containing substrings associated with production, live, archive, analytics,
+    // customer data, development, staging, or system databases is strictly and unconditionally refused.
+    // This protects databases like "production_test_archive", "contest_analytics", "customer_data", etc.
+    static const char* const kProhibitedSubstrings[] = {
+        "prod", "production",
+        "live",
+        "archive",
+        "analytics",
+        "customer",
+        "client",
+        "dev", "development",
+        "stage", "staging",
+        "corp", "internal",
+        "kms_db",
+        "postgres",
+        "template"
     };
-    for (const char* p : kProtectedDatabases) {
-        if (lower == p) {
+    for (const char* p : kProhibitedSubstrings) {
+        if (lower.find(p) != std::string::npos) {
             return false;
         }
     }
 
-    // Must explicitly contain "test" (e.g. kms_test, kms_test_db, kms_unit_test)
-    if (lower.find("test") != std::string::npos) {
+    // 2. Operator Allowlist Check via KMS_TEST_DB_ALLOWLIST
+    // Comma-separated list of exact database names explicitly vetted by operator
+    // (still subject to the prohibited substring filter above).
+    const char* allowlistEnv = std::getenv("KMS_TEST_DB_ALLOWLIST");
+    if (allowlistEnv && std::strlen(allowlistEnv) > 0) {
+        std::string listStr = allowlistEnv;
+        std::stringstream ss(listStr);
+        std::string item;
+        while (std::getline(ss, item, ',')) {
+            size_t first = item.find_first_not_of(" \t\r\n");
+            size_t last = item.find_last_not_of(" \t\r\n");
+            if (first != std::string::npos && last != std::string::npos) {
+                std::string trimmed = item.substr(first, last - first + 1);
+                for (char& tc : trimmed) {
+                    tc = static_cast<char>(std::tolower(static_cast<unsigned char>(tc)));
+                }
+                if (lower == trimmed) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    // 3. Strict Designated Test Naming Convention:
+    // Substring matching for "test" is prohibited to avoid matching words like "contest", "attest", etc.
+    // Must match one of the explicit patterns:
+    // A. Approved standard designated names:
+    static const char* const kApprovedExactNames[] = {
+        "kms_test",
+        "kms_test_db",
+        "kms_unit_test",
+        "kms_integration_test",
+        "kms_e2e_test"
+    };
+    for (const char* exact : kApprovedExactNames) {
+        if (lower == exact) {
+            return true;
+        }
+    }
+
+    // B. Strict prefix: "kms_test_"
+    if (lower.rfind("kms_test_", 0) == 0) {
+        return true;
+    }
+
+    // C. Strict suffix: "_test_db" or "_test"
+    // The "test" portion MUST be preceded by an underscore delimiter to prevent matching
+    // words like "contest" or "protest".
+    if (lower.size() >= 8 && lower.rfind("_test_db") == (lower.size() - 8)) {
+        return true;
+    }
+    if (lower.size() >= 5 && lower.rfind("_test") == (lower.size() - 5)) {
         return true;
     }
 
@@ -1834,8 +1905,13 @@ bool TestDatabaseSafety::isDesignatedTestDatabase(const std::string& dbName) {
 
 bool TestDatabaseSafety::validateOrRefuseDestructiveCleanup(
     const PostgresConfig& config, std::string& outReason) {
+    if (config.dbName.empty()) {
+        outReason = "Destructive cleanup refused: Database name is empty or not configured.";
+        return false;
+    }
+
     if (!isDesignatedTestDatabase(config.dbName)) {
-        outReason = "Database '" + config.dbName + "' is NOT a designated test database. Destructive test cleanup refused to protect regular application data.";
+        outReason = "Database '" + config.dbName + "' is NOT a designated test database under strict naming policy (destructive cleanup refused to protect regular application data).";
         return false;
     }
 
