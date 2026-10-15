@@ -759,7 +759,6 @@ core::Result<void> MacOSSessionManager::lockScreen(std::string_view lockMessage)
     });
 
     // 2. Invoke macOS display sleep (fork outside lock to prevent deadlock)
-#ifdef __APPLE__
     pid_t pid = fork();
     if (pid == 0) {
         int devNull = open("/dev/null", O_RDWR);

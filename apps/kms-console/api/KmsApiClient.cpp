@@ -2152,6 +2152,22 @@ KmsApiClient::ScreenFrameResult KmsApiClient::fetchScreenFrame(const std::string
                 if (w > 0) result.width = w;
                 if (h > 0) result.height = std::abs(h);
             }
+            // QOI header dimension extraction fallback if headers missing/zero
+            else if ((result.width <= 0 || result.height <= 0) && result.data.size() >= 14 &&
+                     result.data[0] == 'q' && result.data[1] == 'o' && result.data[2] == 'i' && result.data[3] == 'f') {
+                int32_t w = (static_cast<int32_t>(result.data[4]) << 24) |
+                            (static_cast<int32_t>(result.data[5]) << 16) |
+                            (static_cast<int32_t>(result.data[6]) << 8)  |
+                             static_cast<int32_t>(result.data[7]);
+                int32_t h = (static_cast<int32_t>(result.data[8]) << 24) |
+                            (static_cast<int32_t>(result.data[9]) << 16) |
+                            (static_cast<int32_t>(result.data[10]) << 8) |
+                             static_cast<int32_t>(result.data[11]);
+                if (w > 0 && h > 0) {
+                    result.width = w;
+                    result.height = h;
+                }
+            }
         }
     }
 

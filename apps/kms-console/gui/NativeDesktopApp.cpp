@@ -661,7 +661,7 @@ bool NativeDesktopApp::initialize(int nCmdShow) {
         0,
         L"KMS_NativeDesktopApp_Class",
         L"Karunya Monitoring System (KMS) — Enterprise Native Platform",
-        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
         CW_USEDEFAULT, CW_USEDEFAULT,
         m_windowWidth, m_windowHeight,
         nullptr, nullptr, m_hInstance, this
@@ -785,6 +785,9 @@ LRESULT CALLBACK NativeDesktopApp::WndProc(HWND hwnd, UINT msg, WPARAM wParam, L
 
 LRESULT NativeDesktopApp::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
+    case WM_ERASEBKGND:
+        // Double-buffered WM_PAINT covers the entire client area; return 1 to avoid GDI flicker
+        return 1;
     case WM_PAINT:
         onPaint(hwnd);
         return 0;
