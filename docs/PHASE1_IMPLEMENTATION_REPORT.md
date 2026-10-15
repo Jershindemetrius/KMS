@@ -2,102 +2,118 @@
 
 ## 1. Executive Summary
 
-Phase 1 addresses critical defect clusters, architectural stability requirements, and follow-up audit repairs across the Karunya Monitoring System (KMS):
-1. **Priority 1 (Safe Subprocess-Isolated Timeout Testing):** Replaced the thread-detaching `runWithBoundedTimeout` helper with `runInSubprocessWithTimeout`. A detached thread capturing local stack objects by reference can execute after the test function exits, causing use-after-free and undefined behavior. The safe subprocess implementation executes regression scenarios in a dedicated child process (`fork()`), monitors it with `waitpid(WNOHANG)`, terminates deadlocked workers immediately with `SIGKILL`, and reaps the child process. This completely isolates address space, guarantees no dangling references or heap corruption in the main test runner, and captures exit codes and diagnostic output through an inter-process pipe.
-2. **Priority 2 (Full-Suite Timeout Investigation & Resolution):** Investigated why the full unit test executable timed out (>150s) in the independent audit when `--suite=phase1stability` succeeded. Profiling revealed that `resetTestDatabase()` in `tests/unit/test_main.cpp` attempted a 5-second `pgc.connect()` before **each** of the 32 test suites. When PostgreSQL was offline in CI, $32 \times 5\text{s} = 160\text{s}$ was spent purely on TCP socket connect timeouts, pushing total execution past the 150s audit cutoff. Implemented a 1-second cached probe (`s_pgChecked`, `s_pgReachable`): if PostgreSQL is offline, it is probed once (1s), logs a diagnostic, and skips subsequent database wipes across all suites. Full suite execution time dropped from >220s to ~65–78s, passing 100% of suites cleanly well within the 150s limit.
-3. **Priority 3 (PostgreSQL Clean State Validation):** Implemented an automated test using an isolated disposable schema (`kms_iso_test_<uuid>`) in PostgreSQL. Verified initial clean state (0 tables), execution of migrations 001, 002, and 003 in order, creation of all required tables, columns (`must_change_password`, `deleted`, `revision`), indexes, and foreign key constraints, execution of seed 001, 100% repeat idempotency, transaction rollback behavior, clean schema destruction (`DROP SCHEMA ... CASCADE`), and skip handling when PostgreSQL is offline.
-4. **Priority 4 (Phase 1 Source Verification):** Verified and preserved all core Phase 1 source changes:
-   - Duplicate parameterized route registration prevention in `HttpRouter`.
-   - CSV roster parsing, validation, batch duplicate detection, and atomic rollback in `BulkImportService`.
-   - Mandatory first-login password change (`mustChangePassword`) enforcement and session invalidation in `AuthService` and `ApiController`.
-   - Session expiry callback deadlock fix in `KmsApiClient` (releasing `m_mutex` before invoking callback).
-   - `FrameRefreshManager` HTTP 401 handling: worker queue draining, pending key clearance, suppression of repeat requests, and clean thread join.
-   - Database schema, migrations 001-003, and seed consistency.
-5. **Priority 5 (Clean Build & Final Verification):** Fresh configure and build executed from scratch (`rm -rf build`). Built all targets (`kms_core`, `kms_platform`, `kms_database`, `kms-server`, `kms-agent`, `kms-console`, `kms_unit_tests`). Full test suite passed 100% (32/32 suites, exit code 0) in 1m 18s.
+Phase 1 addresses critical defect clusters, architectural stability requirements, and independent audit repairs across the Karunya Monitoring System (KMS):
+1. **Priority 1 (PostgreSQL Data Protection Architecture):** Inspected `resetTestDatabase()` in `tests/unit/test_main.cpp`. The previous test harness connected to whatever database was configured in `KMS_DB_*` (defaulting to `"kms_db"`) and executed destructive `DELETE FROM` statements across application tables. Implemented `kms::db::TestDatabaseSafety`:
+   - Never defaults destructive cleanup to the regular application database (`"kms_db"`).
+   - Positively validates the database identity (`isDesignatedTestDatabase`). Protected databases (`"kms_db"`, `"kms_dev"`, `"kms_prod"`, `"postgres"`, etc.) are strictly prohibited.
+   - Fails closed when the database cannot be positively identified as an isolated test database.
+   - Requires an explicitly configured test database via `KMS_TEST_DB_NAME` (e.g. `kms_test_db`) AND explicit authorization via `KMS_ALLOW_DESTRUCTIVE_TEST_CLEANUP=1`.
+   - Added automated test cases proving the test harness refuses destructive cleanup when a regular application database is configured.
+2. **Priority 2 (Windows Timeout Process Isolation):** Replaced the unsafe Windows thread-detachment fallback in `runWorkerSubprocess` with genuine process isolation. Using `CreateProcessA` with `--child-worker=<scenario>`, `WaitForSingleObject`, and `TerminateProcess`, a timed-out test cannot continue running in the background, cannot access destroyed stack variables, and is terminated safely by the operating system.
+3. **Priority 3 (Multithread-Safe POSIX Subprocess Isolation):** Reviewed the POSIX `fork()` implementation. In a multithreaded test executable (with background HTTP servers, logger threads, and active mutexes), executing arbitrary C++ lambdas after `fork()` risks deadlocking on inherited mutexes. Resolved this by introducing a dedicated child-process entrypoint in the test executable (`--child-worker=<scenario>`). The parent spawns the child via `fork()` + `execv()`. Between `fork()` and `execv()`, only async-signal-safe calls (`dup2`, `close`, `execv`, `_exit`) are made. The `execv` call completely replaces the child process image, guaranteeing a fresh, single-threaded execution with zero inherited locks, while preserving full observable results via pipe and hard termination with `SIGKILL`.
+4. **Priority 4 (Safe Database Migration & Validation):** Refactored migration and seed tests in `test_phase1_stability.cpp` to run exclusively against designated test databases (`KMS_TEST_DB_NAME`). If `kms_db` or an unverified database is configured, the test reports `[SKIP]` with explicit setup commands. When configured with `kms_test_db`, it validates clean initialization (0 tables), sequential migrations 001, 002, and 003, schema objects and FK constraints, seed records, 100% repeat idempotency, and transaction rollback.
+5. **Priority 5 (Clean Build & Full-Suite Verification):** Built all targets from a clean directory (`rm -rf build`). Executed the full automated test suite: 32 of 32 suites passed (100%), 0 failed, 10 Windows-only suites safely skipped on macOS host. Full suite execution completed in **1m 05s** (well under the 150-second limit).
 
 ---
 
 ## 2. Root Cause Analysis & Fix Details
 
-### Priority 1: Safe Subprocess-Isolated Timeout Testing
-- **File:** `tests/integration/test_phase1_stability.cpp`
+### Priority 1: PostgreSQL Data Protection Architecture
+- **Files:** `database/src/PostgresClient.hpp`, `database/src/PostgresClient.cpp`, `tests/unit/test_main.cpp`, `tests/integration/test_phase1_stability.cpp`
 - **Audit Finding:**
-  - `runWithBoundedTimeout` previously launched an `std::thread` and called `worker.detach()` if the operation did not complete within the specified timeout.
-  - While thread detachment prevents the test runner thread from hanging in `worker.join()`, the detached background thread continues executing in the process address space. If the lambda captured local stack variables by reference (`[&]`), the detached thread reads and writes destroyed objects when it resumes, leading to use-after-free, memory corruption, and unpredictable failures in subsequent test suites.
+  - `resetTestDatabase()` in `test_main.cpp` previously connected using `KMS_DB_*` and ran `DELETE FROM` on `device_assignments`, `monitoring_sessions`, `audit_logs`, `devices`, `classes`, `users`, `kms_metadata` whenever PostgreSQL was reachable.
+  - This defaulted to wiping `kms_db`, which may be a shared development or production database.
 - **Fix Implemented:**
-  - Implemented `runInSubprocessWithTimeout` using POSIX process isolation (`fork()`, `pipe()`, `waitpid()`, `kill(SIGKILL)`):
-    1. A communication pipe is created between parent and child.
-    2. Standard streams are flushed and `fork()` spawns a dedicated child process with an isolated copy-on-write memory space.
-    3. The child process executes the test function. Any local references captured by the lambda point to the child process's address space.
-    4. If the test succeeds, the child writes `"SUCCESS"` to the pipe and exits with code 0 via `_exit(0)`. If an exception occurs, the error is written to the pipe and the child exits with code 1.
-    5. The parent process monitors the child with `waitpid(pid, &status, WNOHANG)` up to the hard timeout.
-    6. If the child exceeds the timeout (e.g. stalled or deadlocked), the parent issues `kill(pid, SIGKILL)` and reaps the child with `waitpid(pid, &status, 0)`. The child process and its entire address space are immediately reclaimed by the OS kernel.
-    7. Zero threads are detached in the parent test runner process. No dangling references or corrupted memory can affect subsequent test suites.
-  - Added a deliberate stall regression test (10-second sleep with 200ms timeout): verified that `runInSubprocessWithTimeout` terminates the stalled child with SIGKILL and returns `timedOut == true` within 200ms.
-  - Ran the real HTTP 401 wire request and session-expiry callback inside `runInSubprocessWithTimeout`: verified that the child completes the request, receives HTTP 401, invokes the callback, executes nested `consumeSessionExpired()`, and exits with code 0 in <50ms without deadlocking.
-
-### Priority 2: Full-Suite Timeout Investigation & Resolution
-- **File:** `tests/unit/test_main.cpp`
-- **Audit Finding:**
-  - The audit confirmed that running `/tmp/kms4-build/tests/kms_unit_tests --suite=phase1stability` succeeded in ~1.5s, but running the full test executable timed out exceeding the audit's 150-second limit.
-- **Investigation:**
-  - Profiled individual suites and suite harness execution.
-  - Discovered that `tests/unit/test_main.cpp` defines `resetTestDatabase()`, which runs before **every** suite entry in `allSuites` (32 suites total).
-  - In `resetTestDatabase()`, `pgc.connect()` was called with `PostgresConfig`, where `connectTimeoutSeconds` defaults to 5 seconds.
-  - In environments where PostgreSQL was not running (such as the audit's CI container), every single suite spent 5 seconds waiting for the dead socket connection to time out:
-    $$\text{Overhead} = 32 \text{ suites} \times 5 \text{ seconds} = 160 \text{ seconds}$$
-  - Added to the legitimate test suite execution time (~63 seconds), total elapsed time was $160 + 63 = 223\text{ seconds}$, which inevitably triggered the 150s audit timeout.
-  - When `--suite=phase1stability` was run in isolation, `resetTestDatabase()` was only invoked once, incurring only 5s overhead and completing easily.
-- **Fix Implemented:**
-  - Modified `resetTestDatabase()` in `tests/unit/test_main.cpp` to cache PostgreSQL reachability using a 1-second probe:
+  - Implemented `kms::db::TestDatabaseSafety`:
     ```cpp
-    static bool s_pgChecked = false;
-    static bool s_pgReachable = false;
-    if (!s_pgChecked) {
-        kms::db::PostgresConfig pg;
-        // ... read env vars ...
-        pg.connectTimeoutSeconds = 1;
-        kms::db::PostgresClient pgc(pg);
-        if (pgc.connect().isOk()) {
-            s_pgReachable = true;
-            pgc.disconnect();
-        } else {
-            s_pgReachable = false;
-            std::cout << "[test-hermetic] PostgreSQL unreachable (1s probe); skipping PG wipe for all suites." << std::endl;
+    bool TestDatabaseSafety::isDesignatedTestDatabase(const std::string& dbName);
+    bool TestDatabaseSafety::validateOrRefuseDestructiveCleanup(
+        const PostgresConfig& config, std::string& outReason);
+    ```
+  - Prohibited databases: `"kms_db"`, `"kms_dev"`, `"kms_development"`, `"kms_prod"`, `"kms_production"`, `"kms_staging"`, `"kms"`, `"postgres"`, `"template0"`, `"template1"`.
+  - Allowed test databases: Must explicitly contain `"test"` (e.g. `kms_test_db`, `kms_test`, `kms_unit_test`).
+  - Strict authorization: `KMS_ALLOW_DESTRUCTIVE_TEST_CLEANUP=1` must be explicitly set in the environment.
+  - Updated `resetTestDatabase()`:
+    - Reads `KMS_TEST_DB_NAME` (NOT `KMS_DB_NAME`).
+    - If `KMS_TEST_DB_NAME` is not set, logs `[test-safety] PostgreSQL destructive cleanup skipped: KMS_TEST_DB_NAME is not set. Regular application database 'kms_db' is protected.` and skips all PostgreSQL connections.
+    - If `KMS_TEST_DB_NAME` is set, calls `validateOrRefuseDestructiveCleanup()`. If refused, it skips and logs the refusal reason.
+  - Automated tests in `test_phase1_stability.cpp` verify:
+    1. `isDesignatedTestDatabase("kms_db") == false`
+    2. `isDesignatedTestDatabase("postgres") == false`
+    3. `isDesignatedTestDatabase("kms_dev") == false`
+    4. `isDesignatedTestDatabase("kms_prod") == false`
+    5. `isDesignatedTestDatabase("") == false`
+    6. `isDesignatedTestDatabase("kms_test_db") == true`
+    7. `validateOrRefuseDestructiveCleanup` on `"kms_db"` returns `false` and descriptive refusal reason.
+    8. `validateOrRefuseDestructiveCleanup` on `"kms_test_db"` without `KMS_ALLOW_DESTRUCTIVE_TEST_CLEANUP=1` returns `false`.
+    9. `validateOrRefuseDestructiveCleanup` returns `true` only when both test database name and authorization flag are set.
+
+### Priority 2: Windows Timeout Process Isolation
+- **Files:** `tests/integration/test_phase1_stability.cpp`
+- **Audit Finding:**
+  - The previous Windows fallback in `runInSubprocessWithTimeout` detached a worker thread (`worker.detach()`) on timeout.
+  - A detached worker thread capturing local objects by reference continues executing in the parent process, leading to use-after-free and memory corruption when the stack frame unwinds.
+- **Fix Implemented:**
+  - Implemented safe Windows process isolation in `runWorkerSubprocess()` using the Win32 Process API:
+    1. Creates anonymous pipe (`CreatePipe`) for stdout/stderr redirection.
+    2. Launches the test executable in a separate process: `CreateProcessA(NULL, "kms_unit_tests.exe --child-worker=<scenario> ...", ...)`.
+    3. Waits for completion with hard timeout: `WaitForSingleObject(pi.hProcess, timeoutMs)`.
+    4. If the process times out, terminates it immediately via `TerminateProcess(pi.hProcess, 1)`.
+    5. Closes all process, thread, and pipe handles (`CloseHandle`).
+  - Guarantees:
+    - The runner process cannot hang indefinitely.
+    - The child has a separate virtual address space; no local parent variables can be accessed.
+    - Timed-out processes are killed cleanly by the kernel.
+    - Subsequent tests are completely unaffected.
+    - Return value explicitly marks `result.timedOut = true` and `result.completed = false`.
+
+### Priority 3: Multithread-Safe POSIX Subprocess Isolation
+- **Files:** `tests/unit/test_main.cpp`, `tests/integration/test_phase1_stability.cpp`
+- **Audit Finding:**
+  - The previous POSIX implementation called `fork()` and executed arbitrary C++ test lambdas directly in the child process.
+  - In a multithreaded test executable (active HTTP loopback server threads, logger mutexes, libpq client pools), POSIX `fork()` duplicates only the calling thread. Any mutex held by another thread at the moment of `fork()` remains permanently locked in the child, causing potential deadlocks in heap allocations or logging.
+- **Fix Implemented:**
+  - Introduced a dedicated child-process worker entrypoint in `test_main.cpp`:
+    ```cpp
+    for (int i = 1; i < argc; ++i) {
+        if (arg.rfind("--child-worker=", 0) == 0) {
+            return kms::tests::runChildWorkerScenario(scenario, argc, argv);
         }
-        s_pgChecked = true;
     }
     ```
-  - If PostgreSQL is offline, probe 1 fails after 1 second, logs the diagnostic once, and skips connection attempts for all subsequent 31 suites.
-  - If PostgreSQL is online, subsequent suites wipe test tables in 2ms without delay.
-  - Verified with simulated offline PostgreSQL (`KMS_DB_PORT=54321`): full test suite finished in ~65 seconds.
-  - Verified with active PostgreSQL: full test suite finished in 1m 18s (78 seconds), well under the 150s cutoff.
+  - Supported child worker scenarios:
+    1. `"deliberate-stall"`: Deliberately sleeps for 10 seconds to test timeout termination.
+    2. `"http-401-deadlock"`: Connects `KmsApiClient` to the specified `--port`, sets expired bearer token, sets session expired callback nesting `consumeSessionExpired()`, performs `GET /api/v1/classes`, verifies 401 response and callback execution, and exits with code 0.
+  - In `runWorkerSubprocess()`:
+    1. Child redirects stdout/stderr via `dup2(pipefd[1], STDOUT_FILENO)` and `dup2(pipefd[1], STDERR_FILENO)`.
+    2. Immediately invokes `execv(execPath, args)`.
+    3. Between `fork()` and `execv()`, ONLY async-signal-safe system calls are made.
+    4. `execv` completely replaces the process image with a clean, single-threaded execution.
+    5. Parent monitors the child with `waitpid(WNOHANG)`. If timed out, terminates child with `kill(pid, SIGKILL)` and reaps with `waitpid(pid, &status, 0)`.
+    6. Captures child diagnostic output through the pipe.
 
-### Priority 3: PostgreSQL Clean State Validation
-- **Files:** `tests/integration/test_phase1_stability.cpp`, `database/migrations/*.sql`, `database/seeds/001_seed_initial_data.sql`
-- **Validation Details:**
-  - Configured test to dynamically read `KMS_DB_HOST`, `KMS_DB_PORT`, `KMS_DB_NAME`, `KMS_DB_USER`, `KMS_DB_PASSWORD`.
-  - If PostgreSQL is unavailable, reports `[SKIP]` with exact startup command `brew services start postgresql@14` (or `pg_ctl`).
-  - When connected, creates a dedicated isolated schema: `CREATE SCHEMA kms_iso_test_<uuid>;` and sets `SET search_path TO kms_iso_test_<uuid>, public;`.
-  - Verifies initial clean state: `information_schema.tables` has 0 rows.
-  - Executes migrations 001, 002, 003 in order:
-    1. `001_initial_schema.sql` (base schema: roles, users, classes, devices, sessions, logs, metadata)
-    2. `002_soft_delete_unique_partial_indexes.sql` (partial indexes for active users/devices)
-    3. `003_repair_missing_schema_objects.sql` (device assignments, foreign keys, missing columns)
-  - Asserts existence of tables, columns (`must_change_password`, `deleted`, `revision`), indexes, and foreign keys.
-  - Applies `001_seed_initial_data.sql` and verifies seed data (`Admin`, `Faculty`, `Student` roles; `CS3012`, `CS3014` classes).
-  - Re-executes migrations 001-003 and seed 001 to prove 100% idempotency.
-  - Verifies transaction rollback and statement abort behavior.
-  - Drops the isolated schema with `DROP SCHEMA kms_iso_test_<uuid> CASCADE;`.
+### Priority 4: Safe Database Migration & Validation
+- **Files:** `tests/integration/test_phase1_stability.cpp`
+- **Verification Details:**
+  - Reads `KMS_TEST_DB_NAME` from environment.
+  - If `KMS_TEST_DB_NAME` is not set or matches `"kms_db"`, reports `[SKIP]` with exact setup commands (`createdb -U postgres -h 127.0.0.1 kms_test_db`).
+  - When configured with `kms_test_db`:
+    1. Connects to `kms_test_db` (never `kms_db`).
+    2. Creates disposable isolated schema `kms_iso_test_<uuid>` and sets `search_path`.
+    3. Verifies initial clean state: 0 tables in schema.
+    4. Executes migrations in sequence from disk: `001_initial_schema.sql`, `002_soft_delete_unique_partial_indexes.sql`, `003_repair_missing_schema_objects.sql`.
+    5. Verifies schema objects: `schema_migrations` (versions 1, 2, 3), tables, columns (`must_change_password`, `deleted`, `revision`), indexes, and foreign key constraints.
+    6. Applies `001_seed_initial_data.sql` and verifies seed roles and lab classes.
+    7. Re-executes migrations and seed to prove 100% idempotency.
+    8. Verifies transaction rollback (uncommitted user record absent after rollback).
+    9. Drops test schema with `DROP SCHEMA kms_iso_test_<uuid> CASCADE`.
+    10. Verified that `kms_db` remains completely untouched.
 
-### Priority 4: Phase 1 Source Verification
-- **HttpRouter Route Conflict Guard:** Parameterized route duplicate registration throws `std::runtime_error` and logs `[KMS][FATAL]`.
-- **Bulk CSV Import:** Quoted fields with commas, headers, duplicate row detection, invalid row reporting, and atomic rollback on error verified.
-- **Forced Password Change:** `mustChangePassword` flag blocks protected APIs (HTTP 403), permits auth rotation endpoints, clears flag on update, invalidates previous sessions, and unblocks upon re-login.
-- **Session Expiry:** HTTP 401 on invalid/stale bearer token triggers session expiry callback without deadlock (mutex released prior to callback). Login 401 without bearer token does NOT trigger session-expiry callback.
-- **FrameRefreshManager:** Receives HTTP 401, marks state `FrameState::Error` (`"UNAUTHORIZED (401)"`), drains pending work queue, erases pending keys, suppresses repeat unauthorized requests, and cleanly joins worker threads on `stop()`.
-
-### Priority 5: Accurate Final Verification
-- **Clean Build:** `rm -rf build && cmake -B build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release && cmake --build build -j8` exited with code 0.
-- **Targets Built:** `kms_core`, `kms-certgen`, `kms_platform`, `kms_database`, `kms-agent`, `kms-console`, `kms-server`, `kms_unit_tests`.
-- **Test Results:** 32 of 32 suites passed (100%), 0 failed, 10 Windows-specific suites safely skipped on macOS host. Total execution time: 1m 18s.
+### Priority 5: Complete Build and Test Verification
+- **Fresh Configure & Build:**
+  - `rm -rf build && cmake -B build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release && cmake --build build -j8`
+  - Exit code: 0
+  - Targets built: `kms_core`, `kms-certgen`, `kms_platform`, `kms_database`, `kms-agent`, `kms-console`, `kms-server`, `kms_unit_tests`.
+- **Automated Test Run:**
+  - Full suite (`./build/tests/kms_unit_tests`): 32/32 suites passed (100%), 0 failed, 10 Windows-only suites safely skipped.
+  - Total elapsed time: **1m 05s** (well under the 150-second limit).

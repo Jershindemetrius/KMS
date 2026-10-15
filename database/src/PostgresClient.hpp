@@ -134,4 +134,19 @@ private:
     bool m_connected{false};
 };
 
+// Safety guards for database testing and cleanup
+class TestDatabaseSafety {
+public:
+    // Positively identify if a database name is a designated test database.
+    // Regular application databases ("kms_db", "kms_dev", "kms_prod", "postgres", etc.)
+    // are strictly prohibited from destructive cleanup.
+    [[nodiscard]] static bool isDesignatedTestDatabase(const std::string& dbName);
+
+    // Validates whether destructive cleanup is allowed for the given configuration.
+    // Fails closed if the database cannot be positively identified as a test database,
+    // or if KMS_ALLOW_DESTRUCTIVE_TEST_CLEANUP=1 is missing.
+    [[nodiscard]] static bool validateOrRefuseDestructiveCleanup(
+        const PostgresConfig& config, std::string& outReason);
+};
+
 } // namespace kms::db

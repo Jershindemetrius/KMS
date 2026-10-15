@@ -54,6 +54,8 @@ namespace kms::tests {
     void testPhase7Layout();
     void testPhase9RemoteCommands();
     void testPhase1Stability();
+    void setTestExecutablePath(const std::string& path);
+    int runChildWorkerScenario(const std::string& scenario, int argc, char* argv[]);
 #ifdef _WIN32
     void runWindowsThreadingLifecycleTests();
     void runWindowsRemoteInputClipboardTests();
@@ -69,6 +71,19 @@ namespace kms::tests {
 }
 
 int main(int argc, char* argv[]) {
+    kms::tests::setTestExecutablePath(argv[0] ? argv[0] : "");
+
+    // Priority 2 & 3: Dedicated child-process worker entrypoint.
+    // If invoked with --child-worker=<scenario>, execute the isolated worker scenario
+    // immediately without initializing full suites or running database cleanup.
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i] ? argv[i] : "";
+        if (arg.rfind("--child-worker=", 0) == 0) {
+            std::string scenario = arg.substr(15);
+            return kms::tests::runChildWorkerScenario(scenario, argc, argv);
+        }
+    }
+
     // Suite selector: --suite=<name> (repeatable), --list-suites.
     // Default with no selector runs everything (previous behavior preserved).
     std::vector<std::string> suites;
@@ -179,41 +194,51 @@ int main(int argc, char* argv[]) {
         // suites (FK-safe order; roles + schema_migrations preserved).
         // Unreachable PG => skip; PG-dependent suites fail on their own.
 #ifdef KMS_POSTGRES_SUPPORT
+        // Priority 1: Safe Test Database Protection Architecture.
+        // Never default destructive cleanup to the regular application database ("kms_db").
+        // Destructive cleanup requires an explicitly designated test database via KMS_TEST_DB_NAME
+        // AND explicit authorization via KMS_ALLOW_DESTRUCTIVE_TEST_CLEANUP=1.
+        // If not positively identified as a test database, fail closed and skip cleanup.
         static bool s_pgChecked = false;
-        static bool s_pgReachable = false;
-        if (!s_pgChecked) {
-            kms::db::PostgresConfig pg;
-            if (const char* h = std::getenv("KMS_DB_HOST")) pg.host = h;
-            if (const char* p = std::getenv("KMS_DB_PORT")) {
-                try { pg.port = static_cast<uint16_t>(std::stoi(p)); } catch (...) {}
-            }
-            if (const char* n = std::getenv("KMS_DB_NAME")) pg.dbName = n;
-            if (const char* u = std::getenv("KMS_DB_USER")) pg.user = u;
-            if (const char* pw = std::getenv("KMS_DB_PASSWORD")) pg.password = pw;
-            pg.connectTimeoutSeconds = 1;
+        static bool s_pgAllowed = false;
+        static kms::db::PostgresConfig s_testPgConfig;
 
-            kms::db::PostgresClient pgc(pg);
-            if (pgc.connect().isOk()) {
-                s_pgReachable = true;
-                pgc.disconnect();
+        if (!s_pgChecked) {
+            const char* testDbName = std::getenv("KMS_TEST_DB_NAME");
+            if (!testDbName || std::string(testDbName).empty()) {
+                s_pgAllowed = false;
+                std::cout << "[test-safety] PostgreSQL destructive cleanup skipped: KMS_TEST_DB_NAME is not set. Regular application database 'kms_db' is protected." << std::endl;
             } else {
-                s_pgReachable = false;
-                std::cout << "[test-hermetic] PostgreSQL unreachable (1s probe); skipping PG wipe for all suites." << std::endl;
+                s_testPgConfig.dbName = testDbName;
+                if (const char* h = std::getenv("KMS_DB_HOST")) s_testPgConfig.host = h;
+                if (const char* p = std::getenv("KMS_DB_PORT")) {
+                    try { s_testPgConfig.port = static_cast<uint16_t>(std::stoi(p)); } catch (...) {}
+                }
+                if (const char* u = std::getenv("KMS_DB_USER")) s_testPgConfig.user = u;
+                if (const char* pw = std::getenv("KMS_DB_PASSWORD")) s_testPgConfig.password = pw;
+                s_testPgConfig.connectTimeoutSeconds = 1;
+
+                std::string reason;
+                if (!kms::db::TestDatabaseSafety::validateOrRefuseDestructiveCleanup(s_testPgConfig, reason)) {
+                    s_pgAllowed = false;
+                    std::cout << "[test-safety] " << reason << std::endl;
+                } else {
+                    kms::db::PostgresClient pgc(s_testPgConfig);
+                    if (pgc.connect().isOk()) {
+                        s_pgAllowed = true;
+                        pgc.disconnect();
+                    } else {
+                        s_pgAllowed = false;
+                        std::cout << "[test-safety] Designated test database '" << s_testPgConfig.dbName << "' unreachable (1s probe); skipping cleanup." << std::endl;
+                    }
+                }
             }
             s_pgChecked = true;
         }
 
-        if (s_pgReachable) {
-            kms::db::PostgresConfig pg;
-            if (const char* h = std::getenv("KMS_DB_HOST")) pg.host = h;
-            if (const char* p = std::getenv("KMS_DB_PORT")) {
-                try { pg.port = static_cast<uint16_t>(std::stoi(p)); } catch (...) {}
-            }
-            if (const char* n = std::getenv("KMS_DB_NAME")) pg.dbName = n;
-            if (const char* u = std::getenv("KMS_DB_USER")) pg.user = u;
-            if (const char* pw = std::getenv("KMS_DB_PASSWORD")) pg.password = pw;
-            pg.connectTimeoutSeconds = 2;
-            kms::db::PostgresClient pgc(pg);
+        if (s_pgAllowed) {
+            s_testPgConfig.connectTimeoutSeconds = 2;
+            kms::db::PostgresClient pgc(s_testPgConfig);
             if (pgc.connect().isOk()) {
                 static const char* const kTables[] = {
                     "device_assignments", "monitoring_sessions", "audit_logs",

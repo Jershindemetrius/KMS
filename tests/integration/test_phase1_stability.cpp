@@ -32,6 +32,11 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <signal.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
+#else
+#include <windows.h>
 #endif
 
 #ifndef KMS_TEST_CHECK
@@ -51,6 +56,38 @@ using namespace kms::server::api;
 using namespace kms::server::services;
 using namespace kms::console::api;
 
+static std::string s_testExecutablePath;
+
+void setTestExecutablePath(const std::string& path) {
+    s_testExecutablePath = path;
+}
+
+static std::string getCurrentExecutablePath() {
+    if (!s_testExecutablePath.empty()) {
+        return s_testExecutablePath;
+    }
+#if defined(__APPLE__)
+    char path[1024];
+    uint32_t size = sizeof(path);
+    if (_NSGetExecutablePath(path, &size) == 0) {
+        return std::string(path);
+    }
+#elif defined(_WIN32)
+    char path[MAX_PATH];
+    if (GetModuleFileNameA(NULL, path, MAX_PATH) > 0) {
+        return std::string(path);
+    }
+#else
+    char path[1024];
+    ssize_t len = readlink("/proc/self/exe", path, sizeof(path) - 1);
+    if (len != -1) {
+        path[len] = '\0';
+        return std::string(path);
+    }
+#endif
+    return "./build/tests/kms_unit_tests";
+}
+
 struct SubprocessResult {
     bool completed = false;      // true if subprocess completed within timeout
     bool timedOut = false;       // true if subprocess timed out and was killed
@@ -58,62 +95,125 @@ struct SubprocessResult {
     std::string diagnostic;      // diagnostic message or captured output
 };
 
-// Priority 1: Safe subprocess-isolated timeout execution helper.
-// A worker thread that is detached on timeout continues executing in the same address space.
-// If it captures local variables by reference, it causes use-after-free/UB when the test finishes.
-// In this helper, the potentially deadlocking regression test executes in a dedicated subprocess.
-// If the subprocess exceeds timeout, it is hard-terminated with SIGKILL.
-// Its entire memory space is reclaimed by the operating system, guaranteeing:
-// 1. No access to destroyed local objects or dangling references.
-// 2. No corruption of parent process shared state.
-// 3. No interference with subsequent test suites.
-// 4. Main test process cannot hang indefinitely.
-template <typename F>
-SubprocessResult runInSubprocessWithTimeout(std::chrono::milliseconds timeout, F&& func) {
+// Priority 2 & Priority 3: Dedicated child-process worker scenario execution.
+// Executed when kms_unit_tests is invoked with --child-worker=<scenario>.
+// Executing a dedicated subprocess entrypoint via execv / CreateProcess guarantees
+// that no parent worker threads or held mutexes exist in the child address space.
+int runChildWorkerScenario(const std::string& scenario, int argc, char* argv[]) {
+    if (scenario == "deliberate-stall") {
+        std::this_thread::sleep_for(std::chrono::seconds(10));
+        std::cout << "STALL_COMPLETED" << std::endl;
+        return 0;
+    }
+
+    if (scenario == "http-401-deadlock") {
+        uint16_t port = 0;
+        for (int i = 1; i < argc; ++i) {
+            std::string arg = argv[i] ? argv[i] : "";
+            if (arg.rfind("--port=", 0) == 0) {
+                try {
+                    port = static_cast<uint16_t>(std::stoi(arg.substr(7)));
+                } catch (...) {}
+            }
+        }
+        if (port == 0) {
+            std::cerr << "FAIL: Missing or invalid --port argument" << std::endl;
+            return 2;
+        }
+
+        auto& client = KmsApiClient::instance();
+        client.setServerEndpoint("127.0.0.1", port);
+        client.setTlsEnabled(false);
+        client.setAuthToken("expired_jwt_token_for_deadlock_test");
+
+        std::atomic<bool> expiryCallbackRan{false};
+        std::atomic<bool> nestedConsumeSuccess{false};
+
+        client.setSessionExpiredCallback([&]() {
+            expiryCallbackRan.store(true);
+            // Critical regression test: consumeSessionExpired() acquires m_mutex.
+            // In the bug, request() held m_mutex when invoking this callback, causing a deadlock!
+            bool consumed = client.consumeSessionExpired();
+            if (consumed) {
+                nestedConsumeSuccess.store(true);
+            }
+        });
+
+        auto wireResp = client.request("GET", "/api/v1/classes");
+
+        if (wireResp.statusCode != 401) {
+            std::cerr << "FAIL: Expected status 401, got " << wireResp.statusCode << std::endl;
+            return 3;
+        }
+        if (!expiryCallbackRan.load()) {
+            std::cerr << "FAIL: Session expiry callback did not run" << std::endl;
+            return 4;
+        }
+        if (!nestedConsumeSuccess.load()) {
+            std::cerr << "FAIL: Nested consumeSessionExpired failed" << std::endl;
+            return 5;
+        }
+
+        std::cout << "SUCCESS" << std::endl;
+        return 0;
+    }
+
+    std::cerr << "FAIL: Unknown child worker scenario: " << scenario << std::endl;
+    return 1;
+}
+
+// Priority 2 & 3: Safe Subprocess Runner.
+// On POSIX: Uses fork() + dup2() + execv() so only async-signal-safe system calls are made
+// in the child prior to execv. The new process image is completely clean and single-threaded.
+// On Windows: Uses CreateProcessA + WaitForSingleObject + TerminateProcess.
+// A timed-out test cannot hang, cannot access destroyed stack variables, and is reaped cleanly.
+SubprocessResult runWorkerSubprocess(const std::string& scenario,
+                                    const std::vector<std::string>& extraArgs,
+                                    std::chrono::milliseconds timeout) {
+    SubprocessResult result;
+    std::string execPath = getCurrentExecutablePath();
+
 #ifndef _WIN32
     int pipefd[2];
     if (pipe(pipefd) != 0) {
-        throw std::runtime_error("Failed to create communication pipe for subprocess test");
+        throw std::runtime_error("Failed to create pipe for worker subprocess");
     }
 
     std::cout.flush();
     std::cerr.flush();
-    fflush(stdout);
-    fflush(stderr);
 
     pid_t pid = fork();
     if (pid < 0) {
         close(pipefd[0]);
         close(pipefd[1]);
-        throw std::runtime_error("Failed to fork subprocess for test");
+        throw std::runtime_error("Failed to fork worker subprocess");
     }
 
     if (pid == 0) {
         // --- CHILD PROCESS ---
-        close(pipefd[0]); // close read end
-        try {
-            func();
-            const char okMsg[] = "SUCCESS";
-            (void)write(pipefd[1], okMsg, sizeof(okMsg) - 1);
-            close(pipefd[1]);
-            _exit(0);
-        } catch (const std::exception& ex) {
-            std::string err = std::string("EXCEPTION: ") + ex.what();
-            (void)write(pipefd[1], err.c_str(), err.size());
-            close(pipefd[1]);
-            _exit(1);
-        } catch (...) {
-            const char err[] = "UNKNOWN_EXCEPTION";
-            (void)write(pipefd[1], err, sizeof(err) - 1);
-            close(pipefd[1]);
-            _exit(2);
+        dup2(pipefd[1], STDOUT_FILENO);
+        dup2(pipefd[1], STDERR_FILENO);
+        close(pipefd[0]);
+        close(pipefd[1]);
+
+        std::string workerArg = "--child-worker=" + scenario;
+        std::vector<const char*> args;
+        args.push_back(execPath.c_str());
+        args.push_back(workerArg.c_str());
+        for (const auto& a : extraArgs) {
+            args.push_back(a.c_str());
         }
+        args.push_back(nullptr);
+
+        // execv completely replaces process image.
+        // Clean single-threaded execution, zero parent locks or threads inherited.
+        execv(execPath.c_str(), const_cast<char* const*>(args.data()));
+        _exit(127);
     }
 
     // --- PARENT PROCESS ---
-    close(pipefd[1]); // close write end
+    close(pipefd[1]);
 
-    SubprocessResult result;
     auto start = std::chrono::steady_clock::now();
     bool childFinished = false;
 
@@ -137,70 +237,113 @@ SubprocessResult runInSubprocessWithTimeout(std::chrono::milliseconds timeout, F
     }
 
     if (!childFinished) {
-        // Child timed out: terminate with SIGKILL immediately to reclaim all child resources
+        // Terminate deadlocked or stalled child process with SIGKILL
         kill(pid, SIGKILL);
         int status = 0;
-        waitpid(pid, &status, 0); // reap child process
+        waitpid(pid, &status, 0); // Reap child process
         result.completed = false;
         result.timedOut = true;
         result.exitCode = -1;
-        result.diagnostic = "Subprocess timed out and was terminated with SIGKILL";
+        result.diagnostic = "Child worker process timed out and was killed with SIGKILL";
         close(pipefd[0]);
         return result;
     }
 
-    // Read diagnostic message from child
+    // Read diagnostic / stdout from child
     char buffer[1024];
-    std::string diag;
-    ssize_t n = 0;
-    while ((n = read(pipefd[0], buffer, sizeof(buffer) - 1)) > 0) {
-        buffer[n] = '\0';
-        diag += buffer;
+    std::string output;
+    ssize_t bytesRead = 0;
+    while ((bytesRead = read(pipefd[0], buffer, sizeof(buffer) - 1)) > 0) {
+        buffer[bytesRead] = '\0';
+        output += buffer;
     }
     close(pipefd[0]);
-    result.diagnostic = diag;
+
+    while (!output.empty() && (output.back() == '\n' || output.back() == '\r' || output.back() == ' ')) {
+        output.pop_back();
+    }
+    result.diagnostic = output;
     return result;
+
 #else
-    // Windows fallback: dedicated thread with isolated exception handling
-    SubprocessResult result;
-    auto finished = std::make_shared<std::atomic<bool>>(false);
-    auto thrownMsg = std::make_shared<std::string>();
-    std::thread worker([finished, thrownMsg, f = std::forward<F>(func)]() mutable {
-        try {
-            f();
-        } catch (const std::exception& e) {
-            *thrownMsg = e.what();
-        } catch (...) {
-            *thrownMsg = "Unknown exception";
-        }
-        finished->store(true);
-    });
+    // --- WINDOWS SAFE PROCESS ISOLATION ---
+    SECURITY_ATTRIBUTES sa;
+    sa.nLength = sizeof(SECURITY_ATTRIBUTES);
+    sa.bInheritHandle = TRUE;
+    sa.lpSecurityDescriptor = NULL;
 
-    auto start = std::chrono::steady_clock::now();
-    while (std::chrono::steady_clock::now() - start < timeout) {
-        if (finished->load()) {
-            if (worker.joinable()) worker.join();
-            result.completed = true;
-            result.timedOut = false;
-            if (!thrownMsg->empty()) {
-                result.exitCode = 1;
-                result.diagnostic = *thrownMsg;
-            } else {
-                result.exitCode = 0;
-                result.diagnostic = "SUCCESS";
-            }
-            return result;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    HANDLE hRead = NULL;
+    HANDLE hWrite = NULL;
+    if (!CreatePipe(&hRead, &hWrite, &sa, 0)) {
+        throw std::runtime_error("Failed to create pipe for Windows worker subprocess");
+    }
+    SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOA si;
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    si.hStdOutput = hWrite;
+    si.hStdError = hWrite;
+    si.dwFlags |= STARTF_USESTDHANDLES;
+
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&pi, sizeof(pi));
+
+    std::string cmdLine = "\"" + execPath + "\" --child-worker=" + scenario;
+    for (const auto& a : extraArgs) {
+        cmdLine += " " + a;
     }
 
-    result.completed = false;
-    result.timedOut = true;
-    result.exitCode = -1;
-    result.diagnostic = "Worker timed out";
-    if (worker.joinable()) {
-        worker.detach();
+    BOOL created = CreateProcessA(
+        NULL,
+        cmdLine.data(),
+        NULL,
+        NULL,
+        TRUE,
+        0,
+        NULL,
+        NULL,
+        &si,
+        &pi
+    );
+
+    CloseHandle(hWrite);
+
+    if (!created) {
+        CloseHandle(hRead);
+        throw std::runtime_error("Failed to launch child worker process on Windows");
     }
+
+    DWORD waitRes = WaitForSingleObject(pi.hProcess, static_cast<DWORD>(timeout.count()));
+    if (waitRes == WAIT_OBJECT_0) {
+        DWORD exitCode = 0;
+        GetExitCodeProcess(pi.hProcess, &exitCode);
+        result.completed = true;
+        result.timedOut = false;
+        result.exitCode = static_cast<int>(exitCode);
+
+        char buffer[1024];
+        DWORD bytesRead = 0;
+        std::string output;
+        while (ReadFile(hRead, buffer, sizeof(buffer) - 1, &bytesRead, NULL) && bytesRead > 0) {
+            buffer[bytesRead] = '\0';
+            output += buffer;
+        }
+        while (!output.empty() && (output.back() == '\n' || output.back() == '\r' || output.back() == ' ')) {
+            output.pop_back();
+        }
+        result.diagnostic = output;
+    } else {
+        TerminateProcess(pi.hProcess, 1);
+        result.completed = false;
+        result.timedOut = true;
+        result.exitCode = -1;
+        result.diagnostic = "Child worker process timed out and was terminated via TerminateProcess";
+    }
+
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    CloseHandle(hRead);
     return result;
 #endif
 }
@@ -647,51 +790,28 @@ void testPhase1Stability() {
         // Set an expired token on the client so request() attaches Authorization: Bearer <token>
         client.setAuthToken("expired_jwt_token_for_deadlock_test");
 
-        // First, verify that our safe subprocess timeout helper isolates stalled/deadlocked operations
-        // and hard-terminates them with SIGKILL without allowing any thread detachment or dangling memory.
+        // Priority 2 & 3: Safe Subprocess Isolation Tests.
+        // First, verify that our safe worker subprocess isolates stalled/deadlocked operations
+        // and hard-terminates them (SIGKILL on POSIX / TerminateProcess on Windows) without thread detachment.
         std::cout << "  -> Testing Workstream C: Subprocess isolation on deliberate stall..." << std::endl;
-        SubprocessResult stalledResult = runInSubprocessWithTimeout(std::chrono::milliseconds(200), []() {
-            std::this_thread::sleep_for(std::chrono::seconds(10));
-        });
-        KMS_TEST_CHECK(stalledResult.timedOut, "Subprocess timeout helper must terminate stalled subprocess without hanging test suite");
+        SubprocessResult stalledResult = runWorkerSubprocess("deliberate-stall", {}, std::chrono::milliseconds(200));
+        KMS_TEST_CHECK(stalledResult.timedOut, "Worker subprocess must be terminated on timeout without hanging test suite");
         KMS_TEST_CHECK(!stalledResult.completed, "Stalled subprocess must not report completed");
 
-        // Now run the real wire HTTP 401 request inside an isolated subprocess with hard bounded timeout.
-        // Even if request() were to deadlock on m_mutex (the bug), the dedicated subprocess would be
-        // hard-killed by SIGKILL at timeout, preventing any use-after-free or dangling references in the main runner.
-        std::cout << "  -> Testing Workstream C: Real HTTP 401 & session-expiry callback in isolated subprocess..." << std::endl;
-        SubprocessResult reqResult = runInSubprocessWithTimeout(std::chrono::seconds(5), [&]() {
-            auto& childClient = KmsApiClient::instance();
-            std::atomic<bool> childExpiryCallbackRan{false};
-            std::atomic<bool> childNestedConsumeSuccess{false};
+        // Now run the real wire HTTP 401 request inside a dedicated child worker process with hard bounded timeout.
+        // The child process re-launches the test executable with --child-worker=http-401-deadlock --port=<port>.
+        // This guarantees complete memory isolation, zero inherited mutex deadlocks, and safe termination if deadlocked.
+        std::cout << "  -> Testing Workstream C: Real HTTP 401 & session-expiry callback in isolated child worker..." << std::endl;
+        SubprocessResult reqResult = runWorkerSubprocess(
+            "http-401-deadlock",
+            {"--port=" + std::to_string(loopbackPort)},
+            std::chrono::seconds(5)
+        );
 
-            childClient.setSessionExpiredCallback([&]() {
-                childExpiryCallbackRan.store(true);
-                // Critical regression test: consumeSessionExpired() acquires m_mutex.
-                // In the bug, request() held m_mutex when invoking this callback, causing a deadlock!
-                bool consumed = childClient.consumeSessionExpired();
-                if (consumed) {
-                    childNestedConsumeSuccess.store(true);
-                }
-            });
-
-            auto childWireResp = childClient.request("GET", "/api/v1/classes");
-
-            if (childWireResp.statusCode != 401) {
-                throw std::runtime_error("Server wire response status was " + std::to_string(childWireResp.statusCode) + ", expected 401");
-            }
-            if (!childExpiryCallbackRan.load()) {
-                throw std::runtime_error("Session-expiry callback was not invoked on HTTP 401 in child process");
-            }
-            if (!childNestedConsumeSuccess.load()) {
-                throw std::runtime_error("Nested consumeSessionExpired() did not succeed in callback");
-            }
-        });
-
-        KMS_TEST_CHECK(reqResult.completed, "Real 401 request completed within 5s without deadlocking on m_mutex");
-        KMS_TEST_CHECK(!reqResult.timedOut, "Real 401 request did not time out");
-        KMS_TEST_CHECK(reqResult.exitCode == 0, "Real 401 subprocess exited with code 0: " + reqResult.diagnostic);
-        KMS_TEST_CHECK(reqResult.diagnostic == "SUCCESS", "Subprocess reported SUCCESS diagnostic");
+        KMS_TEST_CHECK(reqResult.completed, "Real 401 child worker completed within 5s without deadlocking on m_mutex");
+        KMS_TEST_CHECK(!reqResult.timedOut, "Real 401 child worker did not time out");
+        KMS_TEST_CHECK(reqResult.exitCode == 0, "Real 401 child worker exited with code 0: " + reqResult.diagnostic);
+        KMS_TEST_CHECK(reqResult.diagnostic == "SUCCESS", "Child worker reported SUCCESS diagnostic: " + reqResult.diagnostic);
 
         // Also verify in parent client to verify parent client state transition without any deadlock
         std::atomic<bool> expiryCallbackRan{false};
@@ -776,26 +896,73 @@ void testPhase1Stability() {
     }
 
     // =========================================================================
-    // WORKSTREAM D: Database Schema & Idempotent Migrations (Isolated Disposable Schema)
+    // WORKSTREAM D: Database Safety Guards & Safe Migrations Validation
     // =========================================================================
     {
-        std::cout << "  -> Testing Workstream D (Priority 4): PostgreSQL isolated clean schema, migrations & seed..." << std::endl;
-        kms::db::PostgresConfig pgConf;
-        if (const char* h = std::getenv("KMS_DB_HOST")) pgConf.host = h;
-        if (const char* p = std::getenv("KMS_DB_PORT")) {
-            try { pgConf.port = static_cast<uint16_t>(std::stoi(p)); } catch (...) {}
-        }
-        if (const char* n = std::getenv("KMS_DB_NAME")) pgConf.dbName = n;
-        if (const char* u = std::getenv("KMS_DB_USER")) pgConf.user = u;
-        if (const char* pw = std::getenv("KMS_DB_PASSWORD")) pgConf.password = pw;
-        kms::db::PostgresClient pg(pgConf);
-        auto connRes = pg.connect();
-        if (!connRes.isOk() || !pg.isConnected()) {
-            std::cout << "    [SKIP] PostgreSQL is unavailable (cannot connect). "
-                      << "To run this isolated database test, execute: "
-                      << "brew services start postgresql@14 (or pg_ctl -D /opt/homebrew/var/postgresql@14 start) "
-                      << "and ensure database 'kms_db' exists for user 'postgres'." << std::endl;
+        // Priority 1: Automated tests proving test harness refuses destructive cleanup on regular application databases
+        std::cout << "  -> Testing Workstream D (Priority 1): Database safety guards against destructive cleanup on regular application databases..." << std::endl;
+        KMS_TEST_CHECK(!kms::db::TestDatabaseSafety::isDesignatedTestDatabase("kms_db"), "Regular application database 'kms_db' must NEVER be identified as a test database");
+        KMS_TEST_CHECK(!kms::db::TestDatabaseSafety::isDesignatedTestDatabase("postgres"), "System database 'postgres' must NEVER be identified as a test database");
+        KMS_TEST_CHECK(!kms::db::TestDatabaseSafety::isDesignatedTestDatabase("kms_dev"), "Development database 'kms_dev' must NEVER be identified as a test database");
+        KMS_TEST_CHECK(!kms::db::TestDatabaseSafety::isDesignatedTestDatabase("kms_prod"), "Production database 'kms_prod' must NEVER be identified as a test database");
+        KMS_TEST_CHECK(!kms::db::TestDatabaseSafety::isDesignatedTestDatabase(""), "Empty database name must NEVER be identified as a test database");
+        KMS_TEST_CHECK(kms::db::TestDatabaseSafety::isDesignatedTestDatabase("kms_test_db"), "Database 'kms_test_db' is positively identified as a test database");
+        KMS_TEST_CHECK(kms::db::TestDatabaseSafety::isDesignatedTestDatabase("kms_unit_test"), "Database 'kms_unit_test' is positively identified as a test database");
+
+        // Verify validateOrRefuseDestructiveCleanup refuses regular application database
+        kms::db::PostgresConfig regConfig;
+        regConfig.dbName = "kms_db";
+        std::string refuseReason;
+        bool allowed = kms::db::TestDatabaseSafety::validateOrRefuseDestructiveCleanup(regConfig, refuseReason);
+        KMS_TEST_CHECK(!allowed, "validateOrRefuseDestructiveCleanup MUST refuse regular application database 'kms_db'");
+        KMS_TEST_CHECK(!refuseReason.empty(), "Refusal reason must be provided when refusing destructive cleanup");
+
+        // Verify refusal when KMS_ALLOW_DESTRUCTIVE_TEST_CLEANUP=1 is missing
+        kms::db::PostgresConfig testConfig;
+        testConfig.dbName = "kms_test_db";
+#if defined(_WIN32)
+        _putenv_s("KMS_ALLOW_DESTRUCTIVE_TEST_CLEANUP", "0");
+#else
+        setenv("KMS_ALLOW_DESTRUCTIVE_TEST_CLEANUP", "0", 1);
+#endif
+        allowed = kms::db::TestDatabaseSafety::validateOrRefuseDestructiveCleanup(testConfig, refuseReason);
+        KMS_TEST_CHECK(!allowed, "validateOrRefuseDestructiveCleanup MUST refuse when KMS_ALLOW_DESTRUCTIVE_TEST_CLEANUP is not 1");
+
+#if defined(_WIN32)
+        _putenv_s("KMS_ALLOW_DESTRUCTIVE_TEST_CLEANUP", "1");
+#else
+        setenv("KMS_ALLOW_DESTRUCTIVE_TEST_CLEANUP", "1", 1);
+#endif
+        allowed = kms::db::TestDatabaseSafety::validateOrRefuseDestructiveCleanup(testConfig, refuseReason);
+        KMS_TEST_CHECK(allowed, "validateOrRefuseDestructiveCleanup allows cleanup only when database is test db AND KMS_ALLOW_DESTRUCTIVE_TEST_CLEANUP=1");
+
+        // Priority 4: Safe isolated database migration and seed validation
+        std::cout << "  -> Testing Workstream D (Priority 4): PostgreSQL safe isolated migrations & seed..." << std::endl;
+        const char* testDbEnv = std::getenv("KMS_TEST_DB_NAME");
+        std::string targetDbName = testDbEnv ? testDbEnv : "";
+
+        if (targetDbName.empty() || !kms::db::TestDatabaseSafety::isDesignatedTestDatabase(targetDbName)) {
+            std::cout << "    [SKIP] No isolated test database configured (KMS_TEST_DB_NAME). "
+                      << "Regular application database 'kms_db' is strictly protected from test execution. "
+                      << "To run isolated PostgreSQL validation, execute: "
+                      << "createdb -U postgres -h 127.0.0.1 kms_test_db && "
+                      << "export KMS_TEST_DB_NAME=kms_test_db KMS_ALLOW_DESTRUCTIVE_TEST_CLEANUP=1."
+                      << std::endl;
         } else {
+            kms::db::PostgresConfig pgConf;
+            pgConf.dbName = targetDbName;
+            if (const char* h = std::getenv("KMS_DB_HOST")) pgConf.host = h;
+            if (const char* p = std::getenv("KMS_DB_PORT")) {
+                try { pgConf.port = static_cast<uint16_t>(std::stoi(p)); } catch (...) {}
+            }
+            if (const char* u = std::getenv("KMS_DB_USER")) pgConf.user = u;
+            if (const char* pw = std::getenv("KMS_DB_PASSWORD")) pgConf.password = pw;
+            kms::db::PostgresClient pg(pgConf);
+            auto connRes = pg.connect();
+            if (!connRes.isOk() || !pg.isConnected()) {
+                std::cout << "    [SKIP] PostgreSQL is unavailable at " << pgConf.host << ":" << pgConf.port
+                          << " (cannot connect). To run: brew services start postgresql@14 (or pg_ctl start)." << std::endl;
+            } else {
             // 1. Create unique disposable test schema
             std::string rawUuid = core::Uuid::generateV4();
             std::string schemaSuffix;
@@ -940,6 +1107,7 @@ void testPhase1Stability() {
             std::cout << "    [PASS] Isolated PostgreSQL test schema created, migrated, validated, and dropped." << std::endl;
         }
     }
+}
 
     std::cout << "[PASS] testPhase1Stability — All Phase 1 Workstream regression checks passed cleanly!" << std::endl;
 }

@@ -10,6 +10,8 @@
 #include <chrono>
 #include <algorithm>
 #include <cstring>
+#include <cctype>
+#include <cstdlib>
 
 namespace kms::db {
 
@@ -1799,6 +1801,52 @@ core::Result<void> PostgresClient::exportToJson(const std::string& targetJsonPat
     out << root.serialize();
     out.close();
     return core::Result<void>::ok();
+}
+
+bool TestDatabaseSafety::isDesignatedTestDatabase(const std::string& dbName) {
+    if (dbName.empty()) {
+        return false;
+    }
+
+    std::string lower = dbName;
+    for (char& c : lower) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+
+    // Protected application and system databases - strictly prohibited from destructive cleanup
+    static const char* const kProtectedDatabases[] = {
+        "kms_db", "kms_dev", "kms_development", "kms_prod", "kms_production",
+        "kms_staging", "kms", "postgres", "template0", "template1"
+    };
+    for (const char* p : kProtectedDatabases) {
+        if (lower == p) {
+            return false;
+        }
+    }
+
+    // Must explicitly contain "test" (e.g. kms_test, kms_test_db, kms_unit_test)
+    if (lower.find("test") != std::string::npos) {
+        return true;
+    }
+
+    return false;
+}
+
+bool TestDatabaseSafety::validateOrRefuseDestructiveCleanup(
+    const PostgresConfig& config, std::string& outReason) {
+    if (!isDesignatedTestDatabase(config.dbName)) {
+        outReason = "Database '" + config.dbName + "' is NOT a designated test database. Destructive test cleanup refused to protect regular application data.";
+        return false;
+    }
+
+    const char* allowEnv = std::getenv("KMS_ALLOW_DESTRUCTIVE_TEST_CLEANUP");
+    if (!allowEnv || (std::string(allowEnv) != "1" && std::string(allowEnv) != "true")) {
+        outReason = "Destructive cleanup refused: KMS_ALLOW_DESTRUCTIVE_TEST_CLEANUP=1 must be explicitly set alongside a valid test database.";
+        return false;
+    }
+
+    outReason = "OK";
+    return true;
 }
 
 } // namespace kms::db
