@@ -32,6 +32,7 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <signal.h>
+#include <fcntl.h>
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
 #endif
@@ -120,6 +121,17 @@ int runChildWorkerScenario(const std::string& scenario, int argc, char* argv[]) 
         return code;
     }
 
+    if (scenario == "large-output-test") {
+        // Generates 80 KB of output (larger than typical 64 KB pipe buffer)
+        // to prove that the parent drains concurrently without deadlock
+        std::string chunk(1024, 'K');
+        for (int i = 0; i < 80; ++i) {
+            std::cout << chunk;
+        }
+        std::cout << std::endl;
+        return 0;
+    }
+
     if (scenario == "http-401-deadlock") {
         uint16_t port = 0;
         for (int i = 1; i < argc; ++i) {
@@ -178,17 +190,19 @@ int runChildWorkerScenario(const std::string& scenario, int argc, char* argv[]) 
 
 // Priority 1, 2 & 3: Safe Subprocess Runner.
 // On POSIX:
-// 1. Prebuilds child arguments and argument pointer array in the parent BEFORE calling fork().
-// 2. Child performs strictly async-signal-safe system calls (close, dup2, execv, _exit).
-//    Zero dynamic memory allocations (malloc/new), zero std:: allocations, zero mutexes in child.
+// 1. Prebuilds child arguments, pointer array, and captures raw C pointers in the parent BEFORE calling fork().
+// 2. Child performs strictly async-signal-safe system calls (close, dup2, execv with raw pointers, _exit).
+//    Zero dynamic memory allocations (malloc/new), zero std:: calls, zero mutexes, zero member functions.
 // 3. Parent enforces hard timeout, SIGKILL, and waitpid() reap (no zombie processes, no descriptor leaks).
+// 4. Concurrently drains the diagnostic pipe non-blockingly so child cannot block on pipe buffer capacity.
 // On Windows:
-// Uses CreateProcessA + WaitForSingleObject + TerminateProcess (zero thread detachment).
+// Uses CreateProcessA + WaitForSingleObject + TerminateProcess + PeekNamedPipe concurrent drain (zero thread detachment).
 SubprocessResult runWorkerSubprocess(const std::string& scenario,
                                     const std::vector<std::string>& extraArgs,
-                                    std::chrono::milliseconds timeout) {
+                                    std::chrono::milliseconds timeout,
+                                    const std::string& overrideExecPath = "") {
     SubprocessResult result;
-    std::string execPath = getCurrentExecutablePath();
+    std::string execPath = overrideExecPath.empty() ? getCurrentExecutablePath() : overrideExecPath;
 
 #ifndef _WIN32
     // 1. Construct all child argument strings and pointer array in the PARENT
@@ -209,6 +223,10 @@ SubprocessResult runWorkerSubprocess(const std::string& scenario,
         rawArgs.push_back(s.data());
     }
     rawArgs.push_back(nullptr);
+
+    // Precompute raw C pointers in parent before fork() to ensure zero member calls in child
+    const char* childExecPath = execPath.c_str();
+    char* const* childArgs = rawArgs.data();
 
     int pipefd[2];
     if (pipe(pipefd) != 0) {
@@ -237,7 +255,7 @@ SubprocessResult runWorkerSubprocess(const std::string& scenario,
     if (pid == 0) {
         // --- CHILD PROCESS ---
         // STRICT ASYNC-SIGNAL-SAFE OPERATIONS ONLY:
-        // No heap allocations, no mutexes, no C++ standard library calls!
+        // No heap allocations, no mutexes, no C++ standard library calls, no member functions!
         close(pipefd[0]);
         dup2(pipefd[1], STDOUT_FILENO);
         dup2(pipefd[1], STDERR_FILENO);
@@ -245,8 +263,8 @@ SubprocessResult runWorkerSubprocess(const std::string& scenario,
             close(pipefd[1]);
         }
 
-        // execv completely replaces process image using prebuilt arguments.
-        execv(execPath.c_str(), rawArgs.data());
+        // execv completely replaces process image using precomputed C pointers.
+        execv(childExecPath, childArgs);
 
         // If execv returns, it failed. Must use _exit (async-signal-safe).
         _exit(127);
@@ -255,10 +273,29 @@ SubprocessResult runWorkerSubprocess(const std::string& scenario,
     // --- PARENT PROCESS ---
     close(pipefd[1]); // Close unused write end in parent
 
+    // Set read end non-blocking so parent can drain concurrently while waiting
+    int flags = fcntl(pipefd[0], F_GETFL, 0);
+    if (flags >= 0) {
+        fcntl(pipefd[0], F_SETFL, flags | O_NONBLOCK);
+    }
+
     auto start = std::chrono::steady_clock::now();
     bool childFinished = false;
+    std::string output;
+    output.reserve(4096);
+    constexpr size_t kMaxOutputCapture = 128 * 1024; // 128 KB bounded limit to prevent memory exhaustion
+    char readBuf[1024];
 
     while (std::chrono::steady_clock::now() - start < timeout) {
+        // Concurrently drain any output produced by child so pipe buffer never fills up and blocks child
+        ssize_t n = 0;
+        while ((n = read(pipefd[0], readBuf, sizeof(readBuf))) > 0) {
+            if (output.size() < kMaxOutputCapture) {
+                size_t toAppend = std::min(static_cast<size_t>(n), kMaxOutputCapture - output.size());
+                output.append(readBuf, toAppend);
+            }
+        }
+
         int status = 0;
         pid_t res = waitpid(pid, &status, WNOHANG);
         if (res == pid) {
@@ -296,13 +333,13 @@ SubprocessResult runWorkerSubprocess(const std::string& scenario,
         return result;
     }
 
-    // Read diagnostic / stdout from child
-    char buffer[1024];
-    std::string output;
-    ssize_t bytesRead = 0;
-    while ((bytesRead = read(pipefd[0], buffer, sizeof(buffer) - 1)) > 0) {
-        buffer[bytesRead] = '\0';
-        output += buffer;
+    // Child finished within timeout: drain any remaining bytes in the pipe
+    ssize_t n = 0;
+    while ((n = read(pipefd[0], readBuf, sizeof(readBuf))) > 0) {
+        if (output.size() < kMaxOutputCapture) {
+            size_t toAppend = std::min(static_cast<size_t>(n), kMaxOutputCapture - output.size());
+            output.append(readBuf, toAppend);
+        }
     }
     close(pipefd[0]);
 
@@ -369,31 +406,66 @@ SubprocessResult runWorkerSubprocess(const std::string& scenario,
         return result;
     }
 
-    DWORD waitRes = WaitForSingleObject(pi.hProcess, static_cast<DWORD>(timeout.count()));
-    if (waitRes == WAIT_OBJECT_0) {
-        DWORD exitCode = 0;
-        GetExitCodeProcess(pi.hProcess, &exitCode);
-        result.completed = true;
-        result.timedOut = false;
-        result.exitCode = static_cast<int>(exitCode);
+    DWORD waitStart = GetTickCount();
+    DWORD timeoutMs = static_cast<DWORD>(timeout.count());
+    char buffer[1024];
+    std::string output;
+    output.reserve(4096);
+    constexpr size_t kMaxOutputCapture = 128 * 1024;
+    bool childFinished = false;
 
-        char buffer[1024];
-        DWORD bytesRead = 0;
-        std::string output;
-        while (ReadFile(hRead, buffer, sizeof(buffer) - 1, &bytesRead, NULL) && bytesRead > 0) {
-            buffer[bytesRead] = '\0';
-            output += buffer;
+    while (GetTickCount() - waitStart < timeoutMs) {
+        // Concurrently drain any output produced by child using PeekNamedPipe
+        DWORD bytesAvail = 0;
+        if (PeekNamedPipe(hRead, NULL, 0, NULL, &bytesAvail, NULL) && bytesAvail > 0) {
+            DWORD bytesRead = 0;
+            DWORD toRead = min(bytesAvail, static_cast<DWORD>(sizeof(buffer) - 1));
+            if (ReadFile(hRead, buffer, toRead, &bytesRead, NULL) && bytesRead > 0) {
+                if (output.size() < kMaxOutputCapture) {
+                    size_t toAppend = std::min(static_cast<size_t>(bytesRead), kMaxOutputCapture - output.size());
+                    output.append(buffer, toAppend);
+                }
+            }
+        }
+
+        DWORD waitRes = WaitForSingleObject(pi.hProcess, 10);
+        if (waitRes == WAIT_OBJECT_0) {
+            DWORD exitCode = 0;
+            GetExitCodeProcess(pi.hProcess, &exitCode);
+            result.completed = true;
+            result.timedOut = false;
+            result.exitCode = static_cast<int>(exitCode);
+            childFinished = true;
+            break;
+        }
+    }
+
+    if (!childFinished) {
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, 1000);
+        result.completed = false;
+        result.timedOut = true;
+        result.exitCode = -1;
+        result.diagnostic = "Child worker process timed out and was terminated via TerminateProcess";
+    } else {
+        // Final drain
+        DWORD bytesAvail = 0;
+        while (PeekNamedPipe(hRead, NULL, 0, NULL, &bytesAvail, NULL) && bytesAvail > 0) {
+            DWORD bytesRead = 0;
+            DWORD toRead = min(bytesAvail, static_cast<DWORD>(sizeof(buffer) - 1));
+            if (ReadFile(hRead, buffer, toRead, &bytesRead, NULL) && bytesRead > 0) {
+                if (output.size() < kMaxOutputCapture) {
+                    size_t toAppend = std::min(static_cast<size_t>(bytesRead), kMaxOutputCapture - output.size());
+                    output.append(buffer, toAppend);
+                }
+            } else {
+                break;
+            }
         }
         while (!output.empty() && (output.back() == '\n' || output.back() == '\r' || output.back() == ' ')) {
             output.pop_back();
         }
         result.diagnostic = output;
-    } else {
-        TerminateProcess(pi.hProcess, 1);
-        result.completed = false;
-        result.timedOut = true;
-        result.exitCode = -1;
-        result.diagnostic = "Child worker process timed out and was terminated via TerminateProcess";
     }
 
     CloseHandle(pi.hProcess);
@@ -869,11 +941,24 @@ void testPhase1Stability() {
         KMS_TEST_CHECK(customResult.exitCode == 42, "Subprocess reported exact exit code 42");
         KMS_TEST_CHECK(customResult.diagnostic.find("EXITING_WITH_42") != std::string::npos, "Subprocess output captured 'EXITING_WITH_42'");
 
-        // Regression test: verify unknown worker scenario reporting
-        SubprocessResult unknownResult = runWorkerSubprocess("nonexistent-scenario", {}, std::chrono::seconds(2));
-        KMS_TEST_CHECK(unknownResult.completed, "Unknown worker scenario completed");
-        KMS_TEST_CHECK(unknownResult.exitCode == 1, "Unknown worker scenario exited with code 1");
-        KMS_TEST_CHECK(unknownResult.diagnostic.find("Unknown child worker scenario") != std::string::npos, "Diagnostic captured unknown scenario error");
+        // Regression test: verify failed execution (invalid executable path) handling, child reaping, and non-blocking exit
+        std::cout << "  -> Testing Workstream C: Subprocess execution with invalid binary path..." << std::endl;
+        SubprocessResult failedExecResult = runWorkerSubprocess("deliberate-stall", {}, std::chrono::seconds(2), "/bin/nonexistent_kms_test_binary_path");
+#ifndef _WIN32
+        KMS_TEST_CHECK(failedExecResult.completed, "Failed execv child reaped successfully by parent");
+        KMS_TEST_CHECK(failedExecResult.exitCode == 127, "Child exited with code 127 after execv failure");
+#else
+        KMS_TEST_CHECK(!failedExecResult.completed, "CreateProcess failed cleanly for nonexistent binary");
+        KMS_TEST_CHECK(failedExecResult.exitCode == -1, "Reported exit code -1 for failed process creation");
+#endif
+
+        // Regression test: verify concurrent pipe draining with large output (>64 KB OS pipe buffer) to prevent deadlock
+        std::cout << "  -> Testing Workstream C: Concurrent pipe drain with 80KB child output..." << std::endl;
+        SubprocessResult largeOutResult = runWorkerSubprocess("large-output-test", {}, std::chrono::seconds(5));
+        KMS_TEST_CHECK(largeOutResult.completed, "Large output child completed without pipe buffer deadlock");
+        KMS_TEST_CHECK(!largeOutResult.timedOut, "Large output child did not time out");
+        KMS_TEST_CHECK(largeOutResult.exitCode == 0, "Large output child exited with code 0");
+        KMS_TEST_CHECK(largeOutResult.diagnostic.size() >= 80 * 1024, "Concurrent pipe drain captured at least 80KB of child output");
 
         // Now run the real wire HTTP 401 request inside a dedicated child worker process with hard bounded timeout.
         // The child process re-launches the test executable with --child-worker=http-401-deadlock --port=<port>.
@@ -984,22 +1069,39 @@ void testPhase1Stability() {
         KMS_TEST_CHECK(!kms::db::TestDatabaseSafety::isDesignatedTestDatabase("kms_prod"), "Production database 'kms_prod' must NEVER be identified as a test database");
         KMS_TEST_CHECK(!kms::db::TestDatabaseSafety::isDesignatedTestDatabase(""), "Empty database name must NEVER be identified as a test database");
 
-        // Misleading names containing "test" as substring or in non-test contexts
+        // Misleading and ordinary database names:
+        KMS_TEST_CHECK(!kms::db::TestDatabaseSafety::isDesignatedTestDatabase("finance_test"), "Ordinary database 'finance_test' must be refused unless explicitly allowlisted");
         KMS_TEST_CHECK(!kms::db::TestDatabaseSafety::isDesignatedTestDatabase("production_test_archive"), "Misleading database 'production_test_archive' must be refused");
         KMS_TEST_CHECK(!kms::db::TestDatabaseSafety::isDesignatedTestDatabase("contest_analytics"), "Misleading database 'contest_analytics' must be refused");
         KMS_TEST_CHECK(!kms::db::TestDatabaseSafety::isDesignatedTestDatabase("customer_data"), "Regular database 'customer_data' must be refused");
         KMS_TEST_CHECK(!kms::db::TestDatabaseSafety::isDesignatedTestDatabase("contest"), "Non-test database 'contest' must be refused");
         KMS_TEST_CHECK(!kms::db::TestDatabaseSafety::isDesignatedTestDatabase("protest_db"), "Non-test database 'protest_db' must be refused");
 
-        // Approved designated names under strict naming policy
-        KMS_TEST_CHECK(kms::db::TestDatabaseSafety::isDesignatedTestDatabase("kms_test_db"), "Database 'kms_test_db' is positively identified as a test database");
-        KMS_TEST_CHECK(kms::db::TestDatabaseSafety::isDesignatedTestDatabase("kms_test"), "Database 'kms_test' is positively identified as a test database");
-        KMS_TEST_CHECK(kms::db::TestDatabaseSafety::isDesignatedTestDatabase("kms_unit_test"), "Database 'kms_unit_test' is positively identified as a test database");
-        KMS_TEST_CHECK(kms::db::TestDatabaseSafety::isDesignatedTestDatabase("kms_test_ci"), "Prefix 'kms_test_ci' is positively identified as a test database");
-        KMS_TEST_CHECK(kms::db::TestDatabaseSafety::isDesignatedTestDatabase("isolated_test_db"), "Suffix 'isolated_test_db' is positively identified as a test database");
+        // Allowlist verification: finance_test is rejected by default, but accepted when explicitly allowlisted
+#if defined(_WIN32)
+        _putenv_s("KMS_TEST_DB_ALLOWLIST", "finance_test, other_custom_test");
+#else
+        setenv("KMS_TEST_DB_ALLOWLIST", "finance_test, other_custom_test", 1);
+#endif
+        KMS_TEST_CHECK(kms::db::TestDatabaseSafety::isDesignatedTestDatabase("finance_test"), "Explicitly allowlisted database 'finance_test' is permitted");
+        KMS_TEST_CHECK(!kms::db::TestDatabaseSafety::isDesignatedTestDatabase("production_test_archive"), "Prohibited substrings (production) still rejected even if allowlisted");
 
-        // Verify validateOrRefuseDestructiveCleanup refuses regular and misleading databases
-        std::vector<std::string> refusedDbs = {"kms_db", "production_test_archive", "contest_analytics", "customer_data"};
+        // Clear allowlist again
+#if defined(_WIN32)
+        _putenv_s("KMS_TEST_DB_ALLOWLIST", "");
+#else
+        unsetenv("KMS_TEST_DB_ALLOWLIST");
+#endif
+        KMS_TEST_CHECK(!kms::db::TestDatabaseSafety::isDesignatedTestDatabase("finance_test"), "After clearing allowlist, 'finance_test' is refused again");
+
+        // Approved designated names under strict naming policy (exact kms_test or prefix kms_test_)
+        KMS_TEST_CHECK(kms::db::TestDatabaseSafety::isDesignatedTestDatabase("kms_test"), "Exact 'kms_test' is positively identified as a test database");
+        KMS_TEST_CHECK(kms::db::TestDatabaseSafety::isDesignatedTestDatabase("kms_test_db"), "Database 'kms_test_db' is positively identified as a test database");
+        KMS_TEST_CHECK(kms::db::TestDatabaseSafety::isDesignatedTestDatabase("kms_test_ci"), "Prefix 'kms_test_ci' is positively identified as a test database");
+        KMS_TEST_CHECK(kms::db::TestDatabaseSafety::isDesignatedTestDatabase("kms_test_integration"), "Prefix 'kms_test_integration' is positively identified as a test database");
+
+        // Verify validateOrRefuseDestructiveCleanup refuses regular, ordinary, and misleading databases
+        std::vector<std::string> refusedDbs = {"kms_db", "finance_test", "production_test_archive", "contest_analytics", "customer_data"};
         bool allowed = false;
         std::string refuseReason;
         for (const auto& refusedDb : refusedDbs) {

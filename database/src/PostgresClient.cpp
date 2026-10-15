@@ -1868,35 +1868,15 @@ bool TestDatabaseSafety::isDesignatedTestDatabase(const std::string& dbName) {
         }
     }
 
-    // 3. Strict Designated Test Naming Convention:
-    // Substring matching for "test" is prohibited to avoid matching words like "contest", "attest", etc.
-    // Must match one of the explicit patterns:
-    // A. Approved standard designated names:
-    static const char* const kApprovedExactNames[] = {
-        "kms_test",
-        "kms_test_db",
-        "kms_unit_test",
-        "kms_integration_test",
-        "kms_e2e_test"
-    };
-    for (const char* exact : kApprovedExactNames) {
-        if (lower == exact) {
-            return true;
-        }
-    }
-
-    // B. Strict prefix: "kms_test_"
-    if (lower.rfind("kms_test_", 0) == 0) {
-        return true;
-    }
-
-    // C. Strict suffix: "_test_db" or "_test"
-    // The "test" portion MUST be preceded by an underscore delimiter to prevent matching
-    // words like "contest" or "protest".
-    if (lower.size() >= 8 && lower.rfind("_test_db") == (lower.size() - 8)) {
-        return true;
-    }
-    if (lower.size() >= 5 && lower.rfind("_test") == (lower.size() - 5)) {
+    // 3. Strict Designated kms_test_ Naming Convention:
+    // Requires an explicit allowlist (KMS_TEST_DB_ALLOWLIST) or a strict "kms_test_" naming convention.
+    // A database name is permitted IF AND ONLY IF:
+    // (a) It equals exact "kms_test"
+    // (b) OR it starts with strict prefix "kms_test_" (e.g. "kms_test_db", "kms_test_ci", "kms_test_unit")
+    // Ordinary database names (e.g. "finance_test", "sales_test") and misleading names
+    // (e.g. "production_test_archive", "contest_analytics", "customer_data") are strictly rejected
+    // unless explicitly allowlisted in KMS_TEST_DB_ALLOWLIST.
+    if (lower == "kms_test" || lower.rfind("kms_test_", 0) == 0) {
         return true;
     }
 

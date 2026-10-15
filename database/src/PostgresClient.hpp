@@ -143,11 +143,12 @@ public:
     // 2. Must NOT contain prohibited substrings anywhere (case-insensitive):
     //    "prod", "production", "live", "archive", "analytics", "customer", "client",
     //    "dev", "development", "stage", "staging", "corp", "internal", "kms_db", "postgres", "template".
-    // 3. Must match an explicitly approved exact name ("kms_test", "kms_test_db", "kms_unit_test", etc.),
-    //    OR start with the strict prefix "kms_test_",
-    //    OR end with word-delimited suffix "_test_db" or "_test",
-    //    OR be explicitly listed in KMS_TEST_DB_ALLOWLIST (operator-vetted allowlist).
-    // Substring match of "test" is strictly forbidden to prevent false positives (e.g. "contest", "attest").
+    // 3. Must satisfy the strict designated naming convention:
+    //    - Equals exact "kms_test"
+    //    - OR starts with strict prefix "kms_test_" (e.g. "kms_test_db", "kms_test_ci", "kms_test_unit")
+    //    - OR is explicitly listed in the operator allowlist (KMS_TEST_DB_ALLOWLIST).
+    // Ordinary database names (e.g. "finance_test", "analytics_test") and misleading names
+    // (e.g. "production_test_archive", "contest_analytics", "customer_data") are strictly rejected.
     [[nodiscard]] static bool isDesignatedTestDatabase(const std::string& dbName);
 
     // Validates whether destructive cleanup is allowed for the given configuration.
