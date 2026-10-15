@@ -669,6 +669,13 @@ bool NativeDesktopApp::initialize(int nCmdShow) {
 
     if (!m_hwnd) return false;
 
+    HWND hwndTarget = m_hwnd;
+    KmsApiClient::instance().setSessionExpiredCallback([hwndTarget]() {
+        if (hwndTarget && IsWindow(hwndTarget)) {
+            PostMessageW(hwndTarget, WM_APP + 105, 0, 0);
+        }
+    });
+
     if (m_hAppIconBig) SendMessageW(m_hwnd, WM_SETICON, ICON_BIG, (LPARAM)m_hAppIconBig);
     if (m_hAppIconSmall) SendMessageW(m_hwnd, WM_SETICON, ICON_SMALL, (LPARAM)m_hAppIconSmall);
 
@@ -906,6 +913,9 @@ LRESULT NativeDesktopApp::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         return 0;
     case WM_APP + 104:
         handleHealthProbeDone(wParam, lParam);
+        return 0;
+    case WM_APP + 105:
+        checkSessionExpiry();
         return 0;
     case WM_COMMAND:
         onCommand(wParam, lParam);
@@ -1549,10 +1559,19 @@ void NativeDesktopApp::applyLoginSuccess(const AuthModel& authoritative) {
         }
     }
 
-    // Phase 2 (KMS-D-012): a forced-change flag blocks the dashboard until
-    // the password is actually rotated.
+    // Phase 1 (Workstream B): a forced-change flag blocks the dashboard until
+    // the password is actually rotated. If user cancels or fails, log out.
     if (authoritative.mustChangePassword) {
         promptChangePasswordModal();
+        auto meCheck = KmsApiClient::instance().getMe();
+        if (meCheck.isOk() && meCheck.value().mustChangePassword) {
+            performLogout();
+            m_loginErrorMessage = "Password change is required before using KMS. Please log in and update your password.";
+            showLoginControls(true);
+            onSize(m_windowWidth, m_windowHeight);
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        }
     }
     onSize(m_windowWidth, m_windowHeight);
     InvalidateRect(m_hwnd, nullptr, FALSE);

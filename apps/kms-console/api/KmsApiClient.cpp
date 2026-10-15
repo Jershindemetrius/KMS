@@ -191,6 +191,11 @@ bool KmsApiClient::consumeSessionExpired() {
     return expired;
 }
 
+void KmsApiClient::setSessionExpiredCallback(SessionExpiredCallback cb) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_sessionExpiredCallback = std::move(cb);
+}
+
 static std::string extractErrorMessage(const KmsApiClient::HttpResponseRaw& r) {
     auto errJson = core::json::Value::parse(r.body);
     if (errJson.isObject()) {
@@ -756,9 +761,13 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
         m_lastConnectionError.clear();
         // Phase 2 (KMS-D-005): a 401 answered to a token-bearing request means
         // the session died server-side (expiry/revocation). Login failures
-        // carry no token, so they never set this.
+        SessionExpiredCallback onExpired;
         if (res.statusCode == 401 && !token.empty()) {
             m_sessionExpired = true;
+            onExpired = m_sessionExpiredCallback;
+        }
+        if (onExpired) {
+            onExpired();
         }
     }
 

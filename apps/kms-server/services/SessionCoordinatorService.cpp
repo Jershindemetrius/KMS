@@ -579,6 +579,40 @@ core::Result<void> SessionCoordinatorService::transferStudentClass(const std::st
     return core::Result<void>::ok();
 }
 
+static std::vector<std::string> parseRosterCsvLine(const std::string& line) {
+    std::vector<std::string> fields;
+    std::string field;
+    bool inQuotes = false;
+    for (size_t i = 0; i < line.size(); ++i) {
+        char c = line[i];
+        if (c == '"') {
+            if (inQuotes && i + 1 < line.size() && line[i + 1] == '"') {
+                field += '"';
+                ++i;
+            } else {
+                inQuotes = !inQuotes;
+            }
+        } else if (c == ',' && !inQuotes) {
+            fields.push_back(trimString(field));
+            field.clear();
+        } else if (c != '\r') {
+            field += c;
+        }
+    }
+    fields.push_back(trimString(field));
+    return fields;
+}
+
+static bool isRosterHeader(const std::string& token) {
+    return core::iequals(token, "registrationNumber") || core::iequals(token, "regNo") ||
+           core::iequals(token, "registerNumber") || core::iequals(token, "Register No") ||
+           core::iequals(token, "Register Number") || core::iequals(token, "username") ||
+           core::iequals(token, "Karunya Mail") || core::iequals(token, "email") ||
+           core::iequals(token, "studentId") || core::iequals(token, "Roll No") ||
+           core::iequals(token, "student_id") || core::iequals(token, "reg_no") ||
+           core::iequals(token, "studentName") || core::iequals(token, "name");
+}
+
 RosterPreviewResult SessionCoordinatorService::previewRosterImport(const core::ClassId& classId, const std::string& csvContentOrList, const std::string& requestingUserId, core::UserRole requestingRole) {
     RosterPreviewResult res;
     auto classOpt = db::DatabaseManager::instance().getClassById(classId);
@@ -602,19 +636,15 @@ RosterPreviewResult SessionCoordinatorService::previewRosterImport(const core::C
         std::string trimmed = trimString(line);
         if (trimmed.empty()) continue;
 
-        // Check CSV header
-        if (core::iequals(trimmed, "registrationNumber") || core::iequals(trimmed, "username") ||
-            core::iequals(trimmed, "Karunya Mail") || core::iequals(trimmed, "email") ||
-            core::iequals(trimmed, "studentId") || core::iequals(trimmed, "Register No")) {
+        auto fields = parseRosterCsvLine(trimmed);
+        if (fields.empty()) continue;
+
+        // Check if line or primary column is a CSV header
+        if (isRosterHeader(trimmed) || (!fields.empty() && isRosterHeader(fields[0]))) {
             continue;
         }
 
-        // If line has comma, take first column
-        std::string identifier = trimmed;
-        size_t commaPos = trimmed.find(',');
-        if (commaPos != std::string::npos) {
-            identifier = trimString(trimmed.substr(0, commaPos));
-        }
+        std::string identifier = fields[0];
         if (identifier.empty()) continue;
 
         res.totalRows++;

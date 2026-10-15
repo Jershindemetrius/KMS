@@ -53,6 +53,7 @@ namespace kms::tests {
     void testPhase6FacultyMonitoring();
     void testPhase7Layout();
     void testPhase9RemoteCommands();
+    void testPhase1Stability();
 #ifdef _WIN32
     void runWindowsThreadingLifecycleTests();
     void runWindowsRemoteInputClipboardTests();
@@ -93,7 +94,7 @@ int main(int argc, char* argv[]) {
         "binding", "agent", "secneg", "crossplatform", "apipaths",
         "apicontract", "offlinedb", "secbound", "bulk", "watchdog", "scale60",
         "frames304", "reconnect", "stress-screen", "stress-res",
-        "tls", "classmgmt", "hardening24", "phase3db", "phase4auth", "phase5admin", "phase6faculty", "phase7layout", "phase9remote", "winthread", "wininput",
+        "tls", "classmgmt", "hardening24", "phase3db", "phase4auth", "phase5admin", "phase6faculty", "phase7layout", "phase9remote", "phase1stability", "winthread", "wininput",
         "winproc", "winnet", "winsec", "winready", "winverify61",
         "winpilot7", "winphase8", "winphase10"
     };
@@ -242,6 +243,7 @@ int main(int argc, char* argv[]) {
         {"phase6faculty", []() { kms::tests::testPhase6FacultyMonitoring(); }},
         {"phase7layout", []() { kms::tests::testPhase7Layout(); }},
         {"phase9remote", []() { kms::tests::testPhase9RemoteCommands(); }},
+        {"phase1stability", []() { kms::tests::testPhase1Stability(); }},
 #ifdef _WIN32
         {"winthread", []() { kms::tests::runWindowsThreadingLifecycleTests(); }},
         {"wininput", []() { kms::tests::runWindowsRemoteInputClipboardTests(); }},

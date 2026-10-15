@@ -248,6 +248,16 @@ size_t FrameRefreshManager::cachedCount() const {
 
 void FrameRefreshManager::schedulerLoop() {
     while (m_running) {
+        if (!KmsApiClient::instance().isAuthenticated()) {
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                while (!m_requestQueue.empty()) m_requestQueue.pop();
+                m_pendingKeys.clear();
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            continue;
+        }
+
         int64_t now = getCurrentTimeMs();
         std::vector<FrameRequest> newRequests;
 
@@ -381,6 +391,8 @@ void FrameRefreshManager::processRequest(const FrameRequest& req) {
         } else if (res.statusCode == 401) {
             it->second.state = FrameState::Error;
             it->second.statusText = "UNAUTHORIZED (401)";
+            while (!m_requestQueue.empty()) m_requestQueue.pop();
+            m_pendingKeys.clear();
         } else if (res.statusCode == 403) {
             it->second.state = FrameState::Error;
             it->second.statusText = "FORBIDDEN (403)";

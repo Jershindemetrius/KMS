@@ -75,6 +75,16 @@ void HttpRouter::addRoute(HttpMethod method, const std::string& path, HttpHandle
         }
         m_exactRoutes[method][path] = handler;
     } else {
+        for (const auto& existing : m_parameterizedRoutes) {
+            if (existing.method == method && existing.path == path) {
+                std::fprintf(stderr,
+                    "[KMS][FATAL] Duplicate parameterized route registration: method=%d path=%s. "
+                    "Refusing to shadow the existing handler.\n",
+                    static_cast<int>(method), path.c_str());
+                std::fflush(stderr);
+                throw std::runtime_error(std::string("Duplicate route registration: ") + path);
+            }
+        }
         m_parameterizedRoutes.push_back(entry);
     }
     m_routes.push_back(std::move(entry));

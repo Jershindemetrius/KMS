@@ -130,6 +130,7 @@ core::Result<ImportSummary> BulkImportService::importFacultyCsv(const std::strin
         u.department = "Computer Science & Engineering";
         u.employeeId = row.email;
         u.isActive = true;
+        u.mustChangePassword = true;
 
         auto createRes = AuthService::instance().createUser(u);
         if (createRes.isOk()) {
@@ -270,6 +271,7 @@ core::Result<ImportSummary> BulkImportService::importStudentCsv(const std::strin
         u.role = core::UserRole::Student;
         u.department = "Computer Science & Engineering";
         u.isActive = true;
+        u.mustChangePassword = true;
 
         auto createRes = AuthService::instance().createUser(u);
         bool success = createRes.isOk();
@@ -432,6 +434,7 @@ core::Result<ImportSummary> BulkImportService::importUsersFromCsv(const std::str
         u.role = role;
         u.isActive = true;
         u.department = row.dept;
+        u.mustChangePassword = true;
 
         if (role == core::UserRole::Student) {
             u.registrationNumber = row.regId.empty() ? row.username : row.regId;

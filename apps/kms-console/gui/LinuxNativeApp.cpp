@@ -176,6 +176,10 @@ public:
         XMapWindow(m_display, m_window);
 
         // Real initial data populate
+        KmsApiClient::instance().setSessionExpiredCallback([this]() {
+            checkSessionExpiry();
+            markDirty();
+        });
         kms::console::api::FrameRefreshManager::instance().start();
         refreshData();
 
@@ -771,6 +775,12 @@ private:
                 KmsApiClient::instance().clearAuth();
                 m_loginErrorMessage = !auth.isActive ? "Account disabled by administrator."
                                                      : "Your account has no supported KMS role.";
+                markDirty();
+                return;
+            }
+            if (auth.mustChangePassword) {
+                KmsApiClient::instance().clearAuth();
+                m_loginErrorMessage = "Password change required before accessing KMS. Please update password.";
                 markDirty();
                 return;
             }

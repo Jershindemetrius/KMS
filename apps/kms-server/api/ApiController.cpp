@@ -111,6 +111,8 @@ static std::optional<std::pair<std::string, core::UserRole>> resolveStreamIdenti
 using SessionOpt = std::optional<ActiveSession>;
 static std::optional<HttpResponse> denyUnlessAdmin(const SessionOpt& sess) {
     if (!sess) return HttpResponse::error(401, "Unauthorized: authentication required");
+    if (sess->mustChangePassword)
+        return HttpResponse::error(403, "Forbidden: Password change required before accessing system resources");
     if (sess->role != core::UserRole::Admin)
         return HttpResponse::error(403, "Forbidden: Admin privileges required");
     return std::nullopt;
@@ -118,6 +120,8 @@ static std::optional<HttpResponse> denyUnlessAdmin(const SessionOpt& sess) {
 // Staff = Admin or Faculty (faculty monitoring, remote control, class roster).
 static std::optional<HttpResponse> denyUnlessStaff(const SessionOpt& sess) {
     if (!sess) return HttpResponse::error(401, "Unauthorized: authentication required");
+    if (sess->mustChangePassword)
+        return HttpResponse::error(403, "Forbidden: Password change required before accessing system resources");
     if (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)
         return HttpResponse::error(403, "Forbidden: Admin or Faculty privileges required");
     return std::nullopt;
@@ -228,6 +232,33 @@ static std::string provisionDeviceFromUserDetails(const core::UserRecord& u, con
 }
 
 void ApiController::registerRoutes(HttpRouter& router) {
+    // Phase 1 (Workstream B): Global enforcement of forced password rotation.
+    // If a request carries a valid Bearer token for an account with mustChangePassword=true,
+    // all endpoints are blocked with 403 Forbidden except password rotation, logout, and self status inspection.
+    router.addMiddleware([](const HttpRequest& req) -> std::optional<HttpResponse> {
+        std::string token = req.getBearerToken();
+        if (token.empty()) {
+            return std::nullopt;
+        }
+
+        if (req.path == "/api/v1/auth/change-password" ||
+            req.path == "/api/v1/auth/logout" ||
+            req.path == "/api/v1/auth/me" ||
+            req.path == "/api/v1/health") {
+            return std::nullopt;
+        }
+
+        auto sess = AuthService::instance().validateToken(token);
+        if (sess && sess->mustChangePassword) {
+            core::json::Value errObj(core::json::Object{});
+            errObj["error"] = "Password change required before accessing system resources";
+            errObj["mustChangePassword"] = true;
+            return HttpResponse::json(403, errObj);
+        }
+
+        return std::nullopt;
+    });
+
     // 1. Health Status
     router.get("/api/v1/health", [](const HttpRequest&) {
         core::json::Value val(core::json::Object{});
@@ -1513,6 +1544,15 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         std::string classId = req.getPathParam("id");
+        auto clsOpt = SessionCoordinatorService::instance().getClassById(classId);
+        if (!clsOpt) {
+            return HttpResponse::error(404, "Class not found: " + classId);
+        }
+        if (sess->role == core::UserRole::Faculty &&
+            clsOpt->assignedFacultyId != sess->userId &&
+            !core::iequals(clsOpt->assignedFacultyEmail, sess->email)) {
+            return HttpResponse::error(403, "Forbidden: faculty may only import rosters for their own classes");
+        }
         std::vector<std::string> validIds;
         // Preview breakdown for CSV-sourced imports (empty for id lists).
         size_t pvTotal = 0, pvValid = 0, pvAssigned = 0, pvNotFound = 0;
@@ -1543,6 +1583,13 @@ void ApiController::registerRoutes(HttpRouter& router) {
                 pvInvalidRole = preview.invalidRoleCount; pvDuplicate = preview.duplicateCount;
                 pvInactive = preview.inactiveCount;
                 collectValid(preview);
+            } else if (body.hasKey("csvData")) {
+                auto preview = SessionCoordinatorService::instance().previewRosterImport(classId, body["csvData"].asString(), sess->userId, sess->role);
+                pvTotal = preview.totalRows; pvValid = preview.validCount;
+                pvAssigned = preview.alreadyAssignedCount; pvNotFound = preview.notFoundCount;
+                pvInvalidRole = preview.invalidRoleCount; pvDuplicate = preview.duplicateCount;
+                pvInactive = preview.inactiveCount;
+                collectValid(preview);
             }
         } else {
             auto preview = SessionCoordinatorService::instance().previewRosterImport(classId, req.body, sess->userId, sess->role);
@@ -1551,6 +1598,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
             pvInvalidRole = preview.invalidRoleCount; pvDuplicate = preview.duplicateCount;
             pvInactive = preview.inactiveCount;
             collectValid(preview);
+        }
+
+        if (validIds.empty() && pvTotal == 0) {
+            return HttpResponse::error(400, "Empty or invalid roster import payload");
         }
 
         auto commitRes = SessionCoordinatorService::instance().commitRosterImport(classId, validIds, sess->userId, sess->role);
@@ -2039,6 +2090,13 @@ void ApiController::registerRoutes(HttpRouter& router) {
         u.assignedClassName.clear();
         u.assignedDeviceId = requestedDeviceId;
         u.isActive = body.hasKey("isActive") ? body["isActive"].asBool(true) : true;
+        if (body.hasKey("mustChangePassword")) {
+            u.mustChangePassword = body["mustChangePassword"].asBool(true);
+        } else if (!temporaryPassword.empty()) {
+            u.mustChangePassword = true; // Auto-generated temporary password requires change
+        } else {
+            u.mustChangePassword = false;
+        }
 
         auto createRes = AuthService::instance().createUser(u);
         if (!createRes.isOk()) {
@@ -2114,6 +2172,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         resp["assignedClassName"] = u.assignedClassName;
         resp["assignedDeviceId"] = u.assignedDeviceId;
         resp["isActive"] = u.isActive;
+        resp["mustChangePassword"] = u.mustChangePassword;
         if (!temporaryPassword.empty()) {
             resp["temporaryPassword"] = temporaryPassword;
         }
@@ -2134,7 +2193,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         auto body = req.json();
-        std::string oldPwd = body["oldPassword"].asString();
+        std::string oldPwd = body.hasKey("oldPassword") ? body["oldPassword"].asString() : (body.hasKey("currentPassword") ? body["currentPassword"].asString() : "");
         std::string newPwd = body["newPassword"].asString();
 
         if (oldPwd.empty() || newPwd.empty()) {

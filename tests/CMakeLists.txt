@@ -32,6 +32,7 @@ add_executable(kms_unit_tests
     integration/test_phase4_auth_workflow.cpp
     integration/test_phase5_admin_workflow.cpp
     integration/test_phase6_faculty_monitoring.cpp
+    integration/test_phase1_stability.cpp
     ../apps/kms-server/http/HttpRequest.hpp
     ../apps/kms-server/http/HttpResponse.hpp
     ../apps/kms-server/http/HttpRouter.hpp

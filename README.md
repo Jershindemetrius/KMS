@@ -1773,57 +1773,105 @@ For production PostgreSQL deployment:
 
 ---
 
-# 53. Build
+# 53. Build & Execution
 
 From the repository root:
 
 ```bash
+# Clean previous build directory if necessary
 rm -rf build
 
+# Configure with CMake (specify PostgreSQL paths if not in default system paths)
 cmake -S . -B build \
-    -DCMAKE_BUILD_TYPE=Debug
+    -DCMAKE_BUILD_TYPE=Release \
+    -DPostgreSQL_ROOT=/opt/homebrew/opt/postgresql@14
 
-cmake --build build -j2
+# Build all targets in parallel
+cmake --build build -j8
 ```
 
-Expected targets include:
-
+Targets built:
 ```text
-kms_core
-kms_database
-kms_platform
-kms-server
-kms-console
-kms-agent
+kms_core            - Core domain, crypto, networking, types & JSON serialization
+kms_platform        - Platform abstractions (Win32, macOS, Linux X11/GTK)
+kms_database        - Dual-storage engine (PostgreSQL 14 client + JSON fallback)
+kms-server          - Headless REST/WebSocket server & coordinator
+kms-agent           - Lab PC background monitoring agent
+kms-console         - Desktop management GUI
+kms-certgen         - TLS certificate generator for local pilots
+kms_unit_tests      - Full automated test suite (32 suites)
 ```
-
-The exact target list may change as development continues.
 
 ---
 
 # 54. Testing
 
-Run the complete test suite:
+Run the complete test suite directly:
 
 ```bash
+# Run all 32 suites with full logging
+./build/tests/kms_unit_tests
+
+# List all available test suites
+./build/tests/kms_unit_tests --list-suites
+
+# Run a specific suite (e.g., Phase 1 stability tests)
+./build/tests/kms_unit_tests --suite=phase1stability
+
+# Run through CTest
 ctest --test-dir build --output-on-failure
 ```
 
-Unit tests should cover:
+---
 
-* Authentication
-* Device identity
-* Device assignment
-* Device transfer
-* Device revocation
-* Student assignment
-* Faculty assignment
-* Class management
-* Session management
-* Authorization
-* Screen authorization
-* Database consistency
-* API contracts
+# 54.1 Database Initialization & Migrations (PostgreSQL 14)
+
+KMS supports an offline JSON file database for zero-dependency standalone pilots, and PostgreSQL 14+ for production lab deployments.
+
+To initialize a PostgreSQL database for KMS:
+
+```bash
+# 1. Connect to PostgreSQL and create database
+psql -U postgres -h 127.0.0.1 -c "CREATE DATABASE kms_db;"
+
+# 2. Apply migrations in sequential order
+psql -U postgres -h 127.0.0.1 -d kms_db -f database/migrations/001_initial_schema.sql
+psql -U postgres -h 127.0.0.1 -d kms_db -f database/migrations/002_soft_delete_unique_partial_indexes.sql
+psql -U postgres -h 127.0.0.1 -d kms_db -f database/migrations/003_repair_missing_schema_objects.sql
+
+# 3. Apply initial seed data (admin, courses, classes)
+psql -U postgres -h 127.0.0.1 -d kms_db -f database/seeds/001_seed_initial_data.sql
+```
+
+The database configuration can be customized via environment variables:
+```bash
+export KMS_DB_HOST="127.0.0.1"
+export KMS_DB_PORT="5432"
+export KMS_DB_NAME="kms_db"
+export KMS_DB_USER="postgres"
+export KMS_DB_PASSWORD="your_password"
+```
+
+---
+
+# 54.2 Phase 1 Core Stability Workflows
+
+### CSV Roster Import
+* **Endpoint:** `POST /api/v1/classes/:id/roster/import`
+* **Supported Payload:** JSON body containing `csv` or `csvData` field, or direct `text/csv` raw body.
+* **Header Support:** Flexible multi-column header detection (`Register No`, `Roll No`, `Name`, `Email`, `studentId`).
+* **Authorization:** Faculty accounts may only import rosters for classes they own (`assignedFacultyId == requestingUserId`). Unauthorized attempts return `403 Forbidden`. Non-existent classes return `404 Not Found`. Empty or whitespace payloads return `400 Bad Request`.
+
+### Password Initialization & Forced Rotation
+* **Temporary Passwords:** Accounts created without an explicit password or via bulk CSV import automatically have `mustChangePassword = true`.
+* **API Enforcement:** Users with `mustChangePassword = true` cannot access protected API endpoints (`/api/v1/classes`, `/devices`, etc.) and receive `403 Forbidden` (`FORCED_PASSWORD_CHANGE_REQUIRED`). They are restricted to `/api/v1/auth/change-password`, `/auth/logout`, and `/auth/me`.
+* **Session Invalidation:** Rotating a password via `/api/v1/auth/change-password` invalidates all prior sessions for that user. The user must re-authenticate with their new permanent password.
+* **Console GUI:** If forced password change is dismissed or cancelled on the console, the user is logged out immediately and returned to the login screen.
+
+### Session Expiry Handling
+* **Callback Dispatch:** When `KmsApiClient` encounters an HTTP 401 response on any token-bearing request, it immediately fires the `SessionExpiredCallback`.
+* **Telemetry Guard:** `FrameRefreshManager` stops ongoing worker fetches and drains pending request queues upon 401, preventing retry storms.
+* **GUI Navigation:** Native consoles (Windows, Linux, macOS) capture the session expiration event, clear local authentication state, and return cleanly to the login prompt.
 
 ---
 

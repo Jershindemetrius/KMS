@@ -365,6 +365,8 @@ public:
     // Phase 2 (KMS-D-005): true once per 401-answered request made with a
     // token (i.e. the session died server-side). GUI consumes it to force logout.
     [[nodiscard]] bool consumeSessionExpired();
+    using SessionExpiredCallback = std::function<void()>;
+    void setSessionExpiredCallback(SessionExpiredCallback cb);
     // Remote Takeover: per-device input injection (POST /api/v1/devices/:id/input).
     // Coordinates are normalized 0..10000 relative to the displayed frame.
     [[nodiscard]] core::Result<void> sendRemoteMouseMove(const std::string& deviceId, int x, int y);
@@ -417,6 +419,7 @@ private:
     mutable bool m_allowSelfSigned{false};
     // Phase 2 (KMS-D-005): set when a request carrying a token gets HTTP 401.
     mutable bool m_sessionExpired{false};
+    mutable SessionExpiredCallback m_sessionExpiredCallback;
 };
 
 } // namespace kms::console::api

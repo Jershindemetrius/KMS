@@ -1189,6 +1189,18 @@ enum class ServerState {
         [self setNeedsDisplay:YES];
         return;
     }
+
+    NSNumber *mcp = userRecord[@"mustChangePassword"];
+    if (mcp && [mcp boolValue]) {
+        self->m_loginErrorMessage = "Password change required before accessing KMS. Please update password.";
+        [[MacKmsApiClient sharedClient] clearAuth];
+        self->m_isAuthenticated = NO;
+        [self.passwordField setStringValue:@""];
+        [self updateControlsVisibility];
+        [self setNeedsDisplay:YES];
+        return;
+    }
+
     // Only reached with a server-authenticated record.
     self->m_isAuthenticated = YES;
     NSString *em = userRecord[@"email"];
