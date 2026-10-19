@@ -917,8 +917,13 @@ size_t DeviceRegistryService::sweepOfflineDevices(std::chrono::seconds timeout) 
 
 // BUG-011: Helper to enforce alias cap (called after any alias insertion)
 void DeviceRegistryService::enforceAliasCap() {
-    // Cap alias map size to 100 entries max
-    while (m_frameAliasMap.size() > 100) {
+    // Alias entries are cheap (two small map nodes each): size the cap for a
+    // full 60-workstation lab where each device carries a UUID + hostname +
+    // IP + several MAC aliases (~8 per device => ~480). LRU eviction below
+    // keeps only the coldest aliases out; the old 100-entry cap thrashed
+    // live aliases and forced repeated O(n) registry scans on every fetch.
+    static constexpr size_t kMaxFrameAliases = 1024;
+    while (m_frameAliasMap.size() > kMaxFrameAliases) {
         auto oldest = m_frameAliasTimestamp.begin();
         for (auto it = m_frameAliasTimestamp.begin(); it != m_frameAliasTimestamp.end(); ++it) {
             if (it->second < oldest->second) {

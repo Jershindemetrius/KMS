@@ -267,12 +267,18 @@ void testApiContractAndAuthorization() {
         KMS_TEST_CHECK(admin.request("GET", "/api/v1/devices/assigned").statusCode == 200, "admin assigned -> 200");
         KMS_TEST_CHECK(admin.request("GET", "/api/v1/devices/grid").statusCode == 200, "admin grid -> 200");
         KMS_TEST_CHECK(student.request("GET", "/api/v1/devices/available").statusCode == 403, "student available -> 403");
-        // Grid is intentionally session-scoped, not role-scoped (any valid
-        // session or device token may read thumbnails; per-device frames are
-        // still ownership-checked). Documented, not a hole.
+        // Grid is user-session scoped: any authenticated role may read fleet
+        // thumbnails (per-device frames stay ownership-checked), but a bare
+        // device token must never enumerate the whole lab.
         KMS_TEST_CHECK(student.request("GET", "/api/v1/devices/grid").statusCode == 200, "student grid -> 200 by design");
         KMS_TEST_CHECK(anon.request("GET", "/api/v1/devices/grid").statusCode == 401, "anon grid -> 401");
-        std::cout << "  [ok] device inventory matrix (grid open-by-design documented)\n";
+        {
+            std::string devReq = "GET /api/v1/devices/grid HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Device-Token: " + devTok1 + "\r\nConnection: close\r\n\r\n";
+            std::string devRaw = ctrtRawHttp("127.0.0.1", port, devReq);
+            KMS_TEST_CHECK(ctrtStatusLine(devRaw).find("401") != std::string::npos,
+                std::string("device-token grid must be 401, got: ") + ctrtStatusLine(devRaw));
+        }
+        std::cout << "  [ok] device inventory matrix (grid user-session scoped)\n";
     }
 
     // --- 4. Faculty cross-class isolation (KMS-D-006 + ownership) ---

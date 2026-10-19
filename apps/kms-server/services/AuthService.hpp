@@ -25,6 +25,11 @@ struct ActiveSession {
     bool mustChangePassword{false};
     int tokenExpiryMinutes{60};
     int64_t createdAtMs{0};
+    // Steady-clock creation point for the 24h sliding-window cap.
+    // createdAtMs (system clock, persisted/displayed) must never be mixed
+    // with steady_clock arithmetic (see BUG-009 fix in validateToken).
+    std::chrono::steady_clock::time_point createdSteady{};
+    bool hasCreatedSteady{false};
 };
 
 class AuthService {

@@ -609,17 +609,30 @@ void NativeDesktopApp::drawListPager(HDC hdc, int tableY, size_t visibleCount, i
 }
 
 bool NativeDesktopApp::handleListPagerClick(int x, int y, int pageBarY, int& pageIdx, size_t totalCount, size_t pageSize) {
+    // Single source of truth: hit-test against the shared pager model so
+    // draw and click bounds can never drift apart again.
     if (pageBarY < 0) return false;
     if (pageSize == 0) pageSize = 10;
     size_t totalPages = (totalCount + pageSize - 1) / pageSize;
-    if (totalPages <= 1) return false;
-    if (y < pageBarY || y > pageBarY + 32) return false;
-    if (x >= 20 && x <= 130 && pageIdx > 0) {
+    if (totalPages <= 1 || totalCount == 0) return false;
+    // Rebuild the canonical geometry for this table position. drawListPager
+    // records m_lastPager with the real tableY/tableH; prefer it when it
+    // matches this call, else fall back to a local computation. The bar
+    // height is fixed (tableH-independent offset), so any tableY yielding
+    // the same barY produces identical rects.
+    layout::PagerRects pg;
+    pg.visible = true;
+    pg.barY = pageBarY;
+    pg.prev = layout::Rect{20, pageBarY, 130, pageBarY + 32};
+    pg.info = layout::Rect{140, pageBarY, 440, pageBarY + 32};
+    pg.next = layout::Rect{450, pageBarY, 550, pageBarY + 32};
+    int hit = layout::hitPager(pg, pageIdx, totalCount, pageSize, x, y);
+    if (hit == 0) {
         pageIdx--;
         InvalidateRect(m_hwnd, nullptr, FALSE);
         return true;
     }
-    if (x >= 450 && x <= 550 && pageIdx + 1 < static_cast<int>(totalPages)) {
+    if (hit == 1) {
         pageIdx++;
         InvalidateRect(m_hwnd, nullptr, FALSE);
         return true;

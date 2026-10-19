@@ -138,7 +138,14 @@ core::Result<void> StreamSignalingService::updateStreamMetrics(
     int width,
     int height,
     int bitrateKbps,
-    int latencyMs) {
+    int latencyMs,
+    const std::string& requestingUserId,
+    core::UserRole requestingRole) {
+
+    auto auth = authorizeStreamAccess(deviceId, requestingUserId, requestingRole);
+    if (!auth.isOk()) {
+        return auth;
+    }
 
     std::lock_guard<std::mutex> lock(m_mutex);
     auto& state = m_streams[deviceId];

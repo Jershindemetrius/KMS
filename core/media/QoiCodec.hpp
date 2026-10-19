@@ -174,16 +174,17 @@ inline std::vector<uint8_t> decodeQoi(const uint8_t* data, size_t size, int& out
     QoiRgba px = {0, 0, 0, 255};
     size_t p = 14;
     size_t pxPos = 0;
+    bool truncated = false;
 
     while (pxPos < pixelCount && p < size) {
         uint8_t b1 = data[p++];
         if (b1 == QOI_OP_RGB) {
-            if (p + 3 > size) break;
+            if (p + 3 > size) { truncated = true; break; }
             px.r = data[p++];
             px.g = data[p++];
             px.b = data[p++];
         } else if (b1 == QOI_OP_RGBA) {
-            if (p + 4 > size) break;
+            if (p + 4 > size) { truncated = true; break; }
             px.r = data[p++];
             px.g = data[p++];
             px.b = data[p++];
@@ -195,7 +196,7 @@ inline std::vector<uint8_t> decodeQoi(const uint8_t* data, size_t size, int& out
             px.g = static_cast<uint8_t>(px.g + ((b1 >> 2) & 0x03) - 2);
             px.b = static_cast<uint8_t>(px.b + (b1 & 0x03) - 2);
         } else if ((b1 & QOI_MASK_2) == QOI_OP_LUMA) {
-            if (p >= size) break;
+            if (p >= size) { truncated = true; break; }
             uint8_t b2 = data[p++];
             int vg = (b1 & 0x3f) - 32;
             px.r = static_cast<uint8_t>(px.r + vg - 8 + ((b2 >> 4) & 0x0f));
@@ -235,6 +236,13 @@ inline std::vector<uint8_t> decodeQoi(const uint8_t* data, size_t size, int& out
         pxPos++;
     }
 
+    // Truncated/corrupt payloads must fail loudly so callers can return 400
+    // instead of rendering a half-black frame (zero-filled tail).
+    if (truncated || pxPos < pixelCount) {
+        outW = 0;
+        outH = 0;
+        return {};
+    }
     return pixels;
 }
 

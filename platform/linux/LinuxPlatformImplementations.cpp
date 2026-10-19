@@ -2,6 +2,7 @@
 #include "core/logging/Logger.hpp"
 #include <chrono>
 #include <cstdlib>
+#include <future>
 #include <sstream>
 #include <fstream>
 #include <algorithm>
@@ -62,9 +63,9 @@ core::Result<void> LinuxScreenCapture::startCapture(int targetFps, int targetWid
 
     if (m_isCapturing) stopCapture();
 
-    m_targetFps.store((targetFps > 0) ? targetFps : 2);
-    m_targetWidth.store((targetWidth > 0) ? targetWidth : 1280);
-    m_targetHeight.store((targetHeight > 0) ? targetHeight : 720);
+    m_targetFps.store((targetFps < 1) ? 1 : ((targetFps > 30) ? 30 : targetFps));
+    m_targetWidth.store((targetWidth < 160) ? 160 : ((targetWidth > 1920) ? 1920 : targetWidth));
+    m_targetHeight.store((targetHeight < 144) ? 144 : ((targetHeight > 1080) ? 1080 : targetHeight));
     m_stopRequested = false;
     m_isCapturing = true;
 
@@ -79,7 +80,14 @@ void LinuxScreenCapture::stopCapture() {
     m_stopRequested = true;
     m_isCapturing = false;
     if (m_workerThread.joinable()) {
-        m_workerThread.join();
+        // Bounded join: the worker sleeps in short interruptible slices (see
+        // captureWorker), so it exits promptly. Never hang teardown forever
+        // on a wedged X server round-trip.
+        auto joinFuture = std::async(std::launch::async, [this]() { m_workerThread.join(); });
+        if (joinFuture.wait_for(std::chrono::seconds(5)) == std::future_status::timeout) {
+            m_workerThread.detach();
+            core::Logger::instance().warn("LinuxScreenCapture worker did not exit within 5s; detached to avoid hanging shutdown");
+        }
     }
 }
 
@@ -167,7 +175,14 @@ void LinuxScreenCapture::captureWorker() {
 
         auto elapsed = duration_cast<milliseconds>(steady_clock::now() - startTime);
         if (elapsed < frameInterval) {
-            std::this_thread::sleep_for(frameInterval - elapsed);
+            // Interruptible sleep: wake every 50ms so stopCapture() takes
+            // effect promptly even at 1 FPS (1000ms frame interval).
+            auto remaining = frameInterval - elapsed;
+            while (remaining > milliseconds(0) && !m_stopRequested) {
+                auto slice = (remaining > milliseconds(50)) ? milliseconds(50) : remaining;
+                std::this_thread::sleep_for(slice);
+                remaining -= slice;
+            }
         }
     }
 

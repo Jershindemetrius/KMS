@@ -419,7 +419,7 @@ SubprocessResult runWorkerSubprocess(const std::string& scenario,
         DWORD bytesAvail = 0;
         if (PeekNamedPipe(hRead, NULL, 0, NULL, &bytesAvail, NULL) && bytesAvail > 0) {
             DWORD bytesRead = 0;
-            DWORD toRead = min(bytesAvail, static_cast<DWORD>(sizeof(buffer) - 1));
+            DWORD toRead = (std::min)(bytesAvail, static_cast<DWORD>(sizeof(buffer) - 1));
             if (ReadFile(hRead, buffer, toRead, &bytesRead, NULL) && bytesRead > 0) {
                 if (output.size() < kMaxOutputCapture) {
                     size_t toAppend = std::min(static_cast<size_t>(bytesRead), kMaxOutputCapture - output.size());
@@ -452,7 +452,7 @@ SubprocessResult runWorkerSubprocess(const std::string& scenario,
         DWORD bytesAvail = 0;
         while (PeekNamedPipe(hRead, NULL, 0, NULL, &bytesAvail, NULL) && bytesAvail > 0) {
             DWORD bytesRead = 0;
-            DWORD toRead = min(bytesAvail, static_cast<DWORD>(sizeof(buffer) - 1));
+            DWORD toRead = (std::min)(bytesAvail, static_cast<DWORD>(sizeof(buffer) - 1));
             if (ReadFile(hRead, buffer, toRead, &bytesRead, NULL) && bytesRead > 0) {
                 if (output.size() < kMaxOutputCapture) {
                     size_t toAppend = std::min(static_cast<size_t>(bytesRead), kMaxOutputCapture - output.size());

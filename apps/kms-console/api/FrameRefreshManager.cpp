@@ -141,6 +141,11 @@ std::optional<CachedFrame> FrameRefreshManager::getCachedFrame(const std::string
         int64_t refTime = (frame.timestampMs > 0) ? frame.timestampMs : frame.lastFetchedMs;
         frame.ageMs = (refTime > 0) ? (now - refTime) : 999999;
 
+        if (frame.state == FrameState::Error) {
+            // Auth/permission failures are sticky until the next fetch
+            // resolves them; freshness must not mask them as LIVE.
+            return frame;
+        }
         if (frame.data.empty()) {
             frame.state = FrameState::Offline;
             if (frame.statusText.empty()) {
@@ -170,6 +175,10 @@ std::vector<CachedFrame> FrameRefreshManager::getAllCachedFrames() const {
         int64_t refTime = (frame.timestampMs > 0) ? frame.timestampMs : frame.lastFetchedMs;
         frame.ageMs = (refTime > 0) ? (now - refTime) : 999999;
 
+        if (frame.state == FrameState::Error) {
+            result.push_back(frame);
+            continue;
+        }
         if (frame.data.empty()) {
             frame.state = FrameState::Offline;
             if (frame.statusText.empty()) {
@@ -253,6 +262,11 @@ void FrameRefreshManager::schedulerLoop() {
                 std::lock_guard<std::mutex> lock(m_mutex);
                 while (!m_requestQueue.empty()) m_requestQueue.pop();
                 m_pendingKeys.clear();
+                // Release stale in-flight flags so post-login scheduling
+                // resumes immediately instead of starving on dead requests.
+                for (auto& kv : m_cache) {
+                    kv.second.requestInFlight = false;
+                }
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
             continue;
@@ -378,6 +392,8 @@ void FrameRefreshManager::processRequest(const FrameRequest& req) {
             it->second.lastFetchedMs = getCurrentTimeMs();
             it->second.state = FrameState::Live;
             it->second.statusText = "LIVE";
+            it->second.consecutiveNotFound = 0;
+            it->second.consecutiveTransportError = 0;
             m_hasNewFrames = true;
         } else if (res.statusCode == 304) {
             it->second.lastFetchedMs = getCurrentTimeMs();
@@ -388,22 +404,40 @@ void FrameRefreshManager::processRequest(const FrameRequest& req) {
                 it->second.state = FrameState::Live;
                 it->second.statusText = "LIVE";
             }
+            it->second.consecutiveNotFound = 0;
+            it->second.consecutiveTransportError = 0;
         } else if (res.statusCode == 401) {
             it->second.state = FrameState::Error;
             it->second.statusText = "UNAUTHORIZED (401)";
             while (!m_requestQueue.empty()) m_requestQueue.pop();
             m_pendingKeys.clear();
+            // Auth is dead: release every in-flight flag so a later re-login
+            // can schedule fresh fetches instead of starving on stale flags.
+            for (auto& kv : m_cache) {
+                kv.second.requestInFlight = false;
+            }
         } else if (res.statusCode == 403) {
             it->second.state = FrameState::Error;
             it->second.statusText = "FORBIDDEN (403)";
         } else if (res.statusCode == 404) {
+            it->second.consecutiveTransportError = 0;
             if (it->second.data.empty()) {
                 it->second.state = FrameState::Offline;
                 it->second.statusText = "NO FRAME YET";
+            } else if (++it->second.consecutiveNotFound >= 5) {
+                // Frame went away server-side (evicted/expired): after a
+                // sustained run of 404s the device is effectively offline.
+                it->second.state = FrameState::Offline;
+                it->second.statusText = "OFFLINE";
             }
         } else if (res.statusCode == 0) {
-            it->second.state = FrameState::Offline;
-            it->second.statusText = "OFFLINE";
+            it->second.consecutiveNotFound = 0;
+            // Debounce single transport blips: keep the last known state
+            // until failures persist.
+            if (++it->second.consecutiveTransportError >= 3 || it->second.data.empty()) {
+                it->second.state = FrameState::Offline;
+                it->second.statusText = "OFFLINE";
+            }
         } else {
             it->second.state = FrameState::Error;
             it->second.statusText = "ERROR (" + std::to_string(res.statusCode) + ")";

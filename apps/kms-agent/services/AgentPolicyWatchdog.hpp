@@ -28,7 +28,9 @@ public:
     void setFrameHandler(FrameHandler handler);
 
     [[nodiscard]] bool isPolicyActive() const noexcept;
-    [[nodiscard]] const core::LabSessionPolicy& getCurrentPolicy() const noexcept;
+    // Returns a snapshot copy: the reference form would dangle past the
+    // mutex release, racing with applyPolicy on the heartbeat thread.
+    [[nodiscard]] core::LabSessionPolicy getCurrentPolicy() const;
 
 private:
     AgentPolicyWatchdog();

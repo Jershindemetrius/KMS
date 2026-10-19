@@ -375,7 +375,9 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
     session.clientIp = clientIp;
     session.tokenExpiryMinutes = expiryMin;
     session.createdAtMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
-    session.expiresAt = nowSteady + std::chrono::minutes(expiryMin);  // BUG-009: steady_clock-based expiry
+    session.createdSteady = nowSteady;
+    session.hasCreatedSteady = true;
+    session.expiresAt = nowSteady + std::chrono::minutes(expiryMin);
     session.mustChangePassword = foundUser->mustChangePassword;
 
     // Invalidate any expired sessions or older session for this user on the SAME device
@@ -420,11 +422,17 @@ std::optional<ActiveSession> AuthService::validateToken(const std::string& token
     }
 
     // Sliding window extension: extend by configured tokenExpiryMinutes,
-    // capped at maximum 24 hours from initial creation
+    // capped at maximum 24 hours from initial creation. The cap is computed
+    // on the steady clock (immune to wall-clock skew); createdAtMs is a
+    // system-clock display value and must not be mixed into steady arithmetic.
     int expiryMin = (it->second.tokenExpiryMinutes > 0) ? it->second.tokenExpiryMinutes : 60;
-    auto maxExpiry = std::chrono::steady_clock::time_point(std::chrono::milliseconds(it->second.createdAtMs)) + std::chrono::hours(24);
+    if (!it->second.hasCreatedSteady) {
+        it->second.createdSteady = now - std::chrono::minutes(expiryMin);
+        it->second.hasCreatedSteady = true;
+    }
+    auto maxExpiry = it->second.createdSteady + std::chrono::hours(24);
     auto candidate = now + std::chrono::minutes(expiryMin);
-    if (candidate > maxExpiry && it->second.createdAtMs > 0) {
+    if (candidate > maxExpiry) {
         it->second.expiresAt = maxExpiry;
     } else {
         it->second.expiresAt = candidate;
@@ -578,11 +586,21 @@ core::Result<void> AuthService::updateUser(const UserRecord& user) {
         return core::Result<void>::err("Failed to persist user update: " + dbRes.error());
     }
 
+    const std::string oldPasswordHash = it->second.passwordHash;
+    const core::UserRole oldRole = it->second.role;
+
     unindexUserLocked(it->second);
     it->second = updatedRecord;
     indexUserLocked(updatedRecord);
 
-    if (!updatedRecord.isActive) {
+    if (!updatedRecord.isActive ||
+        updatedRecord.passwordHash != oldPasswordHash ||
+        updatedRecord.role != oldRole) {
+        // Password rotation via the admin update path must kill sessions
+        // exactly like changePassword/adminResetPassword do (PUT /users/:id
+        // password edits previously bypassed invalidation). A role change
+        // (e.g. admin demotion) drops existing sessions so stale privilege
+        // sessions cannot survive the update.
         invalidateUserSessionsLocked(user.userId);
     }
 

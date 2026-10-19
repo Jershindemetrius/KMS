@@ -148,7 +148,7 @@ core::LabSessionPolicy AgentPolicyWatchdog::currentPolicy() const {
     return m_currentPolicy;
 }
 
-const core::LabSessionPolicy& AgentPolicyWatchdog::getCurrentPolicy() const noexcept {
+core::LabSessionPolicy AgentPolicyWatchdog::getCurrentPolicy() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_currentPolicy;
 }
@@ -191,10 +191,28 @@ void AgentPolicyWatchdog::watchdogLoop() {
                     core::Logger::instance().warn("Server heartbeat timeout (>15s) - maintaining fail-secure active restriction state.");
                     m_failSecureLogged = true;
                 }
-                // Re-affirm screen lock only if actively enabled in policy
-                if (m_currentPolicy.screenLock == core::PolicyPermission::Allow && m_sessionManager) {
+                // Snapshot under lock, re-affirm outside it: lockScreen can
+                // block on the OS, and holding m_mutex across it starves
+                // recordServerHeartbeat/applyPolicy into false timeouts.
+                core::LabSessionPolicy policyCopy = m_currentPolicy;
+                lock.unlock();
+                // Re-affirm the full restriction set, not just the screen
+                // lock, so clipboard/app rules cannot decay while offline.
+                if (policyCopy.screenLock == core::PolicyPermission::Allow && m_sessionManager) {
                     (void)m_sessionManager->lockScreen("Exam in progress - workstation locked in fail-secure mode");
                 }
+                if (policyCopy.clipboardAccess == core::PolicyPermission::Deny && m_clipboardControl) {
+                    (void)m_clipboardControl->lockClipboard();
+                }
+                if ((policyCopy.appSwitching == core::PolicyPermission::Deny ||
+                     !policyCopy.blockedProcessNames.empty() ||
+                     !policyCopy.allowedProcessNames.empty()) && m_appRestriction) {
+                    (void)m_appRestriction->applyRestrictions(
+                        policyCopy.blockedProcessNames,
+                        policyCopy.allowedProcessNames,
+                        policyCopy.appSwitching == core::PolicyPermission::Deny);
+                }
+                lock.lock();
             } else {
                 m_failSecureLogged = false;
             }

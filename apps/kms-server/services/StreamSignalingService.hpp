@@ -42,7 +42,9 @@ public:
         int width,
         int height,
         int bitrateKbps,
-        int latencyMs
+        int latencyMs,
+        const std::string& requestingUserId,
+        core::UserRole requestingRole
     );
 
     [[nodiscard]] std::optional<core::media::StreamSessionMetrics> getStreamMetrics(

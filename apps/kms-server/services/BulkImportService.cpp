@@ -194,6 +194,7 @@ core::Result<ImportSummary> BulkImportService::importStudentCsv(const std::strin
     std::vector<StagedStudent> staged;
     std::unordered_set<std::string> seenEmails;
     std::unordered_set<std::string> seenRegNos;
+    std::unordered_set<std::string> seenMacs;
 
     // Pass 1: Validation
     while (std::getline(stream, line)) {
@@ -244,7 +245,21 @@ core::Result<ImportSummary> BulkImportService::importStudentCsv(const std::strin
             continue;
         }
 
-        staged.push_back({lineNumber, email, regNo, password, mac, ipOrHost});
+        // Normalize MACs (AA-BB-CC / aabbcc -> AA:BB:CC form) and reject
+        // intra-batch duplicates so one workstation cannot be bound twice.
+        std::string normMac = core::normalizeMac(mac);
+        if (!mac.empty() && normMac.empty()) {
+            summary.failedCount++;
+            summary.errorMessages.push_back("Line " + std::to_string(lineNumber) + ": Invalid MAC address: " + mac);
+            continue;
+        }
+        if (!normMac.empty() && !seenMacs.insert(normMac).second) {
+            summary.failedCount++;
+            summary.errorMessages.push_back("Line " + std::to_string(lineNumber) + ": Duplicate MAC address within CSV batch: " + mac);
+            continue;
+        }
+
+        staged.push_back({lineNumber, email, regNo, password, normMac, ipOrHost});
     }
 
     if (summary.failedCount > 0) {
@@ -275,6 +290,7 @@ core::Result<ImportSummary> BulkImportService::importStudentCsv(const std::strin
 
         auto createRes = AuthService::instance().createUser(u);
         bool success = createRes.isOk();
+        std::string failureDetail = success ? "" : createRes.error();
         if (success) {
             createdUserIds.push_back(u.userId);
         } else {
@@ -290,6 +306,7 @@ core::Result<ImportSummary> BulkImportService::importStudentCsv(const std::strin
                 if (!row.ipOrHost.empty()) existing.ipOrHostname = row.ipOrHost;
                 auto updateRes = AuthService::instance().updateUser(existing);
                 success = updateRes.isOk();
+                if (!success) failureDetail = updateRes.error();
             }
         }
 
@@ -302,15 +319,16 @@ core::Result<ImportSummary> BulkImportService::importStudentCsv(const std::strin
             }
             summary.importedCount = 0;
             summary.failedCount = summary.totalRows;
-            summary.errorMessages.push_back("Line " + std::to_string(row.lineNum) + " (" + row.email + "): " + createRes.error() + ". Rolled back transaction.");
+            summary.errorMessages.push_back("Line " + std::to_string(row.lineNum) + " (" + row.email + "): " + failureDetail + ". Rolled back transaction.");
             return core::Result<ImportSummary>::ok(summary);
         }
 
         summary.importedCount++;
 
-        // Only register a device if a valid MAC address is explicitly provided in the CSV.
-        // Never auto-create phantom devices with fabricated fake IP addresses or fake MAC addresses.
-        if (!row.mac.empty() && row.mac.find(':') != std::string::npos) {
+        // Only register a device if a validated, normalized MAC is present
+        // (validation pass above guarantees normMac is well-formed here).
+        // The device is bound to the student so the roster shows ownership.
+        if (!row.mac.empty()) {
             core::DeviceInfo dev;
             dev.deviceId = core::Uuid::generateV4();
             dev.hostname = !row.ipOrHost.empty() ? row.ipOrHost : ("LAB-" + row.regNo);
@@ -322,6 +340,8 @@ core::Result<ImportSummary> BulkImportService::importStudentCsv(const std::strin
             auto devRes = DeviceRegistryService::instance().registerOrUpdateDevice(dev);
             if (devRes.isOk()) {
                 createdDeviceIds.push_back(dev.deviceId);
+                // Bind the provisioned workstation to the imported student.
+                (void)DeviceRegistryService::instance().assignDeviceToUser(dev.deviceId, u.userId, std::string());
             }
         }
     }

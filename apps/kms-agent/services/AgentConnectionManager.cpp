@@ -407,6 +407,7 @@ AgentConnectionManager::AgentConnectionManager() {
                         policy.screenMonitoringHeight = h;
                     }
                     if (pObj.hasKey("clipboardAccess")) policy.clipboardAccess = (pObj["clipboardAccess"].asString() == "Deny") ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
+                    if (pObj.hasKey("remoteControl")) policy.remoteControl = (pObj["remoteControl"].asString() == "Allow") ? core::PolicyPermission::Allow : core::PolicyPermission::Deny;
                     if (pObj.hasKey("screenLock")) policy.screenLock = (pObj["screenLock"].asString() == "Allow") ? core::PolicyPermission::Allow : core::PolicyPermission::Deny;
                     if (pObj.hasKey("appSwitching")) policy.appSwitching = (pObj["appSwitching"].asString() == "Deny") ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
                     // Phase 9: replace (not append) process lists — appending
@@ -485,6 +486,19 @@ AgentConnectionManager::AgentConnectionManager() {
                                 finish(r.isOk() ? "EXECUTED" : "FAILED", r.isOk() ? "unlocked" : r.error().substr(0, 200));
                             } else { finish("FAILED", "no session manager"); }
                         } else if (action == "input") {
+                            // Defense in depth: the server gates takeover input
+                            // on session policy, but a stale/queued command must
+                            // not inject input into a restricted exam if the
+                            // active policy denies remote control. Outside an
+                            // active policy (ad-hoc support) input stays allowed.
+                            {
+                                auto activePolicy = AgentPolicyWatchdog::instance().getCurrentPolicy();
+                                if (AgentPolicyWatchdog::instance().isPolicyActive() &&
+                                    activePolicy.remoteControl == core::PolicyPermission::Deny) {
+                                    finish("REJECTED", "remote control denied by active lab policy");
+                                    continue;
+                                }
+                            }
                             // Faculty takeover input: coordinates arrive normalized
                             // 0..10000 relative to the displayed frame.
                             // Phase 9: strict validation — unknown button/state

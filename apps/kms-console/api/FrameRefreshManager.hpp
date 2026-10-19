@@ -40,6 +40,12 @@ struct CachedFrame {
     bool isOnline{false};
     bool isLocked{false};
     bool requestInFlight{false};
+    // Consecutive-failure counters for debounced offline transitions.
+    // 404 with cached data and transport errors (statusCode 0) must not
+    // flap Live->Offline on a single blip; Offline is declared only after
+    // a sustained run of failures. Reset on any successful (200/304) fetch.
+    int consecutiveNotFound{0};
+    int consecutiveTransportError{0};
     std::string statusText;
     int64_t ageMs{0};
 };

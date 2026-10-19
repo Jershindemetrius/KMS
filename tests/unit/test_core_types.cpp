@@ -10,6 +10,7 @@
 #include "core/commands/CommandTypes.hpp"
 #include "core/discovery/DiscoveryPacket.hpp"
 #include "core/monitoring/MonitoringTypes.hpp"
+#include "core/media/QoiCodec.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include <iostream>
 #include <cstdlib>
@@ -304,6 +305,39 @@ void testDatabasePersistence() {
     std::cout << "[PASS] testDatabasePersistence (100% disk persistence verified)" << std::endl;
 }
 
+void testQoiTruncationRejected() {
+    // 8x8 solid frame: encode, then verify round-trip and truncation guards.
+    const int w = 8, h = 8;
+    std::vector<uint8_t> bgra(static_cast<size_t>(w * h * 4), 0);
+    for (size_t i = 0; i < bgra.size(); i += 4) {
+        bgra[i + 0] = 10; bgra[i + 1] = 20; bgra[i + 2] = 30; bgra[i + 3] = 255;
+    }
+    auto encoded = core::media::encodeQoi(bgra.data(), w, h, true);
+    KMS_TEST_CHECK(!encoded.empty(), "encodeQoi solid frame");
+
+    int outW = 0, outH = 0;
+    auto decoded = core::media::decodeQoi(encoded.data(), encoded.size(), outW, outH, true);
+    KMS_TEST_CHECK(!decoded.empty(), "decodeQoi full payload");
+    KMS_TEST_CHECK(outW == w && outH == h, "decodeQoi dimensions");
+    KMS_TEST_CHECK(decoded.size() == bgra.size(), "decodeQoi byte size");
+
+    // Truncated payloads must fail loudly (empty + zero dims) so the server
+    // returns 400 instead of serving a half-black frame with a zero tail.
+    for (size_t cut : {size_t(1), encoded.size() / 2, encoded.size() - 1}) {
+        int tw = -1, th = -1;
+        auto bad = core::media::decodeQoi(encoded.data(), cut, tw, th, true);
+        KMS_TEST_CHECK(bad.empty(), "truncated QOI must decode empty");
+        KMS_TEST_CHECK(tw == 0 && th == 0, "truncated QOI must zero dimensions");
+    }
+    // Garbage bytes must not decode either.
+    {
+        std::vector<uint8_t> garbage = {'n', 'o', 't', 'q', 'o', 'i', 0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+        int gw = -1, gh = -1;
+        KMS_TEST_CHECK(core::media::decodeQoi(garbage.data(), garbage.size(), gw, gh, true).empty(), "non-QOI must decode empty");
+    }
+    std::cout << "[PASS] testQoiTruncationRejected" << std::endl;
+}
+
 void testCaseInsensitiveStringEquals() {
     KMS_TEST_CHECK(core::iequals("Karunya", "karunya"), "iequals Karunya");
     KMS_TEST_CHECK(core::iequals("ADMIN@KARUNYA.EDU", "admin@karunya.edu"), "iequals email");
@@ -325,8 +359,9 @@ void runAllTests() {
     testCommandsAndDiscovery();
     testDatabasePersistence();
     testCaseInsensitiveStringEquals();
+    testQoiTruncationRejected();
     std::cout << "========================================" << std::endl;
-    std::cout << "All KMS Core Unit Tests Passed! (9/9)" << std::endl;
+    std::cout << "All KMS Core Unit Tests Passed! (10/10)" << std::endl;
     std::cout << "========================================" << std::endl;
 }
 

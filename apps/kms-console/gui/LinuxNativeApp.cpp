@@ -1378,8 +1378,9 @@ private:
             std::string pageStr = "Page " + std::to_string(m_devicePageIndex + 1) + " of " + std::to_string(totalPages);
             drawString(145, pageBarY + 21, pageStr, getColor(71, 85, 105));
             if (m_devicePageIndex + 1 < static_cast<int>(totalPages)) {
-                drawRect(330, pageBarY, 110, 32, getColor(238, 242, 255), getColor(199, 210, 254));
-                drawString(350, pageBarY + 21, "Next >", cBlue);
+                // Shared pager model: Next at x 450-550 on every platform.
+                drawRect(450, pageBarY, 100, 32, getColor(238, 242, 255), getColor(199, 210, 254));
+                drawString(470, pageBarY + 21, "Next >", cBlue);
             }
         }
     }
@@ -2533,7 +2534,8 @@ private:
                             render();
                             return;
                         }
-                        if (x >= 330 && x <= 440 && m_devicePageIndex + 1 < static_cast<int>(totalPages)) {
+                        // Shared pager model: Next at x 450-550 on every platform.
+                        if (x >= 450 && x <= 550 && m_devicePageIndex + 1 < static_cast<int>(totalPages)) {
                             m_devicePageIndex++;
                             render();
                             return;

@@ -244,6 +244,27 @@ void testPhase4AuthWorkflow() {
         std::cout << "  [ok] expired/revoked sessions force re-login via one-shot flag\n";
     }
 
+    // --- 12b. Admin password edit (PUT /users/:id) invalidates sessions ---
+    {
+        KmsApiClient target("127.0.0.1", port);
+        KMS_TEST_CHECK(target.login("p4-fac@karunya.edu", "FacPass#1x").isOk(), "faculty login for pw-edit test");
+        auto fac = admin.getUserByEmail("p4-fac@karunya.edu");
+        KMS_TEST_CHECK(fac.isOk(), "fetch faculty id");
+        core::json::Value pwBody(core::json::Object{});
+        pwBody["password"] = "FacReset#2y";
+        auto putRes = admin.request("PUT", "/api/v1/users/" + fac.value().userId, pwBody.serialize());
+        KMS_TEST_CHECK(putRes.statusCode == 200, std::string("admin PUT password 200: ") + putRes.body);
+        auto probe = target.request("GET", "/api/v1/devices");
+        KMS_TEST_CHECK(probe.statusCode == 401, "stale session after admin password edit -> 401");
+        // Restore the known password for later sections.
+        core::json::Value restoreBody(core::json::Object{});
+        restoreBody["password"] = "FacPass#1x";
+        auto restoreRes = admin.request("PUT", "/api/v1/users/" + fac.value().userId, restoreBody.serialize());
+        KMS_TEST_CHECK(restoreRes.statusCode == 200, "admin PUT password restore 200");
+        KMS_TEST_CHECK(target.login("p4-fac@karunya.edu", "FacPass#1x").isOk(), "re-login with restored password");
+        std::cout << "  [ok] admin password edit invalidates live sessions\n";
+    }
+
     // --- 13. Role-specific navigation: permitted routes per authenticated role ---
     {
         KmsApiClient faculty("127.0.0.1", port);

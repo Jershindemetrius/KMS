@@ -2427,6 +2427,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
             }
         }
         auto setRes = services::DeviceRegistryService::instance().setDeviceStatus(deviceId, core::DeviceStatus::Online);
+        // Preserve an in-exam device's InSession marker: a manual unlock only
+        // queues the unlock command, it must not clobber exam membership.
+        if (setRes.isOk() && devOpt->status == core::DeviceStatus::InSession) {
+            (void)services::DeviceRegistryService::instance().setDeviceStatus(deviceId, core::DeviceStatus::InSession);
+        }
         if (!setRes.isOk()) {
             AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UNLOCK_DENIED", "FAILURE", setRes.error(), deviceId, req.clientIp);
             return HttpResponse::error(400, setRes.error());
@@ -3174,6 +3179,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (activeSess) {
             core::json::Value pObj(core::json::Object{});
             pObj["screenMonitoringEnabled"] = activeSess->policy.screenMonitoringEnabled;
+            pObj["screenMonitoringFps"] = activeSess->policy.screenMonitoringFps;
+            pObj["screenMonitoringWidth"] = activeSess->policy.screenMonitoringWidth;
+            pObj["screenMonitoringHeight"] = activeSess->policy.screenMonitoringHeight;
+            pObj["remoteControl"] = (activeSess->policy.remoteControl == core::PolicyPermission::Allow) ? "Allow" : "Deny";
             pObj["clipboardAccess"] = (activeSess->policy.clipboardAccess == core::PolicyPermission::Deny) ? "Deny" : "Allow";
             pObj["screenLock"] = (activeSess->policy.screenLock == core::PolicyPermission::Allow) ? "Allow" : "Deny";
             pObj["appSwitching"] = (activeSess->policy.appSwitching == core::PolicyPermission::Deny) ? "Deny" : "Allow";
@@ -3447,11 +3456,16 @@ void ApiController::registerRoutes(HttpRouter& router) {
         std::vector<uint8_t> bmp;
         int outW = frameW;
         int outH = frameH;
-        if (isThumb && frameW == 1280 && frameH == 720 && rawSize >= 1280 * 720 * 4) {
-            auto thumbBgra = core::media::downsampleBgra4x(rawPixels, 1280, 720);
-            bmp = core::media::wrapBmp(thumbBgra.data(), 320, 180);
-            outW = 320;
-            outH = 180;
+        if (isThumb && !isBmpPayload && frameW >= 320 && frameH >= 180 &&
+            frameW % 4 == 0 && frameH % 4 == 0 &&
+            static_cast<int64_t>(rawSize) >= static_cast<int64_t>(frameW) * frameH * 4) {
+            // Any capture size thumbnails to quarter resolution (1280x720 ->
+            // 320x180, 1920x1080 -> 480x270) so the monitoring grid never
+            // ships full-res frames as thumbnails.
+            auto thumbBgra = core::media::downsampleBgra4x(rawPixels, frameW, frameH);
+            bmp = core::media::wrapBmp(thumbBgra.data(), frameW / 4, frameH / 4);
+            outW = frameW / 4;
+            outH = frameH / 4;
         } else {
             if (frame.data.size() >= 54 && frame.data[0] == 'B' && frame.data[1] == 'M') {
                 bmp = frame.data;
@@ -3512,26 +3526,18 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
     // 23c. Devices Grid Endpoint: Thumbnail grid telemetry
     auto devicesGridHandler = [](const HttpRequest& req) {
-        std::string token = req.getHeader("x-device-token");
-        if (token.empty()) {
-            token = req.getBearerToken();
-        }
+        // The fleet grid exposes every workstation (hostname/IP/MAC/status).
+        // It requires an authenticated *user* session (faculty/admin/student
+        // dashboard scope); raw device tokens are bound to a single device
+        // and must never enumerate the whole lab if one station is breached.
+        std::string token = req.getBearerToken();
         if (token.empty()) {
             return HttpResponse::error(401, "Authentication required: token missing");
         }
 
         auto authUser = AuthService::instance().validateToken(token);
         if (!authUser) {
-            bool validDev = false;
-            for (const auto& d : DeviceRegistryService::instance().getAllDevices()) {
-                if (!d.authToken.empty() && core::security::CryptoUtils::constantTimeCompare(d.authToken, token)) {
-                    validDev = true;
-                    break;
-                }
-            }
-            if (!validDev) {
-                return HttpResponse::error(401, "Unauthorized access to device grid");
-            }
+            return HttpResponse::error(401, "Unauthorized access to device grid");
         }
 
         auto allDevs = DeviceRegistryService::instance().getAllDevices();
@@ -4858,8 +4864,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
         auto body = req.json();
         std::string classId = body["classId"].isString() ? body["classId"].asString() : "";
         // Legacy GUI fields (PolicyModel): lockScreens/blockUsb/restrictInternet.
+        // Missing keys default to false (no-op): an empty body must never
+        // lock every matched session by surprise. Consoles always send
+        // explicit values (see KmsApiClient::remoteEnforceRules).
         bool lockScreens = body.hasKey("lockScreens") ? body["lockScreens"].asBool(false)
-            : (body.hasKey("lock_screens") ? body["lock_screens"].asBool(false) : true);
+            : (body.hasKey("lock_screens") ? body["lock_screens"].asBool(false) : false);
         bool blockClipboard = body.hasKey("blockClipboard") ? body["blockClipboard"].asBool(false)
             : (body.hasKey("block_clipboard") ? body["block_clipboard"].asBool(false) : false);
         bool blockAppSwitch = body.hasKey("blockAppSwitching") ? body["blockAppSwitching"].asBool(false)
