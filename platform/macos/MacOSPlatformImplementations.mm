@@ -431,6 +431,23 @@ core::Result<void> MacOSAppRestriction::clearRestrictions() {
     return core::Result<void>::ok();
 }
 
+bool MacOSAppRestriction::administratorOverrideRelease() {
+    bool wasActive = m_isActive.load();
+    if (wasActive) {
+        m_stopRequested = true;
+        m_isActive = false;
+        if (m_workerThread.joinable()) {
+            m_workerThread.join();
+        }
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_blockedApps.clear();
+        m_allowedApps.clear();
+        m_blockAppSwitching = false;
+        core::Logger::instance().warn("Administrator override: all application restrictions forcefully released.");
+    }
+    return wasActive;
+}
+
 bool MacOSAppRestriction::isRestrictionActive() const noexcept { return m_isActive; }
 
 void MacOSAppRestriction::monitorWorker() {
@@ -446,12 +463,30 @@ void MacOSAppRestriction::monitorWorker() {
                 allowed = m_allowedApps;
             }
 
+            // Protected system apps that should never be terminated
+            static const std::vector<std::string> protectedApps = {
+                "Finder", "Dock", "WindowServer", "loginwindow",
+                "kernel_task", "launchd", "syslogd", "UserEventAgent",
+                "cfprefsd", "distnoted", "nsurlsessiond", "cloudd",
+                "kms-agent", "kms-server", "kms-console"
+            };
+
             for (NSRunningApplication *app in apps) {
                 if (app.terminated) continue;
                 NSString *name = app.localizedName;
                 NSString *bundleId = app.bundleIdentifier;
                 std::string appNameStr = name ? [name UTF8String] : "";
                 std::string bundleStr = bundleId ? [bundleId UTF8String] : "";
+
+                // Skip protected apps
+                bool isProtected = false;
+                for (const auto& p : protectedApps) {
+                    if (appNameStr.find(p) != std::string::npos) {
+                        isProtected = true;
+                        break;
+                    }
+                }
+                if (isProtected) continue;
 
                 bool terminate = false;
                 
@@ -478,9 +513,23 @@ void MacOSAppRestriction::monitorWorker() {
                 }
 
                 if (terminate) {
-                    [app terminate];
+                    // Try hiding first, then terminate if it comes back
+                    [app hide];
+                    // Give a brief moment to see if it hides gracefully
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    if (!app.isHidden) {
+                        [app terminate];
+                    }
                 }
             }
+            
+            // If app switching blocking is requested, we would use NSApplicationPresentationOptions
+            // but this requires the agent to be running as a GUI application in the user session.
+            // A root daemon cannot manipulate the user's NSApplication. If the agent runs as a
+            // LaunchAgent in the user session, it could call:
+            // [[NSApplication sharedApplication] setPresentationOptions:
+            //     NSApplicationPresentationDisableProcessSwitching | NSApplicationPresentationAutoHideDock];
+            // For now, we rely on the process monitoring above.
         }
 #endif
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -668,7 +717,28 @@ bool MacOSPermissions::isRunningAsAdministrator() {
 
 core::Result<void> MacOSPermissions::requestPermissions() {
 #ifdef __APPLE__
-    CGRequestScreenCaptureAccess();
+    // Do NOT call CGRequestScreenCaptureAccess() or AXIsProcessTrustedWithOptions() here,
+    // as they trigger OS permission dialogs which must not be shown from a background service.
+    // Instead, report the missing permissions so the agent can log actionable guidance.
+    std::vector<std::string> missing;
+    if (!CGPreflightScreenCaptureAccess()) {
+        missing.push_back("Screen Recording (System Settings > Privacy & Security > Screen Recording)");
+    }
+    if (!AXIsProcessTrusted()) {
+        missing.push_back("Accessibility (System Settings > Privacy & Security > Accessibility)");
+    }
+    if (geteuid() != 0) {
+        missing.push_back("Administrator (root) privileges");
+    }
+    if (!missing.empty()) {
+        std::string msg = "Missing permissions: ";
+        for (size_t i = 0; i < missing.size(); ++i) {
+            if (i > 0) msg += ", ";
+            msg += missing[i];
+        }
+        msg += ". Grant them in System Settings and restart the agent.";
+        return core::Result<void>::err(msg);
+    }
     return core::Result<void>::ok();
 #else
     return core::Result<void>::ok();

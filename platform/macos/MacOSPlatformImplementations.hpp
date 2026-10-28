@@ -80,6 +80,7 @@ public:
     
     [[nodiscard]] core::Result<void> clearRestrictions() override;
     [[nodiscard]] bool isRestrictionActive() const noexcept override;
+    [[nodiscard]] bool administratorOverrideRelease() override;
 
 private:
     void monitorWorker();

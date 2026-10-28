@@ -7,6 +7,10 @@ add_executable(kms_unit_tests
     unit/test_agent_lifecycle.cpp
     unit/test_security_negative.cpp
     unit/test_phase9_remote_commands.cpp
+    unit/test_permissions.cpp
+    unit/test_credential_store.cpp
+    unit/test_app_restriction.cpp
+    unit/test_app_restriction_simple.cpp
     integration/test_load_60_pcs.cpp
     integration/test_tls_transport.cpp
     integration/test_server_api.cpp
@@ -33,6 +37,7 @@ add_executable(kms_unit_tests
     integration/test_phase5_admin_workflow.cpp
     integration/test_phase6_faculty_monitoring.cpp
     integration/test_phase1_stability.cpp
+    integration/test_focus_view.cpp
     ../apps/kms-server/http/HttpRequest.hpp
     ../apps/kms-server/http/HttpResponse.hpp
     ../apps/kms-server/http/HttpRouter.hpp

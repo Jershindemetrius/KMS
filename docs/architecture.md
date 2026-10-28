@@ -21,7 +21,7 @@ KMS Authoritative Server
       └─► Authoritative Database Engine (JSON Runtime & PostgreSQL Ready)
       ▲
       │ Authenticated TCP / TLS / WSS
-      │ UDP Discovery Beacons (Port 5353)
+      │ UDP Discovery Beacons (Port 34567)
       │ WebRTC Real-Time Screen Stream / QOI Fallback
       │
 KMS Student Agents (Windows DXGI/GDI, macOS ScreenCaptureKit, Linux X11/PipeWire)
@@ -69,5 +69,5 @@ KMS Student Agents (Windows DXGI/GDI, macOS ScreenCaptureKit, Linux X11/PipeWire
   - macOS: ScreenCaptureKit hardware-accelerated capture with display sleep/wake recovery.
   - Linux: X11 / PipeWire desktop capture.
 - **Communications**:
-  - Automatic LAN discovery via UDP multicast/broadcast (port 5353) with environment fallback (`KMS_SERVER_HOST`, `KMS_SERVER_PORT`).
+  - Automatic LAN discovery via UDP multicast/broadcast (port 34567) with environment fallback (`KMS_SERVER_HOST`, `KMS_SERVER_PORT`).
   - Persistent WebSocket control channel with exponential reconnect backoff.

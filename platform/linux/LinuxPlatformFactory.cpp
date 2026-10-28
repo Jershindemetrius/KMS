@@ -1,5 +1,6 @@
 #include "platform/interface/PlatformFactory.hpp"
 #include "LinuxPlatformImplementations.hpp"
+#include "LinuxCredentialStore.hpp"
 
 #if defined(__linux__) && !defined(__APPLE__)
 
@@ -38,7 +39,7 @@ std::unique_ptr<ISessionManager> PlatformFactory::createSessionManager() {
 }
 
 std::unique_ptr<ICredentialStore> PlatformFactory::createCredentialStore() {
-    return nullptr;
+    return std::make_unique<linux_pal::LinuxCredentialStore>();
 }
 
 } // namespace kms::platform

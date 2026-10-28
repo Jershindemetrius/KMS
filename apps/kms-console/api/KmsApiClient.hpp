@@ -400,6 +400,19 @@ public:
     [[nodiscard]] core::Result<void> stopRealtimeStream(const std::string& deviceId);
     [[nodiscard]] core::Result<core::media::StreamSessionMetrics> fetchStreamStatus(const std::string& deviceId);
 
+    // Focus View (QOI single-student live view)
+    struct FocusState {
+        bool active{false};
+        std::string focusSessionId;
+        int width{0};
+        int height{0};
+        int fps{0};
+    };
+    [[nodiscard]] core::Result<FocusState> startFocus(const std::string& deviceId, int width, int height, int fps);
+    [[nodiscard]] core::Result<void> stopFocus(const std::string& deviceId);
+    [[nodiscard]] core::Result<FocusState> getFocusState(const std::string& deviceId);
+    [[nodiscard]] core::Result<void> recordFocusPoll(const std::string& deviceId);
+
     struct HttpResponseRaw {
         int statusCode{0};
         std::string body;

@@ -39,12 +39,16 @@ elseif(APPLE)
         macos/MacOSPlatformFactory.cpp
         macos/MacOSPlatformImplementations.hpp
         macos/MacOSPlatformImplementations.mm
+        macos/MacOSCredentialStore.hpp
+        macos/MacOSCredentialStore.mm
     )
 elseif(UNIX)
     list(APPEND PLATFORM_SOURCES
         linux/LinuxPlatformFactory.cpp
         linux/LinuxPlatformImplementations.hpp
         linux/LinuxPlatformImplementations.cpp
+        linux/LinuxCredentialStore.hpp
+        linux/LinuxCredentialStore.cpp
     )
 else()
     list(APPEND PLATFORM_SOURCES

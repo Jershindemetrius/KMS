@@ -246,12 +246,17 @@ NativeDesktopApp::NativeDesktopApp(HINSTANCE hInstance) : m_hInstance(hInstance)
         if (udpSock != INVALID_SOCK) {
             int opt = 1;
             setsockopt(udpSock, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&opt), sizeof(opt));
+#ifndef _WIN32
+            // SO_REUSEPORT allows multiple processes to bind to the same UDP port (Linux/macOS)
+            setsockopt(udpSock, SOL_SOCKET, SO_REUSEPORT, &opt, sizeof(opt));
+#endif
             DWORD rcvTimeout = 200; // 200ms timeout - fast fail
             setsockopt(udpSock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&rcvTimeout), sizeof(rcvTimeout));
 
+            uint16_t beaconPort = core::constants::getUdpBeaconPort();
             sockaddr_in bindAddr{};
             bindAddr.sin_family = AF_INET;
-            bindAddr.sin_port = htons(core::constants::UDP_BEACON_PORT);
+            bindAddr.sin_port = htons(beaconPort);
             bindAddr.sin_addr.s_addr = INADDR_ANY;
 
             if (bind(udpSock, reinterpret_cast<sockaddr*>(&bindAddr), sizeof(bindAddr)) == 0) {
@@ -283,6 +288,8 @@ NativeDesktopApp::NativeDesktopApp(HINSTANCE hInstance) : m_hInstance(hInstance)
                         KMS_LOG_INFO("NativeDesktopApp: Auto-discovered server at " + m_serverHost + (beaconTls ? " (TLS enabled)" : " (HTTP)"));
                     }
                 }
+            } else {
+                KMS_LOG_ERROR("NativeDesktopApp: Failed to bind UDP discovery socket on port " + std::to_string(beaconPort) + ": " + strerror(errno) + ". Using configured fallback.");
             }
             CLOSE_SOCK(udpSock);
         }
@@ -2244,6 +2251,17 @@ void NativeDesktopApp::closeFocusModal() {    if (m_isRemoteControlActive && m_f
             if (m_takeoverMiddleDown) sendInputAsync(st.deviceId, "button", 5000, 5000, "middle", "up", 0, 0, 0, "");
         }
     }
+    // Stop focus stream on the server when the modal closes
+    if (m_focusStationIndex >= 0 && m_focusStationIndex < static_cast<int>(m_stations.size())) {
+        const auto& st = m_stations[m_focusStationIndex];
+        if (!st.deviceId.empty()) {
+            HWND hTarget = m_hwnd;
+            std::string devId = st.deviceId;
+            std::thread([hTarget, devId]() {
+                (void)KmsApiClient::instance().stopFocus(devId);
+            }).detach();
+        }
+    }
     m_takeoverLeftDown = m_takeoverRightDown = m_takeoverMiddleDown = false;
     m_focusModalActive = false;
     m_isRemoteControlActive = false;
@@ -2794,6 +2812,22 @@ void NativeDesktopApp::onLButtonDown(int x, int y) {
                     return;
                 }
                 if (PtInRect(&card.btnFocusRect, POINT{x, y}) || PtInRect(&card.cardRect, POINT{x, y})) {
+                    // Start focus view on the server (authorised, one per faculty).
+                    // Fire-and-forget: the modal still opens; if the server
+                    // rejects, the frame feed will simply be empty/stale.
+                    HWND hTarget = m_hwnd;
+                    std::string devId = card.deviceId;
+                    std::thread([hTarget, devId]() {
+                        auto fs = KmsApiClient::instance().startFocus(devId,
+                            core::constants::FOCUS_WIDTH_DEFAULT,
+                            core::constants::FOCUS_HEIGHT_DEFAULT,
+                            core::constants::FOCUS_FPS_DEFAULT);
+                        if (!fs.isOk()) {
+                            KMS_LOG_WARN("Focus start rejected for " + devId + ": " + fs.error());
+                        } else {
+                            PostMessageW(hTarget, WM_APP + 110, 0, 0);
+                        }
+                    }).detach();
                     m_focusModalActive = true;
                     m_focusStationIndex = stationIdx;
                     api::FrameRefreshManager::instance().setFocusedDevice(card.deviceId);

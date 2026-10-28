@@ -53,6 +53,7 @@ public:
 
     [[nodiscard]] core::Result<void> clearRestrictions() override;
     [[nodiscard]] bool isRestrictionActive() const noexcept override;
+    [[nodiscard]] bool administratorOverrideRelease() override;
 
     // Normalization & matching engine (WIN-11)
     static std::vector<NormalizedProcessRule> normalizeRules(const std::vector<std::string>& inputs);
@@ -72,10 +73,16 @@ public:
 private:
     void monitorWorker();
     void stopWorkerInternal();
+    void keyboardHookWorker();
+    static LRESULT CALLBACK lowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam);
 
     std::atomic<bool> m_isActive{false};
     std::atomic<bool> m_stopRequested{false};
     std::atomic<bool> m_blockAppSwitching{false};
+    std::atomic<DWORD> m_keyboardHookThreadId{0};
+    std::atomic<bool> m_keyboardHookReady{false};
+    std::mutex m_hookReadyMutex;
+    std::condition_variable m_hookReadyCv;
 
     mutable std::mutex m_lifecycleMutex;
     mutable std::mutex m_mutex;
@@ -85,6 +92,8 @@ private:
     std::vector<NormalizedProcessRule> m_normalizedAllowed;
 
     std::thread m_workerThread;
+    std::thread m_keyboardHookThread;
+    HHOOK m_keyboardHook{nullptr};
     std::mutex m_sleepMutex;
     std::condition_variable m_sleepCv;
 };

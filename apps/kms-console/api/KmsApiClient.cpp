@@ -2304,4 +2304,45 @@ core::Result<core::media::StreamSessionMetrics> KmsApiClient::fetchStreamStatus(
     return m;
 }
 
+core::Result<KmsApiClient::FocusState> KmsApiClient::startFocus(
+    const std::string& deviceId, int width, int height, int fps) {
+    core::json::Value body(core::json::Object{});
+    body["width"] = width;
+    body["height"] = height;
+    body["fps"] = fps;
+    auto r = request("POST", "/api/v1/devices/" + urlEncodePathSegment(deviceId) + "/focus/start", body.serialize());
+    if (r.statusCode != 200) return core::Result<FocusState>::err("Failed to start focus: " + r.body);
+    auto json = core::json::Value::parse(r.body);
+    FocusState fs;
+    fs.active = true;
+    fs.focusSessionId = json["focusSessionId"].asStringOr("");
+    fs.width = json["width"].asInt(width);
+    fs.height = json["height"].asInt(height);
+    fs.fps = json["fps"].asInt(fps);
+    return fs;
+}
+
+core::Result<void> KmsApiClient::stopFocus(const std::string& deviceId) {
+    auto r = request("POST", "/api/v1/devices/" + urlEncodePathSegment(deviceId) + "/focus/stop");
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to stop focus: " + r.body);
+}
+
+core::Result<KmsApiClient::FocusState> KmsApiClient::getFocusState(const std::string& deviceId) {
+    auto r = request("GET", "/api/v1/devices/" + urlEncodePathSegment(deviceId) + "/focus/state");
+    if (r.statusCode != 200) return core::Result<FocusState>::err("Failed to get focus state: " + r.body);
+    auto json = core::json::Value::parse(r.body);
+    FocusState fs;
+    fs.active = json["active"].asBool(false);
+    fs.focusSessionId = json["focusSessionId"].asStringOr("");
+    fs.width = json["width"].asInt(core::constants::FOCUS_WIDTH_DEFAULT);
+    fs.height = json["height"].asInt(core::constants::FOCUS_HEIGHT_DEFAULT);
+    fs.fps = json["fps"].asInt(core::constants::FOCUS_FPS_DEFAULT);
+    return fs;
+}
+
+core::Result<void> KmsApiClient::recordFocusPoll(const std::string& deviceId) {
+    auto r = request("POST", "/api/v1/devices/" + urlEncodePathSegment(deviceId) + "/focus/poll");
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to record focus poll: " + r.body);
+}
+
 } // namespace kms::console::api

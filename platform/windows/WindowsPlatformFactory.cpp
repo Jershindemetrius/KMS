@@ -19,7 +19,9 @@ namespace kms::platform::windows {
 class WindowsPermissions : public IPermissions {
 public:
     bool hasScreenRecordingPermission() override {
-        // Probe whether the interactive desktop is accessible for reading
+        // Windows has no OS-level screen recording permission gate.
+        // Screen capture (DXGI/GDI) works if the process has access to the interactive desktop.
+        // We probe desktop accessibility as a practical check.
         HDESK hDesk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
         if (hDesk) {
             CloseDesktop(hDesk);
@@ -29,7 +31,9 @@ public:
     }
 
     bool hasAccessibilityPermission() override {
-        // Accessibility requires interaction with the active input desktop
+        // Windows has no OS-level accessibility permission gate for input injection.
+        // Input injection (SendInput) works if the process has access to the interactive desktop
+        // and runs with sufficient integrity level (typically requires admin for system-wide injection).
         HDESK hDesk = OpenInputDesktop(0, FALSE, DESKTOP_CREATEWINDOW | DESKTOP_WRITEOBJECTS);
         if (hDesk) {
             CloseDesktop(hDesk);
@@ -39,11 +43,13 @@ public:
     }
 
     bool isRunningAsAdministrator() override {
+        // Check if the current process token has the Administrators group enabled.
+        // Uses CheckTokenMembership with the well-known BUILTIN\Administrators SID.
         BOOL isAdmin = FALSE;
         PSID adminGroup = nullptr;
         SID_IDENTIFIER_AUTHORITY ntAuthority = SECURITY_NT_AUTHORITY;
         if (AllocateAndInitializeSid(&ntAuthority, 2, SECURITY_BUILTIN_DOMAIN_RID,
-                                    DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &adminGroup)) {
+                                     DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &adminGroup)) {
             CheckTokenMembership(nullptr, adminGroup, &isAdmin);
             FreeSid(adminGroup);
         }
@@ -51,6 +57,8 @@ public:
     }
 
     core::Result<void> requestPermissions() override {
+        // On Windows, there is no OS permission prompt for screen recording or accessibility.
+        // The only actionable requirement is running as Administrator for full policy enforcement.
         if (!isRunningAsAdministrator()) {
             return core::Result<void>::err("Administrator elevation (UAC) required to enforce full lab security policies");
         }
@@ -103,4 +111,3 @@ std::unique_ptr<ICredentialStore> PlatformFactory::createCredentialStore() {
 
 } // namespace kms::platform
 #endif
-

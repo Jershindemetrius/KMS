@@ -23,13 +23,13 @@ at the primary.
 | HTTP API | 8080 (`DEFAULT_HTTP_PORT`) | TCP inbound on primary |
 | HTTPS | 8443 (`DEFAULT_HTTPS_PORT`) | TCP inbound on primary (when TLS on) |
 | WSS | 8444 (`DEFAULT_WSS_PORT`) | TCP inbound on primary (when TLS on) |
-| Discovery beacon | 5353 (`UDP_BEACON_PORT`) | UDP inbound on agents/consoles |
+| Discovery beacon | 34567 (`UDP_BEACON_PORT`) | UDP inbound on agents/consoles |
 
 Windows example (primary at `192.168.10.10`):
 
 ```
 netsh advfirewall firewall add rule name="KMS-API" dir=in action=allow protocol=TCP localport=8080
-netsh advfirewall firewall add rule name="KMS-Beacon" dir=in action=allow protocol=UDP localport=5353
+netsh advfirewall firewall add rule name="KMS-Beacon" dir=in action=allow protocol=UDP localport=34567
 ```
 
 Verify from the second machine before anything else:

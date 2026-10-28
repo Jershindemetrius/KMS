@@ -36,6 +36,12 @@ struct LabSessionPolicy {
     
     // Session Lifespan
     std::chrono::seconds sessionTimeout{7200}; // Default 2 hours
+
+    // Focus mode (single-student live view via QOI)
+    bool focusModeEnabled{false};
+    int focusWidth{core::constants::FOCUS_WIDTH_DEFAULT};
+    int focusHeight{core::constants::FOCUS_HEIGHT_DEFAULT};
+    int focusFps{core::constants::FOCUS_FPS_DEFAULT};
 };
 
 enum class PolicyLifecycleState {

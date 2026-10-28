@@ -32,14 +32,17 @@ AgentRegistrationService::AgentRegistrationService(std::string identityFilePath)
 
 core::DeviceId AgentRegistrationService::loadOrCreatePermanentDeviceId() {
     auto credStore = platform::PlatformFactory::createCredentialStore();
+
+    // 1. Try credential store first (secure storage)
     if (credStore) {
         auto secRes = credStore->retrieveSecret("agent_permanent_device_id");
         if (secRes.isOk() && !secRes.value().empty()) {
-            KMS_LOG_INFO("Loaded permanent KMS Device ID from secure DPAPI store: " + secRes.value());
+            KMS_LOG_INFO("Loaded permanent KMS Device ID from secure credential store: " + secRes.value());
             return secRes.value();
         }
     }
 
+    // 2. Fallback to plain file (migrate if found)
     std::ifstream inFile(m_identityFilePath);
     if (inFile.is_open()) {
         std::stringstream buffer;
@@ -48,7 +51,7 @@ core::DeviceId AgentRegistrationService::loadOrCreatePermanentDeviceId() {
         if (val.isObject() && val.hasKey("deviceId")) {
             std::string savedId = val["deviceId"].asString();
             if (!savedId.empty()) {
-                KMS_LOG_INFO("Loaded permanent KMS Device ID from vault: " + savedId);
+                KMS_LOG_WARN("Loaded permanent KMS Device ID from plain file fallback (" + m_identityFilePath + "). Migrating to secure credential store.");
                 if (credStore) {
                     (void)credStore->storeSecret("agent_permanent_device_id", savedId);
                 }
@@ -57,7 +60,7 @@ core::DeviceId AgentRegistrationService::loadOrCreatePermanentDeviceId() {
         }
     }
 
-    // Generate permanent cryptographic UUIDv4
+    // 3. Generate new permanent cryptographic UUIDv4
     std::string newId = core::Uuid::generateV4();
     persistDeviceId(m_identityFilePath, newId);
 

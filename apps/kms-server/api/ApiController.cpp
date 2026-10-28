@@ -1732,6 +1732,27 @@ void ApiController::registerRoutes(HttpRouter& router) {
         policy.appSwitching = body["blockAppSwitching"].asBool(false) ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
         policy.clipboardAccess = body["blockClipboard"].asBool(false) ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
 
+        // Focus mode settings
+        if (body.hasKey("focusMode")) policy.focusModeEnabled = body["focusMode"].asBool(false);
+        if (body.hasKey("focusWidth")) {
+            int fw = body["focusWidth"].asInt(core::constants::FOCUS_WIDTH_DEFAULT);
+            if (fw < 160) fw = 160;
+            if (fw > core::constants::FOCUS_WIDTH_MAX) fw = core::constants::FOCUS_WIDTH_MAX;
+            policy.focusWidth = fw;
+        }
+        if (body.hasKey("focusHeight")) {
+            int fh = body["focusHeight"].asInt(core::constants::FOCUS_HEIGHT_DEFAULT);
+            if (fh < 144) fh = 144;
+            if (fh > core::constants::FOCUS_HEIGHT_MAX) fh = core::constants::FOCUS_HEIGHT_MAX;
+            policy.focusHeight = fh;
+        }
+        if (body.hasKey("focusFps")) {
+            int ff = body["focusFps"].asInt(core::constants::FOCUS_FPS_DEFAULT);
+            if (ff < core::constants::FOCUS_FPS_MIN) ff = core::constants::FOCUS_FPS_MIN;
+            if (ff > core::constants::FOCUS_FPS_MAX) ff = core::constants::FOCUS_FPS_MAX;
+            policy.focusFps = ff;
+        }
+
         auto res = SessionCoordinatorService::instance().startSession(classId, sess->userId, title, policy);
         if (!res.isOk()) {
             int code = (res.error().find("Forbidden") != std::string::npos) ? 403 : 400;
@@ -3182,6 +3203,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
             pObj["screenMonitoringFps"] = activeSess->policy.screenMonitoringFps;
             pObj["screenMonitoringWidth"] = activeSess->policy.screenMonitoringWidth;
             pObj["screenMonitoringHeight"] = activeSess->policy.screenMonitoringHeight;
+            pObj["focusModeEnabled"] = activeSess->policy.focusModeEnabled;
+            pObj["focusWidth"] = activeSess->policy.focusWidth;
+            pObj["focusHeight"] = activeSess->policy.focusHeight;
+            pObj["focusFps"] = activeSess->policy.focusFps;
             pObj["remoteControl"] = (activeSess->policy.remoteControl == core::PolicyPermission::Allow) ? "Allow" : "Deny";
             pObj["clipboardAccess"] = (activeSess->policy.clipboardAccess == core::PolicyPermission::Deny) ? "Deny" : "Allow";
             pObj["screenLock"] = (activeSess->policy.screenLock == core::PolicyPermission::Allow) ? "Allow" : "Deny";
@@ -3454,18 +3479,24 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         std::vector<uint8_t> bmp;
+        std::vector<uint8_t> qoi;
         int outW = frameW;
         int outH = frameH;
+        bool isQoiPayload = false;
         if (isThumb && !isBmpPayload && frameW >= 320 && frameH >= 180 &&
             frameW % 4 == 0 && frameH % 4 == 0 &&
             static_cast<int64_t>(rawSize) >= static_cast<int64_t>(frameW) * frameH * 4) {
-            // Any capture size thumbnails to quarter resolution (1280x720 ->
-            // 320x180, 1920x1080 -> 480x270) so the monitoring grid never
-            // ships full-res frames as thumbnails.
+            // Grid thumbnail: keep uncompressed BMP behavior unchanged.
             auto thumbBgra = core::media::downsampleBgra4x(rawPixels, frameW, frameH);
             bmp = core::media::wrapBmp(thumbBgra.data(), frameW / 4, frameH / 4);
             outW = frameW / 4;
             outH = frameH / 4;
+        } else if (!isThumb) {
+            // Focus frame: return compressed QOI (console already decodes it).
+            qoi = core::media::encodeQoi(rawPixels, frameW, frameH, true);
+            isQoiPayload = !qoi.empty();
+            outW = frameW;
+            outH = frameH;
         } else {
             if (frame.data.size() >= 54 && frame.data[0] == 'B' && frame.data[1] == 'M') {
                 bmp = frame.data;
@@ -3474,6 +3505,17 @@ void ApiController::registerRoutes(HttpRouter& router) {
             }
         }
 
+        if (isQoiPayload) {
+            auto resp = HttpResponse::raw(200, "image/qoi",
+                std::string(reinterpret_cast<const char*>(qoi.data()), qoi.size()));
+            resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate";
+            resp.headers["X-Frame-Width"] = std::to_string(outW);
+            resp.headers["X-Frame-Height"] = std::to_string(outH);
+            resp.headers["X-Frame-Timestamp"] = std::to_string(frame.timestampMs);
+            resp.headers["X-Timestamp-Ms"] = std::to_string(frame.timestampMs);
+            resp.headers["X-Frame-Format"] = "qoi";
+            return resp;
+        }
         auto resp = HttpResponse::raw(200, "image/bmp", std::string(reinterpret_cast<const char*>(bmp.data()), bmp.size()));
         resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate";
         resp.headers["X-Frame-Width"] = std::to_string(outW);
@@ -3593,7 +3635,108 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.get("/api/v1/devices/grid", devicesGridHandler);
     router.get("/devices/grid", devicesGridHandler);
 
-    // 24. WebRTC Screen Streaming & Signaling Endpoints
+    // 24a. Focus View: Start focus for a device (QOI single-student live view)
+    router.post("/api/v1/devices/:id/focus/start", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess) return HttpResponse::error(401, "Unauthorized");
+        if (sess->role == core::UserRole::Student) {
+            return HttpResponse::error(403, "Forbidden: Students cannot start focus view");
+        }
+
+        std::string deviceId = req.getPathParam("id");
+        if (deviceId.empty()) return HttpResponse::error(400, "deviceId is required");
+
+        auto body = req.json();
+        int width = body.hasKey("width") ? body["width"].asInt(core::constants::FOCUS_WIDTH_DEFAULT) : core::constants::FOCUS_WIDTH_DEFAULT;
+        int height = body.hasKey("height") ? body["height"].asInt(core::constants::FOCUS_HEIGHT_DEFAULT) : core::constants::FOCUS_HEIGHT_DEFAULT;
+        int fps = body.hasKey("fps") ? body["fps"].asInt(core::constants::FOCUS_FPS_DEFAULT) : core::constants::FOCUS_FPS_DEFAULT;
+
+        auto res = StreamSignalingService::instance().startFocus(
+            deviceId, sess->userId, sess->role, width, height, fps);
+        if (!res.isOk()) {
+            int code = (res.error().find("Forbidden") != std::string::npos) ? 403 : 400;
+            return HttpResponse::error(code, res.error());
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["focusSessionId"] = res.value();
+        resp["deviceId"] = deviceId;
+        resp["width"] = width;
+        resp["height"] = height;
+        resp["fps"] = fps;
+        return HttpResponse::ok(resp);
+    });
+
+    // 24b. Focus View: Stop focus for a device
+    router.post("/api/v1/devices/:id/focus/stop", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess) return HttpResponse::error(401, "Unauthorized");
+
+        std::string deviceId = req.getPathParam("id");
+        if (deviceId.empty()) return HttpResponse::error(400, "deviceId is required");
+
+        auto res = StreamSignalingService::instance().stopFocus(
+            deviceId, sess->userId, sess->role);
+        if (!res.isOk()) {
+            int code = (res.error().find("Forbidden") != std::string::npos) ? 403 : 404;
+            return HttpResponse::error(code, res.error());
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["deviceId"] = deviceId;
+        return HttpResponse::ok(resp);
+    });
+
+    // 24c. Focus View: Get focus state (console polling)
+    router.get("/api/v1/devices/:id/focus/state", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess) return HttpResponse::error(401, "Unauthorized");
+
+        std::string deviceId = req.getPathParam("id");
+        if (deviceId.empty()) return HttpResponse::error(400, "deviceId is required");
+
+        auto state = StreamSignalingService::instance().getFocusState(
+            deviceId, sess->userId, sess->role);
+        if (!state.has_value()) {
+            core::json::Value resp(core::json::Object{});
+            resp["active"] = false;
+            return HttpResponse::ok(resp);
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["active"] = true;
+        resp["focusSessionId"] = state->focusSessionId;
+        resp["width"] = state->width;
+        resp["height"] = state->height;
+        resp["fps"] = state->fps;
+        return HttpResponse::ok(resp);
+    });
+
+    // 24d. Focus View: Record console poll (idle-stop detection)
+    router.post("/api/v1/devices/:id/focus/poll", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess) return HttpResponse::error(401, "Unauthorized");
+
+        std::string deviceId = req.getPathParam("id");
+        if (deviceId.empty()) return HttpResponse::error(400, "deviceId is required");
+
+        auto res = StreamSignalingService::instance().recordFocusPoll(
+            deviceId, sess->userId, sess->role);
+        if (!res.isOk()) {
+            return HttpResponse::error(404, res.error());
+        }
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        return HttpResponse::ok(resp);
+    });
+
+    // 24e. WebRTC Screen Streaming & Signaling Endpoints
     struct StreamCallerAuth {
         bool authenticated = false;
         std::string callerId;

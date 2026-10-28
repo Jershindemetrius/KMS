@@ -27,6 +27,13 @@ extern "C" {
     void runStressResourcesTests();
 }
 
+namespace kms::tests {
+    void runPermissionsTests();
+    void runCredentialStoreTests();
+    void runAppRestrictionTests();
+    void runBasicAppRestrictionTests();
+}
+
 void testBulkCsvImport();
 void testPolicyWatchdogFailSafe();void test60DeviceScaleConcurrency();
 void testScreenFrameHeaderContractAnd304();
@@ -51,6 +58,9 @@ namespace kms::tests {
     void testPhase4AuthWorkflow();
     void testPhase5AdminWorkflow();
     void testPhase6FacultyMonitoring();
+    void testFocusViewAuthorizationAndLimits();
+    void testFocusViewReaper();
+    void testFocusViewServerRestart();
     void testPhase7Layout();
     void testPhase9RemoteCommands();
     void testPhase1Stability();
@@ -109,9 +119,9 @@ int main(int argc, char* argv[]) {
         "binding", "agent", "secneg", "crossplatform", "apipaths",
         "apicontract", "offlinedb", "secbound", "bulk", "watchdog", "scale60",
         "frames304", "reconnect", "stress-screen", "stress-res",
-        "tls", "classmgmt", "hardening24", "phase3db", "phase4auth", "phase5admin", "phase6faculty", "phase7layout", "phase9remote", "phase1stability", "winthread", "wininput",
+        "tls", "classmgmt", "hardening24", "phase3db", "phase4auth", "phase5admin", "phase6faculty", "focusview", "focusview-reaper", "focusview-restart", "phase7layout", "phase9remote", "phase1stability", "winthread", "wininput",
         "winproc", "winnet", "winsec", "winready", "winverify61",
-        "winpilot7", "winphase8", "winphase10"
+        "winpilot7", "winphase8", "winphase10", "permissions", "credential_store", "app_restriction", "app_restriction_basic"
     };
     if (listOnly) {
         for (const char* n : kSuiteNames) std::cout << n << "\n";
@@ -287,9 +297,16 @@ int main(int argc, char* argv[]) {
         {"phase4auth", []() { kms::tests::testPhase4AuthWorkflow(); }},
         {"phase5admin", []() { kms::tests::testPhase5AdminWorkflow(); }},
         {"phase6faculty", []() { kms::tests::testPhase6FacultyMonitoring(); }},
+        {"focusview", []() { kms::tests::testFocusViewAuthorizationAndLimits(); }},
+        {"focusview-reaper", []() { kms::tests::testFocusViewReaper(); }},
+        {"focusview-restart", []() { kms::tests::testFocusViewServerRestart(); }},
         {"phase7layout", []() { kms::tests::testPhase7Layout(); }},
         {"phase9remote", []() { kms::tests::testPhase9RemoteCommands(); }},
         {"phase1stability", []() { kms::tests::testPhase1Stability(); }},
+        {"permissions", []() { kms::tests::runPermissionsTests(); }},
+        {"credential_store", []() { kms::tests::runCredentialStoreTests(); }},
+        {"app_restriction", []() { kms::tests::runAppRestrictionTests(); }},
+        {"app_restriction_basic", []() { kms::tests::runBasicAppRestrictionTests(); }},
 #ifdef _WIN32
         {"winthread", []() { kms::tests::runWindowsThreadingLifecycleTests(); }},
         {"wininput", []() { kms::tests::runWindowsRemoteInputClipboardTests(); }},

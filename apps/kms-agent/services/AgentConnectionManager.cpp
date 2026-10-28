@@ -2,6 +2,7 @@
 #include "AgentConnectionManager.hpp"
 #include "AgentPolicyWatchdog.hpp"
 #include "platform/interface/PlatformFactory.hpp"
+#include "platform/interface/IPermissions.hpp"
 #include "core/logging/Logger.hpp"
 #include "core/common/Constants.hpp"
 #include "core/media/QoiCodec.hpp"
@@ -11,6 +12,7 @@
 #include <random>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 
 #include "core/networking/WinsockGuard.hpp"
 #include "core/networking/SocketCompat.hpp"
@@ -329,8 +331,10 @@ AgentConnectionManager::AgentConnectionManager() {
         if (tokenRes.isOk() && !tokenRes.value().empty()) {
             std::lock_guard<std::mutex> lock(m_authMutex);
             m_deviceAuthToken = tokenRes.value();
-            KMS_LOG_INFO("Loaded protected device authentication token from credential store.");
+            KMS_LOG_INFO("Loaded protected device authentication token from secure credential store.");
         }
+    } else {
+        KMS_LOG_WARN("Credential store unavailable - device auth token will not persist across restarts (plain file fallback not implemented for auth token).");
     }
 
     auto& info = const_cast<core::DeviceInfo&>(m_registrationService.getDeviceInfo());
@@ -466,6 +470,21 @@ AgentConnectionManager::AgentConnectionManager() {
 
                         auto mgr = platform::PlatformFactory::createSessionManager();
                         auto input = platform::PlatformFactory::createRemoteInput();
+
+                        // Check accessibility/input permission once per process (static cache)
+                        static std::optional<bool> s_accessibilityChecked;
+                        static bool s_accessibilityOk = false;
+                        if (!s_accessibilityChecked.has_value()) {
+                            auto perms = platform::PlatformFactory::createPermissions();
+                            if (perms) {
+                                s_accessibilityOk = perms->hasAccessibilityPermission();
+                                if (!s_accessibilityOk) {
+                                    KMS_LOG_ERROR("Input injection (accessibility) permission not granted. On Windows: run as Administrator with desktop access. On macOS: grant Accessibility in System Settings > Privacy & Security. On Linux: ensure XTEST extension is available (Wayland requires uinput or portal). Remote input commands will fail.");
+                                }
+                            }
+                            s_accessibilityChecked = true;
+                        }
+
                         auto finish = [&](const std::string& status, const std::string& detail) {
                             if (!commandId.empty()) reportCommandOutcome(hbDeviceId, token, activeServer, commandId, status, detail);
                         };
@@ -552,7 +571,11 @@ AgentConnectionManager::AgentConnectionManager() {
                             std::string state = p.hasKey("state") ? p["state"].asString() : "";
                             bool stateOk = (state == "up" || state == "down");
                             platform::KeyState ks = (state == "up") ? platform::KeyState::Up : platform::KeyState::Down;
-                            if (kind == "mouse_move") {
+                            // Gate all input injection on accessibility permission
+                            if (!s_accessibilityOk) {
+                                outcome = "REJECTED";
+                                outcomeDetail = "Input injection (accessibility) permission not granted. See startup logs for platform-specific instructions.";
+                            } else if (kind == "mouse_move") {
                                 if (!input) { outcome = "FAILED"; outcomeDetail = "no input backend"; }
                                 else {
                                     auto r = input->injectMouseMove(px, py);
@@ -938,7 +961,7 @@ void AgentConnectionManager::start() {
             if (tokenRes.isOk() && !tokenRes.value().empty()) {
                 std::lock_guard<std::mutex> lock(m_authMutex);
                 m_deviceAuthToken = tokenRes.value();
-                KMS_LOG_INFO("Loaded protected device authentication token from Windows DPAPI store.");
+                KMS_LOG_INFO("Loaded protected device authentication token from secure credential store.");
             }
         }
     }

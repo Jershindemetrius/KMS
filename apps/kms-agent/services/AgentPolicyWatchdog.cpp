@@ -1,6 +1,7 @@
 #include "AgentPolicyWatchdog.hpp"
 #include "core/logging/Logger.hpp"
 #include "core/common/Constants.hpp"
+#include "platform/interface/IPermissions.hpp"
 
 namespace kms::agent::services {
 
@@ -11,6 +12,9 @@ AgentPolicyWatchdog& AgentPolicyWatchdog::instance() {
 
 AgentPolicyWatchdog::AgentPolicyWatchdog()
     : m_lastServerContact(std::chrono::steady_clock::now())
+    , m_failSecureLogged(false)
+    , m_restrictionReleasedLogged(false)
+    , m_restrictionsWereReleased(false)
 {
     m_screenCapture = platform::PlatformFactory::createScreenCapture();
     m_remoteInput = platform::PlatformFactory::createRemoteInput();
@@ -86,19 +90,33 @@ void AgentPolicyWatchdog::applyPolicy(const core::LabSessionPolicy& policy) {
     // 1. Screen Monitoring Pipeline
     if (m_screenCapture) {
         if (policy.screenMonitoringEnabled) {
-            // Phase 9: clamp fps/dimensions (server may send legacy values).
-            int fps = policy.screenMonitoringFps > 0 ? policy.screenMonitoringFps : core::constants::GRID_FPS_DEFAULT;
-            if (fps < 1) fps = 1;
-            if (fps > 30) fps = 30;
-            int width = policy.screenMonitoringWidth > 0 ? policy.screenMonitoringWidth : core::constants::GRID_THUMBNAIL_WIDTH;
-            if (width < 160) width = 160;
-            if (width > 1920) width = 1920;
-            int height = policy.screenMonitoringHeight > 0 ? policy.screenMonitoringHeight : core::constants::GRID_THUMBNAIL_HEIGHT;
-            if (height < 144) height = 144;
-            if (height > 1080) height = 1080;
-            auto capRes = m_screenCapture->startCapture(fps, width, height);
-            if (!capRes.isOk()) {
-                KMS_LOG_WARN("Failed to start screen capture: " + capRes.error());
+            // Check screen recording permission before attempting to start capture
+            auto perms = platform::PlatformFactory::createPermissions();
+            if (perms && !perms->hasScreenRecordingPermission()) {
+                KMS_LOG_ERROR("Screen recording permission not granted. On Windows: run as Administrator with desktop access. On macOS: grant Screen Recording in System Settings > Privacy & Security. On Linux: ensure X11 display is available (Wayland requires PipeWire portal). Screen capture disabled.");
+            } else {
+                // Focus mode: use focus dimensions/fps if enabled; otherwise use grid settings
+                int fps = 0, width = 0, height = 0;
+                if (policy.focusModeEnabled) {
+                    fps = policy.focusFps > 0 ? policy.focusFps : core::constants::FOCUS_FPS_DEFAULT;
+                    width = policy.focusWidth > 0 ? policy.focusWidth : core::constants::FOCUS_WIDTH_DEFAULT;
+                    height = policy.focusHeight > 0 ? policy.focusHeight : core::constants::FOCUS_HEIGHT_DEFAULT;
+                    KMS_LOG_INFO("Focus mode enabled: capturing at " + std::to_string(width) + "x" + std::to_string(height) + " @" + std::to_string(fps) + " fps");
+                } else {
+                    fps = policy.screenMonitoringFps > 0 ? policy.screenMonitoringFps : core::constants::GRID_FPS_DEFAULT;
+                    width = policy.screenMonitoringWidth > 0 ? policy.screenMonitoringWidth : core::constants::GRID_THUMBNAIL_WIDTH;
+                    height = policy.screenMonitoringHeight > 0 ? policy.screenMonitoringHeight : core::constants::GRID_THUMBNAIL_HEIGHT;
+                }
+                if (fps < 1) fps = 1;
+                if (fps > 30) fps = 30;
+                if (width < 160) width = 160;
+                if (width > 1920) width = 1920;
+                if (height < 144) height = 144;
+                if (height > 1080) height = 1080;
+                auto capRes = m_screenCapture->startCapture(fps, width, height);
+                if (!capRes.isOk()) {
+                    KMS_LOG_WARN("Failed to start screen capture: " + capRes.error());
+                }
             }
         } else {
             m_screenCapture->stopCapture();
@@ -159,6 +177,9 @@ void AgentPolicyWatchdog::resetToDefaultState() {
     // cleanup when direct heartbeat commands (lock/clipboard) bypassed
     // applyPolicy, leaving residual curtains/locks after session end.
     m_policyActive = false;
+    m_failSecureLogged = false;
+    m_restrictionReleasedLogged = false;
+    m_restrictionsWereReleased = false;
 
     // Safe zero-residual restoration
     if (m_screenCapture) m_screenCapture->stopCapture();
@@ -185,36 +206,102 @@ void AgentPolicyWatchdog::watchdogLoop() {
         std::unique_lock<std::mutex> lock(m_mutex);
         if (m_policyActive) {
             auto elapsed = std::chrono::steady_clock::now() - m_lastServerContact;
-            // If disconnected for > 15 seconds, enter fail-secure state: maintain restrictions
-            if (elapsed > 15s) {
+            
+            // Get configurable restriction release timeout (default 60s)
+            int releaseTimeoutSec = core::constants::getRestrictionReleaseTimeoutSec();
+            auto releaseTimeout = std::chrono::seconds(releaseTimeoutSec);
+            
+            if (elapsed > releaseTimeout) {
+                // Server unreachable for longer than timeout: release ALL restrictions
+                if (!m_restrictionReleasedLogged) {
+                    core::Logger::instance().warn(
+                        "Server unreachable for " + std::to_string(releaseTimeoutSec) + "s (" +
+                        std::to_string(std::chrono::duration_cast<std::chrono::seconds>(elapsed).count()) + "s elapsed) - " +
+                        "releasing ALL restrictions (process blocking, keyboard hooks, key grabs). " +
+                        "Restrictions will be re-applied automatically when server returns."
+                    );
+                    m_restrictionReleasedLogged = true;
+                }
+                
+                // Mark that restrictions were released (for re-application when server returns)
+                m_restrictionsWereReleased = true;
+                
+                // Release all restrictions
+                if (m_appRestriction) {
+                    (void)m_appRestriction->clearRestrictions();
+                }
+                if (m_clipboardControl) {
+                    (void)m_clipboardControl->unlockClipboard();
+                }
+                if (m_sessionManager) {
+                    (void)m_sessionManager->unlockScreen();
+                }
+                if (m_remoteInput) {
+                    (void)m_remoteInput->resetInputState();
+                }
+                if (m_screenCapture) {
+                    m_screenCapture->stopCapture();
+                }
+            } else if (elapsed > 15s) {
+                // Server unreachable for > 15 seconds but less than release timeout:
+                // Fall back focus mode to thumbnail settings so the agent does
+                // not keep streaming at focus resolution/fps without a server
+                // policy. If the focus policy simply disappeared (focusModeEnabled
+                // false), applyPolicy already switched to grid settings; this
+                // branch handles the silent server-loss case.
+                if (m_currentPolicy.focusModeEnabled && m_screenCapture) {
+                    m_screenCapture->stopCapture();
+                    int fps = core::constants::GRID_FPS_DEFAULT;
+                    int width = core::constants::GRID_THUMBNAIL_WIDTH;
+                    int height = core::constants::GRID_THUMBNAIL_HEIGHT;
+                    auto capRes = m_screenCapture->startCapture(fps, width, height);
+                    if (!capRes.isOk()) {
+                        KMS_LOG_WARN("Failed to restart screen capture at thumbnail settings: " + capRes.error());
+                    }
+                    m_currentPolicy.focusModeEnabled = false;
+                    m_currentPolicy.screenMonitoringFps = fps;
+                    m_currentPolicy.screenMonitoringWidth = width;
+                    m_currentPolicy.screenMonitoringHeight = height;
+                    KMS_LOG_WARN("Focus mode fell back to thumbnail settings due to server heartbeat timeout (>15s).");
+                }
                 if (!m_failSecureLogged) {
-                    core::Logger::instance().warn("Server heartbeat timeout (>15s) - maintaining fail-secure active restriction state.");
+                    core::Logger::instance().warn(
+                        std::string("Server heartbeat timeout (>15s) - maintaining active restriction state. ") +
+                        "Will release all restrictions if server unreachable for " + std::to_string(releaseTimeoutSec) + "s total."
+                    );
                     m_failSecureLogged = true;
                 }
-                // Snapshot under lock, re-affirm outside it: lockScreen can
-                // block on the OS, and holding m_mutex across it starves
-                // recordServerHeartbeat/applyPolicy into false timeouts.
-                core::LabSessionPolicy policyCopy = m_currentPolicy;
-                lock.unlock();
-                // Re-affirm the full restriction set, not just the screen
-                // lock, so clipboard/app rules cannot decay while offline.
-                if (policyCopy.screenLock == core::PolicyPermission::Allow && m_sessionManager) {
-                    (void)m_sessionManager->lockScreen("Exam in progress - workstation locked in fail-secure mode");
-                }
-                if (policyCopy.clipboardAccess == core::PolicyPermission::Deny && m_clipboardControl) {
-                    (void)m_clipboardControl->lockClipboard();
-                }
-                if ((policyCopy.appSwitching == core::PolicyPermission::Deny ||
-                     !policyCopy.blockedProcessNames.empty() ||
-                     !policyCopy.allowedProcessNames.empty()) && m_appRestriction) {
-                    (void)m_appRestriction->applyRestrictions(
-                        policyCopy.blockedProcessNames,
-                        policyCopy.allowedProcessNames,
-                        policyCopy.appSwitching == core::PolicyPermission::Deny);
-                }
-                lock.lock();
             } else {
+                // Server is reachable (or recently was)
                 m_failSecureLogged = false;
+                m_restrictionReleasedLogged = false;
+                
+                // Re-apply restrictions if they were released and server is back
+                if (m_restrictionsWereReleased) {
+                    core::Logger::instance().info(
+                        "Server connection restored - re-applying active session restrictions."
+                    );
+                    m_restrictionsWereReleased = false;
+                    
+                    core::LabSessionPolicy policyCopy = m_currentPolicy;
+                    lock.unlock();
+                    
+                    if (policyCopy.screenLock == core::PolicyPermission::Allow && m_sessionManager) {
+                        (void)m_sessionManager->lockScreen("Exam in progress - workstation locked");
+                    }
+                    if (policyCopy.clipboardAccess == core::PolicyPermission::Deny && m_clipboardControl) {
+                        (void)m_clipboardControl->lockClipboard();
+                    }
+                    if ((policyCopy.appSwitching == core::PolicyPermission::Deny ||
+                         !policyCopy.blockedProcessNames.empty() ||
+                         !policyCopy.allowedProcessNames.empty()) && m_appRestriction) {
+                        (void)m_appRestriction->applyRestrictions(
+                            policyCopy.blockedProcessNames,
+                            policyCopy.allowedProcessNames,
+                            policyCopy.appSwitching == core::PolicyPermission::Deny);
+                    }
+                    lock.lock();
+                }
             }
         }
     }

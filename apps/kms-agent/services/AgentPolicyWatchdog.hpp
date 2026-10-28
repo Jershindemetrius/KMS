@@ -44,6 +44,8 @@ private:
     std::atomic<bool> m_running{false};
     std::atomic<bool> m_policyActive{false};
     bool m_failSecureLogged{false};
+    bool m_restrictionReleasedLogged{false};
+    bool m_restrictionsWereReleased{false};
     std::chrono::steady_clock::time_point m_lastServerContact;
     core::LabSessionPolicy m_currentPolicy;
     mutable std::mutex m_mutex;

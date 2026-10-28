@@ -2,6 +2,7 @@
 #include "ServerApplication.hpp"
 #include "apps/kms-server/api/ApiController.hpp"
 #include "apps/kms-server/services/DeviceRegistryService.hpp"
+#include "apps/kms-server/services/StreamSignalingService.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "core/common/PathManager.hpp"
 #include "core/logging/Logger.hpp"
@@ -250,7 +251,7 @@ void ServerApplication::startBeacon() {
 #endif
         sockaddr_in broadcastAddr{};
         broadcastAddr.sin_family = AF_INET;
-        broadcastAddr.sin_port = htons(core::constants::UDP_BEACON_PORT);
+        broadcastAddr.sin_port = htons(core::constants::getUdpBeaconPort());
         broadcastAddr.sin_addr.s_addr = INADDR_BROADCAST;
 
         std::string lanIp = (m_config.network.bindAddress != "0.0.0.0" && m_config.network.bindAddress != "127.0.0.1")
@@ -262,7 +263,7 @@ void ServerApplication::startBeacon() {
             hostName = std::string(hostBuf);
         }
 
-        KMS_LOG_INFO("UDP Beacon 5353 actively broadcasting LAN endpoint: " + lanIp + ":" + std::to_string(m_config.network.httpPort));
+        KMS_LOG_INFO("UDP Beacon " + std::to_string(core::constants::getUdpBeaconPort()) + " actively broadcasting LAN endpoint: " + lanIp + ":" + std::to_string(m_config.network.httpPort));
 
         while (m_beaconRunning) {
             core::discovery::DiscoveryBroadcastPayload payload;
@@ -297,6 +298,42 @@ void ServerApplication::stopBeacon() {
         m_beaconThread->join();
     }
     m_beaconThread.reset();
+}
+
+void ServerApplication::startFocusReaper() {
+    if (m_focusReaperRunning) return;
+    m_focusReaperRunning = true;
+    m_focusReaperThread = std::make_unique<std::thread>(&ServerApplication::focusReaperLoop, this);
+    KMS_LOG_INFO("Focus view reaper started (5s interval).");
+}
+
+void ServerApplication::stopFocusReaper() {
+    if (!m_focusReaperRunning) return;
+    m_focusReaperRunning = false;
+    if (m_focusReaperThread && m_focusReaperThread->joinable()) {
+        m_focusReaperThread->join();
+    }
+    m_focusReaperThread.reset();
+    KMS_LOG_INFO("Focus view reaper stopped.");
+}
+
+void ServerApplication::focusReaperLoop() {
+    while (m_focusReaperRunning) {
+        for (int i = 0; i < 50 && m_focusReaperRunning; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        if (!m_focusReaperRunning) break;
+        auto stopped = services::StreamSignalingService::instance().reapExpiredFocus();
+        if (!stopped.empty()) {
+            KMS_LOG_INFO("Focus reaper stopped " + std::to_string(stopped.size()) + " expired focus stream(s).");
+            // Notify affected consoles by recording device state change; the
+            // next /focus/state poll for each device will report inactive.
+            for (const auto& devId : stopped) {
+                services::DeviceRegistryService::instance().setDeviceStatus(
+                    devId, core::DeviceStatus::Online);
+            }
+        }
+    }
 }
 
 bool ServerApplication::start(const config::ServerConfig* customConfig) {
@@ -359,7 +396,7 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
     KMS_LOG_INFO("  " + (m_config.database.storageBackend == "postgres" ? (m_config.database.host + ":" + std::to_string(m_config.database.port) + "/" + m_config.database.dbName) : dbPath));
     KMS_LOG_INFO("API:");
     KMS_LOG_INFO("  " + apiEndpoint);
-    KMS_LOG_INFO("UDP Beacon 5353:");
+    KMS_LOG_INFO("UDP Beacon " + std::to_string(core::constants::getUdpBeaconPort()) + ":");
     KMS_LOG_INFO("  ACTIVE");
     KMS_LOG_INFO("=================================================");
 
@@ -418,7 +455,7 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
         KMS_LOG_INFO("Explicit port override active: TLS listener is bound on port " + std::to_string(effectivePort) + " (configured httpsPort " + std::to_string(m_config.network.httpsPort) + " not used)");
     }
     if (m_config.network.enableTls) {
-        KMS_LOG_INFO("TLS active: HTTPS=" + std::to_string(m_config.network.httpsPort) + " HTTP=" + std::to_string(m_config.network.httpPort) + " WSS=" + std::to_string(m_config.network.wssPort) + " UDP-Beacon=" + std::to_string(core::constants::UDP_BEACON_PORT));
+        KMS_LOG_INFO("TLS active: HTTPS=" + std::to_string(m_config.network.httpsPort) + " HTTP=" + std::to_string(m_config.network.httpPort) + " WSS=" + std::to_string(m_config.network.wssPort) + " UDP-Beacon=" + std::to_string(core::constants::getUdpBeaconPort()));
     } else if (m_config.network.bindAddress == "0.0.0.0" || (m_config.network.bindAddress != "127.0.0.1" && m_config.network.bindAddress != "::1" && m_config.network.bindAddress != "localhost")) {
         // Phase 2 (KMS-D-020): plaintext on a LAN-wide bind used to start with
         // only an HttpServer NOTICE. Escalate: LAN pilots must see that
@@ -427,8 +464,11 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
         KMS_LOG_ERROR("SECURITY: serving PLAINTEXT HTTP on LAN-visible " + m_config.network.bindAddress + ":" + std::to_string(effectivePort) + ". Credentials and screen frames traverse the LAN unencrypted. Enable TLS for any pilot: run kms-certgen, then set KMS_SERVER_TLS=1 (or KMS_TLS_ENABLED=1) with KMS_SERVER_TLS_CERT/KEY.");
     }
 
-    // 5. Start UDP Beacon on port 5353 broadcasting server info and dbVersion
+    // 5. Start UDP Beacon on port 34567 broadcasting server info and dbVersion
     startBeacon();
+
+    // 5b. Start focus view reaper (stops expired / idle focus streams)
+    startFocusReaper();
 
     // 6. Workstation agent is for student PCs. Do NOT auto-launch on server PC unless explicitly requested
     const char* envAutoAgent = std::getenv("KMS_AUTO_LAUNCH_AGENT");
@@ -569,6 +609,7 @@ int ServerApplication::run(int argc, char* argv[]) {
 }
 
 void ServerApplication::shutdown() {
+    stopFocusReaper();
     stopBeacon();
     services::DeviceRegistryService::instance().stopPeriodicSweep();
     if (!m_running && !m_authorityLockHeld) return;

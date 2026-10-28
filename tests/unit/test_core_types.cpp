@@ -338,6 +338,124 @@ void testQoiTruncationRejected() {
     std::cout << "[PASS] testQoiTruncationRejected" << std::endl;
 }
 
+void testQoiEdgeCases() {
+    std::cout << "[DEBUG] Starting testQoiEdgeCases..." << std::endl;
+    // Test 1: Zero width
+    {
+        std::cout << "[DEBUG] Test 1: Zero width..." << std::endl;
+        std::vector<uint8_t> bgra(4 * 8 * 4, 255);
+        auto encoded = core::media::encodeQoi(bgra.data(), 0, 8, true);
+        KMS_TEST_CHECK(encoded.empty(), "encodeQoi zero width returns empty");
+        int w1 = 0, h1 = 0;
+        auto decoded1 = core::media::decodeQoi(encoded.data(), encoded.size(), w1, h1, true);
+        KMS_TEST_CHECK(decoded1.empty(), "decodeQoi zero width returns empty");
+        KMS_TEST_CHECK(w1 == 0 && h1 == 0, "decodeQoi zero width returns zero dims");
+    }
+    // Test 2: Zero height
+    {
+        std::cout << "[DEBUG] Test 2: Zero height..." << std::endl;
+        std::vector<uint8_t> bgra(4 * 8 * 4, 255);
+        auto encoded = core::media::encodeQoi(bgra.data(), 8, 0, true);
+        KMS_TEST_CHECK(encoded.empty(), "encodeQoi zero height returns empty");
+        int w1 = 0, h1 = 0;
+        auto decoded1 = core::media::decodeQoi(encoded.data(), encoded.size(), w1, h1, true);
+        KMS_TEST_CHECK(decoded1.empty(), "decodeQoi zero height returns empty");
+        KMS_TEST_CHECK(w1 == 0 && h1 == 0, "decodeQoi zero height returns zero dims");
+    }
+    // Test 3: Huge dimensions (exceeds MAX_PIXELS)
+    {
+        std::cout << "[DEBUG] Test 3: Huge dimensions..." << std::endl;
+        std::vector<uint8_t> bgra(4 * 8 * 4, 255);
+        auto encoded = core::media::encodeQoi(bgra.data(), 10000, 10000, true);
+        // 10000x10000 = 100M pixels > MAX_PIXELS (35M)
+        KMS_TEST_CHECK(encoded.empty(), "encodeQoi huge dimensions returns empty");
+        int w1 = 0, h1 = 0;
+        auto decoded1 = core::media::decodeQoi(encoded.data(), encoded.size(), w1, h1, true);
+        KMS_TEST_CHECK(decoded1.empty(), "decodeQoi huge dimensions returns empty");
+        KMS_TEST_CHECK(w1 == 0 && h1 == 0, "decodeQoi huge dimensions returns zero dims");
+    }
+    // Test 4: Valid image with end marker removed
+    {
+        std::cout << "[DEBUG] Test 4: Valid image with end marker removed..." << std::endl;
+        const int w = 16, h = 16;
+        std::vector<uint8_t> bgra(static_cast<size_t>(w * h * 4), 0);
+        for (size_t i = 0; i < bgra.size(); i += 4) {
+            bgra[i + 0] = static_cast<uint8_t>(i % 256);
+            bgra[i + 1] = static_cast<uint8_t>((i * 2) % 256);
+            bgra[i + 2] = static_cast<uint8_t>((i * 3) % 256);
+            bgra[i + 3] = 255;
+        }
+        auto encoded = core::media::encodeQoi(bgra.data(), w, h, true);
+        KMS_TEST_CHECK(!encoded.empty(), "encodeQoi valid image");
+        // Remove the last 8 bytes (end marker)
+        std::vector<uint8_t> noEndMarker(encoded.begin(), encoded.end() - 8);
+        int w1 = 0, h1 = 0;
+        auto decoded1 = core::media::decodeQoi(noEndMarker.data(), noEndMarker.size(), w1, h1, true);
+        KMS_TEST_CHECK(decoded1.empty(), "decodeQoi missing end marker returns empty");
+        KMS_TEST_CHECK(w1 == 0 && h1 == 0, "decodeQoi missing end marker returns zero dims");
+    }
+    // Test 5: 1000 random garbage buffers (must never crash)
+    {
+        std::mt19937 rng(42);
+        std::uniform_int_distribution<int> dist(0, 255);
+        for (int i = 0; i < 1000; ++i) {
+            size_t len = std::uniform_int_distribution<size_t>(1, 200)(rng);
+            std::vector<uint8_t> garbage(len);
+            for (size_t j = 0; j < len; ++j) garbage[j] = static_cast<uint8_t>(dist(rng));
+            int w1 = 0, h1 = 0;
+            // Must not crash, must return empty or valid
+            auto result = core::media::decodeQoi(garbage.data(), garbage.size(), w1, h1, true);
+            // Either empty or valid dimensions
+            if (!result.empty()) {
+                KMS_TEST_CHECK(w1 > 0 && h1 > 0, "decodeQoi garbage with non-empty result has valid dims");
+            }
+        }
+    }
+    // Test 6: Truncated at multiple positions
+    {
+        const int w = 32, h = 32;
+        std::vector<uint8_t> bgra(static_cast<size_t>(w * h * 4), 0);
+        for (size_t i = 0; i < bgra.size(); i += 4) {
+            bgra[i + 0] = static_cast<uint8_t>(i % 256);
+            bgra[i + 1] = static_cast<uint8_t>((i * 2) % 256);
+            bgra[i + 2] = static_cast<uint8_t>((i * 3) % 256);
+            bgra[i + 3] = 255;
+        }
+        auto encoded = core::media::encodeQoi(bgra.data(), w, h, true);
+        KMS_TEST_CHECK(!encoded.empty(), "encodeQoi for truncation test");
+        // Truncate at multiple positions including middle of run, middle of pixel
+        std::vector<size_t> cuts = {14, 15, 16, 20, 50, 100, encoded.size() / 2, encoded.size() - 8, encoded.size() - 1};
+        for (size_t cut : cuts) {
+            int w1 = 0, h1 = 0;
+            auto bad = core::media::decodeQoi(encoded.data(), cut, w1, h1, true);
+            KMS_TEST_CHECK(bad.empty(), "truncated QOI at " + std::to_string(cut) + " bytes must decode empty");
+            KMS_TEST_CHECK(w1 == 0 && h1 == 0, "truncated QOI at " + std::to_string(cut) + " bytes returns zero dims");
+        }
+    }
+    // Test 7: Dimensions exceeding per-dimension limit (16384)
+    {
+        std::vector<uint8_t> bgra(4 * 8 * 4, 255);
+        auto encoded = core::media::encodeQoi(bgra.data(), 20000, 8, true);
+        KMS_TEST_CHECK(encoded.empty(), "encodeQoi width > 16384 returns empty");
+        int w1 = 0, h1 = 0;
+        auto decoded1 = core::media::decodeQoi(encoded.data(), encoded.size(), w1, h1, true);
+        KMS_TEST_CHECK(decoded1.empty(), "decodeQoi width > 16384 returns empty");
+        KMS_TEST_CHECK(w1 == 0 && h1 == 0, "decodeQoi width > 16384 returns zero dims");
+    }
+    // Test 8: Max valid dimensions (8192x4320 = MAX_PIXELS)
+    {
+        // 8192 x 4320 = 35,389,440 (exactly MAX_PIXELS)
+        std::vector<uint8_t> bgra(static_cast<size_t>(8192 * 4320 * 4), 128);
+        auto encoded = core::media::encodeQoi(bgra.data(), 8192, 4320, true);
+        KMS_TEST_CHECK(!encoded.empty(), "encodeQoi 8192x4320 (MAX_PIXELS) succeeds");
+        int w1 = 0, h1 = 0;
+        auto decoded1 = core::media::decodeQoi(encoded.data(), encoded.size(), w1, h1, true);
+        KMS_TEST_CHECK(!decoded1.empty(), "decodeQoi 8192x4320 (MAX_PIXELS) succeeds");
+        KMS_TEST_CHECK(w1 == 8192 && h1 == 4320, "decodeQoi 8192x4320 correct dims");
+    }
+    std::cout << "[PASS] testQoiEdgeCases" << std::endl;
+}
+
 void testCaseInsensitiveStringEquals() {
     KMS_TEST_CHECK(core::iequals("Karunya", "karunya"), "iequals Karunya");
     KMS_TEST_CHECK(core::iequals("ADMIN@KARUNYA.EDU", "admin@karunya.edu"), "iequals email");
@@ -360,8 +478,9 @@ void runAllTests() {
     testDatabasePersistence();
     testCaseInsensitiveStringEquals();
     testQoiTruncationRejected();
+    testQoiEdgeCases();
     std::cout << "========================================" << std::endl;
-    std::cout << "All KMS Core Unit Tests Passed! (10/10)" << std::endl;
+    std::cout << "All KMS Core Unit Tests Passed! (11/11)" << std::endl;
     std::cout << "========================================" << std::endl;
 }
 

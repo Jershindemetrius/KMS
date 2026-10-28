@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <future>
 
 namespace kms::platform::windows {
 
@@ -66,7 +67,7 @@ std::vector<NormalizedProcessRule> WindowsAppRestriction::normalizeRules(const s
     for (const auto& rawInput : inputs) {
         std::string trimmed = trimString(rawInput);
         if (trimmed.empty() || trimmed.size() > 1024) {
-            continue; // Ignore empty, whitespace-only, or excessively long entries
+            continue;
         }
 
         bool hasControl = false;
@@ -88,7 +89,7 @@ std::vector<NormalizedProcessRule> WindowsAppRestriction::normalizeRules(const s
             rule.normalizedPath = lowerWithSeps;
             rule.normalizedName = lowerWithSeps.substr(lastSep + 1);
             if (rule.normalizedName.empty()) {
-                continue; // Malformed path ending with separator
+                continue;
             }
             if (rule.normalizedName.rfind('.') == std::string::npos) {
                 rule.matchStemAlso = true;
@@ -102,7 +103,6 @@ std::vector<NormalizedProcessRule> WindowsAppRestriction::normalizeRules(const s
             }
         }
 
-        // Deduplicate entries
         bool isDuplicate = false;
         for (const auto& existing : rules) {
             if (existing.isPathRule == rule.isPathRule &&
@@ -183,14 +183,12 @@ bool WindowsAppRestriction::isUnauthorizedProcess(
     if (exeName.empty()) return false;
     if (isCriticalSystemApp(exeName)) return false;
 
-    // 1. Blacklist check
     for (const auto& bRule : blocked) {
         if (matchesRule(bRule, exeName, fullPath)) {
             return true;
         }
     }
 
-    // 2. Whitelist check (if whitelist configured)
     if (!allowed.empty()) {
         bool isAllowed = false;
         for (const auto& aRule : allowed) {
@@ -222,13 +220,24 @@ WindowsAppRestriction::~WindowsAppRestriction() {
 
 void WindowsAppRestriction::stopWorkerInternal() {
     std::thread threadToJoin;
+    std::thread hookThreadToJoin;
+    HHOOK hookToUnhook = nullptr;
+    DWORD hookThreadId = 0;
+    
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        if (!m_isActive && !m_workerThread.joinable()) {
+        if (!m_isActive && !m_workerThread.joinable() && !m_keyboardHookThread.joinable()) {
             return;
         }
         m_stopRequested = true;
         m_isActive = false;
+
+        // Unhook the keyboard hook if installed - this will cause GetMessage to return
+        if (m_keyboardHook) {
+            hookToUnhook = m_keyboardHook;
+            m_keyboardHook = nullptr;
+        }
+        hookThreadId = m_keyboardHookThreadId;
 
         {
             std::lock_guard<std::mutex> sLock(m_sleepMutex);
@@ -238,15 +247,47 @@ void WindowsAppRestriction::stopWorkerInternal() {
         if (m_workerThread.joinable()) {
             threadToJoin = std::move(m_workerThread);
         }
+        if (m_keyboardHookThread.joinable()) {
+            hookThreadToJoin = std::move(m_keyboardHookThread);
+        }
     }
 
+    // Unhook outside the lock to avoid deadlock
+    if (hookToUnhook) {
+        UnhookWindowsHookEx(hookToUnhook);
+    }
+
+    // Post quit message to hook thread to wake up GetMessage
+    if (hookThreadId != 0) {
+        PostThreadMessage(hookThreadId, WM_QUIT, 0, 0);
+    }
+
+    // Join with timeout to avoid hanging
     if (threadToJoin.joinable()) {
         if (std::this_thread::get_id() != threadToJoin.get_id()) {
-            threadToJoin.join();
+            auto future = std::async(std::launch::async, [&]() { threadToJoin.join(); });
+            if (future.wait_for(std::chrono::seconds(3)) == std::future_status::timeout) {
+                core::Logger::instance().warn("Monitor worker thread did not join within 3 seconds, detaching.");
+                threadToJoin.detach();
+            }
         } else {
             threadToJoin.detach();
         }
     }
+    if (hookThreadToJoin.joinable()) {
+        if (std::this_thread::get_id() != hookThreadToJoin.get_id()) {
+            auto future = std::async(std::launch::async, [&]() { hookThreadToJoin.join(); });
+            if (future.wait_for(std::chrono::seconds(3)) == std::future_status::timeout) {
+                core::Logger::instance().warn("Keyboard hook thread did not join within 3 seconds, detaching.");
+                hookThreadToJoin.detach();
+            }
+        } else {
+            hookThreadToJoin.detach();
+        }
+    }
+    
+    // Reset ready flag
+    m_keyboardHookReady = false;
 }
 
 core::Result<void> WindowsAppRestriction::applyRestrictions(
@@ -270,12 +311,20 @@ core::Result<void> WindowsAppRestriction::applyRestrictions(
         m_blockAppSwitching = blockAppSwitching;
         m_stopRequested = false;
         m_isActive = true;
+        m_keyboardHookReady = false;
         m_workerThread = std::thread(&WindowsAppRestriction::monitorWorker, this);
+        if (blockAppSwitching) {
+            m_keyboardHookThread = std::thread(&WindowsAppRestriction::keyboardHookWorker, this);
+            // Wait for hook thread to be ready
+            std::unique_lock<std::mutex> readyLock(m_hookReadyMutex);
+            m_hookReadyCv.wait_for(readyLock, std::chrono::seconds(5), [this] { return m_keyboardHookReady.load(); });
+        }
     }
 
     core::Logger::instance().info("Application lockdown watchdog started (Blocked rules: " +
-                                 std::to_string(m_normalizedBlocked.size()) + ", Allowed rules: " +
-                                 std::to_string(m_normalizedAllowed.size()) + ")");
+                                  std::to_string(m_normalizedBlocked.size()) + ", Allowed rules: " +
+                                  std::to_string(m_normalizedAllowed.size()) + 
+                                  (blockAppSwitching ? ", App switching: BLOCKED" : "") + ")");
 
     return core::Result<void>::ok();
 }
@@ -296,6 +345,27 @@ core::Result<void> WindowsAppRestriction::clearRestrictions() {
 
     core::Logger::instance().info("Application lockdown watchdog cleared.");
     return core::Result<void>::ok();
+}
+
+bool WindowsAppRestriction::administratorOverrideRelease() {
+    std::unique_lock<std::mutex> lifeLock(m_lifecycleMutex);
+
+    bool wasActive = m_isActive.load(std::memory_order_relaxed);
+    if (wasActive) {
+        stopWorkerInternal();
+
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_blockedApps.clear();
+            m_allowedApps.clear();
+            m_normalizedBlocked.clear();
+            m_normalizedAllowed.clear();
+            m_blockAppSwitching = false;
+        }
+
+        core::Logger::instance().warn("Administrator override: all application restrictions forcefully released.");
+    }
+    return wasActive;
 }
 
 bool WindowsAppRestriction::isRestrictionActive() const noexcept {
@@ -320,7 +390,6 @@ void WindowsAppRestriction::monitorWorker() {
             }
 
             if (pid != 0 && pid != 4 && pid != GetCurrentProcessId()) {
-                // Open handle with minimum necessary access rights
                 HANDLE hProcess = nullptr;
                 bool canTerminate = true;
                 if (s_testHooks && s_testHooks->openProcess) {
@@ -388,7 +457,6 @@ void WindowsAppRestriction::monitorWorker() {
                             ShowWindow(fgWnd, SW_MINIMIZE);
                             PostMessageW(fgWnd, WM_CLOSE, 0, 0);
 
-                            // Grace period: Wait up to 500ms using the retained handle to observe voluntary exit
                             bool exitedGracefully = false;
                             auto startTime = std::chrono::steady_clock::now();
                             while (!m_stopRequested.load(std::memory_order_relaxed)) {
@@ -410,7 +478,6 @@ void WindowsAppRestriction::monitorWorker() {
                                 }
                             }
 
-                            // Terminate strictly via the retained handle (prevents PID reuse vulnerability)
                             if (!exitedGracefully && !m_stopRequested.load(std::memory_order_relaxed) && canTerminate) {
                                 BOOL termOk = FALSE;
                                 if (s_testHooks && s_testHooks->terminateProcess) {
@@ -430,7 +497,6 @@ void WindowsAppRestriction::monitorWorker() {
                                     }
 
                                     if (exitOk && exitCode != STILL_ACTIVE) {
-                                        // Process already exited during race; normal benign outcome
                                     } else if (termErr == ERROR_ACCESS_DENIED) {
                                         core::Logger::instance().warn("Access denied terminating restricted process: " + exeName);
                                     } else {
@@ -458,6 +524,75 @@ void WindowsAppRestriction::monitorWorker() {
     }
 }
 
+void WindowsAppRestriction::keyboardHookWorker() {
+    // Store our thread ID for potential PostThreadMessage
+    m_keyboardHookThreadId = GetCurrentThreadId();
+
+    // Low-level keyboard hook to block Alt+Tab, Win keys, Ctrl+Esc when app switching is blocked
+    m_keyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, &WindowsAppRestriction::lowLevelKeyboardProc, GetModuleHandle(nullptr), 0);
+
+    if (!m_keyboardHook) {
+        DWORD err = GetLastError();
+        core::Logger::instance().error("Failed to install low-level keyboard hook (Win32 Error " + std::to_string(err) + "). App switching keys cannot be blocked.");
+        // Signal ready even on failure so applyRestrictions doesn't hang
+        m_keyboardHookReady = true;
+        m_hookReadyCv.notify_one();
+        return;
+    }
+
+    core::Logger::instance().info("Low-level keyboard hook installed for app switching restriction.");
+
+    // Signal that hook is ready
+    m_keyboardHookReady = true;
+    m_hookReadyCv.notify_one();
+
+    MSG msg;
+    BOOL result;
+    while ((result = GetMessage(&msg, nullptr, 0, 0)) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessage(&msg);
+    }
+
+    // Clean up hook when message loop exits
+    if (m_keyboardHook) {
+        UnhookWindowsHookEx(m_keyboardHook);
+        m_keyboardHook = nullptr;
+    }
+    core::Logger::instance().info("Low-level keyboard hook removed.");
+}
+
+LRESULT CALLBACK WindowsAppRestriction::lowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
+    if (nCode >= 0 && (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN)) {
+        KBDLLHOOKSTRUCT* kb = reinterpret_cast<KBDLLHOOKSTRUCT*>(lParam);
+        if (!kb) return CallNextHookEx(nullptr, nCode, wParam, lParam);
+
+        DWORD vk = kb->vkCode;
+
+        // Check if this is a key combination we should block:
+        // Alt+Tab (VK_TAB with Alt), Alt+Esc (VK_ESCAPE with Alt),
+        // Left/Right Win keys (VK_LWIN, VK_RWIN), Ctrl+Esc (VK_ESCAPE with Ctrl)
+        bool altPressed = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+        bool ctrlPressed = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+
+        bool shouldBlock = false;
+        if (altPressed) {
+            if (vk == VK_TAB || vk == VK_ESCAPE) {
+                shouldBlock = true; // Alt+Tab, Alt+Esc
+            }
+        }
+        if (vk == VK_LWIN || vk == VK_RWIN) {
+            shouldBlock = true; // Windows keys
+        }
+        if (ctrlPressed && vk == VK_ESCAPE) {
+            shouldBlock = true; // Ctrl+Esc
+        }
+
+        if (shouldBlock) {
+            return 1; // Block the key
+        }
+    }
+    return CallNextHookEx(nullptr, nCode, wParam, lParam);
+}
+
 } // namespace kms::platform::windows
 #endif
-

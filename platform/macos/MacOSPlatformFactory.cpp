@@ -1,5 +1,6 @@
 #include "platform/interface/PlatformFactory.hpp"
 #include "MacOSPlatformImplementations.hpp"
+#include "MacOSCredentialStore.hpp"
 
 namespace kms::platform {
 
@@ -36,7 +37,7 @@ std::unique_ptr<ISessionManager> PlatformFactory::createSessionManager() {
 }
 
 std::unique_ptr<ICredentialStore> PlatformFactory::createCredentialStore() {
-    return nullptr;
+    return std::make_unique<macos::MacOSCredentialStore>();
 }
 
 } // namespace kms::platform

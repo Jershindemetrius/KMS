@@ -18,6 +18,10 @@ public:
     
     [[nodiscard]] virtual core::Result<void> clearRestrictions() = 0;
     [[nodiscard]] virtual bool isRestrictionActive() const noexcept = 0;
+
+    // Administrator override: immediately releases all restrictions regardless of policy state.
+    // Returns true if override was applied (was active), false if no restrictions were active.
+    [[nodiscard]] virtual bool administratorOverrideRelease() = 0;
 };
 
 } // namespace kms::platform

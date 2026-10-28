@@ -7,14 +7,14 @@
 | **8080** (or configured) | TCP / HTTP | Authoritative REST API & WebRTC Signaling (dev/pilot without TLS) | Agent/Console ➔ Server |
 | **8443** | TCP / HTTPS | Authoritative REST API & Signaling (production TLS) | Agent/Console ➔ Server |
 | **8444** | TCP / WSS | Persistent Agent & Console Control Channel (`GET /api/v1/ws`, token required) | Agent/Console ➔ Server |
-| **5353** | UDP Broadcast/Multicast | Local LAN Discovery Beacon | Server ➔ LAN Broadcast |
+| **34567** | UDP Broadcast/Multicast | Local LAN Discovery Beacon | Server ➔ LAN Broadcast |
 
 ---
 
 ## 2. LAN Discovery Protocol
 
 ### 2.1 Automatic UDP Beacon Discovery
-The KMS Server broadcasts UDP JSON beacon frames every 2 seconds on port 5353 to the local subnet broadcast address (`255.255.255.255`):
+The KMS Server broadcasts UDP JSON beacon frames every 2 seconds on port 34567 to the local subnet broadcast address (`255.255.255.255`):
 
 ```json
 {
@@ -28,7 +28,7 @@ The KMS Server broadcasts UDP JSON beacon frames every 2 seconds on port 5353 to
 }
 ```
 
-Agents listening on port 5353 parse the beacon and automatically establish connection without requiring manual IP entry.
+Agents listening on port 34567 parse the beacon and automatically establish connection without requiring manual IP entry.
 
 ### 2.2 Enterprise Subnet & Wi-Fi Manual Fallback
 In campus networks where UDP broadcast/multicast is filtered across VLANs, agents fall back to static environment or configuration overrides:
