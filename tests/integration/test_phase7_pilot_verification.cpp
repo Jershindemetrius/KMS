@@ -84,6 +84,63 @@ static db::DatabaseConfig getVerifiedPgConfig() {
     return cfg;
 }
 
+// Helper to generate a real self-signed X.509 certificate + RSA private key so
+// config-validation tests exercise production TLS with valid PEM files rather
+// than invalid dummy placeholders.
+static bool generatePilotCert(const std::string& certPath, const std::string& keyPath, const std::string& commonName) {
+    try {
+        if (auto p = fs::path(certPath).parent_path(); !p.empty()) fs::create_directories(p);
+        if (auto p = fs::path(keyPath).parent_path(); !p.empty()) fs::create_directories(p);
+    } catch (...) {}
+
+#ifdef OPENSSL_FOUND
+    EVP_PKEY* pkey = EVP_PKEY_Q_keygen(nullptr, nullptr, "RSA", (size_t)2048);
+    if (!pkey) return false;
+
+    X509* x509 = X509_new();
+    ASN1_INTEGER_set(X509_get_serialNumber(x509), 1);
+    X509_gmtime_adj(X509_getm_notBefore(x509), 0);
+    X509_gmtime_adj(X509_getm_notAfter(x509), 86400L * 365);
+    X509_set_pubkey(x509, pkey);
+
+    X509_NAME* name = const_cast<X509_NAME*>(X509_get_subject_name(x509));
+    X509_NAME_add_entry_by_txt(name, "C", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("IN"), -1, -1, 0);
+    X509_NAME_add_entry_by_txt(name, "O", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("Karunya Institute"), -1, -1, 0);
+    X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>(commonName.c_str()), -1, -1, 0);
+    X509_set_issuer_name(x509, name);
+
+    if (X509_sign(x509, pkey, EVP_sha256()) == 0) {
+        X509_free(x509);
+        EVP_PKEY_free(pkey);
+        return false;
+    }
+
+    FILE* kf = fopen(keyPath.c_str(), "wb");
+    if (!kf) {
+        X509_free(x509);
+        EVP_PKEY_free(pkey);
+        return false;
+    }
+    PEM_write_PrivateKey(kf, pkey, nullptr, nullptr, 0, nullptr, nullptr);
+    fclose(kf);
+
+    FILE* cf = fopen(certPath.c_str(), "wb");
+    if (!cf) {
+        X509_free(x509);
+        EVP_PKEY_free(pkey);
+        return false;
+    }
+    PEM_write_X509(cf, x509);
+    fclose(cf);
+
+    X509_free(x509);
+    EVP_PKEY_free(pkey);
+    return fs::exists(certPath) && fs::exists(keyPath);
+#else
+    return false;
+#endif
+}
+
 // =============================================================================
 // Stage 1: Pre-Deployment Readiness & Networked PostgreSQL TLS Enforcement
 // =============================================================================
@@ -104,13 +161,13 @@ static void test_7_1_pre_deployment_and_network_tls_enforcement() {
     auto missingCertRes = cfg.validate(true);
     KMS_TEST_CHECK(!missingCertRes.isOk(), "Production validation failed to reject missing TLS certificate files");
 
-    // Create dummy cert files for config testing
+    // Create real self-signed cert/key for config testing (placeholder text is
+    // not valid PEM and would fail production validation before the PostgreSQL
+    // rule under test is even reached).
     fs::path dummyCert = fs::temp_directory_path() / "test_dummy_pilot.crt";
     fs::path dummyKey = fs::temp_directory_path() / "test_dummy_pilot.key";
-    {
-        std::ofstream c(dummyCert); c << "CERT_CONTENT";
-        std::ofstream k(dummyKey); k << "KEY_CONTENT";
-    }
+    bool certOk = generatePilotCert(dummyCert.string(), dummyKey.string(), "127.0.0.1");
+    KMS_TEST_CHECK(certOk, "Failed to generate pilot test certificate/key");
     cfg.network.tlsCertPath = dummyCert.string();
     cfg.network.tlsKeyPath = dummyKey.string();
 

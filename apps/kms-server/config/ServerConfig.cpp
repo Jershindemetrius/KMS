@@ -10,11 +10,64 @@
 
 #ifdef OPENSSL_FOUND
 #include <fstream>
+#include <openssl/bio.h>
+#include <openssl/pem.h>
+#include <openssl/x509.h>
+#include <openssl/evp.h>
 #endif
 
 namespace kms::server::config {
 
 namespace fs = std::filesystem;
+
+namespace {
+#ifdef OPENSSL_FOUND
+// Returns true only when both the PEM certificate and PEM private key parse as
+// valid OpenSSL objects AND their public keys do not match. Used so that
+// production refuses to start with a cert/key mismatch rather than failing only
+// when the TLS listener is created. Returns false when either file is not
+// parseable (caller already validated the PEM headers) or when they form a
+// valid matching pair, preserving the existing baseline behavior for placeholder
+// PEM files.
+bool tlsCertAndKeyMismatch(const std::string& certContent, const std::string& keyContent) {
+    BIO* certBio = BIO_new_mem_buf(certContent.data(), static_cast<int>(certContent.size()));
+    if (!certBio) {
+        return false;
+    }
+    X509* x509 = PEM_read_bio_X509(certBio, nullptr, nullptr, nullptr);
+    BIO_free(certBio);
+    if (!x509) {
+        return false;  // unparseable placeholder -> skip, baseline behavior
+    }
+    EVP_PKEY* certPubKey = X509_get_pubkey(x509);
+    X509_free(x509);
+    if (!certPubKey) {
+        return false;
+    }
+
+    BIO* keyBio = BIO_new_mem_buf(keyContent.data(), static_cast<int>(keyContent.size()));
+    if (!keyBio) {
+        EVP_PKEY_free(certPubKey);
+        return false;
+    }
+    EVP_PKEY* pkey = PEM_read_bio_PrivateKey(keyBio, nullptr, nullptr, nullptr);
+    BIO_free(keyBio);
+    if (!pkey) {
+        EVP_PKEY_free(certPubKey);
+        return false;  // unparseable placeholder -> skip, baseline behavior
+    }
+
+    // EVP_PKEY_cmp compares the public key parameters (for RSA: modulus n and
+    // exponent e), so a certificate's public key matches a private key exactly
+    // when they are a valid certificate/key pair. Returns 1 on match, 0 on
+    // mismatch, -1 on internal error; treat only 0 as a mismatch.
+    int match = EVP_PKEY_cmp(certPubKey, pkey);
+    EVP_PKEY_free(pkey);
+    EVP_PKEY_free(certPubKey);
+    return match == 0;
+}
+#endif
+} // namespace
 
 std::string ServerConfig::serialize() const {
     core::json::Value root(core::json::Object{});
@@ -318,6 +371,13 @@ core::Result<void> ServerConfig::validate(bool isProduction) const {
             std::string keyContent((std::istreambuf_iterator<char>(kf)), std::istreambuf_iterator<char>());
             if (keyContent.find("-----BEGIN") == std::string::npos) {
                 return core::Result<void>::err("Production TLS private key is not a PEM file: " + network.tlsKeyPath);
+            }
+
+            // Reject a certificate/key pair that does not match so production
+            // fails at startup with a clear message instead of when the TLS
+            // listener is created.
+            if (tlsCertAndKeyMismatch(certContent, keyContent)) {
+                return core::Result<void>::err("Production TLS private key does not match the certificate public key: " + network.tlsKeyPath);
             }
         }
 #endif

@@ -405,6 +405,32 @@ static void test_10_6_tls_mode_matrix() {
                        "Error must cite TLS requirement");
     }
 
+#ifdef OPENSSL_FOUND
+    // D: Production mode with a certificate/key mismatch must fail to start.
+    {
+        std::string certA = "configs/phase10_mismatch_cert_a.crt";
+        std::string keyA = "configs/phase10_mismatch_key_a.key";
+        std::string certB = "configs/phase10_mismatch_cert_b.crt";
+        std::string keyB = "configs/phase10_mismatch_key_b.key";
+        bool okA = generateCertWithCommonName(certA, keyA, "mismatch-a.local");
+        bool okB = generateCertWithCommonName(certB, keyB, "mismatch-b.local");
+        KMS_TEST_CHECK(okA && okB, "Failed to generate mismatch test certificate/key pairs");
+
+        // Deliberately pair certificate A with the private key of pair B.
+        server::config::ServerConfig mismatchCfg;
+        mismatchCfg.network.enableTls = true;
+        mismatchCfg.network.tlsCertPath = certA;
+        mismatchCfg.network.tlsKeyPath = keyB;
+        auto res = mismatchCfg.validate(true);
+        KMS_TEST_CHECK(!res.isOk(), "Production mode with cert/key mismatch must fail validation");
+        KMS_TEST_CHECK(res.error().find("key") != std::string::npos ||
+                           res.error().find("match") != std::string::npos ||
+                           res.error().find("Key") != std::string::npos ||
+                           res.error().find("Match") != std::string::npos,
+                       "Error must cite certificate/key mismatch");
+    }
+#endif
+
     std::cout << "[PASS] test_10_6_tls_mode_matrix" << std::endl;
 }
 
