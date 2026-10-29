@@ -137,7 +137,8 @@ static void test_7_1_pre_deployment_and_network_tls_enforcement() {
                    "Security defect: Remote production database allowed unverified sslMode='require' instead of verified TLS!");
     fs::path dummyCa = fs::temp_directory_path() / "test_dummy_pilot_ca.pem";
     {
-        std::ofstream ca(dummyCa); ca << "CA_CONTENT";
+        std::ofstream ca(dummyCa);
+        ca << "-----BEGIN CERTIFICATE-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0fK+\n-----END CERTIFICATE-----\n";
     }
     cfg.database.sslMode = "verify-full";
     cfg.database.sslRootCert = dummyCa.string();

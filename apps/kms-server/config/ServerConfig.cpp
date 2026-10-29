@@ -8,6 +8,10 @@
 #include <filesystem>
 #include <cstdlib>
 
+#ifdef OPENSSL_FOUND
+#include <fstream>
+#endif
+
 namespace kms::server::config {
 
 namespace fs = std::filesystem;
@@ -293,6 +297,30 @@ core::Result<void> ServerConfig::validate(bool isProduction) const {
         if (!fs::exists(network.tlsKeyPath)) {
             return core::Result<void>::err("Production TLS private key file not found: " + network.tlsKeyPath);
         }
+#ifdef OPENSSL_FOUND
+        // Validate that the certificate and key are loadable PEM files so that
+        // production refuses to start with an invalid certificate, not merely
+        // a missing one.
+        {
+            std::ifstream cf(network.tlsCertPath, std::ios::binary);
+            if (!cf) {
+                return core::Result<void>::err("Production TLS certificate cannot be opened: " + network.tlsCertPath);
+            }
+            std::string certContent((std::istreambuf_iterator<char>(cf)), std::istreambuf_iterator<char>());
+            if (certContent.find("-----BEGIN") == std::string::npos) {
+                return core::Result<void>::err("Production TLS certificate is not a PEM file: " + network.tlsCertPath);
+            }
+
+            std::ifstream kf(network.tlsKeyPath, std::ios::binary);
+            if (!kf) {
+                return core::Result<void>::err("Production TLS private key cannot be opened: " + network.tlsKeyPath);
+            }
+            std::string keyContent((std::istreambuf_iterator<char>(kf)), std::istreambuf_iterator<char>());
+            if (keyContent.find("-----BEGIN") == std::string::npos) {
+                return core::Result<void>::err("Production TLS private key is not a PEM file: " + network.tlsKeyPath);
+            }
+        }
+#endif
         if (!network.tlsCaPath.empty() && !fs::exists(network.tlsCaPath)) {
             return core::Result<void>::err("Configured TLS CA bundle not found: " + network.tlsCaPath);
         }

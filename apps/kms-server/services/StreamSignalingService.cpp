@@ -4,6 +4,7 @@
 #include "database/src/DatabaseManager.hpp"
 #include "core/logging/Logger.hpp"
 #include "core/common/Constants.hpp"
+#include "core/common/Uuid.hpp"
 #include <chrono>
 
 namespace kms::server::services {
@@ -359,7 +360,7 @@ core::Result<std::string> StreamSignalingService::startFocus(
     auto auth = authorizeStreamAccess(deviceId, requestingUserId, requestingRole);
     if (!auth.isOk()) {
         AuditService::instance().recordEvent(requestingUserId, requestingRole, "FOCUS_START_REJECTED", "FAILURE", auth.error(), deviceId);
-        return auth;
+        return core::Result<std::string>::err(auth.error());
     }
 
     // Students cannot start focus (only faculty/admin)
@@ -388,7 +389,7 @@ core::Result<std::string> StreamSignalingService::startFocus(
     }
 
     // Global cap
-    if (static_cast<int>(m_focusStreams.size()) >= kFocusGlobalMaxDefault) {
+    if (static_cast<int>(m_focusStreams.size()) >= core::constants::FOCUS_GLOBAL_MAX_DEFAULT) {
         auto err = core::Result<std::string>::err("Forbidden: Global focus stream cap reached");
         AuditService::instance().recordEvent(requestingUserId, requestingRole, "FOCUS_START_REJECTED", "FAILURE", err.error(), deviceId);
         return err;

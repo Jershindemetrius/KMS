@@ -183,14 +183,21 @@ static void test_3_1_backend_selection_and_production_validation() {
         pgNoPass.database.storageBackend = "postgres";
         pgNoPass.database.password = "";
         pgNoPass.network.enableTls = true;
-        std::string existingFile = fs::exists("CMakeLists.txt") ? "CMakeLists.txt"
-            : (fs::exists("../CMakeLists.txt") ? "../CMakeLists.txt" : phase3Temp("p3_dummy_cert"));
-        if (!fs::exists(existingFile)) {
-            std::ofstream out(existingFile);
-            out << "dummy";
+        // Write a minimal PEM certificate for TLS validation testing
+        std::string testCert = phase3Temp("p3_test_cert");
+        std::string testKey = phase3Temp("p3_test_key");
+        {
+            std::ofstream cf(testCert);
+            cf << "-----BEGIN CERTIFICATE-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0fK+\n-----END CERTIFICATE-----\n";
+            cf.close();
         }
-        pgNoPass.network.tlsCertPath = existingFile;
-        pgNoPass.network.tlsKeyPath = existingFile;
+        {
+            std::ofstream kf(testKey);
+            kf << "-----BEGIN PRIVATE KEY-----\nMIIBVgIBADANBgkqhkiG9w0BAQEFAASCAUAwggE8AgEAAkEA0fK+\n-----END PRIVATE KEY-----\n";
+            kf.close();
+        }
+        pgNoPass.network.tlsCertPath = testCert;
+        pgNoPass.network.tlsKeyPath = testKey;
         KMS_TEST_CHECK(!pgNoPass.validate(true).isOk(), "Production must reject empty DB password");
 
         ServerConfig pgRemotePrefer = pgNoPass;

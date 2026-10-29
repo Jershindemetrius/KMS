@@ -14,6 +14,7 @@
 #include "KmsApiClient.hpp"
 #include "api/FrameRefreshManager.hpp"
 #include "core/security/CryptoUtils.hpp"
+#include "core/common/Constants.hpp"
 #include "core/common/Uuid.hpp"
 #include "core/common/DateTime.hpp"
 #include "core/logging/Logger.hpp"

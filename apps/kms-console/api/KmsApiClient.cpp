@@ -4,6 +4,7 @@
 
 #define _CRT_SECURE_NO_WARNINGS
 #include "KmsApiClient.hpp"
+#include "core/common/Constants.hpp"
 #include "core/networking/SocketCompat.hpp"
 #include "core/networking/WinsockGuard.hpp"
 #include "core/serialization/JsonSerializer.hpp"

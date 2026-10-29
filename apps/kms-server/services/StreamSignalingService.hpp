@@ -9,6 +9,7 @@
 #include <deque>
 #include <mutex>
 #include <optional>
+#include <set>
 
 namespace kms::server::services {
 
@@ -115,7 +116,7 @@ public:
         core::UserRole requestingRole);
 
     // Query focus state for a device (console polling).
-    [[nodiscard]] struct FocusState {
+    struct FocusState {
         bool active{false};
         std::string focusSessionId;
         std::string facultyId;
@@ -189,7 +190,7 @@ private:
     void pruneStaleSessionsLocked(int64_t nowMs);
 
     // Reap expired focus streams. Call with m_mutex held.
-    void reapExpiredFocusLocked(int64_t nowMs, int64_t idleStopMs);
+    std::vector<core::DeviceId> reapExpiredFocusLocked(int64_t nowMs, int64_t idleStopMs);
 };
 
 } // namespace kms::server::services

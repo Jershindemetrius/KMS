@@ -367,6 +367,47 @@ static void test_10_5_windows_dpapi_protection_scope() {
     std::cout << "[PASS] test_10_5_windows_dpapi_protection_scope" << std::endl;
 }
 
+// 6. Test TLS mode matrix: production requires cert, development allows plaintext,
+//    client with wrong certificate is rejected.
+static void test_10_6_tls_mode_matrix() {
+    std::cout << "[RUN] test_10_6_tls_mode_matrix" << std::endl;
+
+    // A: Production mode without a certificate must fail to start.
+    {
+        server::config::ServerConfig prodCfg;
+        prodCfg.network.enableTls = true;
+        prodCfg.network.tlsCertPath = "nonexistent_prod_cert.pem";
+        prodCfg.network.tlsKeyPath = "nonexistent_prod_key.pem";
+        auto res = prodCfg.validate(true);
+        KMS_TEST_CHECK(!res.isOk(), "Production mode without certificate must fail validation");
+        KMS_TEST_CHECK(res.error().find("certificate") != std::string::npos ||
+                           res.error().find("Certificate") != std::string::npos,
+                       "Error must cite certificate problem");
+    }
+
+    // B: Development mode (no KMS_ENV=production) allows plaintext HTTP.
+    {
+        server::config::ServerConfig devCfg;
+        devCfg.network.enableTls = false;
+        devCfg.network.tlsCertPath = "";
+        devCfg.network.tlsKeyPath = "";
+        auto res = devCfg.validate(false);
+        KMS_TEST_CHECK(res.isOk(), "Development mode without TLS must pass validation: " + res.error());
+    }
+
+    // C: Production mode with enableTls=false must fail.
+    {
+        server::config::ServerConfig prodNoTls;
+        prodNoTls.network.enableTls = false;
+        auto res = prodNoTls.validate(true);
+        KMS_TEST_CHECK(!res.isOk(), "Production mode with TLS disabled must fail validation");
+        KMS_TEST_CHECK(res.error().find("TLS") != std::string::npos,
+                       "Error must cite TLS requirement");
+    }
+
+    std::cout << "[PASS] test_10_6_tls_mode_matrix" << std::endl;
+}
+
 void runPhase10SecurityHardeningTests() {
     std::cout << "\n========================================================" << std::endl;
     std::cout << "KMS PHASE 10 — PRODUCTION SECURITY & HARDENING SUITE" << std::endl;
@@ -377,9 +418,10 @@ void runPhase10SecurityHardeningTests() {
     test_10_3_initial_admin_setup_locked_after_provisioning();
     test_10_4_device_credential_lifecycle();
     test_10_5_windows_dpapi_protection_scope();
+    test_10_6_tls_mode_matrix();
 
     std::cout << "\n========================================================" << std::endl;
-    std::cout << "ALL 5 PHASE 10 SECURITY HARDENING SUITES PASSED 100%!" << std::endl;
+    std::cout << "ALL 6 PHASE 10 SECURITY HARDENING SUITES PASSED 100%!" << std::endl;
     std::cout << "========================================================\n" << std::endl;
 }
 

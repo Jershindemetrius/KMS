@@ -3492,11 +3492,32 @@ void ApiController::registerRoutes(HttpRouter& router) {
             outW = frameW / 4;
             outH = frameH / 4;
         } else if (!isThumb) {
-            // Focus frame: return compressed QOI (console already decodes it).
-            qoi = core::media::encodeQoi(rawPixels, frameW, frameH, true);
-            isQoiPayload = !qoi.empty();
-            outW = frameW;
-            outH = frameH;
+            // QOI only when a focus stream is active AND the requester owns it
+            // (faculty who started it, or admin). All other requests stay BMP.
+            bool focusQoi = false;
+            if (authUser) {
+                auto focusState = StreamSignalingService::instance().getFocusState(
+                    devOpt->deviceId, authUser->userId, authUser->role);
+                if (focusState.has_value()) {
+                    bool isOwner = (authUser->role == core::UserRole::Admin) ||
+                                   (focusState->facultyId == authUser->userId);
+                    if (isOwner) {
+                        focusQoi = true;
+                    }
+                }
+            }
+            if (focusQoi) {
+                qoi = core::media::encodeQoi(rawPixels, frameW, frameH, true);
+                isQoiPayload = !qoi.empty();
+                outW = frameW;
+                outH = frameH;
+            } else {
+                if (frame.data.size() >= 54 && frame.data[0] == 'B' && frame.data[1] == 'M') {
+                    bmp = frame.data;
+                } else {
+                    bmp = core::media::wrapBmp(frame.data.data(), frameW, frameH);
+                }
+            }
         } else {
             if (frame.data.size() >= 54 && frame.data[0] == 'B' && frame.data[1] == 'M') {
                 bmp = frame.data;

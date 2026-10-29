@@ -113,6 +113,32 @@ int AgentApplication::run(int argc, char* argv[]) {
         }
     }
 
+    // Parse https:// scheme from server host so that
+    //   KMS_SERVER_HOST=https://kms-server.local:8443
+    // enables TLS automatically without requiring KMS_TLS_ENABLED.
+    if (serverHost.rfind("https://", 0) == 0) {
+        serverHost = serverHost.substr(8);
+        isSecure = true;
+    } else if (serverHost.rfind("http://", 0) == 0) {
+        serverHost = serverHost.substr(7);
+        isSecure = false;
+    }
+    // Strip any path/query suffix (e.g. "host:8080/api/v1" -> "host:8080").
+    size_t slash = serverHost.find_first_of("/?#");
+    if (slash != std::string::npos) serverHost = serverHost.substr(0, slash);
+    // IPv6 bracket form: [::1] or [::1]:8080.
+    if (!serverHost.empty() && serverHost.front() == '[') {
+        size_t close = serverHost.find(']');
+        if (close != std::string::npos) {
+            std::string inner = serverHost.substr(1, close - 1);
+            std::string rest = serverHost.substr(close + 1);
+            if (!rest.empty() && rest.front() == ':') {
+                try { portStr = rest.substr(1); } catch (...) {}
+            }
+            serverHost = inner;
+        }
+    }
+
 #ifdef _WIN32
     // Single-instance protection: avoid spawning duplicate background screen capture agents
     static HANDLE s_hSingleAgentMutex = nullptr;
