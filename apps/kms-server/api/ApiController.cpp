@@ -3457,6 +3457,19 @@ void ApiController::registerRoutes(HttpRouter& router) {
             if (t == "320x180" || t == "true" || t == "1") isThumb = true;
         }
 
+        // QOI thumbnail request: Accept: image/qoi header or ?fmt=qoi query param.
+        // When set, thumbnails are returned as QOI-encoded downscaled images
+        // instead of uncompressed BMP. Backward compatible: requests without
+        // this header keep returning BMP exactly as before.
+        bool wantQoi = false;
+        if (req.headers.count("accept")) {
+            const std::string& accept = req.headers.at("accept");
+            if (accept.find("image/qoi") != std::string::npos) wantQoi = true;
+        }
+        if (req.queryParams.count("fmt") && req.queryParams.at("fmt") == "qoi") {
+            wantQoi = true;
+        }
+
         int frameW = frame.width > 0 ? frame.width : 1280;
         int frameH = frame.height > 0 ? frame.height : 720;
         const uint8_t* rawPixels = frame.data.data();
@@ -3483,10 +3496,20 @@ void ApiController::registerRoutes(HttpRouter& router) {
         int outW = frameW;
         int outH = frameH;
         bool isQoiPayload = false;
-        if (isThumb && !isBmpPayload && frameW >= 320 && frameH >= 180 &&
+        // QOI thumbnail path: downscale + QOI encode when client requests it.
+        if (isThumb && wantQoi && frameW >= 320 && frameH >= 180 &&
             frameW % 4 == 0 && frameH % 4 == 0 &&
             static_cast<int64_t>(rawSize) >= static_cast<int64_t>(frameW) * frameH * 4) {
-            // Grid thumbnail: keep uncompressed BMP behavior unchanged.
+            auto thumbBgra = core::media::downsampleBgra4x(rawPixels, frameW, frameH);
+            qoi = core::media::encodeQoi(thumbBgra.data(), frameW / 4, frameH / 4, true);
+            isQoiPayload = !qoi.empty();
+            outW = frameW / 4;
+            outH = frameH / 4;
+        }
+        // BMP thumbnail path: existing behavior unchanged.
+        else if (isThumb && !isBmpPayload && frameW >= 320 && frameH >= 180 &&
+            frameW % 4 == 0 && frameH % 4 == 0 &&
+            static_cast<int64_t>(rawSize) >= static_cast<int64_t>(frameW) * frameH * 4) {
             auto thumbBgra = core::media::downsampleBgra4x(rawPixels, frameW, frameH);
             bmp = core::media::wrapBmp(thumbBgra.data(), frameW / 4, frameH / 4);
             outW = frameW / 4;

@@ -368,7 +368,8 @@ void FrameRefreshManager::workerLoop(size_t /*workerIndex*/) {
 
 void FrameRefreshManager::processRequest(const FrameRequest& req) {
     // Perform non-blocking HTTP fetch on worker thread
-    auto res = KmsApiClient::instance().fetchScreenFrame(req.deviceId, req.isThumb, req.lastTimestampMs);
+    auto res = KmsApiClient::instance().fetchScreenFrame(req.deviceId, req.isThumb,
+                                                          req.lastTimestampMs, req.isThumb);
 
     std::lock_guard<std::mutex> lock(m_mutex);
     m_pendingKeys.erase(req.deviceId);

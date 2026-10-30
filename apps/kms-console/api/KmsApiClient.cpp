@@ -272,7 +272,9 @@ static std::string dechunkBody(const std::string& raw) {
     return out;
 }
 
-KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, const std::string& path, const std::string& jsonBody) const {
+KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, const std::string& path,
+                                                     const std::string& jsonBody,
+                                                     const std::vector<std::pair<std::string, std::string>>& extraHeaders) const {
     HttpResponseRaw res;
     core::networking::WinsockGuard::ensureInitialized();
 
@@ -630,8 +632,20 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
     reqStream << method << " " << path << " HTTP/1.1\r\n";
     reqStream << "Host: " << host << ":" << port << "\r\n";
     reqStream << "User-Agent: KMS-NativeClient/1.0\r\n";
-    reqStream << "Accept: application/json\r\n";
+    bool acceptSet = false;
+    for (const auto& h : extraHeaders) {
+        if (h.first == "accept" || h.first == "Accept") {
+            reqStream << "Accept: " << h.second << "\r\n";
+            acceptSet = true;
+        }
+    }
+    if (!acceptSet) reqStream << "Accept: application/json\r\n";
     reqStream << "Connection: close\r\n";
+    for (const auto& h : extraHeaders) {
+        if (h.first != "accept" && h.first != "Accept") {
+            reqStream << h.first << ": " << h.second << "\r\n";
+        }
+    }
     if (!token.empty()) {
         reqStream << "Authorization: Bearer " << token << "\r\n";
     }
@@ -2124,7 +2138,8 @@ core::Result<void> KmsApiClient::lowerHandRaise(const std::string& userId) {
     return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
 }
 
-KmsApiClient::ScreenFrameResult KmsApiClient::fetchScreenFrame(const std::string& macOrId, bool thumb, int64_t sinceMs) {
+KmsApiClient::ScreenFrameResult KmsApiClient::fetchScreenFrame(const std::string& macOrId, bool thumb,
+                                                                 int64_t sinceMs, bool wantQoi) {
     ScreenFrameResult result;
     const auto hexDigits = std::count_if(macOrId.begin(), macOrId.end(), [](unsigned char c) {
         return std::isxdigit(c) != 0;
@@ -2139,7 +2154,11 @@ KmsApiClient::ScreenFrameResult KmsApiClient::fetchScreenFrame(const std::string
     if (thumb) path += "?thumb=true";
     if (sinceMs > 0) path += (thumb ? "&" : "?") + std::string("sinceMs=") + std::to_string(sinceMs);
 
-    auto r = request("GET", path);
+    std::vector<std::pair<std::string, std::string>> extraHeaders;
+    if (wantQoi) {
+        extraHeaders.emplace_back("Accept", "image/qoi");
+    }
+    auto r = request("GET", path, "", extraHeaders);
     result.statusCode = r.statusCode;
     
     if (r.statusCode == 200 || r.statusCode == 304) {

@@ -387,7 +387,8 @@ public:
         int width{0};
         int height{0};
     };
-    [[nodiscard]] ScreenFrameResult fetchScreenFrame(const std::string& macOrId, bool thumb = false, int64_t sinceMs = 0);
+    [[nodiscard]] ScreenFrameResult fetchScreenFrame(const std::string& macOrId, bool thumb = false,
+                                                      int64_t sinceMs = 0, bool wantQoi = false);
 
     // WebRTC Real-Time Screen Streaming & Signaling
     [[nodiscard]] core::Result<void> postWebRtcOffer(const std::string& deviceId, const std::string& sdp, const std::string& type = "offer");
@@ -418,7 +419,9 @@ public:
         std::string body;
         std::map<std::string, std::string> headers;
     };
-    [[nodiscard]] HttpResponseRaw request(const std::string& method, const std::string& path, const std::string& jsonBody = "") const;
+    [[nodiscard]] HttpResponseRaw request(const std::string& method, const std::string& path,
+                                          const std::string& jsonBody = "",
+                                          const std::vector<std::pair<std::string, std::string>>& extraHeaders = {}) const;
 
 private:
 
