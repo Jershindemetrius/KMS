@@ -300,10 +300,13 @@ core::Result<void> DeviceRegistryService::updateHeartbeat(const core::DeviceId& 
         it->second.status = core::DeviceStatus::Online;
         statusChanged = true;
     }
-    auto& lastPersist = m_lastHeartbeatPersistedMs[deviceId];
+    auto it_persist = m_lastHeartbeatPersistedMs.find(deviceId);
+    int64_t lastPersist = (it_persist != m_lastHeartbeatPersistedMs.end()) ? it_persist->second : 0;
     if (statusChanged || (nowMs - lastPersist > 15000)) {
-        lastPersist = nowMs;
-        (void)db::DatabaseManager::instance().saveDevice(it->second);
+        auto dbRes = db::DatabaseManager::instance().saveDevice(it->second);
+        if (dbRes.isOk()) {
+            m_lastHeartbeatPersistedMs[deviceId] = nowMs;
+        }
     }
     return core::Result<void>::ok();
 }

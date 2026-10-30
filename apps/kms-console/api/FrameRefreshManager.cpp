@@ -92,6 +92,7 @@ void FrameRefreshManager::setGridDevices(const std::vector<std::string>& deviceI
         validKeys.insert(m_focusedDevice);
     }
 
+    // Clear evicted devices from cache
     for (auto it = m_cache.begin(); it != m_cache.end();) {
         if (validKeys.find(it->first) == validKeys.end()) {
             // Clear requestInFlight for evicted keys to prevent permanent fetch starvation
@@ -101,6 +102,19 @@ void FrameRefreshManager::setGridDevices(const std::vector<std::string>& deviceI
             ++it;
         }
     }
+
+    // Also clear pending requests from queue for evicted devices
+    std::queue<FrameRequest> newQueue;
+    while (!m_requestQueue.empty()) {
+        const auto& req = m_requestQueue.front();
+        if (validKeys.find(req.deviceId) != validKeys.end()) {
+            newQueue.push(req);
+        } else {
+            m_pendingKeys.erase(req.deviceId);
+        }
+        m_requestQueue.pop();
+    }
+    m_requestQueue = newQueue;
 }
 
 void FrameRefreshManager::setFocusedDevice(const std::string& deviceId) {
