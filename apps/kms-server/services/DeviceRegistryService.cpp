@@ -42,7 +42,7 @@ void DeviceRegistryService::startPeriodicSweep(std::chrono::seconds interval) {
                 m_sweepCv.wait_for(lk, interval, [this]() { return !m_sweepRunning.load(); });
             }
             if (!m_sweepRunning.load()) break;
-            sweepOfflineDevices(std::chrono::seconds(core::constants::HEARTBEAT_TIMEOUT_SECONDS));
+            (void)sweepOfflineDevices(std::chrono::seconds(core::constants::HEARTBEAT_TIMEOUT_SECONDS));
         }
     });
     KMS_LOG_INFO("DeviceRegistryService: Periodic background offline sweep started (interval=" + std::to_string(interval.count()) + "s)");

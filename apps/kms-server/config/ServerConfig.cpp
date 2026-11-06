@@ -57,11 +57,14 @@ bool tlsCertAndKeyMismatch(const std::string& certContent, const std::string& ke
         return false;  // unparseable placeholder -> skip, baseline behavior
     }
 
-    // EVP_PKEY_cmp compares the public key parameters (for RSA: modulus n and
-    // exponent e), so a certificate's public key matches a private key exactly
-    // when they are a valid certificate/key pair. Returns 1 on match, 0 on
-    // mismatch, -1 on internal error; treat only 0 as a mismatch.
+    // Compare the public key parameters: a certificate's public key matches
+    // a private key exactly when they are a valid certificate/key pair.
+    // Returns 1 on match, 0 on mismatch, -1 on internal error; treat only 0 as a mismatch.
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+    int match = EVP_PKEY_eq(certPubKey, pkey);
+#else
     int match = EVP_PKEY_cmp(certPubKey, pkey);
+#endif
     EVP_PKEY_free(pkey);
     EVP_PKEY_free(certPubKey);
     return match == 0;

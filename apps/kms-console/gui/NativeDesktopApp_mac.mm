@@ -684,6 +684,7 @@ using ServerState = ServerConnectionState;
 
         // Fetch Classes
         [client fetchClasses:^(BOOL success, NSArray<NSDictionary *> * _Nullable classes, NSString * _Nullable errorMessage) {
+            (void)success;
             (void)errorMessage;
             if (!success) return;
             self->m_adminClasses.clear();
@@ -730,6 +731,7 @@ using ServerState = ServerConnectionState;
         // Fetch Faculty Classes & Active Session (prefer the class assigned to
         // this faculty; fall back to the first — server already scopes the list).
         [client fetchClasses:^(BOOL success, NSArray<NSDictionary *> * _Nullable classes, NSString * _Nullable errorMessage) {
+            (void)success;
             (void)errorMessage;
             self->m_facultyClasses.clear();
             if (classes) {
@@ -3961,7 +3963,8 @@ int NativeDesktopApp::runMacOS(const std::string &host, uint16_t httpPort) {
         [app setDelegate:delegate];
         [app finishLaunching];
         if (!delegate.window) {
-            [delegate applicationDidFinishLaunching:nil];
+            NSNotification *launchNotif = [NSNotification notificationWithName:NSApplicationDidFinishLaunchingNotification object:app];
+            [delegate applicationDidFinishLaunching:launchNotif];
         }
         [app activateIgnoringOtherApps:YES];
         [app run];

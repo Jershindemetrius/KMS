@@ -1599,6 +1599,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             pvInactive = preview.inactiveCount;
             collectValid(preview);
         }
+        (void)pvValid;
 
         if (validIds.empty() && pvTotal == 0) {
             return HttpResponse::error(400, "Empty or invalid roster import payload");

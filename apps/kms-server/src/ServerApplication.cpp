@@ -329,7 +329,7 @@ void ServerApplication::focusReaperLoop() {
             // Notify affected consoles by recording device state change; the
             // next /focus/state poll for each device will report inactive.
             for (const auto& devId : stopped) {
-                services::DeviceRegistryService::instance().setDeviceStatus(
+                (void)services::DeviceRegistryService::instance().setDeviceStatus(
                     devId, core::DeviceStatus::Online);
             }
         }
@@ -521,6 +521,7 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
 
 int ServerApplication::run(int argc, char* argv[]) {
     bool headless = false;
+    (void)headless;
     core::PathManager::instance().initializeEnvironment();
     config::ServerConfig cfg = config::ServerConfig::loadFromFileOrDefault(core::PathManager::instance().getServerConfigFilePath());
 
