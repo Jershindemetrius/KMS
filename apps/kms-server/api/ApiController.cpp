@@ -159,7 +159,7 @@ static std::optional<HttpResponse> checkCommandTarget(const SessionOpt& sess, co
     auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
     if (!devOpt) return HttpResponse::error(404, "Device not registered: " + deviceId);
     if (sess && sess->role == core::UserRole::Faculty) {
-        auto authRes = StreamSignalingService::instance().authorizeStreamAccess(devOpt->deviceId, sess->userId, sess->role);
+        auto authRes = StreamSignalingService::instance().authorizeStreamAccess(devOpt->deviceId, sess->userId, sess->role, /*allowDisabled=*/true);
         if (!authRes.isOk()) return HttpResponse::error(403, "Forbidden: " + authRes.error());
     }
     return std::nullopt;
@@ -2403,7 +2403,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(400, "Cannot lock a revoked or pending-approval device");
         }
         if (sess->role == core::UserRole::Faculty) {
-            auto authRes = StreamSignalingService::instance().authorizeStreamAccess(devOpt->deviceId, sess->userId, sess->role);
+            auto authRes = StreamSignalingService::instance().authorizeStreamAccess(devOpt->deviceId, sess->userId, sess->role, /*allowDisabled=*/true);
             if (!authRes.isOk()) {
                 AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_LOCK_DENIED", "FAILURE", authRes.error(), devOpt->deviceId, req.clientIp);
                 return HttpResponse::error(403, "Forbidden: " + authRes.error());
@@ -2452,7 +2452,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(403, "Forbidden: Cannot unlock an administratively disabled device; administrator reactivation required");
         }
         if (sess->role == core::UserRole::Faculty) {
-            auto authRes = StreamSignalingService::instance().authorizeStreamAccess(devOpt->deviceId, sess->userId, sess->role);
+            auto authRes = StreamSignalingService::instance().authorizeStreamAccess(devOpt->deviceId, sess->userId, sess->role, /*allowDisabled=*/true);
             if (!authRes.isOk()) {
                 AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UNLOCK_DENIED", "FAILURE", authRes.error(), devOpt->deviceId, req.clientIp);
                 return HttpResponse::error(403, "Forbidden: " + authRes.error());
@@ -3094,9 +3094,6 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         if (existing) {
-            if (existing->status == core::DeviceStatus::Disabled) {
-                return HttpResponse::error(403, "Device disabled by administrator");
-            }
             if (existing->status == core::DeviceStatus::Revoked) {
                 return HttpResponse::error(403, "Device identity has been revoked");
             }
@@ -3116,35 +3113,49 @@ void ApiController::registerRoutes(HttpRouter& router) {
             }
 
             // 2. Impersonation & takeover check:
-            // - Active/enrolled devices with hardware MAC binding require valid credentials to update.
-            // - Legitimate physical machines matching bound MAC or initial pre-provisioned claim can enroll smoothly.
+            // - Active online devices require valid credentials to update, even if MAC matches (security invariant against LAN spoofing).
+            // - Disabled devices require valid credentials to update.
+            // - Enrolled devices whose MAC does not match require valid credentials.
             bool hasHardwareBinding = !existing->macAddresses.empty();
-            bool isEnrolled = (existing->status == core::DeviceStatus::Online) ||
-                              (existing->status == core::DeviceStatus::InSession) ||
-                              (!dev.hostname.empty() && !existing->hostname.empty() && dev.hostname != existing->hostname);
-            if (hasHardwareBinding && !dev.macAddresses.empty()) {
-                bool macMatches = false;
-                for (const auto& m : dev.macAddresses) {
-                    if (std::find(existing->macAddresses.begin(), existing->macAddresses.end(), m) != existing->macAddresses.end()) {
-                        macMatches = true;
-                        break;
-                    }
-                }
-                if (!macMatches) {
-                    isEnrolled = true;
-                }
-            }
-            if (isEnrolled) {
-                bool macMatches = false;
-                for (const auto& m : dev.macAddresses) {
-                    if (std::find(existing->macAddresses.begin(), existing->macAddresses.end(), m) != existing->macAddresses.end()) {
-                        macMatches = true;
-                        break;
-                    }
-                }
-                if (!existing->authToken.empty() && !isAuthenticated && !macMatches) {
+            bool isActiveOnline = (existing->status == core::DeviceStatus::Online || existing->status == core::DeviceStatus::InSession);
+            if (isActiveOnline) {
+                if (!existing->authToken.empty() && !isAuthenticated) {
                     if (devToken.empty() || !core::security::CryptoUtils::constantTimeCompare(devToken, existing->authToken)) {
-                        return HttpResponse::error(403, "Invalid device credentials: valid device token required to update enrolled device");
+                        return HttpResponse::error(403, "Invalid device credentials: valid device token required to update active online device");
+                    }
+                }
+            } else if (existing->status == core::DeviceStatus::Disabled) {
+                if (!existing->authToken.empty() && !isAuthenticated) {
+                    if (devToken.empty() || !core::security::CryptoUtils::constantTimeCompare(devToken, existing->authToken)) {
+                        return HttpResponse::error(403, "Device disabled by administrator: valid device token required");
+                    }
+                }
+            } else {
+                bool isEnrolled = (!dev.hostname.empty() && !existing->hostname.empty() && dev.hostname != existing->hostname);
+                if (hasHardwareBinding && !dev.macAddresses.empty()) {
+                    bool macMatches = false;
+                    for (const auto& m : dev.macAddresses) {
+                        if (std::find(existing->macAddresses.begin(), existing->macAddresses.end(), m) != existing->macAddresses.end()) {
+                            macMatches = true;
+                            break;
+                        }
+                    }
+                    if (!macMatches) {
+                        isEnrolled = true;
+                    }
+                }
+                if (isEnrolled) {
+                    bool macMatches = false;
+                    for (const auto& m : dev.macAddresses) {
+                        if (std::find(existing->macAddresses.begin(), existing->macAddresses.end(), m) != existing->macAddresses.end()) {
+                            macMatches = true;
+                            break;
+                        }
+                    }
+                    if (!existing->authToken.empty() && !isAuthenticated && !macMatches) {
+                        if (devToken.empty() || !core::security::CryptoUtils::constantTimeCompare(devToken, existing->authToken)) {
+                            return HttpResponse::error(403, "Invalid device credentials: valid device token required to update enrolled device");
+                        }
                     }
                 }
             }

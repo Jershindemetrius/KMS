@@ -46,15 +46,6 @@ AgentRegistrationService::AgentRegistrationService(std::string identityFilePath)
 core::DeviceId AgentRegistrationService::loadOrCreatePermanentDeviceId() {
     auto credStore = platform::PlatformFactory::createCredentialStore();
 
-    // 1. Try credential store first (secure storage)
-    if (credStore) {
-        auto secRes = credStore->retrieveSecret("agent_permanent_device_id");
-        if (secRes.isOk() && !secRes.value().empty()) {
-            KMS_LOG_INFO("Loaded permanent KMS Device ID from secure credential store: " + secRes.value());
-            return secRes.value();
-        }
-    }
-
     auto tryLoadFromFile = [](const std::string& path) -> std::string {
         if (path.empty()) return "";
         std::ifstream inFile(path);
@@ -72,7 +63,7 @@ core::DeviceId AgentRegistrationService::loadOrCreatePermanentDeviceId() {
         return "";
     };
 
-    // 2. Try reading from the primary identity file path
+    // 1. Try reading from the primary identity file path
     std::string existingId = tryLoadFromFile(m_identityFilePath);
     if (!existingId.empty()) {
         KMS_LOG_INFO("Loaded permanent KMS Device ID from vault: " + existingId);
@@ -82,8 +73,24 @@ core::DeviceId AgentRegistrationService::loadOrCreatePermanentDeviceId() {
         return existingId;
     }
 
-    // 3. If primary path doesn't exist, check fallback path ONLY IF primary path is inaccessible/unwriteable
     std::string fallbackPath = (std::filesystem::path(core::PathManager::instance().getConfigDirectory()) / "device_identity.json").string();
+
+    // 2. Try credential store (secure storage), and sync to identity file if found
+    if (credStore) {
+        auto secRes = credStore->retrieveSecret("agent_permanent_device_id");
+        if (secRes.isOk() && !secRes.value().empty()) {
+            KMS_LOG_INFO("Loaded permanent KMS Device ID from secure credential store: " + secRes.value());
+            bool saved = persistDeviceId(m_identityFilePath, secRes.value());
+            if (!saved && m_identityFilePath != fallbackPath) {
+                if (persistDeviceId(fallbackPath, secRes.value())) {
+                    m_identityFilePath = fallbackPath;
+                }
+            }
+            return secRes.value();
+        }
+    }
+
+    // 3. If primary path doesn't exist, check fallback path ONLY IF primary path is inaccessible/unwriteable
     if (m_identityFilePath != fallbackPath) {
         bool primaryWritable = false;
         try {

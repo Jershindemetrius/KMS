@@ -47,8 +47,6 @@
                        strcmp(envTls, "TRUE") == 0 || strcmp(envTls, "yes") == 0)) {
             _useTls = YES;
         }
-            _useTls = YES;
-        }
         _isAuthenticated = NO;
         _authToken = nil;
         _userId = nil;

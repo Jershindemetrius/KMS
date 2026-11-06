@@ -1598,7 +1598,7 @@ using ServerState = ServerConnectionState;
 
     // Phase 4: distinct connection states — configured endpoint, reachability,
     // authentication/session — never equating configuration with reachability.
-    BOOL reachable = (m_serverState == ServerState::Ready);
+    BOOL reachable = (m_serverState == ServerConnectionState::Online);
     drawDot(NSMakePoint(24, height - 16), 4, reachable ? NSColorFromRGB(16, 185, 129) : NSColorFromRGB(239, 68, 68));
 
     NSString *ep = [NSString stringWithFormat:@"%@:%u", m_configuredHost ? m_configuredHost : @"?", m_configuredPort];

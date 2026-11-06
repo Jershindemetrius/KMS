@@ -17,7 +17,8 @@ StreamSignalingService& StreamSignalingService::instance() {
 core::Result<void> StreamSignalingService::authorizeStreamAccess(
     const core::DeviceId& deviceId,
     const std::string& requestingUserId,
-    core::UserRole requestingRole) {
+    core::UserRole requestingRole,
+    bool allowDisabled) {
 
     if (deviceId.empty() || requestingUserId.empty()) {
         return core::Result<void>::error("Invalid device or user identity");
@@ -29,8 +30,8 @@ core::Result<void> StreamSignalingService::authorizeStreamAccess(
     }
     const auto& dev = devOpt.value();
 
-    // Check device operational status: Disabled, Revoked, or PendingApproval devices cannot stream
-    if (dev.status == core::DeviceStatus::Disabled ||
+    // Check device operational status: Disabled (unless allowed), Revoked, or PendingApproval devices cannot stream
+    if ((!allowDisabled && dev.status == core::DeviceStatus::Disabled) ||
         dev.status == core::DeviceStatus::Revoked ||
         dev.status == core::DeviceStatus::PendingApproval) {
         return core::Result<void>::error("Forbidden: Workstation is disabled, revoked, or pending approval");
@@ -43,8 +44,6 @@ core::Result<void> StreamSignalingService::authorizeStreamAccess(
     if (requestingRole == core::UserRole::Student) {
         // Workstation device itself uploading/accessing its stream or authenticated student
         if (requestingUserId == deviceId || (!dev.currentUserId.empty() && dev.currentUserId == requestingUserId)) {
-            return core::Result<void>::ok();
-        }
             return core::Result<void>::ok();
         }
         auto stuOpt = db::DatabaseManager::instance().getUserById(requestingUserId);

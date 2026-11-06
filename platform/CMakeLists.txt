@@ -86,6 +86,7 @@ elseif(APPLE)
     find_library(SCREEN_CAPTURE_KIT_FRAMEWORK ScreenCaptureKit REQUIRED)
     find_library(CORE_MEDIA_FRAMEWORK CoreMedia REQUIRED)
     find_library(CORE_VIDEO_FRAMEWORK CoreVideo REQUIRED)
+    find_library(SECURITY_FRAMEWORK Security REQUIRED)
     target_link_libraries(kms_platform PUBLIC
         ${CORE_GRAPHICS_FRAMEWORK}
         ${APPLICATION_SERVICES_FRAMEWORK}
@@ -94,6 +95,7 @@ elseif(APPLE)
         ${SCREEN_CAPTURE_KIT_FRAMEWORK}
         ${CORE_MEDIA_FRAMEWORK}
         ${CORE_VIDEO_FRAMEWORK}
+        ${SECURITY_FRAMEWORK}
     )
 elseif(UNIX)
     find_package(X11)

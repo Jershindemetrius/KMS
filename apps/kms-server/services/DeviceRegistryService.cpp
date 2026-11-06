@@ -234,9 +234,6 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
 
     if (it != m_devices.end()) {
         // Enforce administrative lifecycle status constraints
-        if (it->second.status == core::DeviceStatus::Disabled) {
-            return core::Result<void>::err("Device disabled by administrator");
-        }
         if (it->second.status == core::DeviceStatus::Revoked) {
             return core::Result<void>::err("Device identity has been revoked");
         }
@@ -316,7 +313,9 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
             updatedDev.registeredAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         }
 
-        if (device.status != core::DeviceStatus::Unregistered) {
+        if (it->second.status == core::DeviceStatus::Disabled) {
+            updatedDev.status = core::DeviceStatus::Disabled;
+        } else if (device.status != core::DeviceStatus::Unregistered) {
             updatedDev.status = device.status;
         } else if (updatedDev.status == core::DeviceStatus::Approved || updatedDev.status == core::DeviceStatus::Offline ||
             (!it->second.provisioningSecret.empty())) {

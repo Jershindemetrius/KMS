@@ -11,10 +11,6 @@ namespace kms::platform::macos {
 
 namespace {
 const char* kKMSKeychainService = "KMS Agent";
-
-std::string makeCFString(const std::string& str) {
-    return str;
-}
 } // anonymous namespace
 
 std::string MacOSCredentialStore::makeServiceKey(const std::string& key) {

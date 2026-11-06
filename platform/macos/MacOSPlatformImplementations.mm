@@ -1012,8 +1012,8 @@ void MacOSAppRestriction::monitorWorker() {
 
                     if (shouldTerminateApp(bundleStr, appNameStr, pid, blocked, allowed)) {
                         core::Logger::instance().warn(
-                            "[MacOSAppRestriction] Enforcing policy: terminating unauthorized application "" +
-                            appNameStr + "" (" + bundleStr + ", PID: " + std::to_string(pid) + ")"
+                            "[MacOSAppRestriction] Enforcing policy: terminating unauthorized application '" +
+                            appNameStr + "' (" + bundleStr + ", PID: " + std::to_string(pid) + ")"
                         );
                         [app terminate];
                     }
