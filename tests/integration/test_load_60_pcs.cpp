@@ -98,7 +98,7 @@ struct HttpTestResponse {
     std::string body;
 };
 
-static HttpTestResponse sendSocketHttp(const std::string& host, uint16_t port, const std::string& method, const std::string& path, const std::string& body, const std::string& token = "") {
+static HttpTestResponse sendSocketHttp(const std::string& host, uint16_t port, const std::string& method, const std::string& path, const std::string& body, const std::string& token = "", const std::string& contentType = "application/json") {
     HttpTestResponse resp;
     struct addrinfo hints{}, *res = nullptr;
     hints.ai_family = AF_INET;
@@ -160,7 +160,9 @@ static HttpTestResponse sendSocketHttp(const std::string& host, uint16_t port, c
     req << "Host: " << host << ":" << port << "\r\n";
     req << "User-Agent: KMS-TestLoad60/1.0\r\n";
     req << "Content-Length: " << body.size() << "\r\n";
-    req << "Content-Type: application/json\r\n";
+    if (!contentType.empty()) {
+        req << "Content-Type: " << contentType << "\r\n";
+    }
     if (!token.empty()) {
         req << "X-Device-Token: " << token << "\r\n";
         req << "Authorization: Bearer " << token << "\r\n";
@@ -299,7 +301,7 @@ void test60DeviceScaleConcurrency() {
             std::vector<uint8_t> mockBgra(320 * 180 * 4, static_cast<uint8_t>(i % 256));
             auto qoiBuf = core::media::encodeQoi(mockBgra.data(), 320, 180, true);
             std::string screenPayload(reinterpret_cast<const char*>(qoiBuf.data()), qoiBuf.size());
-            auto screenResp = sendSocketHttp("127.0.0.1", testPort, "POST", "/api/v1/devices/" + devId + "/screen?id=" + devId, screenPayload, devToken);
+            auto screenResp = sendSocketHttp("127.0.0.1", testPort, "POST", "/api/v1/devices/" + devId + "/screen?id=" + devId, screenPayload, devToken, "image/qoi");
             if (screenResp.statusCode != 200) {
                 std::cerr << "[FAIL Dev " << i << "] screen upload failed with " << screenResp.statusCode << " body: " << screenResp.body << "\n";
                 return false;
@@ -401,14 +403,18 @@ void testScreenFrameHeaderContractAnd304() {
     auto bmpBuf = core::media::wrapBmp(mockBgra.data(), 1280, 720);
     std::string screenPayload(reinterpret_cast<const char*>(bmpBuf.data()), bmpBuf.size());
 
-    auto uploadResp = sendSocketHttp("127.0.0.1", testPort, "POST", "/api/v1/devices/" + devId + "/screen?id=" + devId, screenPayload, devToken);
+    auto uploadResp = sendSocketHttp("127.0.0.1", testPort, "POST", "/api/v1/devices/" + devId + "/screen?id=" + devId, screenPayload, devToken, "image/bmp");
     KMS_TEST_CHECK(uploadResp.statusCode == 200, "Screen frame upload must succeed");
 
-    // Authenticate KmsApiClient as admin
+    // Authenticate KmsApiClient as admin (self-contained for hermetic suites).
     (void)console::api::KmsApiClient::instance().setupAdmin("admin@karunya.edu", "admin", "AdminPass#2026!", "Administrator");
     auto loginRes = console::api::KmsApiClient::instance().login("admin@karunya.edu", "AdminPass#2026!");
     if (!loginRes.isOk()) {
         loginRes = console::api::KmsApiClient::instance().login("admin@karunya.edu", "Admin Pass 123");
+    }
+    if (!loginRes.isOk()) {
+        (void)AuthService::instance().setupInitialAdmin("admin@karunya.edu", "admin", "AdminPass#2026!", "Administrator");
+        loginRes = console::api::KmsApiClient::instance().login("admin@karunya.edu", "AdminPass#2026!");
     }
     KMS_TEST_CHECK(loginRes.isOk(), "KmsApiClient admin login must succeed for screen frame access");
 
@@ -473,13 +479,17 @@ void testReconnectAndServerRestartRecovery() {
     auto bmpBuf = core::media::wrapBmp(mockBgra.data(), 320, 180);
     std::string screenPayload(reinterpret_cast<const char*>(bmpBuf.data()), bmpBuf.size());
 
-    auto uploadResp = sendSocketHttp("127.0.0.1", testPort, "POST", "/api/v1/devices/" + devId + "/screen?id=" + devId, screenPayload, devToken);
+    auto uploadResp = sendSocketHttp("127.0.0.1", testPort, "POST", "/api/v1/devices/" + devId + "/screen?id=" + devId, screenPayload, devToken, "image/bmp");
     KMS_TEST_CHECK(uploadResp.statusCode == 200, "Screen upload must succeed");
 
     (void)console::api::KmsApiClient::instance().setupAdmin("admin@karunya.edu", "admin", "AdminPass#2026!", "Administrator");
     auto loginRes = console::api::KmsApiClient::instance().login("admin@karunya.edu", "AdminPass#2026!");
     if (!loginRes.isOk()) {
         loginRes = console::api::KmsApiClient::instance().login("admin@karunya.edu", "Admin Pass 123");
+    }
+    if (!loginRes.isOk()) {
+        (void)AuthService::instance().setupInitialAdmin("admin@karunya.edu", "admin", "AdminPass#2026!", "Administrator");
+        loginRes = console::api::KmsApiClient::instance().login("admin@karunya.edu", "AdminPass#2026!");
     }
     KMS_TEST_CHECK(loginRes.isOk(), "Admin login must succeed");
 
@@ -506,7 +516,7 @@ void testReconnectAndServerRestartRecovery() {
     KMS_TEST_CHECK(loginRes.isOk(), "Re-login after server restart must succeed");
 
     // Upload fresh frame after restart
-    uploadResp = sendSocketHttp("127.0.0.1", testPort, "POST", "/api/v1/devices/" + devId + "/screen?id=" + devId, screenPayload, devToken);
+    uploadResp = sendSocketHttp("127.0.0.1", testPort, "POST", "/api/v1/devices/" + devId + "/screen?id=" + devId, screenPayload, devToken, "image/bmp");
     KMS_TEST_CHECK(uploadResp.statusCode == 200, "Screen upload after server restart must succeed");
 
     // Fetch frame again after server restart

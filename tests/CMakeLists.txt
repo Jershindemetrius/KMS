@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.20)
 add_executable(kms_unit_tests
     unit/test_main.cpp
     unit/test_core_types.cpp
+    unit/test_phase7_layout.cpp
     unit/test_agent_lifecycle.cpp
     unit/test_macos_screen_capture.cpp
     unit/test_macos_phase2.cpp
@@ -10,16 +11,38 @@ add_executable(kms_unit_tests
     unit/test_macos_packaging.cpp
     unit/test_macos_phase5.cpp
     unit/test_security_negative.cpp
+    unit/test_phase9_remote_commands.cpp
+    unit/test_permissions.cpp
+    unit/test_credential_store.cpp
+    unit/test_app_restriction.cpp
+    unit/test_app_restriction_simple.cpp
     integration/test_load_60_pcs.cpp
     integration/test_tls_transport.cpp
     integration/test_server_api.cpp
     integration/test_cross_platform_consistency.cpp
     integration/test_api_paths.cpp
+    integration/test_api_contract_auth.cpp
     integration/test_offline_database.cpp
     integration/test_stress_screen_capture.cpp
     integration/test_stress_resources.cpp
     integration/test_security_boundaries.cpp
     integration/test_class_management.cpp
+    integration/test_windows_threading_lifecycle.cpp
+    integration/test_windows_remote_input_clipboard.cpp
+    integration/test_windows_process_restriction_session_ui.cpp
+    integration/test_network_multidevice_reliability.cpp
+    integration/test_windows_security_lan_verification.cpp
+    integration/test_windows_phase6_readiness.cpp
+    integration/test_phase6_1_verification.cpp
+    integration/test_phase7_pilot_verification.cpp
+    integration/test_phase8_deployment_security.cpp
+    integration/test_phase10_security_hardening.cpp
+    integration/test_phase3_database.cpp
+    integration/test_phase4_auth_workflow.cpp
+    integration/test_phase5_admin_workflow.cpp
+    integration/test_phase6_faculty_monitoring.cpp
+    integration/test_phase1_stability.cpp
+    integration/test_focus_view.cpp
     ../apps/kms-server/http/HttpRequest.hpp
     ../apps/kms-server/http/HttpResponse.hpp
     ../apps/kms-server/http/HttpRouter.hpp
@@ -44,6 +67,8 @@ add_executable(kms_unit_tests
     ../apps/kms-console/api/KmsApiClient.cpp
     ../apps/kms-console/api/FrameRefreshManager.hpp
     ../apps/kms-console/api/FrameRefreshManager.cpp
+    ../apps/kms-console/config/ConsoleConfig.hpp
+    ../apps/kms-console/config/ConsoleConfig.cpp
     ../apps/kms-server/api/ApiController.hpp
     ../apps/kms-server/api/ApiController.cpp
     ../apps/kms-agent/services/AgentDiscoveryService.hpp

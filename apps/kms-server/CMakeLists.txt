@@ -79,6 +79,56 @@ endif()
 
 target_compile_features(kms-server PRIVATE cxx_std_20)
 
+# DEPLOYMENT: Bundle PostgreSQL runtime DLLs for portable deployment on clean systems
+if(PostgreSQL_FOUND AND WIN32)
+    # Determine the directory containing libpq.dll
+    get_filename_component(PQ_LIB_DIR "${PostgreSQL_LIBRARIES}" DIRECTORY)
+    
+    # Try lib directory first, then check bin directory
+    if(EXISTS "${PQ_LIB_DIR}/libpq.dll")
+        set(PQ_DLL_DIR "${PQ_LIB_DIR}")
+    elseif(EXISTS "${PQ_LIB_DIR}/../bin/libpq.dll")
+        set(PQ_DLL_DIR "${PQ_LIB_DIR}/../bin")
+        # Normalize the path
+        get_filename_component(PQ_DLL_DIR "${PQ_DLL_DIR}" ABSOLUTE)
+    else()
+        set(PQ_DLL_DIR "")
+    endif()
+    
+    if(PQ_DLL_DIR)
+        # Copy libpq.dll to the executable directory after build
+        # use copy_if_different to avoid unnecessary copies and file locking issues
+        add_custom_command(TARGET kms-server POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${PQ_DLL_DIR}/libpq.dll"
+                "$<TARGET_FILE_DIR:kms-server>/libpq.dll"
+            VERBATIM
+            COMMENT "[KMS] Bundling libpq.dll"
+        )
+        
+        # Copy OpenSSL dependencies if they exist in the same directory
+        if(EXISTS "${PQ_DLL_DIR}/libssl-3-x64.dll")
+            add_custom_command(TARGET kms-server POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${PQ_DLL_DIR}/libssl-3-x64.dll"
+                    "$<TARGET_FILE_DIR:kms-server>/libssl-3-x64.dll"
+                VERBATIM
+            )
+        endif()
+        
+        if(EXISTS "${PQ_DLL_DIR}/libcrypto-3-x64.dll")
+            add_custom_command(TARGET kms-server POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${PQ_DLL_DIR}/libcrypto-3-x64.dll"
+                    "$<TARGET_FILE_DIR:kms-server>/libcrypto-3-x64.dll"
+                VERBATIM
+            )
+        endif()
+        
+        message(STATUS "[KMS] DLL bundling configured: ${PQ_DLL_DIR}")
+    endif()
+endif()
+
 # Verify server DOES link to kms_database (as authoritative data owner)
 get_target_property(SERVER_LINK_LIBS kms-server LINK_LIBRARIES)
 if(NOT SERVER_LINK_LIBS MATCHES "kms_database")

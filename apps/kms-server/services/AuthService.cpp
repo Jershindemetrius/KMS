@@ -195,6 +195,10 @@ bool AuthService::hasAnyAdmin() const {
             return true;
         }
     }
+    auto dbAdmins = db::DatabaseManager::instance().getUsersByRole(core::UserRole::Admin);
+    for (const auto& u : dbAdmins) {
+        if (!u.deleted && u.isActive) return true;
+    }
     return false;
 }
 
@@ -202,6 +206,12 @@ core::Result<UserRecord> AuthService::setupInitialAdmin(const std::string& email
     std::lock_guard<std::mutex> lock(m_mutex);
     for (const auto& [_, u] : m_users) {
         if (!u.deleted && u.role == core::UserRole::Admin) {
+            return core::Result<UserRecord>::err("An administrator account already exists. First-run setup is locked.");
+        }
+    }
+    auto dbAdmins = db::DatabaseManager::instance().getUsersByRole(core::UserRole::Admin);
+    for (const auto& u : dbAdmins) {
+        if (!u.deleted && u.isActive) {
             return core::Result<UserRecord>::err("An administrator account already exists. First-run setup is locked.");
         }
     }
@@ -245,13 +255,14 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
     std::lock_guard<std::mutex> lock(m_mutex);
 
     std::string key = toLowerKey(emailOrUsername);
-    auto nowTime = std::chrono::system_clock::now();
+    auto nowTimeSys = std::chrono::system_clock::now();
+    auto nowSteady = std::chrono::steady_clock::now();
 
     // Brute-force rate limiting and lockout check
     auto itAttempt = m_loginAttempts.find(key);
     if (itAttempt != m_loginAttempts.end()) {
-        if (nowTime < itAttempt->second.lockedUntil) {
-            auto remainingSec = std::chrono::duration_cast<std::chrono::seconds>(itAttempt->second.lockedUntil - nowTime).count();
+        if (nowTimeSys < itAttempt->second.lockedUntil) {
+            auto remainingSec = std::chrono::duration_cast<std::chrono::seconds>(itAttempt->second.lockedUntil - nowTimeSys).count();
             return core::Result<ActiveSession>::err("Account temporarily locked due to too many failed login attempts. Please try again in " + std::to_string(remainingSec) + " seconds.");
         }
     }
@@ -304,7 +315,7 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
         auto& attempt = m_loginAttempts[key];
         attempt.failedAttempts++;
         if (attempt.failedAttempts >= 5) {
-            attempt.lockedUntil = nowTime + std::chrono::minutes(5);
+            attempt.lockedUntil = nowTimeSys + std::chrono::minutes(5);
             return core::Result<ActiveSession>::err("Account locked for 5 minutes due to too many failed login attempts");
         }
         return core::Result<ActiveSession>::err("Invalid email or password");
@@ -329,7 +340,7 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
         auto& attempt = m_loginAttempts[key];
         attempt.failedAttempts++;
         if (attempt.failedAttempts >= 5) {
-            attempt.lockedUntil = nowTime + std::chrono::minutes(5);
+            attempt.lockedUntil = nowTimeSys + std::chrono::minutes(5);
             return core::Result<ActiveSession>::err("Account locked for 5 minutes due to too many failed login attempts");
         }
         return core::Result<ActiveSession>::err("Invalid email or password");
@@ -338,7 +349,7 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
     // Single active session enforcement for student accounts during exam lab operations
     if (foundUser->role == core::UserRole::Student && !deviceId.empty()) {
         for (const auto& [t, existingSess] : m_activeSessions) {
-            if (existingSess.userId == foundUser->userId && nowTime < existingSess.expiresAt) {
+            if (existingSess.userId == foundUser->userId && nowSteady < existingSess.expiresAt) {  // nowSteady is steady_clock
                 if (!existingSess.deviceId.empty() && existingSess.deviceId != deviceId) {
                     return core::Result<ActiveSession>::err("ACTIVE_SESSION_EXISTS: An active session already exists for this student on workstation " + existingSess.deviceId);
                 }
@@ -363,14 +374,16 @@ core::Result<ActiveSession> AuthService::login(const std::string& emailOrUsernam
     session.deviceId = deviceId;
     session.clientIp = clientIp;
     session.tokenExpiryMinutes = expiryMin;
-    session.createdAtMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(nowTime.time_since_epoch()).count());
-    session.expiresAt = nowTime + std::chrono::minutes(expiryMin);
+    session.createdAtMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+    session.createdSteady = nowSteady;
+    session.hasCreatedSteady = true;
+    session.expiresAt = nowSteady + std::chrono::minutes(expiryMin);
     session.mustChangePassword = foundUser->mustChangePassword;
 
     // Invalidate any expired sessions or older session for this user on the SAME device
     std::vector<std::string> staleTokens;
     for (const auto& [oldTok, oldSess] : m_activeSessions) {
-        if (nowTime >= oldSess.expiresAt) {
+        if (nowSteady >= oldSess.expiresAt) {
             staleTokens.push_back(oldTok);
         } else if (oldSess.userId == foundUser->userId) {
             if (!deviceId.empty() && oldSess.deviceId == deviceId) {
@@ -401,7 +414,7 @@ std::optional<ActiveSession> AuthService::validateToken(const std::string& token
         return std::nullopt;
     }
 
-    auto now = std::chrono::system_clock::now();
+    auto now = std::chrono::steady_clock::now();  // BUG-009: Use steady_clock
     if (now > it->second.expiresAt) {
         m_activeSessions.erase(it);
         saveSessionsLocked();
@@ -409,11 +422,17 @@ std::optional<ActiveSession> AuthService::validateToken(const std::string& token
     }
 
     // Sliding window extension: extend by configured tokenExpiryMinutes,
-    // capped at maximum 24 hours from initial creation
+    // capped at maximum 24 hours from initial creation. The cap is computed
+    // on the steady clock (immune to wall-clock skew); createdAtMs is a
+    // system-clock display value and must not be mixed into steady arithmetic.
     int expiryMin = (it->second.tokenExpiryMinutes > 0) ? it->second.tokenExpiryMinutes : 60;
-    auto maxExpiry = std::chrono::system_clock::time_point(std::chrono::milliseconds(it->second.createdAtMs)) + std::chrono::hours(24);
+    if (!it->second.hasCreatedSteady) {
+        it->second.createdSteady = now - std::chrono::minutes(expiryMin);
+        it->second.hasCreatedSteady = true;
+    }
+    auto maxExpiry = it->second.createdSteady + std::chrono::hours(24);
     auto candidate = now + std::chrono::minutes(expiryMin);
-    if (candidate > maxExpiry && it->second.createdAtMs > 0) {
+    if (candidate > maxExpiry) {
         it->second.expiresAt = maxExpiry;
     } else {
         it->second.expiresAt = candidate;
@@ -423,7 +442,7 @@ std::optional<ActiveSession> AuthService::validateToken(const std::string& token
 
 std::optional<ActiveSession> AuthService::getActiveSessionForUser(const core::UserId& userId) const {
     std::lock_guard<std::mutex> lock(m_mutex);
-    auto now = std::chrono::system_clock::now();
+    auto now = std::chrono::steady_clock::now();  // BUG-009: Use steady_clock
     for (const auto& [_, sess] : m_activeSessions) {
         if (sess.userId == userId && now < sess.expiresAt) {
             return sess;
@@ -434,7 +453,7 @@ std::optional<ActiveSession> AuthService::getActiveSessionForUser(const core::Us
 
 bool AuthService::hasActiveSessionOnDifferentDevice(const core::UserId& userId, const std::string& deviceId) const {
     std::lock_guard<std::mutex> lock(m_mutex);
-    auto now = std::chrono::system_clock::now();
+    auto now = std::chrono::steady_clock::now();  // BUG-009: Use steady_clock
     for (const auto& [_, sess] : m_activeSessions) {
         if (sess.userId == userId && now < sess.expiresAt) {
             if (!sess.deviceId.empty() && sess.deviceId != deviceId) {
@@ -567,11 +586,21 @@ core::Result<void> AuthService::updateUser(const UserRecord& user) {
         return core::Result<void>::err("Failed to persist user update: " + dbRes.error());
     }
 
+    const std::string oldPasswordHash = it->second.passwordHash;
+    const core::UserRole oldRole = it->second.role;
+
     unindexUserLocked(it->second);
     it->second = updatedRecord;
     indexUserLocked(updatedRecord);
 
-    if (!updatedRecord.isActive) {
+    if (!updatedRecord.isActive ||
+        updatedRecord.passwordHash != oldPasswordHash ||
+        updatedRecord.role != oldRole) {
+        // Password rotation via the admin update path must kill sessions
+        // exactly like changePassword/adminResetPassword do (PUT /users/:id
+        // password edits previously bypassed invalidation). A role change
+        // (e.g. admin demotion) drops existing sessions so stale privilege
+        // sessions cannot survive the update.
         invalidateUserSessionsLocked(user.userId);
     }
 

@@ -352,14 +352,13 @@ void testSecurityNegativeAndConcurrency() {
     std::atomic<int> framesPolled{0};
     std::atomic<bool> soakRunning{true};
 
-    // Producer thread: pushes frames at high throughput (60 FPS burst)
+    // Producer thread: pushes frames at high throughput (60 FPS burst).
+    // Buffers are full-size and valid: the service rejects short buffers
+    // for the claimed dimensions (heap-safety hardening).
     std::thread frameProducer([&]() {
         for (int frameIdx = 1; frameIdx <= TOTAL_SOAK_FRAMES; ++frameIdx) {
-            std::vector<uint8_t> dummyJpeg(512, static_cast<uint8_t>(frameIdx & 0xFF));
-            // Simulate minimal JPEG SOI/EOI
-            dummyJpeg[0] = 0xFF; dummyJpeg[1] = 0xD8;
-            dummyJpeg[510] = 0xFF; dummyJpeg[511] = 0xD9;
-            auto res = DeviceRegistryService::instance().updateScreenFrame(soakDevId, std::move(dummyJpeg), 1280, 720);
+            std::vector<uint8_t> frame(static_cast<size_t>(1280) * 720 * 4, static_cast<uint8_t>(frameIdx & 0xFF));
+            auto res = DeviceRegistryService::instance().updateScreenFrame(soakDevId, std::move(frame), 1280, 720);
             if (res.isOk()) {
                 framesPushed++;
             }

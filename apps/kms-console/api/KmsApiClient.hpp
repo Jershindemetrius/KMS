@@ -10,8 +10,28 @@
 #include <optional>
 #include <cstdint>
 #include <mutex>
+#include <atomic>
+#include <functional>
 
 namespace kms::console::api {
+
+// Phase 4: single-flight guard for UI-triggered network operations (login,
+// refresh, first-run setup). tryAcquire() returns false while an operation of
+// the same kind is already running so duplicate clicks/keys/timer ticks can
+// never launch duplicate requests. Trivially unit-testable; consumed by all
+// three native consoles.
+class SingleFlightGuard {
+public:
+    [[nodiscard]] bool tryAcquire() noexcept {
+        bool expected = false;
+        return m_busy.compare_exchange_strong(expected, true, std::memory_order_acq_rel);
+    }
+    void release() noexcept { m_busy.store(false, std::memory_order_release); }
+    [[nodiscard]] bool isBusy() const noexcept { return m_busy.load(std::memory_order_acquire); }
+
+private:
+    std::atomic<bool> m_busy{false};
+};
 
 // ================= SHARED UI CONTRACT MODELS (RULE 19) =================
 
@@ -116,6 +136,24 @@ struct PolicyModel {
     bool restrictInternet{false};
     std::vector<std::string> allowedDomains;
     std::vector<std::string> blockedApps;
+    // Phase 2: actually-enforced session policy fields (KMS-D-016).
+    bool blockClipboard{false};
+    bool blockAppSwitching{false};
+    bool screenMonitoring{true};
+    std::string classId; // scope; empty = caller's own active sessions
+};
+
+struct StudentActiveSessionModel {
+    bool active{false};
+    std::string sessionId;
+    std::string title;
+    std::string classId;
+    std::string facultyName;
+    std::string startTime;
+    bool screenMonitoring{true};
+    bool remoteControl{false};
+    bool blockClipboard{false};
+    bool blockAppSwitching{false};
 };
 
 struct EligibleStudentModel {
@@ -139,6 +177,11 @@ struct RosterPreviewItemModel {
     std::string currentClassId;
     std::string currentClassName;
     std::string message;
+};
+
+struct CsvImportSummaryModel {
+    int imported{0};
+    int failed{0};
 };
 
 struct RosterPreviewSummaryModel {
@@ -206,6 +249,7 @@ public:
     [[nodiscard]] uint16_t getServerPort() const;
     [[nodiscard]] std::string getBaseUrl() const;
     [[nodiscard]] std::string getAuthToken() const;
+    void setAuthToken(const std::string& token);
     [[nodiscard]] bool isAuthenticated() const;
     [[nodiscard]] AuthModel getCurrentUser() const;
     void clearAuth();
@@ -214,12 +258,22 @@ public:
     [[nodiscard]] core::Result<HealthModel> checkHealth();
 
     // Get connection status (useful for UI to show "Server Offline" state)
+    // NOTE: isServerOnline() performs a live blocking health check — never
+    // call it from a render path. UI threads must use wasServerOnline() /
+    // getLastConnectionError(), which read the cached result of the most
+    // recent request (updated under lock by every request()).
     [[nodiscard]] bool isServerOnline() const;
+    [[nodiscard]] bool wasServerOnline() const;
     [[nodiscard]] std::string getLastConnectionError() const;
 
     // Authentication & Setup
     [[nodiscard]] core::Result<void> setupAdmin(const std::string& email, const std::string& username, const std::string& password, const std::string& fullName);
     [[nodiscard]] core::Result<AuthModel> login(const std::string& emailOrUser, const std::string& password);
+    // Phase 2: device-bound login. Accounts bound to a workstation must
+    // present its deviceId + deviceToken (headers or body), otherwise the
+    // server fail-closes with DEVICE_NOT_ASSIGNED_TO_USER — including the
+    // console itself when it runs on a bound lab PC.
+    [[nodiscard]] core::Result<AuthModel> login(const std::string& emailOrUser, const std::string& password, const std::string& deviceId, const std::string& deviceToken);
     [[nodiscard]] core::Result<AuthModel> getMe();
     [[nodiscard]] core::Result<void> logout();
     [[nodiscard]] core::Result<void> changePassword(const std::string& oldPass, const std::string& newPass);
@@ -257,6 +311,9 @@ public:
     [[nodiscard]] core::Result<void> deleteUser(const std::string& userId);
     [[nodiscard]] core::Result<void> changePasswordByEmail(const std::string& email, const std::string& oldPassword, const std::string& newPassword);
     [[nodiscard]] core::Result<void> importUsersCsv(const std::string& csvContent);
+    // Phase 5: summary variants so the GUI can distinguish success, partial
+    // success (imported>0 + failed>0), and failure.
+    [[nodiscard]] core::Result<CsvImportSummaryModel> importUsersCsvSummary(const std::string& csvContent);
 
     // Classes & Rosters (Canonical Academic APIs)
     [[nodiscard]] core::Result<std::vector<ClassModel>> fetchClasses();
@@ -284,12 +341,17 @@ public:
 
     // Audit
     [[nodiscard]] core::Result<std::vector<AuditModel>> fetchAuditLogs(size_t limit = 100);
+    // Phase 5: server-side ?search= filter for the audit tab.
+    [[nodiscard]] core::Result<std::vector<AuditModel>> fetchAuditLogsFiltered(size_t limit, const std::string& search);
     [[nodiscard]] core::Result<std::vector<AuditModel>> getRecentEvents(size_t count = 15);
     [[nodiscard]] core::Result<void> recordEvent(const std::string& userId, core::UserRole role, const std::string& action, const std::string& status, const std::string& details, const std::string& resourceId, const std::string& clientIp);
     
     // Bulk Import
     [[nodiscard]] core::Result<void> importFacultyCsv(const std::string& filePath);
     [[nodiscard]] core::Result<void> importStudentsCsv(const std::string& filePath);
+    // Phase 5: summary variants (see importUsersCsvSummary).
+    [[nodiscard]] core::Result<CsvImportSummaryModel> importFacultyCsvSummary(const std::string& filePath);
+    [[nodiscard]] core::Result<CsvImportSummaryModel> importStudentsCsvSummary(const std::string& filePath);
 
     // Remote Actions
     [[nodiscard]] core::Result<void> remoteLockAll();
@@ -298,6 +360,15 @@ public:
     [[nodiscard]] core::Result<void> remoteOpenUrl(const std::string& url, const std::string& target = "");
     [[nodiscard]] core::Result<void> remotePowerAction(const std::string& action, const std::string& target = "");
     [[nodiscard]] core::Result<void> remoteEnforceRules(const PolicyModel& rules);
+    // Phase 2 (KMS-D-009): faculty desktop broadcast (POST /api/v1/remote/broadcast).
+    [[nodiscard]] core::Result<void> remoteBroadcast(const std::string& title, const std::string& content);
+    // Phase 2 (KMS-D-017): student's own live session + enforced policy.
+    [[nodiscard]] core::Result<StudentActiveSessionModel> fetchStudentActiveSession();
+    // Phase 2 (KMS-D-005): true once per 401-answered request made with a
+    // token (i.e. the session died server-side). GUI consumes it to force logout.
+    [[nodiscard]] bool consumeSessionExpired();
+    using SessionExpiredCallback = std::function<void()>;
+    void setSessionExpiredCallback(SessionExpiredCallback cb);
     // Remote Takeover: per-device input injection (POST /api/v1/devices/:id/input).
     // Coordinates are normalized 0..10000 relative to the displayed frame.
     [[nodiscard]] core::Result<void> sendRemoteMouseMove(const std::string& deviceId, int x, int y);
@@ -316,7 +387,8 @@ public:
         int width{0};
         int height{0};
     };
-    [[nodiscard]] ScreenFrameResult fetchScreenFrame(const std::string& macOrId, bool thumb = false, int64_t sinceMs = 0);
+    [[nodiscard]] ScreenFrameResult fetchScreenFrame(const std::string& macOrId, bool thumb = false,
+                                                      int64_t sinceMs = 0, bool wantQoi = false);
 
     // WebRTC Real-Time Screen Streaming & Signaling
     [[nodiscard]] core::Result<void> postWebRtcOffer(const std::string& deviceId, const std::string& sdp, const std::string& type = "offer");
@@ -329,14 +401,29 @@ public:
     [[nodiscard]] core::Result<void> stopRealtimeStream(const std::string& deviceId);
     [[nodiscard]] core::Result<core::media::StreamSessionMetrics> fetchStreamStatus(const std::string& deviceId);
 
+    // Focus View (QOI single-student live view)
+    struct FocusState {
+        bool active{false};
+        std::string focusSessionId;
+        int width{0};
+        int height{0};
+        int fps{0};
+    };
+    [[nodiscard]] core::Result<FocusState> startFocus(const std::string& deviceId, int width, int height, int fps);
+    [[nodiscard]] core::Result<void> stopFocus(const std::string& deviceId);
+    [[nodiscard]] core::Result<FocusState> getFocusState(const std::string& deviceId);
+    [[nodiscard]] core::Result<void> recordFocusPoll(const std::string& deviceId);
+
     struct HttpResponseRaw {
         int statusCode{0};
         std::string body;
         std::map<std::string, std::string> headers;
     };
+    [[nodiscard]] HttpResponseRaw request(const std::string& method, const std::string& path,
+                                          const std::string& jsonBody = "",
+                                          const std::vector<std::pair<std::string, std::string>>& extraHeaders = {}) const;
 
 private:
-    [[nodiscard]] HttpResponseRaw request(const std::string& method, const std::string& path, const std::string& jsonBody = "") const;
 
     mutable std::mutex m_mutex;
     mutable std::string m_serverHost{""};
@@ -347,7 +434,10 @@ private:
     mutable std::string m_lastConnectionError;
     mutable bool m_useTls{false};
     mutable std::string m_tlsCaPath;
-    mutable bool m_allowSelfSigned{true};
+    mutable bool m_allowSelfSigned{false};
+    // Phase 2 (KMS-D-005): set when a request carrying a token gets HTTP 401.
+    mutable bool m_sessionExpired{false};
+    mutable SessionExpiredCallback m_sessionExpiredCallback;
 };
 
 } // namespace kms::console::api

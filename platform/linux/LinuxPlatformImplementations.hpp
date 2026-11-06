@@ -80,9 +80,12 @@ public:
     
     [[nodiscard]] core::Result<void> clearRestrictions() override;
     [[nodiscard]] bool isRestrictionActive() const noexcept override;
+    [[nodiscard]] bool administratorOverrideRelease() override;
 
 private:
     void monitorWorker();
+    void x11GrabKeys(Display* dpy);
+    void x11UngrabKeys(Display* dpy);
 
     std::atomic<bool> m_isActive{false};
     std::atomic<bool> m_stopRequested{false};
@@ -91,6 +94,11 @@ private:
     std::vector<std::string> m_allowedApps;
     bool m_blockAppSwitching{false};
     std::thread m_workerThread;
+    
+#ifdef HAVE_X11
+    Display* m_x11Display{nullptr};
+    bool m_x11KeysGrabbed{false};
+#endif
 };
 
 class LinuxSystemInfo : public ISystemInfo {

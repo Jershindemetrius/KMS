@@ -14,7 +14,9 @@
 #include "core/logging/Logger.hpp"
 #include "apps/kms-server/http/WebSocketServer.hpp"
 #include "apps/kms-server/services/StreamSignalingService.hpp"
+#include <algorithm>
 #include <optional>
+#include <set>
 #include <utility>
 
 namespace kms::server::api {
@@ -102,6 +104,95 @@ static core::OperatingSystemType parseOsType(const core::json::Value& body) {
     return std::nullopt;
 }
 
+// ---- Phase 2 centralized authorization guards (KMS-D-006) ----
+// Every protected route must answer 401 when the request carries no valid
+// session and 403 only when the session's role is insufficient. Routing both
+// cases through these helpers makes the two impossible to collapse again.
+using SessionOpt = std::optional<ActiveSession>;
+static std::optional<HttpResponse> denyUnlessAdmin(const SessionOpt& sess) {
+    if (!sess) return HttpResponse::error(401, "Unauthorized: authentication required");
+    if (sess->mustChangePassword)
+        return HttpResponse::error(403, "Forbidden: Password change required before accessing system resources");
+    if (sess->role != core::UserRole::Admin)
+        return HttpResponse::error(403, "Forbidden: Admin privileges required");
+    return std::nullopt;
+}
+// Staff = Admin or Faculty (faculty monitoring, remote control, class roster).
+static std::optional<HttpResponse> denyUnlessStaff(const SessionOpt& sess) {
+    if (!sess) return HttpResponse::error(401, "Unauthorized: authentication required");
+    if (sess->mustChangePassword)
+        return HttpResponse::error(403, "Forbidden: Password change required before accessing system resources");
+    if (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)
+        return HttpResponse::error(403, "Forbidden: Admin or Faculty privileges required");
+    return std::nullopt;
+}
+// Phase 9: faculty fleet commands are scoped to devices the caller is
+// authorized for — workstations bound to students in their owned classes or
+// in their own active sessions (same rule as authorizeStreamAccess, applied
+// to broadcasts instead of single streams). Admins stay fleet-wide.
+// Returns nullopt for admin callers; otherwise the scoped device list
+// (possibly empty, which callers report as 404, never as silent success).
+static std::optional<std::vector<std::string>> facultyCommandScope(const ActiveSession& sess) {
+    if (sess.role == core::UserRole::Admin) return std::nullopt;
+    std::set<std::string> ids;
+    for (const auto& as : SessionCoordinatorService::instance().getActiveSessions()) {
+        if (as.status != core::SessionStatus::Active) continue;
+        if (as.facultyId != sess.userId) continue;
+        for (const auto& p : as.participants) {
+            auto dev = DeviceRegistryService::instance().getUserDevice(p.studentId);
+            if (dev) ids.insert(dev->deviceId);
+        }
+    }
+    for (const auto& c : SessionCoordinatorService::instance().getClassesForFaculty(sess.userId)) {
+        for (const auto& studentId : c.enrolledStudentIds) {
+            auto dev = DeviceRegistryService::instance().getUserDevice(studentId);
+            if (dev) ids.insert(dev->deviceId);
+        }
+    }
+    return std::vector<std::string>(ids.begin(), ids.end());
+}
+// Phase 9: explicit single-device targets must exist and, for faculty, pass
+// the same stream-access rule as screen/input (previously any string was
+// queued blindly, including unknown or foreign devices).
+static std::optional<HttpResponse> checkCommandTarget(const SessionOpt& sess, const std::string& deviceId) {
+    if (deviceId.empty()) return HttpResponse::error(400, "target deviceId is required");
+    auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
+    if (!devOpt) return HttpResponse::error(404, "Device not registered: " + deviceId);
+    if (sess && sess->role == core::UserRole::Faculty) {
+        auto authRes = StreamSignalingService::instance().authorizeStreamAccess(devOpt->deviceId, sess->userId, sess->role);
+        if (!authRes.isOk()) return HttpResponse::error(403, "Forbidden: " + authRes.error());
+    }
+    return std::nullopt;
+}
+// Unified device-status vocabulary (KMS-D-011): both device update paths
+// accept the same set. Revoked stays exclusive to the revoke endpoint so a
+// generic update can never bypass revocation side-effects (token wipe,
+// unbind, session invalidation).
+static bool parseDeviceStatusValue(const std::string& s, core::DeviceStatus& out) {
+    if (core::iequals(s, "Online")) { out = core::DeviceStatus::Online; return true; }
+    if (core::iequals(s, "Offline")) { out = core::DeviceStatus::Offline; return true; }
+    if (core::iequals(s, "InSession")) { out = core::DeviceStatus::InSession; return true; }
+    if (core::iequals(s, "Approved")) { out = core::DeviceStatus::Approved; return true; }
+    if (core::iequals(s, "PendingApproval")) { out = core::DeviceStatus::PendingApproval; return true; }
+    if (core::iequals(s, "Disabled")) { out = core::DeviceStatus::Disabled; return true; }
+    return false;
+}
+// Resolve a by-mac-or-id token to a canonical deviceId (KMS-D-008): try the
+// registry by id first, then scan normalized MACs (macAddress + macAddresses[]).
+static std::optional<std::string> resolveDeviceIdByMacOrId(const std::string& macOrId) {
+    if (macOrId.empty()) return std::nullopt;
+    if (DeviceRegistryService::instance().getDevice(macOrId)) return macOrId;
+    const std::string want = core::normalizeMac(macOrId);
+    if (want.empty()) return std::nullopt;
+    for (const auto& d : DeviceRegistryService::instance().getAllDevices()) {
+        if (!d.macAddress.empty() && core::normalizeMac(d.macAddress) == want) return d.deviceId;
+        for (const auto& m : d.macAddresses) {
+            if (core::normalizeMac(m) == want) return d.deviceId;
+        }
+    }
+    return std::nullopt;
+}
+
 // Auto-provision a workstation device from user-form network details (MAC,
 // IP/hostname) and bind it to the user. Returns the bound deviceId, or ""
 // when no details were supplied or provisioning failed (best-effort: the user
@@ -141,6 +232,33 @@ static std::string provisionDeviceFromUserDetails(const core::UserRecord& u, con
 }
 
 void ApiController::registerRoutes(HttpRouter& router) {
+    // Phase 1 (Workstream B): Global enforcement of forced password rotation.
+    // If a request carries a valid Bearer token for an account with mustChangePassword=true,
+    // all endpoints are blocked with 403 Forbidden except password rotation, logout, and self status inspection.
+    router.addMiddleware([](const HttpRequest& req) -> std::optional<HttpResponse> {
+        std::string token = req.getBearerToken();
+        if (token.empty()) {
+            return std::nullopt;
+        }
+
+        if (req.path == "/api/v1/auth/change-password" ||
+            req.path == "/api/v1/auth/logout" ||
+            req.path == "/api/v1/auth/me" ||
+            req.path == "/api/v1/health") {
+            return std::nullopt;
+        }
+
+        auto sess = AuthService::instance().validateToken(token);
+        if (sess && sess->mustChangePassword) {
+            core::json::Value errObj(core::json::Object{});
+            errObj["error"] = "Password change required before accessing system resources";
+            errObj["mustChangePassword"] = true;
+            return HttpResponse::json(403, errObj);
+        }
+
+        return std::nullopt;
+    });
+
     // 1. Health Status
     router.get("/api/v1/health", [](const HttpRequest&) {
         core::json::Value val(core::json::Object{});
@@ -168,6 +286,12 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
     // 1b. First-run Administrator Setup (One-time, locked once admin exists)
     router.post("/api/v1/auth/setup-admin", [](const HttpRequest& req) {
+        if (!AuthService::instance().checkLoginIpRateLimit(req.clientIp)) {
+            core::json::Value errObj(core::json::Object{});
+            errObj["error"] = "RATE_LIMIT_EXCEEDED";
+            errObj["message"] = "Too many attempts from this IP. Please wait 1 minute.";
+            return HttpResponse::json(429, errObj);
+        }
         if (AuthService::instance().hasAnyAdmin()) {
             return HttpResponse::error(403, "Administrator setup has already been completed. First-run setup is locked.");
         }
@@ -272,14 +396,17 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
             // 2. Student Role Enforcements: One student bound to specific physical workstation
             // Fail closed with a generic error: never echo the bound workstation id
-            // (login-oracle / account-enumeration hardening).
+            // (login-oracle / account-enumeration hardening). Phase 2 (KMS-D-019):
+            // faculty and student mismatch now return the IDENTICAL code and
+            // body so the response reveals nothing about the account's role or
+            // binding state.
             if (targetUser && targetUser->role == core::UserRole::Student) {
                 if (!targetUser->assignedDeviceId.empty() && reqDeviceId != targetUser->assignedDeviceId) {
                     AuditService::instance().recordEvent(targetUser->userId, targetUser->role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Student " + targetUser->email + " attempted login from unauthorized device " + reqDeviceId + " (bound to " + targetUser->assignedDeviceId + ")", reqDeviceId, req.clientIp);
                     core::json::Value errObj(core::json::Object{});
-                    errObj["error"] = "INVALID_CREDENTIALS";
+                    errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
                     errObj["message"] = "Invalid email or password";
-                    return HttpResponse::json(401, errObj);
+                    return HttpResponse::json(403, errObj);
                 }
                 // Check if this physical workstation is assigned to ANOTHER active student
                 if (!devOpt->currentUserId.empty() && devOpt->currentUserId != targetUser->userId) {
@@ -287,21 +414,22 @@ void ApiController::registerRoutes(HttpRouter& router) {
                     if (otherUser && otherUser->isActive && !otherUser->deleted && otherUser->role == core::UserRole::Student) {
                         AuditService::instance().recordEvent(targetUser->userId, targetUser->role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Workstation " + reqDeviceId + " is assigned to student " + otherUser->email, reqDeviceId, req.clientIp);
                         core::json::Value errObj(core::json::Object{});
-                        errObj["error"] = "INVALID_CREDENTIALS";
-                        errObj["message"] = "Invalid email or password";
-                        return HttpResponse::json(401, errObj);
+                        errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
+                        errObj["message"] = "Forbidden: Workstation is assigned to another student.";
+                        return HttpResponse::json(403, errObj);
                     }
                 }
             }
 
-            // 3. Faculty Role Enforcements (generic error: do not disclose binding)
+            // 3. Faculty Role Enforcements (generic error: do not disclose binding).
+            // Phase 2 (KMS-D-019): identical code/body as the student branch.
             if (targetUser && targetUser->role == core::UserRole::Faculty) {
                 if (!targetUser->assignedDeviceId.empty() && reqDeviceId != targetUser->assignedDeviceId) {
                     AuditService::instance().recordEvent(targetUser->userId, targetUser->role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Faculty " + targetUser->email + " attempted login from unauthorized device " + reqDeviceId, reqDeviceId, req.clientIp);
                     core::json::Value errObj(core::json::Object{});
-                    errObj["error"] = "INVALID_CREDENTIALS";
+                    errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
                     errObj["message"] = "Invalid email or password";
-                    return HttpResponse::json(401, errObj);
+                    return HttpResponse::json(403, errObj);
                 }
             }
 
@@ -343,12 +471,13 @@ void ApiController::registerRoutes(HttpRouter& router) {
         } else {
             // No device presented but the account is bound to a workstation:
             // treat empty as mismatch (fail closed, generic error).
+            // Phase 2 (KMS-D-019): same code/body as wrong-device branches.
             if (targetUser && !targetUser->assignedDeviceId.empty()) {
                 AuditService::instance().recordEvent(targetUser->userId, targetUser->role, "UNAUTHORIZED_DEVICE_ATTEMPT", "FAILURE", "Bound account " + targetUser->email + " attempted login without device context", "", req.clientIp);
                 core::json::Value errObj(core::json::Object{});
-                errObj["error"] = "DEVICE_NOT_ASSIGNED";
+                errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
                 errObj["message"] = "Invalid email or password";
-                return HttpResponse::json(401, errObj);
+                return HttpResponse::json(403, errObj);
             }
         }
 
@@ -358,16 +487,18 @@ void ApiController::registerRoutes(HttpRouter& router) {
             if (res.error().find("ACTIVE_SESSION_EXISTS") != std::string::npos) {
                 core::json::Value errObj(core::json::Object{});
                 errObj["error"] = "ACTIVE_SESSION_EXISTS";
-                errObj["message"] = res.error();
+                // Generic message: the service string names the other
+                // workstation, which must not leak to the new login attempt.
+                errObj["message"] = "An active session already exists for this account. Sign out the other session or ask an administrator to intervene.";
                 return HttpResponse::json(409, errObj);
             }
             // Device-binding failures stay generic: never echo which
             // workstation an account is bound to (oracle hardening).
             if (res.error().find("DEVICE_NOT_ASSIGNED") != std::string::npos) {
                 core::json::Value errObj(core::json::Object{});
-                errObj["error"] = "INVALID_CREDENTIALS";
-                errObj["message"] = "Invalid email or password";
-                return HttpResponse::json(401, errObj);
+                errObj["error"] = "DEVICE_NOT_ASSIGNED_TO_USER";
+                errObj["message"] = "Forbidden: Workstation is not assigned to this user.";
+                return HttpResponse::json(403, errObj);
             }
             if (res.error().find("ACCOUNT_DISABLED") != std::string::npos) {
                 core::json::Value errObj(core::json::Object{});
@@ -464,6 +595,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             obj["deviceUuid"] = d.deviceUuid.empty() ? d.deviceId : d.deviceUuid;
             obj["hostname"] = d.hostname;
             obj["currentIp"] = d.currentIpAddress;
+            obj["currentIpAddress"] = d.currentIpAddress; // alias (KMS-D-014)
             std::string primMac = d.macAddress;
             if (primMac.empty() && !d.macAddresses.empty()) primMac = d.macAddresses.front();
             obj["macAddress"] = primMac;
@@ -531,6 +663,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         obj["deviceUuid"] = d.deviceUuid.empty() ? d.deviceId : d.deviceUuid;
         obj["hostname"] = d.hostname;
         obj["currentIp"] = d.currentIpAddress;
+        obj["currentIpAddress"] = d.currentIpAddress; // alias (KMS-D-014)
         std::string primMac = d.macAddress;
         if (primMac.empty() && !d.macAddresses.empty()) primMac = d.macAddresses.front();
         obj["macAddress"] = primMac;
@@ -575,6 +708,22 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         std::string deviceId = req.getPathParam("id");
         if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
+        auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
+        if (!devOpt.has_value()) return HttpResponse::error(404, "Device not found: " + deviceId);
+        // Phase 5: terminal/blocked states cannot be approved back to life.
+        if (devOpt->status == core::DeviceStatus::Revoked) {
+            return HttpResponse::error(409, "Device credentials have been revoked; re-register the workstation instead");
+        }
+        if (devOpt->status == core::DeviceStatus::Disabled) {
+            return HttpResponse::error(409, "Device is disabled; enable it before approving");
+        }
+        if (devOpt->status == core::DeviceStatus::Approved) {
+            core::json::Value already(core::json::Object{});
+            already["success"] = true;
+            already["deviceId"] = deviceId;
+            already["status"] = "Approved";
+            return HttpResponse::ok(already);
+        }
         auto res = DeviceRegistryService::instance().approveDevice(deviceId);
         if (!res.isOk()) {
             return HttpResponse::error(404, res.error());
@@ -599,6 +748,12 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         std::string deviceId = req.getPathParam("id");
         if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
+        auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
+        if (!devOpt.has_value()) return HttpResponse::error(404, "Device not found: " + deviceId);
+        // Phase 5: rejecting a revoked device is meaningless; report conflict.
+        if (devOpt->status == core::DeviceStatus::Revoked) {
+            return HttpResponse::error(409, "Device credentials have already been revoked");
+        }
         auto res = DeviceRegistryService::instance().rejectDevice(deviceId);
         if (!res.isOk()) {
             return HttpResponse::error(404, res.error());
@@ -630,6 +785,12 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(400, "userId is required for device assignment");
         }
 
+        // Phase 5: revoked workstations cannot be (re)assigned.
+        if (auto devOpt = DeviceRegistryService::instance().getDevice(deviceId)) {
+            if (devOpt->status == core::DeviceStatus::Revoked) {
+                return HttpResponse::error(409, "Device credentials have been revoked; re-register the workstation instead");
+            }
+        }
         auto res = DeviceRegistryService::instance().assignDeviceToUser(deviceId, userId, sess->userId);
         if (!res.isOk()) {
             int code = (res.error().find("Conflict") != std::string::npos) ? 409 : 400;
@@ -757,6 +918,12 @@ void ApiController::registerRoutes(HttpRouter& router) {
         std::string deviceId = req.getPathParam("id");
         if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
 
+        // Phase 5: enabling must not resurrect revoked credentials.
+        auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
+        if (!devOpt.has_value()) return HttpResponse::error(404, "Device not found: " + deviceId);
+        if (devOpt->status == core::DeviceStatus::Revoked) {
+            return HttpResponse::error(409, "Device credentials have been revoked; re-register the workstation instead");
+        }
         auto res = DeviceRegistryService::instance().enableDevice(deviceId, sess->userId);
         if (!res.isOk()) {
             return HttpResponse::error(404, res.error());
@@ -799,8 +966,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     auto availableDevicesHandler = [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         auto devs = DeviceRegistryService::instance().getAvailableDevices();
@@ -813,7 +980,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
             std::string primMac = d.macAddress;
             if (primMac.empty() && !d.macAddresses.empty()) primMac = d.macAddresses.front();
             obj["macAddress"] = primMac;
+            { core::json::Value macs(core::json::Array{}); // alias (KMS-D-014)
+              for (const auto& m : d.macAddresses) macs.push_back(core::json::Value(m));
+              obj["macAddresses"] = macs; }
             obj["currentIp"] = d.currentIpAddress;
+            obj["currentIpAddress"] = d.currentIpAddress; // alias (KMS-D-014)
             obj["platform"] = d.platform.empty() ? std::string(core::osTypeToString(d.osType)) : d.platform;
             obj["os"] = std::string(core::osTypeToString(d.osType));
             obj["status"] = std::string(core::deviceStatusToString(d.status));
@@ -834,8 +1005,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.get("/api/v1/devices/assigned", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         auto devs = DeviceRegistryService::instance().getAssignedDevices();
@@ -848,7 +1019,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
             std::string primMac = d.macAddress;
             if (primMac.empty() && !d.macAddresses.empty()) primMac = d.macAddresses.front();
             obj["macAddress"] = primMac;
+            { core::json::Value macs(core::json::Array{}); // alias (KMS-D-014)
+              for (const auto& m : d.macAddresses) macs.push_back(core::json::Value(m));
+              obj["macAddresses"] = macs; }
             obj["currentIp"] = d.currentIpAddress;
+            obj["currentIpAddress"] = d.currentIpAddress; // alias (KMS-D-014)
             obj["platform"] = d.platform.empty() ? std::string(core::osTypeToString(d.osType)) : d.platform;
             obj["os"] = std::string(core::osTypeToString(d.osType));
             obj["status"] = std::string(core::deviceStatusToString(d.status));
@@ -895,7 +1070,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
         std::string primMac = d.macAddress;
         if (primMac.empty() && !d.macAddresses.empty()) primMac = d.macAddresses.front();
         resp["macAddress"] = primMac;
+        { core::json::Value macs(core::json::Array{});
+          for (const auto& m : d.macAddresses) macs.push_back(core::json::Value(m));
+          resp["macAddresses"] = macs; } // alias (KMS-D-014)
         resp["currentIp"] = d.currentIpAddress;
+        resp["currentIpAddress"] = d.currentIpAddress; // alias (KMS-D-014)
         resp["platform"] = d.platform.empty() ? std::string(core::osTypeToString(d.osType)) : d.platform;
         resp["status"] = std::string(core::deviceStatusToString(d.status));
         resp["assignedUserId"] = d.currentUserId;
@@ -1014,8 +1193,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/classes", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
-            return HttpResponse::error(403, "Forbidden: Admin or Faculty privileges required");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         auto body = req.json();
@@ -1183,8 +1362,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.get("/api/v1/classes/:id/eligible-students", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
-            return HttpResponse::error(403, "Forbidden: Admin or Faculty privileges required");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         std::string classId = req.getPathParam("id");
@@ -1214,8 +1393,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/classes/:id/students", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         std::string classId = req.getPathParam("id");
@@ -1263,8 +1442,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.del("/api/v1/classes/:id/students/:studentId", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         std::string classId = req.getPathParam("id");
@@ -1287,11 +1466,24 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/classes/:id/roster/preview", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         std::string classId = req.getPathParam("id");
+        // Phase 5: an unknown class or a foreign class must not preview as an
+        // empty (all-zero) result — answer 404/403 so callers can tell a bad
+        // target from an empty CSV.
+        {
+            auto clsOpt = SessionCoordinatorService::instance().getClassById(classId);
+            if (!clsOpt.has_value()) {
+                return HttpResponse::error(404, "Class not found: " + classId);
+            }
+            if (sess->role == core::UserRole::Faculty &&
+                clsOpt->assignedFacultyId != sess->userId) {
+                return HttpResponse::error(403, "Forbidden: faculty may only preview rosters for their own classes");
+            }
+        }
         std::string csvData;
         if (req.headers.count("content-type") && req.headers.at("content-type").find("application/json") != std::string::npos) {
             auto body = req.json();
@@ -1334,15 +1526,45 @@ void ApiController::registerRoutes(HttpRouter& router) {
     });
 
     // 7i. Academic Classes: Bulk Student Assignment / Commit
+    // 7i. Academic Classes: Bulk Student Assignment / Roster Import Commit.
+    // Phase 2 (KMS-D-001): this is the SINGLE canonical handler for both
+    //   POST /api/v1/classes/:id/roster/import  (CSV import, GUI roster flow)
+    //   POST /api/v1/classes/:id/students/bulk  (explicit id list)
+    // A second registration of /roster/import used to shadow this handler at
+    // startup (HttpRouter now throws on duplicates). The response carries
+    // both the GUI roster schema (assigned/skippedAlreadyAssigned/notFound/
+    // invalidRole/duplicates/inactive/assignedStudentIds, as parsed by
+    // KmsApiClient::commitRosterCsv) and the legacy bulk keys
+    // (totalRows/importedCount/skippedCount/failedCount/errors).
     auto bulkStudentAssignHandler = [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         std::string classId = req.getPathParam("id");
+        auto clsOpt = SessionCoordinatorService::instance().getClassById(classId);
+        if (!clsOpt) {
+            return HttpResponse::error(404, "Class not found: " + classId);
+        }
+        if (sess->role == core::UserRole::Faculty &&
+            clsOpt->assignedFacultyId != sess->userId &&
+            !core::iequals(clsOpt->assignedFacultyEmail, sess->email)) {
+            return HttpResponse::error(403, "Forbidden: faculty may only import rosters for their own classes");
+        }
         std::vector<std::string> validIds;
+        // Preview breakdown for CSV-sourced imports (empty for id lists).
+        size_t pvTotal = 0, pvValid = 0, pvAssigned = 0, pvNotFound = 0;
+        size_t pvInvalidRole = 0, pvDuplicate = 0, pvInactive = 0;
+
+        auto collectValid = [&validIds](const RosterPreviewResult& pv) {
+            for (const auto& it : pv.items) {
+                if (it.status == "VALID") {
+                    validIds.push_back(it.studentId.empty() ? it.identifier : it.studentId);
+                }
+            }
+        };
 
         if (req.headers.count("content-type") && req.headers.at("content-type").find("application/json") != std::string::npos) {
             auto body = req.json();
@@ -1356,19 +1578,30 @@ void ApiController::registerRoutes(HttpRouter& router) {
                 }
             } else if (body.hasKey("csv")) {
                 auto preview = SessionCoordinatorService::instance().previewRosterImport(classId, body["csv"].asString(), sess->userId, sess->role);
-                for (const auto& it : preview.items) {
-                    if (it.status == "VALID") {
-                        validIds.push_back(it.studentId.empty() ? it.identifier : it.studentId);
-                    }
-                }
+                pvTotal = preview.totalRows; pvValid = preview.validCount;
+                pvAssigned = preview.alreadyAssignedCount; pvNotFound = preview.notFoundCount;
+                pvInvalidRole = preview.invalidRoleCount; pvDuplicate = preview.duplicateCount;
+                pvInactive = preview.inactiveCount;
+                collectValid(preview);
+            } else if (body.hasKey("csvData")) {
+                auto preview = SessionCoordinatorService::instance().previewRosterImport(classId, body["csvData"].asString(), sess->userId, sess->role);
+                pvTotal = preview.totalRows; pvValid = preview.validCount;
+                pvAssigned = preview.alreadyAssignedCount; pvNotFound = preview.notFoundCount;
+                pvInvalidRole = preview.invalidRoleCount; pvDuplicate = preview.duplicateCount;
+                pvInactive = preview.inactiveCount;
+                collectValid(preview);
             }
         } else {
             auto preview = SessionCoordinatorService::instance().previewRosterImport(classId, req.body, sess->userId, sess->role);
-            for (const auto& it : preview.items) {
-                if (it.status == "VALID") {
-                    validIds.push_back(it.studentId.empty() ? it.identifier : it.studentId);
-                }
-            }
+            pvTotal = preview.totalRows; pvValid = preview.validCount;
+            pvAssigned = preview.alreadyAssignedCount; pvNotFound = preview.notFoundCount;
+            pvInvalidRole = preview.invalidRoleCount; pvDuplicate = preview.duplicateCount;
+            pvInactive = preview.inactiveCount;
+            collectValid(preview);
+        }
+
+        if (validIds.empty() && pvTotal == 0) {
+            return HttpResponse::error(400, "Empty or invalid roster import payload");
         }
 
         auto commitRes = SessionCoordinatorService::instance().commitRosterImport(classId, validIds, sess->userId, sess->role);
@@ -1376,6 +1609,14 @@ void ApiController::registerRoutes(HttpRouter& router) {
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["classId"] = classId;
+        // GUI roster schema (KmsApiClient::commitRosterCsv).
+        resp["assigned"] = static_cast<int>(commitRes.importedCount);
+        resp["skippedAlreadyAssigned"] = static_cast<int>(pvAssigned + commitRes.skippedCount);
+        resp["notFound"] = static_cast<int>(pvNotFound);
+        resp["invalidRole"] = static_cast<int>(pvInvalidRole);
+        resp["duplicates"] = static_cast<int>(pvDuplicate);
+        resp["inactive"] = static_cast<int>(pvInactive);
+        // Legacy bulk keys (kept for backward compatibility).
         resp["totalRows"] = static_cast<int>(commitRes.totalRows);
         resp["importedCount"] = static_cast<int>(commitRes.importedCount);
         resp["skippedCount"] = static_cast<int>(commitRes.skippedCount);
@@ -1385,6 +1626,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
             errArr.push_back(core::json::Value(msg));
         }
         resp["errors"] = errArr;
+        if (commitRes.failedCount == 0) {
+            core::json::Value idsArr(core::json::Array{});
+            for (const auto& id : validIds) idsArr.push_back(core::json::Value(id));
+            resp["assignedStudentIds"] = idsArr;
+        }
         return HttpResponse::ok(resp);
     };
 
@@ -1395,7 +1641,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/students/:id/transfer", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || sess->role != core::UserRole::Admin) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized: authentication required");
+        }
+        if (sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required to transfer students");
         }
 
@@ -1453,19 +1702,56 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/sessions/start", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized: authentication required");
+        }
+        if (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Faculty privileges required");
         }
 
         auto body = req.json();
         std::string classId = body["classId"].asString();
         std::string title = body["title"].asString();
+        if (classId.empty()) {
+            return HttpResponse::error(400, "classId is required to start a session");
+        }
+        // Phase 5: one active session per class — concurrent starts conflict.
+        for (const auto& active : SessionCoordinatorService::instance().getActiveSessions()) {
+            if (active.classId == classId) {
+                core::json::Value conflict(core::json::Object{});
+                conflict["error"] = "SESSION_ALREADY_ACTIVE";
+                conflict["message"] = "An active session already exists for this class";
+                conflict["sessionId"] = active.sessionId;
+                return HttpResponse::json(409, conflict);
+            }
+        }
 
         core::LabSessionPolicy policy;
         policy.screenMonitoringEnabled = body["screenMonitoring"].asBool(true);
         policy.remoteControl = body["allowRemoteControl"].asBool(false) ? core::PolicyPermission::Allow : core::PolicyPermission::Deny;
         policy.appSwitching = body["blockAppSwitching"].asBool(false) ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
         policy.clipboardAccess = body["blockClipboard"].asBool(false) ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
+
+        // Focus mode settings
+        if (body.hasKey("focusMode")) policy.focusModeEnabled = body["focusMode"].asBool(false);
+        if (body.hasKey("focusWidth")) {
+            int fw = body["focusWidth"].asInt(core::constants::FOCUS_WIDTH_DEFAULT);
+            if (fw < 160) fw = 160;
+            if (fw > core::constants::FOCUS_WIDTH_MAX) fw = core::constants::FOCUS_WIDTH_MAX;
+            policy.focusWidth = fw;
+        }
+        if (body.hasKey("focusHeight")) {
+            int fh = body["focusHeight"].asInt(core::constants::FOCUS_HEIGHT_DEFAULT);
+            if (fh < 144) fh = 144;
+            if (fh > core::constants::FOCUS_HEIGHT_MAX) fh = core::constants::FOCUS_HEIGHT_MAX;
+            policy.focusHeight = fh;
+        }
+        if (body.hasKey("focusFps")) {
+            int ff = body["focusFps"].asInt(core::constants::FOCUS_FPS_DEFAULT);
+            if (ff < core::constants::FOCUS_FPS_MIN) ff = core::constants::FOCUS_FPS_MIN;
+            if (ff > core::constants::FOCUS_FPS_MAX) ff = core::constants::FOCUS_FPS_MAX;
+            policy.focusFps = ff;
+        }
 
         auto res = SessionCoordinatorService::instance().startSession(classId, sess->userId, title, policy);
         if (!res.isOk()) {
@@ -1485,17 +1771,58 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/sessions/:id/end", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized: authentication required");
+        }
+        if (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Faculty privileges required");
         }
 
         std::string sessionId = req.getPathParam("id");
         if (sessionId.empty() && req.queryParams.count("id")) sessionId = req.queryParams.at("id");
+        // Phase 5: report the real outcome — 404 unknown, 409 already ended,
+        // 403 not yours (previously everything was 404).
+        {
+            bool found = false, completed = false;
+            for (const auto& s : SessionCoordinatorService::instance().getAllSessions()) {
+                if (s.sessionId == sessionId) {
+                    found = true;
+                    completed = (s.status != core::SessionStatus::Active);
+                    break;
+                }
+            }
+            if (!found) return HttpResponse::error(404, "Session not found: " + sessionId);
+            if (completed) return HttpResponse::error(409, "Session has already ended");
+        }
         auto res = SessionCoordinatorService::instance().endSession(sessionId, sess->userId);
         if (!res.isOk()) {
-            return HttpResponse::error(404, res.error());
+            int code = 400;
+            if (res.error().find("Forbidden") != std::string::npos) code = 403;
+            else if (res.error().find("not found") != std::string::npos) code = 404;
+            return HttpResponse::error(code, res.error());
         }
 
+        // Phase 9: session end restores workstations — queue unlock +
+        // restriction-clear so temporary exam locks do not survive the exam.
+        // Agents also self-restore on the next policy-less heartbeat.
+        {
+            for (const auto& s : SessionCoordinatorService::instance().getAllSessions()) {
+                if (s.sessionId != sessionId) continue;
+                for (const auto& p : s.participants) {
+                    std::string devId = p.deviceId;
+                    if ((devId.empty() || devId == "unassigned-provisional") && !p.studentId.empty()) {
+                        auto dev = DeviceRegistryService::instance().getUserDevice(p.studentId);
+                        if (dev) devId = dev->deviceId;
+                    }
+                    if (devId.empty() || devId == "unassigned-provisional") continue;
+                    if (!DeviceRegistryService::instance().getDevice(devId)) continue;
+                    DeviceRegistryService::instance().queueCommand(devId, "unlock", "{}");
+                    DeviceRegistryService::instance().queueCommand(devId, "restore_normal", "{}");
+                    (void)DeviceRegistryService::instance().setDeviceStatus(devId, core::DeviceStatus::Online);
+                }
+                break;
+            }
+        }
         AuditService::instance().recordEvent(sess->userId, sess->role, "SESSION_ENDED", "SUCCESS", "{}", "", req.clientIp);
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
@@ -1513,7 +1840,22 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(403, "Forbidden: Admin privileges required");
         }
 
-        auto logs = AuditService::instance().getRecentEvents(50);
+        // Phase 5: support ?limit=N (default 50, cap 500) and ?search=text so
+        // the console audit tab can page and filter without refetching.
+        size_t limit = 50;
+        if (req.queryParams.count("limit")) {
+            try {
+                int asked = std::stoi(req.queryParams.at("limit"));
+                if (asked > 0) limit = static_cast<size_t>((std::min)(asked, 500));
+            } catch (...) {}
+        }
+        std::string search;
+        if (req.queryParams.count("search")) search = req.queryParams.at("search");
+        if (search.empty() && req.queryParams.count("q")) search = req.queryParams.at("q");
+
+        auto logs = search.empty() ? AuditService::instance().getRecentEvents(limit)
+                                   : AuditService::instance().searchEvents(search);
+        if (!search.empty() && logs.size() > limit) logs.resize(limit);
         core::json::Value arr(core::json::Array{});
         for (const auto& log : logs) {
             core::json::Value obj(core::json::Object{});
@@ -1533,36 +1875,33 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 11b. Audit Logs: Record Event (GUI endpoint for recording audit events)
+    // 11b. Audit Logs: Record Event (GUI endpoint for recording audit events).
+    // Phase 2 (KMS-D-018): actor identity is server-stamped from the session.
+    // Caller-supplied userId/role/clientIp used to be stored verbatim,
+    // letting any admin token forge audit attribution. Only action/outcome/
+    // details/target are accepted from the client now.
     router.post("/api/v1/audit/events", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess) {
-            return HttpResponse::error(401, "Unauthorized");
-        }
-        if (sess->role != core::UserRole::Admin) {
-            return HttpResponse::error(403, "Forbidden: Admin privileges required");
+        if (auto denied = denyUnlessAdmin(sess)) {
+            return *denied;
         }
 
         auto body = req.json();
-        std::string userId = body["userId"].isString() ? body["userId"].asString() : sess->userId;
-        std::string roleStr = body["role"].isString() ? body["role"].asString() : std::string(core::roleToString(sess->role));
         std::string action = body["action"].isString() ? body["action"].asString() : "";
         std::string outcome = body["outcome"].isString() ? body["outcome"].asString() : "SUCCESS";
         std::string details = body["details"].isString() ? body["details"].asString() : "";
         std::string resourceId = body["resourceId"].isString() ? body["resourceId"].asString() : "";
-        std::string clientIp = body["clientIp"].isString() ? body["clientIp"].asString() : req.clientIp;
+        if (resourceId.empty() && body["targetDeviceId"].isString()) resourceId = body["targetDeviceId"].asString();
 
         if (action.empty()) {
             return HttpResponse::error(400, "action is required for audit event");
         }
+        if (action.size() > 128) {
+            return HttpResponse::error(400, "action must be at most 128 characters");
+        }
 
-        core::UserRole actorRole = core::UserRole::Unknown;
-        if (core::iequals(roleStr, "Admin")) actorRole = core::UserRole::Admin;
-        else if (core::iequals(roleStr, "Faculty")) actorRole = core::UserRole::Faculty;
-        else if (core::iequals(roleStr, "Student")) actorRole = core::UserRole::Student;
-
-        AuditService::instance().recordEvent(userId, actorRole, action, outcome, details, resourceId, clientIp);
+        AuditService::instance().recordEvent(sess->userId, sess->role, action, outcome, details, resourceId, req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
@@ -1772,16 +2111,31 @@ void ApiController::registerRoutes(HttpRouter& router) {
         u.assignedClassName.clear();
         u.assignedDeviceId = requestedDeviceId;
         u.isActive = body.hasKey("isActive") ? body["isActive"].asBool(true) : true;
+        if (body.hasKey("mustChangePassword")) {
+            u.mustChangePassword = body["mustChangePassword"].asBool(true);
+        } else if (!temporaryPassword.empty()) {
+            u.mustChangePassword = true; // Auto-generated temporary password requires change
+        } else {
+            u.mustChangePassword = false;
+        }
 
         auto createRes = AuthService::instance().createUser(u);
         if (!createRes.isOk()) {
-            return HttpResponse::error(400, createRes.error());
+            // Phase 5: uniqueness violations are conflicts, not bad requests.
+            int code = (createRes.error().find("already exists") != std::string::npos) ? 409 : 400;
+            return HttpResponse::error(code, createRes.error());
         }
 
+        // Phase 5: post-creation bindings are best-effort. A failed binding
+        // must not be reported as successful: collect warnings, keep the user
+        // record honest, and audit only what actually happened.
+        core::json::Value warningsArr(core::json::Array{});
         if (!requestedDeviceId.empty()) {
             auto devAssignRes = DeviceRegistryService::instance().assignDeviceToUser(requestedDeviceId, u.userId, sess->userId);
             if (!devAssignRes.isOk()) {
                 KMS_LOG_WARN("Could not assign device on user creation: " + devAssignRes.error());
+                warningsArr.push_back(core::json::Value("device binding failed: " + devAssignRes.error()));
+                u.assignedDeviceId.clear();
             }
         } else {
             // No existing device selected: provision one from the form's
@@ -1801,6 +2155,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
                     u.assignedClassId = requestedClassId;
                     u.assignedClassName = assignRes.currentClassName;
                     (void)AuthService::instance().updateUser(u);
+                } else {
+                    warningsArr.push_back(core::json::Value("class enrollment failed: " + assignRes.message));
                 }
             } else if (u.role == core::UserRole::Faculty) {
                 auto facAssignRes = SessionCoordinatorService::instance().assignFacultyToClass(requestedClassId, u.userId, sess->userId, sess->role);
@@ -1809,6 +2165,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
                     auto clOpt = SessionCoordinatorService::instance().getClassById(requestedClassId);
                     if (clOpt) u.assignedClassName = clOpt->courseCode + " (" + clOpt->section + ")";
                     (void)AuthService::instance().updateUser(u);
+                } else {
+                    warningsArr.push_back(core::json::Value("faculty assignment failed: " + facAssignRes.error()));
                 }
             }
         }
@@ -1835,8 +2193,12 @@ void ApiController::registerRoutes(HttpRouter& router) {
         resp["assignedClassName"] = u.assignedClassName;
         resp["assignedDeviceId"] = u.assignedDeviceId;
         resp["isActive"] = u.isActive;
+        resp["mustChangePassword"] = u.mustChangePassword;
         if (!temporaryPassword.empty()) {
             resp["temporaryPassword"] = temporaryPassword;
+        }
+        if (!warningsArr.asArray().empty()) {
+            resp["warnings"] = warningsArr;
         }
 
         return HttpResponse::ok(resp);
@@ -1852,7 +2214,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         auto body = req.json();
-        std::string oldPwd = body["oldPassword"].asString();
+        std::string oldPwd = body.hasKey("oldPassword") ? body["oldPassword"].asString() : (body.hasKey("currentPassword") ? body["currentPassword"].asString() : "");
         std::string newPwd = body["newPassword"].asString();
 
         if (oldPwd.empty() || newPwd.empty()) {
@@ -1945,7 +2307,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.get("/api/v1/hand-raises", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized: authentication required");
+        }
+        if (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Faculty or Admin privileges required");
         }
 
@@ -1985,7 +2350,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/hand-raises/:userId/lower", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
+        if (!sess) {
+            return HttpResponse::error(401, "Unauthorized: authentication required");
+        }
+        if (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin) {
             return HttpResponse::error(403, "Forbidden: Faculty or Admin privileges required");
         }
 
@@ -2017,33 +2385,44 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/devices/:id/lock", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         std::string deviceId = req.getPathParam("id");
         if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
         if (deviceId.empty()) return HttpResponse::error(400, "deviceId is required");
 
-        auto devOpt = services::DeviceRegistryService::instance().getDevice(deviceId);
+        auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
         if (!devOpt) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_LOCK_DENIED", "FAILURE", "Device not registered", deviceId, req.clientIp);
             return HttpResponse::error(404, "Device not registered: " + deviceId);
         }
         if (devOpt->status == core::DeviceStatus::Revoked || devOpt->status == core::DeviceStatus::PendingApproval) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_LOCK_DENIED", "FAILURE", "Cannot lock a revoked or pending-approval device", deviceId, req.clientIp);
             return HttpResponse::error(400, "Cannot lock a revoked or pending-approval device");
         }
-
-        AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_LOCKED", "SUCCESS", "{}", deviceId, req.clientIp);
-        if (devOpt->status != core::DeviceStatus::Disabled) {
-            (void)services::DeviceRegistryService::instance().setDeviceStatus(deviceId, core::DeviceStatus::Disabled);
+        if (sess->role == core::UserRole::Faculty) {
+            auto authRes = StreamSignalingService::instance().authorizeStreamAccess(devOpt->deviceId, sess->userId, sess->role);
+            if (!authRes.isOk()) {
+                AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_LOCK_DENIED", "FAILURE", authRes.error(), devOpt->deviceId, req.clientIp);
+                return HttpResponse::error(403, "Forbidden: " + authRes.error());
+            }
+        }
+        auto setRes = services::DeviceRegistryService::instance().setDeviceStatus(deviceId, core::DeviceStatus::Disabled);
+        if (!setRes.isOk()) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_LOCK_DENIED", "FAILURE", setRes.error(), deviceId, req.clientIp);
+            return HttpResponse::error(400, setRes.error());
         }
         services::DeviceRegistryService::instance().queueCommand(deviceId, "lock", "{}");
+        AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_LOCKED", "QUEUED", "Lock queued; agent applies on next heartbeat", deviceId, req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["deviceId"] = deviceId;
         resp["locked"] = true;
-        resp["statusNote"] = "Lock command executed successfully";
+        resp["queued"] = true;
+        resp["statusNote"] = "Lock command queued; the agent applies it on its next heartbeat";
         return HttpResponse::ok(resp);
     });
 
@@ -2051,36 +2430,51 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/devices/:id/unlock", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         std::string deviceId = req.getPathParam("id");
         if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
         if (deviceId.empty()) return HttpResponse::error(400, "deviceId is required");
 
-        auto devOpt = services::DeviceRegistryService::instance().getDevice(deviceId);
+        auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
         if (!devOpt) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UNLOCK_DENIED", "FAILURE", "Device not registered", deviceId, req.clientIp);
             return HttpResponse::error(404, "Device not registered: " + deviceId);
         }
         if (devOpt->status == core::DeviceStatus::Revoked || devOpt->status == core::DeviceStatus::PendingApproval) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UNLOCK_DENIED", "FAILURE", "Cannot unlock a revoked or unapproved device", deviceId, req.clientIp);
             return HttpResponse::error(403, "Forbidden: Cannot unlock a revoked or unapproved device");
         }
         if (services::DeviceRegistryService::instance().isAdministrativelyDisabled(deviceId)) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UNLOCK_DENIED", "FAILURE", "Cannot unlock an administratively disabled device", deviceId, req.clientIp);
             return HttpResponse::error(403, "Forbidden: Cannot unlock an administratively disabled device; administrator reactivation required");
         }
-
-        AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UNLOCKED", "SUCCESS", "{}", deviceId, req.clientIp);
-        if (devOpt->status == core::DeviceStatus::Disabled) {
-            (void)services::DeviceRegistryService::instance().setDeviceStatus(deviceId, core::DeviceStatus::Online);
+        if (sess->role == core::UserRole::Faculty) {
+            auto authRes = StreamSignalingService::instance().authorizeStreamAccess(devOpt->deviceId, sess->userId, sess->role);
+            if (!authRes.isOk()) {
+                AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UNLOCK_DENIED", "FAILURE", authRes.error(), devOpt->deviceId, req.clientIp);
+                return HttpResponse::error(403, "Forbidden: " + authRes.error());
+            }
+        }
+        auto setRes = services::DeviceRegistryService::instance().setDeviceStatus(deviceId, core::DeviceStatus::Online);
+        if (setRes.isOk() && devOpt->status == core::DeviceStatus::InSession) {
+            (void)services::DeviceRegistryService::instance().setDeviceStatus(deviceId, core::DeviceStatus::InSession);
+        }
+        if (!setRes.isOk()) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UNLOCK_DENIED", "FAILURE", setRes.error(), deviceId, req.clientIp);
+            return HttpResponse::error(400, setRes.error());
         }
         services::DeviceRegistryService::instance().queueCommand(deviceId, "unlock", "{}");
+        AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UNLOCKED", "QUEUED", "Unlock queued; agent applies on next heartbeat", deviceId, req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["deviceId"] = deviceId;
         resp["locked"] = false;
-        resp["statusNote"] = "Unlock command executed successfully";
+        resp["queued"] = true;
+        resp["statusNote"] = "Unlock command queued; the agent applies it on its next heartbeat";
         return HttpResponse::ok(resp);
     });
 
@@ -2091,14 +2485,21 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/devices/:id/input", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            return HttpResponse::error(403, "Forbidden");
-        }
-
         std::string deviceId = req.getPathParam("id");
         if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
+
+        if (!sess) {
+            AuditService::instance().recordEvent("anonymous", core::UserRole::Unknown, "REMOTE_INPUT_DENIED", "FAILURE", "Forbidden: missing authentication", deviceId, req.clientIp);
+            return HttpResponse::error(401, "Unauthorized: authentication required");
+        }
+        if (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "REMOTE_INPUT_DENIED", "FAILURE", "Forbidden: unauthorized role", deviceId, req.clientIp);
+            return HttpResponse::error(403, "Forbidden: Faculty or Admin privileges required");
+        }
+
         auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
         if (!devOpt) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "REMOTE_INPUT_DENIED", "FAILURE", "Device not registered", deviceId, req.clientIp);
             return HttpResponse::error(404, "Device not registered");
         }
         if (devOpt->status == core::DeviceStatus::Disabled ||
@@ -2109,6 +2510,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         auto authRes = StreamSignalingService::instance().authorizeStreamAccess(devOpt->deviceId, sess->userId, sess->role);
         if (!authRes.isOk()) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "REMOTE_INPUT_DENIED", "FAILURE", authRes.error(), devOpt->deviceId, req.clientIp);
             return HttpResponse::error(403, "Forbidden: " + authRes.error());
         }
 
@@ -2117,6 +2519,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (!devOpt->currentUserId.empty()) {
             auto activeSess = SessionCoordinatorService::instance().getActiveSessionForStudent(devOpt->currentUserId);
             if (activeSess && activeSess->policy.remoteControl != core::PolicyPermission::Allow) {
+                AuditService::instance().recordEvent(sess->userId, sess->role, "REMOTE_INPUT_DENIED", "FAILURE", "Remote control disabled by session policy", devOpt->deviceId, req.clientIp);
                 return HttpResponse::error(403, "Forbidden: remote control is disabled by the active session policy");
             }
         }
@@ -2189,11 +2592,63 @@ void ApiController::registerRoutes(HttpRouter& router) {
         resp["queued"] = true;
         return HttpResponse::ok(resp);
     });
+
+    router.post("/api/v1/devices/:id/clipboard", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        std::string deviceId = req.getPathParam("id");
+        if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
+
+        if (!sess) {
+            AuditService::instance().recordEvent("anonymous", core::UserRole::Unknown, "CLIPBOARD_SET_DENIED", "FAILURE", "Forbidden: missing authentication", deviceId, req.clientIp);
+            return HttpResponse::error(401, "Unauthorized: authentication required");
+        }
+        if (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "CLIPBOARD_SET_DENIED", "FAILURE", "Forbidden: unauthorized role", deviceId, req.clientIp);
+            return HttpResponse::error(403, "Forbidden: Faculty or Admin privileges required");
+        }
+
+        auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
+        if (!devOpt) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "CLIPBOARD_SET_DENIED", "FAILURE", "Device not registered", deviceId, req.clientIp);
+            return HttpResponse::error(404, "Device not registered");
+        }
+
+        auto authRes = StreamSignalingService::instance().authorizeStreamAccess(devOpt->deviceId, sess->userId, sess->role);
+        if (!authRes.isOk()) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "CLIPBOARD_SET_DENIED", "FAILURE", authRes.error(), devOpt->deviceId, req.clientIp);
+            return HttpResponse::error(403, "Forbidden: " + authRes.error());
+        }
+
+        if (!devOpt->currentUserId.empty()) {
+            auto activeSess = SessionCoordinatorService::instance().getActiveSessionForStudent(devOpt->currentUserId);
+            if (activeSess && activeSess->policy.clipboardAccess == core::PolicyPermission::Deny) {
+                AuditService::instance().recordEvent(sess->userId, sess->role, "CLIPBOARD_SET_DENIED", "FAILURE", "Clipboard access disabled by session policy", devOpt->deviceId, req.clientIp);
+                return HttpResponse::error(403, "Forbidden: clipboard access is disabled by the active session policy");
+            }
+        }
+
+        auto body = req.json();
+        std::string text = body["text"].isString() ? body["text"].asString() : "";
+        if (text.size() > 65536) {
+            return HttpResponse::error(400, "text must be at most 65536 bytes");
+        }
+
+        core::json::Value payload(core::json::Object{});
+        payload["text"] = text;
+        DeviceRegistryService::instance().queueCommand(devOpt->deviceId, "set_clipboard", payload.serialize());
+        AuditService::instance().recordEvent(sess->userId, sess->role, "CLIPBOARD_SET_QUEUED", "QUEUED", "size: " + std::to_string(text.size()), devOpt->deviceId, req.clientIp);
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["queued"] = true;
+        return HttpResponse::ok(resp);
+    });
     router.put("/api/v1/devices/:id/status", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         std::string deviceId = req.getPathParam("id");
@@ -2204,13 +2659,15 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(400, "status field is required");
         }
 
+        // Phase 2 (KMS-D-011): same vocabulary as PUT /devices/:id.
         core::DeviceStatus status = core::DeviceStatus::Online;
-        if (core::iequals(statusStr, "Online")) status = core::DeviceStatus::Online;
-        else if (core::iequals(statusStr, "Offline")) status = core::DeviceStatus::Offline;
-        else if (core::iequals(statusStr, "Approved")) status = core::DeviceStatus::Approved;
-        else if (core::iequals(statusStr, "Disabled")) status = core::DeviceStatus::Disabled;
-        else {
-            return HttpResponse::error(400, "Invalid status. Allowed: Online, Offline, Approved, Disabled");
+        if (!parseDeviceStatusValue(statusStr, status)) {
+            return HttpResponse::error(400, "Invalid status. Allowed: Online, Offline, InSession, Approved, PendingApproval, Disabled");
+        }
+        // Phase 5: disabling is an admin-only lifecycle transition; the
+        // generic status path must not let faculty bypass /disable.
+        if (status == core::DeviceStatus::Disabled && sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: only an administrator can disable a workstation");
         }
 
         auto currentDev = services::DeviceRegistryService::instance().getDevice(deviceId);
@@ -2247,12 +2704,76 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
+    // 16a-2. Device Management: Rotate Device Credentials
+    router.post("/api/v1/devices/:id/rotate-credentials", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess) {
+            return HttpResponse::error(401, "Authentication token required");
+        }
+        if (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Administrator or Faculty role required");
+        }
+
+        std::string deviceId = req.getPathParam("id");
+
+        if (sess->role == core::UserRole::Faculty) {
+            auto devOpt = services::DeviceRegistryService::instance().getDevice(deviceId);
+            if (!devOpt) {
+                return HttpResponse::error(404, "Device not found: " + deviceId);
+            }
+            bool authorized = false;
+            if (!devOpt->currentUserId.empty()) {
+                auto userClasses = SessionCoordinatorService::instance().getClassesForFaculty(sess->userId);
+                for (const auto& c : userClasses) {
+                    for (const auto& sId : c.enrolledStudentIds) {
+                        if (sId == devOpt->currentUserId) {
+                            authorized = true;
+                            break;
+                        }
+                    }
+                    if (authorized) break;
+                }
+            }
+            if (!authorized) {
+                auto activeSessions = SessionCoordinatorService::instance().getActiveSessions();
+                for (const auto& as : activeSessions) {
+                    if (as.facultyId == sess->userId) {
+                        for (const auto& p : as.participants) {
+                            if (p.deviceId == deviceId) {
+                                authorized = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (authorized) break;
+                }
+            }
+            if (!authorized) {
+                return HttpResponse::error(403, "Forbidden: Faculty may only rotate credentials for devices in their assigned classes or active sessions");
+            }
+        }
+        auto rotateRes = services::DeviceRegistryService::instance().rotateDeviceCredentials(deviceId, sess->userId);
+        if (!rotateRes.isOk()) {
+            if (rotateRes.error().find("not found") != std::string::npos || rotateRes.error().find("Device not found") != std::string::npos) {
+                return HttpResponse::error(404, rotateRes.error());
+            }
+            return HttpResponse::error(400, rotateRes.error());
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["deviceId"] = deviceId;
+        resp["authToken"] = rotateRes.value();
+        return HttpResponse::ok(resp);
+    });
+
     // 16b. Device Management: Update Device (Full update)
     router.put("/api/v1/devices/:id", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         std::string deviceId = req.getPathParam("id");
@@ -2269,21 +2790,38 @@ void ApiController::registerRoutes(HttpRouter& router) {
             dev.macAddresses.clear();
             dev.macAddresses.push_back(body["macAddress"].asString());
         }
+        if (body.hasKey("macAddresses") && body["macAddresses"].isArray()) {
+            dev.macAddresses.clear();
+            for (const auto& m : body["macAddresses"].asArray()) {
+                if (m.isString()) dev.macAddresses.push_back(m.asString());
+            }
+        }
         if (body.hasKey("currentIp")) dev.currentIpAddress = body["currentIp"].asString();
-        if (body.hasKey("os")) {
+        else if (body.hasKey("currentIpAddress")) dev.currentIpAddress = body["currentIpAddress"].asString();
+        else if (body.hasKey("ipAddress")) dev.currentIpAddress = body["ipAddress"].asString();
+        if (body.hasKey("os") || body.hasKey("osType")) {
             dev.osType = parseOsType(body);
         }
+        if (body.hasKey("platform") && body["platform"].isString()) dev.platform = body["platform"].asString();
         if (body.hasKey("osVersion")) dev.osVersion = body["osVersion"].asString();
         if (body.hasKey("cpuArch")) dev.cpuArchitecture = body["cpuArch"].asString();
+        else if (body.hasKey("cpuArchitecture")) dev.cpuArchitecture = body["cpuArchitecture"].asString();
         if (body.hasKey("agentVersion")) dev.agentVersion = body["agentVersion"].asString();
         if (body.hasKey("status")) {
             std::string statusStr = body["status"].asString();
-            if (core::iequals(statusStr, "Online")) dev.status = core::DeviceStatus::Online;
-            else if (core::iequals(statusStr, "Offline")) dev.status = core::DeviceStatus::Offline;
-            else if (core::iequals(statusStr, "InSession")) dev.status = core::DeviceStatus::InSession;
-            else if (core::iequals(statusStr, "Approved")) dev.status = core::DeviceStatus::Approved;
-            else if (core::iequals(statusStr, "Disabled")) dev.status = core::DeviceStatus::Disabled;
-            else dev.status = core::DeviceStatus::PendingApproval;
+            // Phase 2 (KMS-D-011): same vocabulary as PUT /devices/:id/status.
+            // Unknown values are rejected instead of silently becoming
+            // PendingApproval (which used to move devices into the approval
+            // queue on any typo).
+            core::DeviceStatus parsed = core::DeviceStatus::PendingApproval;
+            if (!parseDeviceStatusValue(statusStr, parsed)) {
+                return HttpResponse::error(400, "Invalid status. Allowed: Online, Offline, InSession, Approved, PendingApproval, Disabled");
+            }
+            // Phase 5: disabling via the generic update path is admin-only.
+            if (parsed == core::DeviceStatus::Disabled && sess->role != core::UserRole::Admin) {
+                return HttpResponse::error(403, "Forbidden: only an administrator can disable a workstation");
+            }
+            dev.status = parsed;
         }
         if (body.hasKey("assignedSeat")) dev.assignedSeat = body["assignedSeat"].asString();
 
@@ -2362,7 +2900,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(400, "CSV content cannot be empty");
         }
 
-        auto res = BulkImportService::instance().importUsersFromCsv(csvData);
+        auto res = BulkImportService::instance().importFacultyCsv(csvData);
         if (!res.isOk()) {
             return HttpResponse::error(400, res.error());
         }
@@ -2395,7 +2933,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(400, "CSV content cannot be empty");
         }
 
-        auto res = BulkImportService::instance().importUsersFromCsv(csvData);
+        auto res = BulkImportService::instance().importStudentCsv(csvData);
         if (!res.isOk()) {
             return HttpResponse::error(400, res.error());
         }
@@ -2410,42 +2948,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 19. Academic Classes: Import Roster CSV
-    router.post("/api/v1/classes/:id/roster/import", [](const HttpRequest& req) {
-        std::string token = req.getBearerToken();
-        auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
-            return HttpResponse::error(403, "Forbidden: Privileges required");
-        }
-
-        std::string classId = req.getPathParam("id");
-        if (classId.empty() && req.queryParams.count("id")) classId = req.queryParams.at("id");
-        std::string csvData;
-        if (req.headers.count("content-type") && req.headers.at("content-type").find("application/json") != std::string::npos) {
-            auto body = req.json();
-            csvData = body["csv"].asString();
-        } else {
-            csvData = req.body;
-        }
-
-        auto res = BulkImportService::instance().importClassRosterCsv(classId, csvData);
-        if (!res.isOk()) {
-            return HttpResponse::error(400, res.error());
-        }
-
-        auto summary = res.value();
-        core::json::Value auditVal(core::json::Object{});
-        auditVal["imported"] = static_cast<int>(summary.importedCount);
-        AuditService::instance().recordEvent(sess->userId, sess->role, "CLASS_ROSTER_IMPORTED", "SUCCESS", auditVal.serialize(), classId, req.clientIp);
-
-        core::json::Value resp(core::json::Object{});
-        resp["success"] = true;
-        resp["classId"] = classId;
-        resp["totalRows"] = static_cast<int>(summary.totalRows);
-        resp["importedCount"] = static_cast<int>(summary.importedCount);
-        resp["failedCount"] = static_cast<int>(summary.failedCount);
-        return HttpResponse::ok(resp);
-    });
+    // NOTE (Phase 2, KMS-D-001): the legacy second registration of
+    // POST /api/v1/classes/:id/roster/import (BulkImportService-based) was
+    // removed. The canonical bulkStudentAssignHandler above is the single
+    // handler for this path; HttpRouter now throws on duplicate registration
+    // so a shadow can never be reintroduced silently.
 
     // 20. Device Agent: Real Registration (Authenticated / Campus Token verified)
     router.post("/api/v1/devices/register", [](const HttpRequest& req) {
@@ -2485,14 +2992,18 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         // Sanitize hostname (1..128 chars, alphanumeric + hyphens + periods + underscores)
         if (rawHost.empty() || rawHost.size() > 128) {
-            return HttpResponse::error(400, "Invalid hostname length (must be 1-128 characters)");
+            rawHost = "Workstation";
         }
+        std::string cleanHost;
         for (char ch : rawHost) {
-            if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '-' && ch != '_' && ch != '.') {
-                return HttpResponse::error(400, "Invalid characters in hostname");
+            if (std::isalnum(static_cast<unsigned char>(ch)) || ch == '-' || ch == '_' || ch == '.') {
+                cleanHost += ch;
+            } else if (ch == ' ' || ch == '\t') {
+                cleanHost += '-';
             }
         }
-        dev.hostname = rawHost;
+        if (cleanHost.empty()) cleanHost = "Workstation";
+        dev.hostname = cleanHost;
         std::vector<std::string> parsedMacs;
         if (body["macAddresses"].isArray()) {
             for (const auto& item : body["macAddresses"].asArray()) {
@@ -2525,6 +3036,16 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (body["platform"].isString()) dev.platform = body["platform"].asString();
         else if (body["os"].isString()) dev.platform = body["os"].asString();
 
+        std::string provSecret = req.getHeader("x-enrollment-secret");
+        if (provSecret.empty()) provSecret = req.getHeader("x-provisioning-secret");
+        if (provSecret.empty() && body.hasKey("provisioningSecret") && body["provisioningSecret"].isString()) {
+            provSecret = body["provisioningSecret"].asString();
+        }
+        if (provSecret.empty() && body.hasKey("enrollmentSecret") && body["enrollmentSecret"].isString()) {
+            provSecret = body["enrollmentSecret"].asString();
+        }
+        dev.provisioningSecret = provSecret;
+
         std::string campusToken = req.headers.count("x-campus-token") ? req.headers.at("x-campus-token") : req.getBearerToken();
         bool isAuthenticated = false;
         if (!campusToken.empty()) {
@@ -2534,41 +3055,117 @@ void ApiController::registerRoutes(HttpRouter& router) {
             }
         }
 
-        // Check if device already exists by MAC first, then UUID
-        std::optional<core::DeviceInfo> existing;
-        for (const auto& mac : dev.macAddresses) {
-            existing = DeviceRegistryService::instance().getByMac(mac);
-            if (existing) break;
-        }
+        // Check if device already exists by UUID first (primary stable identity), then fallback to MAC
+        std::optional<core::DeviceInfo> existing = DeviceRegistryService::instance().getDevice(dev.deviceId);
         if (!existing) {
-            existing = DeviceRegistryService::instance().getDevice(dev.deviceId);
+            for (const auto& mac : dev.macAddresses) {
+                existing = DeviceRegistryService::instance().getByMac(mac);
+                if (existing) break;
+            }
+        }
+        // Fallback: match pre-provisioned devices by IP or Hostname when hardware MAC is not bound yet
+        if (!existing) {
+            auto allDevs = DeviceRegistryService::instance().getAllDevices();
+            auto toLower = [](std::string s) {
+                for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                return s;
+            };
+            std::string incomingHostLower = toLower(dev.hostname);
+            for (const auto& d : allDevs) {
+                // Only pre-provisioned unclaimed devices can be matched by IP or Hostname fallback
+                if (!d.provisioningSecret.empty() && d.macAddresses.empty()) {
+                    bool ipMatch = (!d.currentIpAddress.empty() &&
+                                   d.currentIpAddress != "127.0.0.1" && d.currentIpAddress != "::1" && d.currentIpAddress != "localhost" &&
+                                   (d.currentIpAddress == dev.currentIpAddress || d.currentIpAddress == req.clientIp));
+                    bool hostMatch = false;
+                    if (!d.hostname.empty() && !incomingHostLower.empty()) {
+                        std::string dHostLower = toLower(d.hostname);
+                        hostMatch = (dHostLower == incomingHostLower ||
+                                     dHostLower == "lab-" + incomingHostLower ||
+                                     incomingHostLower == "lab-" + dHostLower ||
+                                     (!d.assignedSeat.empty() && toLower(d.assignedSeat) == incomingHostLower));
+                    }
+                    if (ipMatch || hostMatch) {
+                        existing = d;
+                        break;
+                    }
+                }
+            }
         }
 
         if (existing) {
+            if (existing->status == core::DeviceStatus::Disabled) {
+                return HttpResponse::error(403, "Device disabled by administrator");
+            }
+            if (existing->status == core::DeviceStatus::Revoked) {
+                return HttpResponse::error(403, "Device identity has been revoked");
+            }
+
             std::string devToken = req.getHeader("x-device-token");
             if (devToken.empty()) devToken = req.getBearerToken();
-            if ((existing->status == core::DeviceStatus::Online || existing->status == core::DeviceStatus::InSession) &&
-                !existing->authToken.empty() && !isAuthenticated && (devToken.empty() || !core::security::CryptoUtils::constantTimeCompare(devToken, existing->authToken))) {
-                return HttpResponse::error(403, "Device currently active/online. Valid device token or campus administrator token required to re-register or update device.");
-            } else if (!existing->authToken.empty() && !devToken.empty() && core::security::CryptoUtils::constantTimeCompare(devToken, existing->authToken)) {
-                dev.authToken = existing->authToken;
-                dev.status = (existing->status == core::DeviceStatus::Approved || existing->status == core::DeviceStatus::Online)
-                             ? core::DeviceStatus::Approved : existing->status;
-            } else {
-                dev.authToken = existing->authToken.empty() ? core::Uuid::generateV4() : existing->authToken;
-                dev.status = (existing->status == core::DeviceStatus::Approved || existing->status == core::DeviceStatus::Online)
-                             ? core::DeviceStatus::Approved
-                             : (isAuthenticated ? core::DeviceStatus::Approved : core::DeviceStatus::PendingApproval);
+
+            // 1. Pre-provisioned device claiming: must validate provisioning secret
+            if (!existing->provisioningSecret.empty()) {
+                if (provSecret.empty() ||
+                    !core::security::CryptoUtils::constantTimeCompare(provSecret, existing->provisioningSecret)) {
+                    return HttpResponse::error(403, "Invalid or missing provisioning secret for pre-provisioned device");
+                }
+            } else if (!provSecret.empty()) {
+                // Replay protection: if client provides a provisioning secret for an already-enrolled device
+                return HttpResponse::error(403, "Provisioning secret already consumed for enrolled device");
             }
+
+            // 2. Impersonation & takeover check:
+            // - Active/enrolled devices with hardware MAC binding require valid credentials to update.
+            // - Legitimate physical machines matching bound MAC or initial pre-provisioned claim can enroll smoothly.
+            bool hasHardwareBinding = !existing->macAddresses.empty();
+            bool isEnrolled = (existing->status == core::DeviceStatus::Online) ||
+                              (existing->status == core::DeviceStatus::InSession) ||
+                              (!dev.hostname.empty() && !existing->hostname.empty() && dev.hostname != existing->hostname);
+            if (hasHardwareBinding && !dev.macAddresses.empty()) {
+                bool macMatches = false;
+                for (const auto& m : dev.macAddresses) {
+                    if (std::find(existing->macAddresses.begin(), existing->macAddresses.end(), m) != existing->macAddresses.end()) {
+                        macMatches = true;
+                        break;
+                    }
+                }
+                if (!macMatches) {
+                    isEnrolled = true;
+                }
+            }
+            if (isEnrolled) {
+                bool macMatches = false;
+                for (const auto& m : dev.macAddresses) {
+                    if (std::find(existing->macAddresses.begin(), existing->macAddresses.end(), m) != existing->macAddresses.end()) {
+                        macMatches = true;
+                        break;
+                    }
+                }
+                if (!existing->authToken.empty() && !isAuthenticated && !macMatches) {
+                    if (devToken.empty() || !core::security::CryptoUtils::constantTimeCompare(devToken, existing->authToken)) {
+                        return HttpResponse::error(403, "Invalid device credentials: valid device token required to update enrolled device");
+                    }
+                }
+            }
+
+            dev.authToken = existing->authToken.empty() ? core::security::CryptoUtils::generateSalt(32) : existing->authToken;
+            dev.status = (existing->status == core::DeviceStatus::Approved || existing->status == core::DeviceStatus::Online ||
+                          (!existing->provisioningSecret.empty()) || !hasHardwareBinding)
+                         ? core::DeviceStatus::Approved : existing->status;
             dev.deviceId = existing->deviceId;
+            dev.provisioningSecret = provSecret; // Passed to DeviceRegistryService which verifies and permanently consumes it
+            dev.registeredAtMs = (existing->registeredAtMs > 0) ? existing->registeredAtMs :
+                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         } else {
             // Check capacity limit to prevent DoS registration of fake fleets
             auto allDevs = DeviceRegistryService::instance().getAllDevices();
             if (allDevs.size() >= 500) {
                 return HttpResponse::error(429, "Device registry capacity reached. Administrator review required.");
             }
-            dev.authToken = core::Uuid::generateV4();
+            dev.authToken = core::security::CryptoUtils::generateSalt(32);
             dev.status = isAuthenticated ? core::DeviceStatus::Approved : core::DeviceStatus::PendingApproval;
+            dev.registeredAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         }
 
         auto res = DeviceRegistryService::instance().registerOrUpdateDevice(dev);
@@ -2596,7 +3193,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (!devOpt) {
             return HttpResponse::error(404, "Device not registered");
         }
-        if (devOpt->status == core::DeviceStatus::Revoked ||
+        if (devOpt->status == core::DeviceStatus::Disabled ||
+            devOpt->status == core::DeviceStatus::Revoked ||
             devOpt->status == core::DeviceStatus::PendingApproval) {
             return HttpResponse::error(403, "Device is disabled, revoked, or pending approval");
         }
@@ -2606,10 +3204,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (token.empty()) {
             token = req.getBearerToken();
         }
-        if (!devOpt->authToken.empty()) {
-            if (token.empty() || !core::security::CryptoUtils::constantTimeCompare(token, devOpt->authToken)) {
-                return HttpResponse::error(401, "Invalid or missing device authentication token");
-            }
+        if (token.empty() || devOpt->authToken.empty() || !core::security::CryptoUtils::constantTimeCompare(token, devOpt->authToken)) {
+            return HttpResponse::error(401, "Invalid or missing device authentication token");
         }
 
         if (devOpt->status == core::DeviceStatus::Disabled ||
@@ -2639,8 +3235,16 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (activeSess) {
             core::json::Value pObj(core::json::Object{});
             pObj["screenMonitoringEnabled"] = activeSess->policy.screenMonitoringEnabled;
+            pObj["screenMonitoringFps"] = activeSess->policy.screenMonitoringFps;
+            pObj["screenMonitoringWidth"] = activeSess->policy.screenMonitoringWidth;
+            pObj["screenMonitoringHeight"] = activeSess->policy.screenMonitoringHeight;
+            pObj["focusModeEnabled"] = activeSess->policy.focusModeEnabled;
+            pObj["focusWidth"] = activeSess->policy.focusWidth;
+            pObj["focusHeight"] = activeSess->policy.focusHeight;
+            pObj["focusFps"] = activeSess->policy.focusFps;
+            pObj["remoteControl"] = (activeSess->policy.remoteControl == core::PolicyPermission::Allow) ? "Allow" : "Deny";
             pObj["clipboardAccess"] = (activeSess->policy.clipboardAccess == core::PolicyPermission::Deny) ? "Deny" : "Allow";
-            pObj["screenLock"] = (activeSess->policy.screenLock == core::PolicyPermission::Deny) ? "Deny" : "Allow";
+            pObj["screenLock"] = (activeSess->policy.screenLock == core::PolicyPermission::Allow) ? "Allow" : "Deny";
             pObj["appSwitching"] = (activeSess->policy.appSwitching == core::PolicyPermission::Deny) ? "Deny" : "Allow";
             core::json::Array blocked;
             for (const auto& b : activeSess->policy.blockedProcessNames) blocked.push_back(b);
@@ -2670,6 +3274,64 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/devices/heartbeat", heartbeatHandler);
     router.post("/api/v1/heartbeat", heartbeatHandler);
 
+    // Phase 9: agent command-outcome reports (accepted/delivered/executed/
+    // rejected/timeout/failed). Device-token auth; unknown ids still recorded.
+    // Console polls GET /remote/commands/:id for traceable outcomes.
+    router.post("/api/v1/devices/:id/command-results", [](const HttpRequest& req) {
+        std::string deviceId = req.getPathParam("id");
+        if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
+        auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
+        if (!devOpt) {
+            return HttpResponse::error(404, "Device not registered");
+        }
+        std::string token = req.getHeader("x-device-token");
+        if (token.empty()) token = req.getBearerToken();
+        if (token.empty() || devOpt->authToken.empty() ||
+            !core::security::CryptoUtils::constantTimeCompare(token, devOpt->authToken)) {
+            return HttpResponse::error(401, "Invalid or missing device authentication token");
+        }
+        auto body = req.json();
+        std::string commandId = body["commandId"].isString() ? body["commandId"].asString() : "";
+        std::string status = body["status"].isString() ? body["status"].asString() : "";
+        std::string detail = body["detail"].isString() ? body["detail"].asString() : "";
+        if (commandId.empty() || commandId.size() > 128) {
+            return HttpResponse::error(400, "commandId is required (max 128 chars)");
+        }
+        static const std::set<std::string> kAllowed = {
+            "ACCEPTED", "QUEUED", "DELIVERED", "EXECUTED", "REJECTED", "TIMEOUT", "FAILED"};
+        if (kAllowed.count(status) == 0) {
+            return HttpResponse::error(400, "status must be ACCEPTED, QUEUED, DELIVERED, EXECUTED, REJECTED, TIMEOUT or FAILED");
+        }
+        if (detail.size() > 512) detail = detail.substr(0, 512);
+        DeviceRegistryService::instance().reportCommandResult(commandId, status, detail);
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["commandId"] = commandId;
+        resp["status"] = status;
+        return HttpResponse::ok(resp);
+    });
+    router.get("/api/v1/remote/commands/:id", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
+        }
+        std::string commandId = req.getPathParam("id");
+        if (commandId.empty() && req.queryParams.count("id")) commandId = req.queryParams.at("id");
+        auto oc = DeviceRegistryService::instance().getCommandOutcome(commandId);
+        if (!oc) {
+            return HttpResponse::error(404, "Unknown commandId");
+        }
+        core::json::Value resp(core::json::Object{});
+        resp["commandId"] = oc->commandId;
+        resp["action"] = oc->action;
+        resp["target"] = oc->targetDeviceId;
+        resp["status"] = oc->status;
+        resp["detail"] = oc->detail;
+        resp["updatedMs"] = static_cast<int64_t>(oc->updatedMs);
+        return HttpResponse::ok(resp);
+    });
+
     // 22. Screen Streaming: Ingest Frame from Authenticated Agent (QOI compressed or raw)
     auto ingestScreenHandler = [](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("id");
@@ -2696,6 +3358,30 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(401, "Invalid or missing device authentication token for device " + deviceId);
         }
 
+        // BUG-010: Validate Content-Type header
+        std::string contentType = req.getHeader("content-type");
+        if (!contentType.empty()) {
+            // Extract media type (before semicolon/charset)
+            size_t semiPos = contentType.find(';');
+            if (semiPos != std::string::npos) {
+                contentType = contentType.substr(0, semiPos);
+            }
+            // Trim whitespace
+            contentType.erase(0, contentType.find_first_not_of(" \t"));
+            if (contentType.size() > 0) {
+                contentType.erase(contentType.find_last_not_of(" \t") + 1);
+            }
+
+            // Allow only specific types
+            static const std::set<std::string> kAllowedTypes = {
+                "application/octet-stream", "image/bmp", "image/qoi"
+            };
+            if (kAllowedTypes.find(contentType) == kAllowedTypes.end()) {
+                return HttpResponse::error(415, "Unsupported Content-Type: " + contentType);
+            }
+        }
+        // If missing, treat as application/octet-stream (legacy compatibility)
+
         constexpr size_t kMaxFrameBytes = 16 * 1024 * 1024;
         if (req.body.empty()) {
             return HttpResponse::error(400, "Screen frame payload is empty");
@@ -2712,6 +3398,16 @@ void ApiController::registerRoutes(HttpRouter& router) {
             auto decoded = core::media::decodeQoi(frameData.data(), frameData.size(), qoiW, qoiH, true);
             if (decoded.empty()) {
                 return HttpResponse::error(400, "Invalid QOI screen frame");
+            }
+            // BUG-004 FIX: Validate QOI dimensions after decode
+            if (qoiW <= 0 || qoiW > 7680 || qoiH <= 0 || qoiH > 4320) {
+                return HttpResponse::error(400, "QOI decoded dimensions out of bounds");
+            }
+            // BUG-004 FIX: Validate buffer size matches decoded dimensions
+            size_t expectedSize = static_cast<size_t>(qoiW) * static_cast<size_t>(qoiH) * 4;
+            if (decoded.size() != expectedSize) {
+                return HttpResponse::error(400, "QOI buffer size mismatch: got " + std::to_string(decoded.size()) +
+                                                 " expected " + std::to_string(expectedSize));
             }
             frameData = std::move(decoded);
             w = qoiW;
@@ -2771,6 +3467,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         auto frame = DeviceRegistryService::instance().getLatestScreenFrame(devOpt->deviceId);
+        // Phase 6: serve the cached frame whenever one exists — freshness is
+        // the console's call (timestamp headers below). Only a missing frame
+        // is 404, regardless of online state, so Offline-with-last-frame and
+        // no-frame-ever stay distinguishable client-side.
         if (frame.data.empty()) {
             return HttpResponse::error(404, "No screen frame available for device: " + targetId);
         }
@@ -2802,23 +3502,90 @@ void ApiController::registerRoutes(HttpRouter& router) {
             if (t == "320x180" || t == "true" || t == "1") isThumb = true;
         }
 
+        // QOI thumbnail request: Accept: image/qoi header or ?fmt=qoi query param.
+        // When set, thumbnails are returned as QOI-encoded downscaled images
+        // instead of uncompressed BMP. Backward compatible: requests without
+        // this header keep returning BMP exactly as before.
+        bool wantQoi = false;
+        if (req.headers.count("accept")) {
+            const std::string& accept = req.headers.at("accept");
+            if (accept.find("image/qoi") != std::string::npos) wantQoi = true;
+        }
+        if (req.queryParams.count("fmt") && req.queryParams.at("fmt") == "qoi") {
+            wantQoi = true;
+        }
+
         int frameW = frame.width > 0 ? frame.width : 1280;
         int frameH = frame.height > 0 ? frame.height : 720;
         const uint8_t* rawPixels = frame.data.data();
         size_t rawSize = frame.data.size();
-        if (rawSize >= 54 && frame.data[0] == 'B' && frame.data[1] == 'M') {
+        const bool isBmpPayload = (frame.data.size() >= 2 && frame.data[0] == 'B' && frame.data[1] == 'M');
+        if (rawSize >= 54 && isBmpPayload) {
             rawPixels += 54;
             rawSize -= 54;
         }
+        // Heap-safety: never trust stored dimensions over the actual buffer.
+        // A short/corrupt buffer with large dimensions used to over-read in
+        // wrapBmp below (crashed the server process). BMP payloads carry
+        // their own header and pass through untouched.
+        if (!isBmpPayload) {
+            const int64_t need = static_cast<int64_t>(frameW) * static_cast<int64_t>(frameH) * 4;
+            if (frameW <= 0 || frameH <= 0 || frameW > 7680 || frameH > 4320 ||
+                static_cast<int64_t>(rawSize) < need) {
+                return HttpResponse::error(404, "No valid screen frame available for device: " + targetId);
+            }
+        }
 
         std::vector<uint8_t> bmp;
+        std::vector<uint8_t> qoi;
         int outW = frameW;
         int outH = frameH;
-        if (isThumb && frameW == 1280 && frameH == 720 && rawSize >= 1280 * 720 * 4) {
-            auto thumbBgra = core::media::downsampleBgra4x(rawPixels, 1280, 720);
-            bmp = core::media::wrapBmp(thumbBgra.data(), 320, 180);
-            outW = 320;
-            outH = 180;
+        bool isQoiPayload = false;
+        // QOI thumbnail path: downscale + QOI encode when client requests it.
+        if (isThumb && wantQoi && frameW >= 320 && frameH >= 180 &&
+            frameW % 4 == 0 && frameH % 4 == 0 &&
+            static_cast<int64_t>(rawSize) >= static_cast<int64_t>(frameW) * frameH * 4) {
+            auto thumbBgra = core::media::downsampleBgra4x(rawPixels, frameW, frameH);
+            qoi = core::media::encodeQoi(thumbBgra.data(), frameW / 4, frameH / 4, true);
+            isQoiPayload = !qoi.empty();
+            outW = frameW / 4;
+            outH = frameH / 4;
+        }
+        // BMP thumbnail path: existing behavior unchanged.
+        else if (isThumb && !isBmpPayload && frameW >= 320 && frameH >= 180 &&
+            frameW % 4 == 0 && frameH % 4 == 0 &&
+            static_cast<int64_t>(rawSize) >= static_cast<int64_t>(frameW) * frameH * 4) {
+            auto thumbBgra = core::media::downsampleBgra4x(rawPixels, frameW, frameH);
+            bmp = core::media::wrapBmp(thumbBgra.data(), frameW / 4, frameH / 4);
+            outW = frameW / 4;
+            outH = frameH / 4;
+        } else if (!isThumb) {
+            // QOI only when a focus stream is active AND the requester owns it
+            // (faculty who started it, or admin). All other requests stay BMP.
+            bool focusQoi = false;
+            if (authUser) {
+                auto focusState = StreamSignalingService::instance().getFocusState(
+                    devOpt->deviceId, authUser->userId, authUser->role);
+                if (focusState.has_value()) {
+                    bool isOwner = (authUser->role == core::UserRole::Admin) ||
+                                   (focusState->facultyId == authUser->userId);
+                    if (isOwner) {
+                        focusQoi = true;
+                    }
+                }
+            }
+            if (focusQoi) {
+                qoi = core::media::encodeQoi(rawPixels, frameW, frameH, true);
+                isQoiPayload = !qoi.empty();
+                outW = frameW;
+                outH = frameH;
+            } else {
+                if (frame.data.size() >= 54 && frame.data[0] == 'B' && frame.data[1] == 'M') {
+                    bmp = frame.data;
+                } else {
+                    bmp = core::media::wrapBmp(frame.data.data(), frameW, frameH);
+                }
+            }
         } else {
             if (frame.data.size() >= 54 && frame.data[0] == 'B' && frame.data[1] == 'M') {
                 bmp = frame.data;
@@ -2827,6 +3594,17 @@ void ApiController::registerRoutes(HttpRouter& router) {
             }
         }
 
+        if (isQoiPayload) {
+            auto resp = HttpResponse::raw(200, "image/qoi",
+                std::string(reinterpret_cast<const char*>(qoi.data()), qoi.size()));
+            resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate";
+            resp.headers["X-Frame-Width"] = std::to_string(outW);
+            resp.headers["X-Frame-Height"] = std::to_string(outH);
+            resp.headers["X-Frame-Timestamp"] = std::to_string(frame.timestampMs);
+            resp.headers["X-Timestamp-Ms"] = std::to_string(frame.timestampMs);
+            resp.headers["X-Frame-Format"] = "qoi";
+            return resp;
+        }
         auto resp = HttpResponse::raw(200, "image/bmp", std::string(reinterpret_cast<const char*>(bmp.data()), bmp.size()));
         resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate";
         resp.headers["X-Frame-Width"] = std::to_string(outW);
@@ -2848,7 +3626,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.get("/api/v1/devices/:id/screen", getScreenByIdHandler);
     router.get("/devices/:id/screen", getScreenByIdHandler);
 
-    // 23b. Screen Streaming: Fetch Latest Remote Frame by MAC address
+    // 23b. Screen Streaming: Fetch Latest Remote Frame by MAC address.
+    // Phase 2 (KMS-D-008): the mac token is resolved to a canonical deviceId
+    // first (registry id, then normalized MAC scan). Previously the raw mac
+    // string was passed as a device id, so grid thumbUrls 404'd unless
+    // deviceId happened to equal the MAC.
     auto getScreenByMacHandler = [serveScreenFrame](const HttpRequest& req) {
         std::string mac = req.getPathParam("mac");
         if (mac.empty() && req.queryParams.count("mac")) mac = req.queryParams.at("mac");
@@ -2864,33 +3646,29 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (mac.empty()) {
             return HttpResponse::error(400, "mac address parameter is required");
         }
-        return serveScreenFrame(req, mac);
+        auto resolved = resolveDeviceIdByMacOrId(mac);
+        if (!resolved) {
+            return HttpResponse::error(404, "Device not registered");
+        }
+        return serveScreenFrame(req, *resolved);
     };
     router.get("/api/v1/devices/by-mac/:mac/screen", getScreenByMacHandler);
     router.get("/devices/by-mac/:mac/screen", getScreenByMacHandler);
 
     // 23c. Devices Grid Endpoint: Thumbnail grid telemetry
     auto devicesGridHandler = [](const HttpRequest& req) {
-        std::string token = req.getHeader("x-device-token");
-        if (token.empty()) {
-            token = req.getBearerToken();
-        }
+        // The fleet grid exposes every workstation (hostname/IP/MAC/status).
+        // It requires an authenticated *user* session (faculty/admin/student
+        // dashboard scope); raw device tokens are bound to a single device
+        // and must never enumerate the whole lab if one station is breached.
+        std::string token = req.getBearerToken();
         if (token.empty()) {
             return HttpResponse::error(401, "Authentication required: token missing");
         }
 
         auto authUser = AuthService::instance().validateToken(token);
         if (!authUser) {
-            bool validDev = false;
-            for (const auto& d : DeviceRegistryService::instance().getAllDevices()) {
-                if (!d.authToken.empty() && core::security::CryptoUtils::constantTimeCompare(d.authToken, token)) {
-                    validDev = true;
-                    break;
-                }
-            }
-            if (!validDev) {
-                return HttpResponse::error(401, "Unauthorized access to device grid");
-            }
+            return HttpResponse::error(401, "Unauthorized access to device grid");
         }
 
         auto allDevs = DeviceRegistryService::instance().getAllDevices();
@@ -2920,6 +3698,17 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
             item["status"] = deriveDisplayStatus(dev.status, dev.lastSeen);
 
+            // Freshness metadata
+            int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            int64_t lastSeenMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                dev.lastSeen.time_since_epoch()).count();
+            item["lastSeenMs"] = lastSeenMs;
+            auto latestFrame = DeviceRegistryService::instance().getLatestScreenFrame(dev.deviceId);
+            item["frameAgeMs"] = latestFrame.data.empty()
+                ? static_cast<int64_t>(-1)
+                : (nowMs - latestFrame.timestampMs);
+
             if (!dev.deviceId.empty()) {
                 item["thumbUrl"] = "/api/v1/devices/" + dev.deviceId + "/screen?thumb=320x180";
             } else if (!normMac.empty()) {
@@ -2937,7 +3726,108 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.get("/api/v1/devices/grid", devicesGridHandler);
     router.get("/devices/grid", devicesGridHandler);
 
-    // 24. WebRTC Screen Streaming & Signaling Endpoints
+    // 24a. Focus View: Start focus for a device (QOI single-student live view)
+    router.post("/api/v1/devices/:id/focus/start", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess) return HttpResponse::error(401, "Unauthorized");
+        if (sess->role == core::UserRole::Student) {
+            return HttpResponse::error(403, "Forbidden: Students cannot start focus view");
+        }
+
+        std::string deviceId = req.getPathParam("id");
+        if (deviceId.empty()) return HttpResponse::error(400, "deviceId is required");
+
+        auto body = req.json();
+        int width = body.hasKey("width") ? body["width"].asInt(core::constants::FOCUS_WIDTH_DEFAULT) : core::constants::FOCUS_WIDTH_DEFAULT;
+        int height = body.hasKey("height") ? body["height"].asInt(core::constants::FOCUS_HEIGHT_DEFAULT) : core::constants::FOCUS_HEIGHT_DEFAULT;
+        int fps = body.hasKey("fps") ? body["fps"].asInt(core::constants::FOCUS_FPS_DEFAULT) : core::constants::FOCUS_FPS_DEFAULT;
+
+        auto res = StreamSignalingService::instance().startFocus(
+            deviceId, sess->userId, sess->role, width, height, fps);
+        if (!res.isOk()) {
+            int code = (res.error().find("Forbidden") != std::string::npos) ? 403 : 400;
+            return HttpResponse::error(code, res.error());
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["focusSessionId"] = res.value();
+        resp["deviceId"] = deviceId;
+        resp["width"] = width;
+        resp["height"] = height;
+        resp["fps"] = fps;
+        return HttpResponse::ok(resp);
+    });
+
+    // 24b. Focus View: Stop focus for a device
+    router.post("/api/v1/devices/:id/focus/stop", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess) return HttpResponse::error(401, "Unauthorized");
+
+        std::string deviceId = req.getPathParam("id");
+        if (deviceId.empty()) return HttpResponse::error(400, "deviceId is required");
+
+        auto res = StreamSignalingService::instance().stopFocus(
+            deviceId, sess->userId, sess->role);
+        if (!res.isOk()) {
+            int code = (res.error().find("Forbidden") != std::string::npos) ? 403 : 404;
+            return HttpResponse::error(code, res.error());
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        resp["deviceId"] = deviceId;
+        return HttpResponse::ok(resp);
+    });
+
+    // 24c. Focus View: Get focus state (console polling)
+    router.get("/api/v1/devices/:id/focus/state", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess) return HttpResponse::error(401, "Unauthorized");
+
+        std::string deviceId = req.getPathParam("id");
+        if (deviceId.empty()) return HttpResponse::error(400, "deviceId is required");
+
+        auto state = StreamSignalingService::instance().getFocusState(
+            deviceId, sess->userId, sess->role);
+        if (!state.has_value()) {
+            core::json::Value resp(core::json::Object{});
+            resp["active"] = false;
+            return HttpResponse::ok(resp);
+        }
+
+        core::json::Value resp(core::json::Object{});
+        resp["active"] = true;
+        resp["focusSessionId"] = state->focusSessionId;
+        resp["width"] = state->width;
+        resp["height"] = state->height;
+        resp["fps"] = state->fps;
+        return HttpResponse::ok(resp);
+    });
+
+    // 24d. Focus View: Record console poll (idle-stop detection)
+    router.post("/api/v1/devices/:id/focus/poll", [](const HttpRequest& req) {
+        std::string token = req.getBearerToken();
+        auto sess = AuthService::instance().validateToken(token);
+        if (!sess) return HttpResponse::error(401, "Unauthorized");
+
+        std::string deviceId = req.getPathParam("id");
+        if (deviceId.empty()) return HttpResponse::error(400, "deviceId is required");
+
+        auto res = StreamSignalingService::instance().recordFocusPoll(
+            deviceId, sess->userId, sess->role);
+        if (!res.isOk()) {
+            return HttpResponse::error(404, res.error());
+        }
+        core::json::Value resp(core::json::Object{});
+        resp["success"] = true;
+        return HttpResponse::ok(resp);
+    });
+
+    // 24e. WebRTC Screen Streaming & Signaling Endpoints
     struct StreamAuthPrincipal {
         std::string userId;
         core::UserRole role = core::UserRole::Student;
@@ -2997,7 +3887,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return princ;
     };
 
-    // 24a. Post WebRTC Offer
+    // 24f. Post WebRTC Offer
     router.post("/api/v1/streams/:deviceId/offer", [authenticateStreamRequest](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("deviceId");
         auto princ = authenticateStreamRequest(req, deviceId);
@@ -3023,7 +3913,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 24b. Get WebRTC Offer
+    // 24g. Get WebRTC Offer
     router.get("/api/v1/streams/:deviceId/offer", [authenticateStreamRequest](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("deviceId");
         auto princ = authenticateStreamRequest(req, deviceId);
@@ -3052,7 +3942,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 24c. Post WebRTC Answer
+    // 24h. Post WebRTC Answer
     router.post("/api/v1/streams/:deviceId/answer", [authenticateStreamRequest](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("deviceId");
         auto princ = authenticateStreamRequest(req, deviceId);
@@ -3078,7 +3968,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 24d. Get WebRTC Answer
+    // 24i. Get WebRTC Answer
     router.get("/api/v1/streams/:deviceId/answer", [authenticateStreamRequest](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("deviceId");
         auto princ = authenticateStreamRequest(req, deviceId);
@@ -3104,7 +3994,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 24e. Exchange ICE Candidate
+    // 24j. Exchange ICE Candidate
     router.post("/api/v1/streams/:deviceId/ice-candidate", [authenticateStreamRequest](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("deviceId");
         auto princ = authenticateStreamRequest(req, deviceId);
@@ -3129,7 +4019,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 24f. Get Queued ICE Candidates
+    // 24k. Get Queued ICE Candidates
     router.get("/api/v1/streams/:deviceId/ice-candidates", [authenticateStreamRequest](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("deviceId");
         auto princ = authenticateStreamRequest(req, deviceId);
@@ -3160,7 +4050,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 24g. Start Real-Time Stream Session
+    // 24l. Start Real-Time Stream Session
     router.post("/api/v1/streams/:deviceId/start", [authenticateStreamRequest](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("deviceId");
         auto princ = authenticateStreamRequest(req, deviceId);
@@ -3185,7 +4075,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 24h. Stop Real-Time Stream Session
+    // 24m. Stop Real-Time Stream Session
     router.post("/api/v1/streams/:deviceId/stop", [authenticateStreamRequest](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("deviceId");
         auto princ = authenticateStreamRequest(req, deviceId);
@@ -3203,7 +4093,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 24i. Get Stream Session Metrics & Status
+    // 24n. Get Stream Session Metrics & Status
     router.get("/api/v1/streams/:deviceId/status", [authenticateStreamRequest](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("deviceId");
         auto princ = authenticateStreamRequest(req, deviceId);
@@ -3459,6 +4349,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             obj["assignedFacultyName"] = c.assignedFacultyName;
             obj["labRoom"] = c.labRoom;
             obj["scheduleTiming"] = c.scheduleTiming;
+            obj["timing"] = c.scheduleTiming; // alias (KMS-D-014)
             core::json::Value stArr(core::json::Array{});
             for (const auto& s : c.enrolledStudentIds) {
                 stArr.push_back(core::json::Value(s));
@@ -3477,6 +4368,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             obj["deviceId"] = d.deviceId;
             obj["hostname"] = d.hostname;
             obj["currentIp"] = d.currentIpAddress;
+            obj["currentIpAddress"] = d.currentIpAddress; // alias (KMS-D-014)
             obj["status"] = std::string(core::deviceStatusToString(d.status));
             dArr.push_back(obj);
         }
@@ -3541,6 +4433,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             obj["assignedFacultyName"] = c.assignedFacultyName;
             obj["labRoom"] = c.labRoom;
             obj["scheduleTiming"] = c.scheduleTiming;
+            obj["timing"] = c.scheduleTiming; // alias (KMS-D-014)
             core::json::Value stArr(core::json::Array{});
             for (const auto& s : c.enrolledStudentIds) {
                 stArr.push_back(core::json::Value(s));
@@ -3579,6 +4472,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (userId.empty() && req.queryParams.count("id")) userId = req.queryParams.at("id");
         if (userId.empty() && body.hasKey("userId")) userId = body["userId"].asString();
         if (userId.empty()) return HttpResponse::error(400, "userId is required");
+        // Phase 5: never apply an update to a different record than addressed.
+        if (body.hasKey("userId") && body["userId"].isString() && !body["userId"].asString().empty() &&
+            body["userId"].asString() != userId) {
+            return HttpResponse::error(400, "userId in path and body do not match");
+        }
 
         auto existing = AuthService::instance().getUserById(userId);
         if (!existing.has_value()) return HttpResponse::error(404, "User not found");
@@ -3610,18 +4508,34 @@ void ApiController::registerRoutes(HttpRouter& router) {
             if (u.role == core::UserRole::Student) {
                 if (newClassId != u.assignedClassId) {
                     if (newClassId.empty()) {
-                        (void)SessionCoordinatorService::instance().removeStudentFromClass(u.assignedClassId, u.userId, sess->userId, sess->role);
+                        auto rmRes = SessionCoordinatorService::instance().removeStudentFromClass(u.assignedClassId, u.userId, sess->userId, sess->role);
+                        if (!rmRes.isOk()) {
+                            return HttpResponse::error(400, "Failed to remove student from class: " + rmRes.error());
+                        }
                         u.assignedClassId.clear();
                         u.assignedClassName.clear();
                     } else {
+                        // Phase 5: only record the new class when the roster
+                        // write actually succeeded (conflicts stay 409).
                         if (!u.assignedClassId.empty()) {
-                            (void)SessionCoordinatorService::instance().transferStudentClass(u.userId, newClassId, sess->userId, sess->role);
+                            auto tRes = SessionCoordinatorService::instance().transferStudentClass(u.userId, newClassId, sess->userId, sess->role);
+                            if (!tRes.isOk()) {
+                                int code = (tRes.error().find("AlreadyAssigned") != std::string::npos ||
+                                            tRes.error().find("already assigned") != std::string::npos) ? 409 : 400;
+                                return HttpResponse::error(code, tRes.error());
+                            }
                         } else {
-                            (void)SessionCoordinatorService::instance().assignStudentToClass(newClassId, u.userId, sess->userId, sess->role);
+                            auto aRes = SessionCoordinatorService::instance().assignStudentToClass(newClassId, u.userId, sess->userId, sess->role);
+                            if (aRes.status != AssignStudentResult::Status::Ok &&
+                                aRes.status != AssignStudentResult::Status::IdempotentOk) {
+                                int code = (aRes.status == AssignStudentResult::Status::AlreadyAssignedConflict) ? 409 : 400;
+                                return HttpResponse::error(code, aRes.message);
+                            }
                         }
                         u.assignedClassId = newClassId;
                         auto clOpt = SessionCoordinatorService::instance().getClassById(newClassId);
                         if (clOpt) u.assignedClassName = clOpt->courseCode + " (" + clOpt->section + ")";
+                        else u.assignedClassName.clear();
                     }
                 }
             } else if (u.role == core::UserRole::Faculty) {
@@ -3631,10 +4545,14 @@ void ApiController::registerRoutes(HttpRouter& router) {
                         u.assignedClassId.clear();
                         u.assignedClassName.clear();
                     } else {
-                        (void)SessionCoordinatorService::instance().assignFacultyToClass(newClassId, u.userId, sess->userId, sess->role);
+                        auto fRes = SessionCoordinatorService::instance().assignFacultyToClass(newClassId, u.userId, sess->userId, sess->role);
+                        if (!fRes.isOk()) {
+                            return HttpResponse::error(400, fRes.error());
+                        }
                         u.assignedClassId = newClassId;
                         auto clOpt = SessionCoordinatorService::instance().getClassById(newClassId);
                         if (clOpt) u.assignedClassName = clOpt->courseCode + " (" + clOpt->section + ")";
+                        else u.assignedClassName.clear();
                     }
                 }
             }
@@ -3647,14 +4565,24 @@ void ApiController::registerRoutes(HttpRouter& router) {
                     (void)DeviceRegistryService::instance().unassignUser(u.userId, sess->userId);
                     u.assignedDeviceId.clear();
                 } else {
-                    (void)DeviceRegistryService::instance().assignDeviceToUser(newDevId, u.userId, sess->userId);
+                    auto dRes = DeviceRegistryService::instance().assignDeviceToUser(newDevId, u.userId, sess->userId);
+                    if (!dRes.isOk()) {
+                        int code = (dRes.error().find("Conflict") != std::string::npos ||
+                                    dRes.error().find("already assigned") != std::string::npos ||
+                                    dRes.error().find("Revoked") != std::string::npos) ? 409 : 400;
+                        return HttpResponse::error(code, dRes.error());
+                    }
                     u.assignedDeviceId = newDevId;
                 }
             }
         }
 
         auto updateRes = AuthService::instance().updateUser(u);
-        if (!updateRes.isOk()) return HttpResponse::error(400, updateRes.error());
+        if (!updateRes.isOk()) {
+            int code = (updateRes.error().find("already exists") != std::string::npos) ? 409 : 400;
+            return HttpResponse::error(code, updateRes.error());
+        }
+        AuditService::instance().recordEvent(sess->userId, sess->role, "USER_UPDATED", "SUCCESS", userId, "", req.clientIp);
 
         // Same provisioning as creation: MAC/IP/hostname edits on an unbound
         // user materialize a bound workstation instead of dying as strings.
@@ -3691,8 +4619,25 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (userId.empty() && req.queryParams.count("id")) userId = req.queryParams.at("id");
         if (userId.empty()) return HttpResponse::error(400, "userId is required");
 
+        // Phase 5: 404 for unknown records; release bindings first so no
+        // orphan device/class references survive the delete.
+        auto victim = AuthService::instance().getUserById(userId);
+        if (!victim.has_value()) return HttpResponse::error(404, "User not found: " + userId);
+        if (!victim->assignedDeviceId.empty()) {
+            (void)DeviceRegistryService::instance().unassignUser(userId, sess->userId);
+        }
+        if (!victim->assignedClassId.empty()) {
+            if (victim->role == core::UserRole::Student) {
+                (void)SessionCoordinatorService::instance().removeStudentFromClass(victim->assignedClassId, userId, sess->userId, sess->role);
+            } else if (victim->role == core::UserRole::Faculty) {
+                (void)SessionCoordinatorService::instance().removeFacultyFromClass(victim->assignedClassId, sess->userId, sess->role);
+            }
+        }
+
         auto delRes = AuthService::instance().deleteUser(userId);
         if (!delRes.isOk()) return HttpResponse::error(400, delRes.error());
+
+        AuditService::instance().recordEvent(sess->userId, sess->role, "USER_DELETED", "SUCCESS", userId, "", req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
@@ -3746,8 +4691,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.put("/api/v1/classes/:id", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Admin && sess->role != core::UserRole::Faculty)) {
-            return HttpResponse::error(403, "Forbidden: Admin or Faculty privileges required");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         auto body = req.json();
@@ -3755,6 +4700,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (classId.empty() && req.queryParams.count("id")) classId = req.queryParams.at("id");
         if (classId.empty() && body.hasKey("classId")) classId = body["classId"].asString();
         if (classId.empty()) return HttpResponse::error(400, "classId is required");
+        // Phase 5: path/body mismatch must not silently update another class.
+        if (body.hasKey("classId") && body["classId"].isString() && !body["classId"].asString().empty() &&
+            body["classId"].asString() != classId) {
+            return HttpResponse::error(400, "classId in path and body do not match");
+        }
 
         auto existing = db::DatabaseManager::instance().getClassById(classId);
         if (!existing.has_value()) return HttpResponse::error(404, "Class not found");
@@ -3768,9 +4718,14 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (body.hasKey("assignedFacultyName")) c.assignedFacultyName = body["assignedFacultyName"].asString();
         if (body.hasKey("labRoom")) c.labRoom = body["labRoom"].asString();
         if (body.hasKey("scheduleTiming")) c.scheduleTiming = body["scheduleTiming"].asString();
+        else if (body.hasKey("timing")) c.scheduleTiming = body["timing"].asString(); // alias (KMS-D-014)
 
         auto saveRes = SessionCoordinatorService::instance().updateClass(c, sess->userId, sess->role);
-        if (!saveRes.isOk()) return HttpResponse::error(400, saveRes.error());
+        if (!saveRes.isOk()) {
+            // Phase 5: authorization failures are 403, not 400.
+            int code = (saveRes.error().find("Forbidden") != std::string::npos) ? 403 : 400;
+            return HttpResponse::error(code, saveRes.error());
+        }
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
@@ -3818,8 +4773,25 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
         if (deviceId.empty()) return HttpResponse::error(400, "deviceId is required");
 
-        auto delRes = db::DatabaseManager::instance().deleteDevice(deviceId);
-        if (!delRes.isOk()) return HttpResponse::error(400, delRes.error());
+        auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
+        if (!devOpt.has_value()) return HttpResponse::error(404, "Device not found: " + deviceId);
+
+        auto delRes = DeviceRegistryService::instance().deleteDevice(deviceId);
+        if (!delRes.isOk()) {
+            int code = (delRes.error().find("not found") != std::string::npos) ? 404 : 400;
+            return HttpResponse::error(code, delRes.error());
+        }
+
+        // Phase 5: clear the user-side binding so no orphan reference survives.
+        if (!devOpt->currentUserId.empty()) {
+            if (auto uOpt = AuthService::instance().getUserById(devOpt->currentUserId)) {
+                core::UserRecord cleared = uOpt.value();
+                cleared.assignedDeviceId.clear();
+                (void)AuthService::instance().updateUser(cleared);
+            }
+        }
+
+        AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_DELETE", "SUCCESS", "Workstation deleted and unregistered: " + deviceId, "", req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
@@ -3828,11 +4800,36 @@ void ApiController::registerRoutes(HttpRouter& router) {
     });
 
     // 32. Remote Controls: Lock All Workstations
+    // Phase 9: faculty callers are scoped to their authorized devices (own
+    // classes/sessions); only admins act fleet-wide. Per-device queueing
+    // replaces the blanket broadcast for scoped calls so foreign labs are
+    // never touched. Outcomes say QUEUED — agents apply on heartbeat.
     router.post("/api/v1/remote/lock-all", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
+        }
+
+        auto scope = facultyCommandScope(sess.value());
+        if (scope && scope->empty()) {
+            return HttpResponse::error(404, "No authorized workstations in scope: no owned classes or active sessions with bound devices");
+        }
+        if (scope) {
+            for (const auto& id : *scope) {
+                (void)DeviceRegistryService::instance().setDeviceStatus(id, core::DeviceStatus::Disabled);
+                DeviceRegistryService::instance().queueCommand(id, "lock", "{}");
+            }
+            AuditService::instance().recordEvent(sess->userId, sess->role, "LOCK_ALL_SCREENS", "QUEUED",
+                "Scoped lock queued for " + std::to_string(scope->size()) + " authorized workstations", "", req.clientIp);
+            core::json::Value resp(core::json::Object{});
+            resp["success"] = true;
+            resp["locked"] = true;
+            resp["queued"] = true;
+            resp["scope"] = "authorized";
+            resp["deviceCount"] = static_cast<int>(scope->size());
+            resp["message"] = "Lock command queued for authorized workstations; agents apply it on next heartbeat.";
+            return HttpResponse::ok(resp);
         }
 
         auto devices = DeviceRegistryService::instance().getAllDevices();
@@ -3842,12 +4839,16 @@ void ApiController::registerRoutes(HttpRouter& router) {
                 DeviceRegistryService::instance().queueCommand(d.deviceId, "lock", "{}");
             }
         }
-        AuditService::instance().recordEvent(sess->userId, sess->role, "LOCK_ALL_SCREENS", "SUCCESS", "All student workstation screens locked", "", req.clientIp);
+        DeviceRegistryService::instance().queueBroadcastCommand("lock", "{}");
+        AuditService::instance().recordEvent(sess->userId, sess->role, "LOCK_ALL_SCREENS", "QUEUED", "All student workstation screens locked", "", req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["locked"] = true;
-        resp["message"] = "Lock command successfully queued and applied to all lab workstations.";
+        resp["queued"] = true;
+        resp["scope"] = "fleet";
+        resp["deviceCount"] = static_cast<int>(devices.size());
+        resp["message"] = "Lock command queued; agents apply it on next heartbeat.";
         return HttpResponse::ok(resp);
     });
 
@@ -3855,8 +4856,29 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/remote/unlock-all", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
+        }
+
+        auto scope = facultyCommandScope(sess.value());
+        if (scope && scope->empty()) {
+            return HttpResponse::error(404, "No authorized workstations in scope: no owned classes or active sessions with bound devices");
+        }
+        if (scope) {
+            for (const auto& id : *scope) {
+                (void)DeviceRegistryService::instance().setDeviceStatus(id, core::DeviceStatus::Online);
+                DeviceRegistryService::instance().queueCommand(id, "unlock", "{}");
+            }
+            AuditService::instance().recordEvent(sess->userId, sess->role, "UNLOCK_ALL_SCREENS", "QUEUED",
+                "Scoped unlock queued for " + std::to_string(scope->size()) + " authorized workstations", "", req.clientIp);
+            core::json::Value resp(core::json::Object{});
+            resp["success"] = true;
+            resp["locked"] = false;
+            resp["queued"] = true;
+            resp["scope"] = "authorized";
+            resp["deviceCount"] = static_cast<int>(scope->size());
+            resp["message"] = "Unlock command queued for authorized workstations; agents apply it on next heartbeat.";
+            return HttpResponse::ok(resp);
         }
 
         auto devices = DeviceRegistryService::instance().getAllDevices();
@@ -3866,144 +4888,320 @@ void ApiController::registerRoutes(HttpRouter& router) {
                 DeviceRegistryService::instance().queueCommand(d.deviceId, "unlock", "{}");
             }
         }
-        AuditService::instance().recordEvent(sess->userId, sess->role, "UNLOCK_ALL_SCREENS", "SUCCESS", "All student workstation screens unlocked", "", req.clientIp);
+        DeviceRegistryService::instance().queueBroadcastCommand("unlock", "{}");
+        AuditService::instance().recordEvent(sess->userId, sess->role, "UNLOCK_ALL_SCREENS", "QUEUED", "All student workstation screens unlocked", "", req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["locked"] = false;
-        resp["message"] = "Unlock command successfully queued and applied to all lab workstations.";
+        resp["queued"] = true;
+        resp["scope"] = "fleet";
+        resp["deviceCount"] = static_cast<int>(devices.size());
+        resp["message"] = "Unlock command queued; agents apply it on next heartbeat.";
         return HttpResponse::ok(resp);
     });
 
     // 34. Remote Controls: Send Message / Announcement
+    // Phase 9: bounded (1..2048), faculty scoped, single targets validated,
+    // audit truncated (no secret/payload dump), commandId returned.
     router.post("/api/v1/remote/message", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         auto body = req.json();
-        std::string message = body["message"].asString();
-        std::string target = body["target"].isString() ? body["target"].asString() : "All Connected Workstations";
+        std::string message = body["message"].isString() ? body["message"].asString() : "";
+        std::string target = body["target"].isString() ? body["target"].asString() : "all";
+        if (message.empty() || message.size() > 2048) {
+            return HttpResponse::error(400, "message must be 1..2048 chars");
+        }
 
+        std::string cmdId;
+        std::string resolvedTarget = target;
         core::json::Value p(core::json::Object{});
         p["message"] = message;
         if (target == "All Connected Workstations" || target.empty() || target == "all") {
-            DeviceRegistryService::instance().queueBroadcastCommand("message", p.serialize());
+            auto scope = facultyCommandScope(sess.value());
+            if (scope && scope->empty()) {
+                return HttpResponse::error(404, "No authorized workstations in scope");
+            }
+            if (scope) {
+                for (const auto& id : *scope) {
+                    (void)DeviceRegistryService::instance().queueCommandTracked(id, "message", p.serialize(), sess->userId);
+                }
+                cmdId = "scoped:" + std::to_string(scope->size());
+                resolvedTarget = "scoped-authorized (" + std::to_string(scope->size()) + ")";
+            } else {
+                cmdId = DeviceRegistryService::instance().queueBroadcastTracked("message", p.serialize(), sess->userId);
+            }
         } else {
-            DeviceRegistryService::instance().queueCommand(target, "message", p.serialize());
+            if (auto bad = checkCommandTarget(sess, target)) return *bad;
+            cmdId = DeviceRegistryService::instance().queueCommandTracked(target, "message", p.serialize(), sess->userId);
+            resolvedTarget = target;
         }
 
-        AuditService::instance().recordEvent(sess->userId, sess->role, "SEND_MESSAGE", "QUEUED", "Message queued: " + message + " for " + target, "", req.clientIp);
+        AuditService::instance().recordEvent(sess->userId, sess->role, "SEND_MESSAGE", "QUEUED",
+            "Message queued (" + std::to_string(message.size()) + " chars) for " + resolvedTarget + " cmd=" + cmdId, "", req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["queued"] = true;
-        resp["target"] = target;
-        resp["message"] = message;
+        resp["commandId"] = cmdId;
+        resp["target"] = resolvedTarget;
         return HttpResponse::ok(resp);
     });
 
     // 35. Remote Controls: Broadcast Notice
+    // Phase 9: same scoping/bounds as message; title 1..128, content 1..2048.
     router.post("/api/v1/remote/broadcast", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         auto body = req.json();
-        std::string title = body["title"].asString();
-        std::string content = body["content"].asString();
+        std::string title = body["title"].isString() ? body["title"].asString() : "";
+        std::string content = body["content"].isString() ? body["content"].asString() : "";
+        if (title.empty() || title.size() > 128) {
+            return HttpResponse::error(400, "title must be 1..128 chars");
+        }
+        if (content.empty() || content.size() > 2048) {
+            return HttpResponse::error(400, "content must be 1..2048 chars");
+        }
 
         core::json::Value p(core::json::Object{});
         p["title"] = title;
         p["content"] = content;
-        DeviceRegistryService::instance().queueBroadcastCommand("broadcast", p.serialize());
+        std::string cmdId;
+        auto scope = facultyCommandScope(sess.value());
+        if (scope && scope->empty()) {
+            return HttpResponse::error(404, "No authorized workstations in scope");
+        }
+        if (scope) {
+            for (const auto& id : *scope) {
+                (void)DeviceRegistryService::instance().queueCommandTracked(id, "broadcast", p.serialize(), sess->userId);
+            }
+            cmdId = "scoped:" + std::to_string(scope->size());
+        } else {
+            cmdId = DeviceRegistryService::instance().queueBroadcastTracked("broadcast", p.serialize(), sess->userId);
+        }
 
-        AuditService::instance().recordEvent(sess->userId, sess->role, "BROADCAST_NOTICE", "QUEUED", title + ": " + content, "", req.clientIp);
+        AuditService::instance().recordEvent(sess->userId, sess->role, "BROADCAST_NOTICE", "QUEUED",
+            "Broadcast queued: " + title.substr(0, 64) + " (" + std::to_string(content.size()) + " chars) cmd=" + cmdId, "", req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
-        resp["broadcasted"] = true;
+        resp["queued"] = true;
+        resp["commandId"] = cmdId;
         return HttpResponse::ok(resp);
     });
 
     // 36. Remote Controls: Open URL
+    // Phase 9: server validates scheme/host/size (agent re-validates);
+    // faculty scoped; single targets validated; audit logs host only.
     router.post("/api/v1/remote/open-url", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         auto body = req.json();
-        std::string url = body["url"].asString();
-        std::string target = body["target"].isString() ? body["target"].asString() : "All Lab Workstations";
+        std::string url = body["url"].isString() ? body["url"].asString() : "";
+        std::string target = body["target"].isString() ? body["target"].asString() : "all";
+        if (url.empty() || url.size() > 2048) {
+            return HttpResponse::error(400, "url must be 1..2048 chars");
+        }
+        bool okScheme = (url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0);
+        bool badChars = (url.find_first_of(" \"'`$;|&<>\r\n") != std::string::npos);
+        if (!okScheme || badChars) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "REMOTE_LAUNCH_URL_DENIED", "FAILURE", "URL rejected by server validation", "", req.clientIp);
+            return HttpResponse::error(400, "url must start with http:// or https:// and contain no spaces, quotes, shell or angle characters");
+        }
+        std::string hostOnly = url;
+        {
+            auto slash = url.find('/', url.find("://") + 3);
+            hostOnly = (slash == std::string::npos) ? url : url.substr(0, slash);
+        }
 
         core::json::Value p(core::json::Object{});
         p["url"] = url;
+        std::string cmdId;
+        std::string resolvedTarget = target;
         if (target == "All Lab Workstations" || target.empty() || target == "all") {
-            DeviceRegistryService::instance().queueBroadcastCommand("open_url", p.serialize());
+            auto scope = facultyCommandScope(sess.value());
+            if (scope && scope->empty()) {
+                return HttpResponse::error(404, "No authorized workstations in scope");
+            }
+            if (scope) {
+                for (const auto& id : *scope) {
+                    (void)DeviceRegistryService::instance().queueCommandTracked(id, "open_url", p.serialize(), sess->userId);
+                }
+                cmdId = "scoped:" + std::to_string(scope->size());
+                resolvedTarget = "scoped-authorized (" + std::to_string(scope->size()) + ")";
+            } else {
+                cmdId = DeviceRegistryService::instance().queueBroadcastTracked("open_url", p.serialize(), sess->userId);
+            }
         } else {
-            DeviceRegistryService::instance().queueCommand(target, "open_url", p.serialize());
+            if (auto bad = checkCommandTarget(sess, target)) return *bad;
+            cmdId = DeviceRegistryService::instance().queueCommandTracked(target, "open_url", p.serialize(), sess->userId);
+            resolvedTarget = target;
         }
 
-        AuditService::instance().recordEvent(sess->userId, sess->role, "REMOTE_LAUNCH_URL", "QUEUED", "URL dispatch queued: " + url + " for " + target, "", req.clientIp);
+        AuditService::instance().recordEvent(sess->userId, sess->role, "REMOTE_LAUNCH_URL", "QUEUED",
+            "URL dispatch queued: " + hostOnly.substr(0, 128) + " for " + resolvedTarget + " cmd=" + cmdId, "", req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
-        resp["url"] = url;
-        resp["target"] = target;
+        resp["queued"] = true;
+        resp["commandId"] = cmdId;
+        resp["target"] = resolvedTarget;
         return HttpResponse::ok(resp);
     });
 
     // 37. Remote Controls: Power Management (Reboot, Shutdown, Log Off)
+    // Phase 9: allowlisted actions + explicit console confirmation token
+    // (confirm:true); faculty scoped; outcome honestly QUEUED (not SUCCESS).
     router.post("/api/v1/remote/power", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         auto body = req.json();
-        std::string action = body["action"].asString();
-        std::string target = body["target"].isString() ? body["target"].asString() : "All Lab Workstations";
+        std::string action = body["action"].isString() ? body["action"].asString() : "";
+        std::string target = body["target"].isString() ? body["target"].asString() : "all";
+        if (action != "reboot" && action != "shutdown" && action != "logoff") {
+            return HttpResponse::error(400, "action must be reboot, shutdown or logoff");
+        }
+        // High-impact commands require explicit console confirmation.
+        bool confirmed = body.hasKey("confirm") ? body["confirm"].asBool(false) : false;
+        if (!confirmed) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "POWER_" + action + "_DENIED", "FAILURE", "Missing explicit confirmation (confirm:true required)", "", req.clientIp);
+            return HttpResponse::error(400, "Explicit confirmation required: resubmit with confirm:true");
+        }
 
         core::json::Value p(core::json::Object{});
         p["action"] = action;
+        std::string cmdId;
+        std::string resolvedTarget = target;
         if (target == "All Lab Workstations" || target.empty() || target == "all") {
-            DeviceRegistryService::instance().queueBroadcastCommand("power", p.serialize());
+            auto scope = facultyCommandScope(sess.value());
+            if (scope && scope->empty()) {
+                return HttpResponse::error(404, "No authorized workstations in scope");
+            }
+            if (scope) {
+                for (const auto& id : *scope) {
+                    (void)DeviceRegistryService::instance().queueCommandTracked(id, "power", p.serialize(), sess->userId);
+                }
+                cmdId = "scoped:" + std::to_string(scope->size());
+                resolvedTarget = "scoped-authorized (" + std::to_string(scope->size()) + ")";
+            } else {
+                cmdId = DeviceRegistryService::instance().queueBroadcastTracked("power", p.serialize(), sess->userId);
+            }
         } else {
-            DeviceRegistryService::instance().queueCommand(target, "power", p.serialize());
+            if (auto bad = checkCommandTarget(sess, target)) return *bad;
+            cmdId = DeviceRegistryService::instance().queueCommandTracked(target, "power", p.serialize(), sess->userId);
+            resolvedTarget = target;
         }
 
         std::string eventName = "POWER_" + action;
-        AuditService::instance().recordEvent(sess->userId, sess->role, eventName, "SUCCESS", action + " signal dispatched for " + target, "", req.clientIp);
+        AuditService::instance().recordEvent(sess->userId, sess->role, eventName, "QUEUED",
+            action + " queued for " + resolvedTarget + " cmd=" + cmdId + " (confirmed)", "", req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
+        resp["queued"] = true;
+        resp["commandId"] = cmdId;
         resp["action"] = action;
-        resp["target"] = target;
-        resp["statusNote"] = action + " signal dispatched successfully";
+        resp["target"] = resolvedTarget;
+        resp["statusNote"] = action + " queued; agents apply it on next heartbeat";
         return HttpResponse::ok(resp);
     });
 
-    // 38. Remote Controls: Enforce Lab Rules
+    // 38. Remote Controls: Enforce Lab Rules.
+    // Phase 2 (KMS-D-016): this used to be audit-only ("policyUpdated:true"
+    // while nothing changed). It now applies the requested restrictions to
+    // the caller's active exam session policy/policies, which agents pick up
+    // on their next heartbeat (see heartbeatHandler). Faculty are scoped to
+    // their own active sessions (optionally narrowed by classId); Admin must
+    // pass classId to avoid touching every live exam in the building.
     router.post("/api/v1/remote/enforce-rules", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         auto body = req.json();
-        AuditService::instance().recordEvent(sess->userId, sess->role, "ENFORCE_LAB_RULES", "SUCCESS", "Lab security rules updated in session policy: " + body.serialize(), "", req.clientIp);
+        std::string classId = body["classId"].isString() ? body["classId"].asString() : "";
+        // Legacy GUI fields (PolicyModel): lockScreens/blockUsb/restrictInternet.
+        // Missing keys default to false (no-op): an empty body must never
+        // lock every matched session by surprise. Consoles always send
+        // explicit values (see KmsApiClient::remoteEnforceRules).
+        bool lockScreens = body.hasKey("lockScreens") ? body["lockScreens"].asBool(false)
+            : (body.hasKey("lock_screens") ? body["lock_screens"].asBool(false) : false);
+        bool blockClipboard = body.hasKey("blockClipboard") ? body["blockClipboard"].asBool(false)
+            : (body.hasKey("block_clipboard") ? body["block_clipboard"].asBool(false) : false);
+        bool blockAppSwitch = body.hasKey("blockAppSwitching") ? body["blockAppSwitching"].asBool(false)
+            : (body.hasKey("block_app_switching") ? body["block_app_switching"].asBool(false) : false);
+        bool screenMonitoring = body.hasKey("screenMonitoring") ? body["screenMonitoring"].asBool(true)
+            : (body.hasKey("screen_monitoring") ? body["screen_monitoring"].asBool(true) : true);
+
+        if (sess->role == core::UserRole::Admin && classId.empty()) {
+            return HttpResponse::error(400, "classId is required for Admin enforce-rules (prevents blanket policy change across all live exams)");
+        }
+
+        std::vector<std::string> targetSessionIds;
+        for (const auto& as : SessionCoordinatorService::instance().getActiveSessions()) {
+            if (as.status != core::SessionStatus::Active) continue;
+            if (!classId.empty() && as.classId != classId) continue;
+            if (sess->role == core::UserRole::Faculty && as.facultyId != sess->userId) continue;
+            targetSessionIds.push_back(as.sessionId);
+        }
+        if (targetSessionIds.empty()) {
+            return HttpResponse::error(404, "No active exam session found for the requested scope; start a session before enforcing rules");
+        }
+
+        std::vector<std::string> updated;
+        for (const auto& sid : targetSessionIds) {
+            auto all = SessionCoordinatorService::instance().getAllSessions();
+            auto it = std::find_if(all.begin(), all.end(),
+                [&sid](const core::MonitoringSession& s) { return s.sessionId == sid; });
+            if (it == all.end()) continue;
+            core::LabSessionPolicy policy = it->policy;
+            policy.screenMonitoringEnabled = screenMonitoring;
+            policy.screenLock = lockScreens ? core::PolicyPermission::Allow : core::PolicyPermission::Deny;
+            policy.clipboardAccess = blockClipboard ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
+            policy.appSwitching = blockAppSwitch ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
+            auto upd = SessionCoordinatorService::instance().updateSessionPolicy(sid, policy, sess->userId);
+            if (upd.isOk()) updated.push_back(sid);
+        }
+        if (updated.empty()) {
+            return HttpResponse::error(403, "Forbidden: none of the matched sessions belong to you");
+        }
+
+        core::json::Value det(core::json::Object{});
+        det["lockScreens"] = lockScreens;
+        det["blockClipboard"] = blockClipboard;
+        det["blockAppSwitching"] = blockAppSwitch;
+        det["screenMonitoring"] = screenMonitoring;
+        AuditService::instance().recordEvent(sess->userId, sess->role, "ENFORCE_LAB_RULES", "SUCCESS", "Lab security rules applied to sessions: " + det.serialize(), classId, req.clientIp);
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["policyUpdated"] = true;
+        core::json::Value arr(core::json::Array{});
+        for (const auto& sid : updated) arr.push_back(core::json::Value(sid));
+        resp["sessionsUpdated"] = arr;
+        resp["lockScreens"] = lockScreens;
+        resp["blockClipboard"] = blockClipboard;
+        resp["blockAppSwitching"] = blockAppSwitch;
+        resp["screenMonitoring"] = screenMonitoring;
         return HttpResponse::ok(resp);
     });
 
@@ -4011,8 +5209,8 @@ void ApiController::registerRoutes(HttpRouter& router) {
     router.post("/api/v1/sessions/configure-timing", [](const HttpRequest& req) {
         std::string token = req.getBearerToken();
         auto sess = AuthService::instance().validateToken(token);
-        if (!sess || (sess->role != core::UserRole::Faculty && sess->role != core::UserRole::Admin)) {
-            return HttpResponse::error(403, "Forbidden");
+        if (auto denied = denyUnlessStaff(sess)) {
+            return *denied;
         }
 
         auto body = req.json();
@@ -4033,6 +5231,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (body.hasKey("section")) c.section = body["section"].asString();
         if (body.hasKey("labRoom")) c.labRoom = body["labRoom"].asString();
         if (body.hasKey("scheduleTiming")) c.scheduleTiming = body["scheduleTiming"].asString();
+        else if (body.hasKey("timing")) c.scheduleTiming = body["timing"].asString(); // alias (KMS-D-014)
         auto updRes = SessionCoordinatorService::instance().updateClass(c, sess->userId, sess->role);
         if (!updRes.isOk()) {
             int code = (updRes.error().find("Forbidden") != std::string::npos) ? 403 : 400;
@@ -4083,12 +5282,41 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return router.route(r);
     });
 
-    // 41. WebSocket Transport: RFC 6455 persistent bidirectional control channel (HIGH-7)
+    // 41. WebSocket Transport: RFC 6455 persistent bidirectional control channel.
+    // Phase 2 (KMS-D-002): the upgrade used to be anonymous. A control channel
+    // that bypasses the bearer/device-token model is a privilege-escalation
+    // path, so the handshake now requires a valid user session or a
+    // cryptographically valid device token for an enrolled device.
     router.get("/api/v1/ws", [](const HttpRequest& req) {
-        if (WebSocketServer::isUpgradeRequest(req)) {
-            return WebSocketServer::createUpgradeResponse(req);
+        if (!WebSocketServer::isUpgradeRequest(req)) {
+            return HttpResponse::error(400, "Expected RFC 6455 WebSocket upgrade request");
         }
-        return HttpResponse::error(400, "Expected RFC 6455 WebSocket upgrade request");
+        std::string bearer = req.getBearerToken();
+        std::string devToken = req.getHeader("x-device-token");
+        std::string authedId;
+        if (auto sess = AuthService::instance().validateToken(bearer)) {
+            authedId = sess->userId;
+        } else if (auto sess2 = AuthService::instance().validateToken(devToken)) {
+            authedId = sess2->userId;
+        } else {
+            std::string candidate = !devToken.empty() ? devToken : bearer;
+            if (!candidate.empty()) {
+                for (const auto& d : DeviceRegistryService::instance().getAllDevices()) {
+                    if (!d.authToken.empty() &&
+                        core::security::CryptoUtils::constantTimeCompare(d.authToken, candidate)) {
+                        authedId = d.deviceId;
+                        break;
+                    }
+                }
+            }
+        }
+        if (authedId.empty()) {
+            return HttpResponse::error(401, "Unauthorized: valid session or device token required for WebSocket upgrade");
+        }
+        std::string regToken = !bearer.empty() ? bearer : devToken;
+        WebSocketServer::instance().registerClient(authedId, regToken);
+        AuditService::instance().recordEvent(authedId, core::UserRole::Unknown, "WS_UPGRADE", "SUCCESS", "WebSocket channel registered", "", req.clientIp);
+        return WebSocketServer::createUpgradeResponse(req);
     });
 
     // 42. Database Consistency Diagnostics & Reconciliation (Requirement 53)

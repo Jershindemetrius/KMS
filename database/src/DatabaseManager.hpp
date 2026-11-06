@@ -15,15 +15,21 @@
 #include <mutex>
 #include <memory>
 
+#include "PostgresClient.hpp"
+
 namespace kms::db {
 
 struct DatabaseConfig {
+    std::string storageBackend{"postgres"}; // "postgres" or "json"
     std::string host{"127.0.0.1"};
     uint16_t port{5432};
     std::string dbName{"kms_db"};
     std::string user{"postgres"};
     std::string password{""};
     std::string filePath{"data/kms_database.json"};
+    int connectTimeoutSeconds{5};
+    std::string sslMode{"prefer"};
+    std::string sslRootCert{""};
 };
 
 class DatabaseManager {
@@ -39,13 +45,22 @@ public:
     [[nodiscard]] bool isConnected() const noexcept;
     [[nodiscard]] core::Result<void> runMigrations();
 
+    [[nodiscard]] std::string getStorageBackend() const;
+    void setStorageBackend(const std::string& backend);
+    [[nodiscard]] PostgresClient* getPostgresClient() const;
+    [[nodiscard]] core::Result<PostgresClient::MigrationStats> migrateJsonToPostgres(const std::string& jsonPath = "");
+    [[nodiscard]] core::Result<void> exportPostgresToJson(const std::string& targetJsonPath) const;
+
     void setDatabaseFilePath(const std::string& path);
     [[nodiscard]] const std::string& getDatabaseFilePath() const;
+    void setDatabaseConfig(const DatabaseConfig& cfg) { m_config = cfg; }
+    [[nodiscard]] const DatabaseConfig& getDatabaseConfig() const noexcept { return m_config; }
 
     [[nodiscard]] core::Result<void> loadFromDisk();
     [[nodiscard]] core::Result<void> saveToDisk();
     [[nodiscard]] core::Result<void> seedInitialDataIfEmpty();
     void clearAllData();
+
 
     // User Operations
     [[nodiscard]] core::Result<void> saveUser(const core::UserRecord& user);
@@ -150,6 +165,8 @@ private:
     std::map<core::DeviceId, core::DeviceInfo> m_devices;
     std::vector<core::AuditEvent> m_auditEvents;
     std::map<core::SessionId, core::MonitoringSession> m_sessions;
+    std::unique_ptr<PostgresClient> m_postgresClient;
 };
+
 
 } // namespace kms::db

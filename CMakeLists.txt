@@ -35,6 +35,11 @@ endif()
 option(KMS_BUILD_TESTS "Build KMS unit and integration tests" ON)
 
 # Required OpenSSL for TLS/HTTPS transport
+if(WIN32 AND NOT OPENSSL_ROOT_DIR)
+    if(EXISTS "${CMAKE_SOURCE_DIR}/vcpkg/installed/x64-windows")
+        set(OPENSSL_ROOT_DIR "${CMAKE_SOURCE_DIR}/vcpkg/installed/x64-windows")
+    endif()
+endif()
 find_package(OpenSSL)
 if(OpenSSL_FOUND)
     include_directories(${OPENSSL_INCLUDE_DIR})
@@ -44,6 +49,52 @@ else()
     message(WARNING "[KMS] OpenSSL not found - vcpkg is still building. Once vcpkg finishes and populates packages/, reconfigure CMake.")
 endif()
 
+
+# PostgreSQL 16 Integration for Production Persistence
+set(PostgreSQL_ADDITIONAL_VERSIONS "16" "15" "14")
+find_package(PostgreSQL QUIET)
+if(NOT PostgreSQL_FOUND AND WIN32)
+    if(EXISTS "C:/Program Files/PostgreSQL/16/include/libpq-fe.h")
+        set(PostgreSQL_INCLUDE_DIRS "C:/Program Files/PostgreSQL/16/include")
+        set(PostgreSQL_LIBRARIES "C:/Program Files/PostgreSQL/16/lib/libpq.lib")
+        set(PostgreSQL_FOUND TRUE)
+    endif()
+endif()
+if(APPLE)
+    if(NOT PostgreSQL_FOUND OR NOT EXISTS "${PostgreSQL_LIBRARIES}")
+        if(EXISTS "/opt/homebrew/lib/postgresql@14/libpq.dylib")
+            set(PostgreSQL_INCLUDE_DIRS "/opt/homebrew/include/postgresql@14")
+            set(PostgreSQL_LIBRARIES "/opt/homebrew/lib/postgresql@14/libpq.dylib")
+            set(PostgreSQL_FOUND TRUE)
+        endif()
+    endif()
+endif()
+
+if(PostgreSQL_FOUND)
+    if(NOT PostgreSQL_INCLUDE_DIRS AND PostgreSQL_INCLUDE_DIR)
+        set(PostgreSQL_INCLUDE_DIRS "${PostgreSQL_INCLUDE_DIR}")
+    endif()
+    if(NOT PostgreSQL_LIBRARIES AND PostgreSQL_LIBRARY)
+        set(PostgreSQL_LIBRARIES "${PostgreSQL_LIBRARY}")
+    endif()
+    # Check for version-nested headers (common on macOS Homebrew e.g. postgresql@14)
+    foreach(_inc ${PostgreSQL_INCLUDE_DIRS} ${PostgreSQL_INCLUDE_DIR} "/opt/homebrew/include" "/opt/homebrew/opt/postgresql@14/include")
+        foreach(_sub "postgresql@14" "postgresql@15" "postgresql@16" "postgresql@17" "postgresql@18" "postgresql")
+            if(EXISTS "${_inc}/${_sub}/libpq-fe.h")
+                list(APPEND PostgreSQL_INCLUDE_DIRS "${_inc}/${_sub}")
+            endif()
+        endforeach()
+    endforeach()
+    list(REMOVE_DUPLICATES PostgreSQL_INCLUDE_DIRS)
+    message(STATUS "[KMS] PostgreSQL found: ${PostgreSQL_LIBRARIES} (includes: ${PostgreSQL_INCLUDE_DIRS})")
+    add_compile_definitions(KMS_POSTGRES_SUPPORT=1)
+    
+    # Store PostgreSQL_LIBRARIES for later use in DLL copy logic
+    set(KMS_POSTGRES_LIBRARIES "${PostgreSQL_LIBRARIES}" CACHE INTERNAL "PostgreSQL library path for DLL extraction")
+else()
+    message(STATUS "[KMS] PostgreSQL not found - build will proceed without native libpq runtime")
+endif()
+
 # Optional Qt6 search with status reporting
 find_package(Qt6 6.2 COMPONENTS Core Network Sql QUIET)
 if(Qt6_FOUND)
@@ -51,6 +102,7 @@ if(Qt6_FOUND)
 else()
     message(STATUS "[KMS] Qt6 not found in default paths - using modern C++20 fallback modules for Phase 0")
 endif()
+
 
 
 # Include Core Components
@@ -77,6 +129,46 @@ install(TARGETS kms-server kms-console kms-agent kms-certgen
     RUNTIME DESTINATION bin
     BUNDLE DESTINATION Applications
 )
+if(TARGET kms-uninstall)
+    install(TARGETS kms-uninstall RUNTIME DESTINATION bin)
+endif()
+if(TARGET kms-setup)
+    install(TARGETS kms-setup RUNTIME DESTINATION bin)
+endif()
+
+# Install PostgreSQL runtime DLLs alongside executables (for clean system deployment)
+if(PostgreSQL_FOUND AND WIN32)
+    get_filename_component(PQ_LIB_DIR "${PostgreSQL_LIBRARIES}" DIRECTORY)
+    
+    # Try lib directory first, then check bin directory
+    if(EXISTS "${PQ_LIB_DIR}/libpq.dll")
+        set(PQ_DLL_DIR "${PQ_LIB_DIR}")
+    elseif(EXISTS "${PQ_LIB_DIR}/../bin/libpq.dll")
+        set(PQ_DLL_DIR "${PQ_LIB_DIR}/../bin")
+        # Normalize the path
+        get_filename_component(PQ_DLL_DIR "${PQ_DLL_DIR}" ABSOLUTE)
+    endif()
+    
+    if(PQ_DLL_DIR AND EXISTS "${PQ_DLL_DIR}/libpq.dll")
+        install(FILES "${PQ_DLL_DIR}/libpq.dll"
+                DESTINATION bin
+                COMPONENT kms_runtime)
+        message(STATUS "[KMS] libpq.dll will be installed to bin/")
+        
+        # Also install OpenSSL dependencies if present
+        if(EXISTS "${PQ_DLL_DIR}/libssl-3-x64.dll")
+            install(FILES "${PQ_DLL_DIR}/libssl-3-x64.dll"
+                    DESTINATION bin
+                    COMPONENT kms_runtime)
+        endif()
+        if(EXISTS "${PQ_DLL_DIR}/libcrypto-3-x64.dll")
+            install(FILES "${PQ_DLL_DIR}/libcrypto-3-x64.dll"
+                    DESTINATION bin
+                    COMPONENT kms_runtime)
+        endif()
+    endif()
+endif()
+
 
 install(FILES README.md
     DESTINATION share/kms

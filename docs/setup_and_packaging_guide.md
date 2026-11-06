@@ -25,15 +25,17 @@ ninja -C out/build/x64-release kms-server kms-agent kms-certgen kms-uninstall km
 copy out\build\x64-release\apps\kms-tools\kms-setup.exe out\installer\KMS-Setup-1.0.0-Windows.exe
 ```
 
-**Output Package**: `out/installer/KMS-Setup-1.0.0-Windows.exe` (~2.37 MB)
+**Output Package**: `out/installer/KMS-Setup-1.0.0-Windows.exe` (~5 MB with embedded payloads)
 
 **Features included:**
 - Modern GUI Wizard with custom installation directory selector (`C:\Program Files\KMS`).
 - Embedded payloads extracted at install time (`kms-server.exe`, `kms-agent.exe`, `kms-certgen.exe`, `uninstall.exe`).
-- Initializes master database with admin account (`admin@karunya.edu` / `admin123`).
+- No default credentials: the administrator account is created on first start via `POST /api/v1/auth/setup-admin` (or `KMS_ADMIN_INITIAL_PASSWORD`).
 - Creates Start Menu and Desktop shortcuts with official Karunya shield logo.
-- Automatically configures Windows Defender Firewall rules for TCP 8080 (Lab Server) and UDP 8081 (Campus Discovery).
+- Automatically configures Windows Defender Firewall rules for TCP 8080/8443/8444 (Lab Server API) and UDP 5353 (LAN discovery beacon).
 - Registers in Windows Settings / Control Panel Add & Remove Programs with silent uninstall support (`uninstall.exe /S`).
+
+> Packaging route decision (Phase 2, KMS-D-013): `kms-setup.exe` (built by `package_all.bat` / `installer/windows/build_installer.ps1`) is the current Windows installer. The legacy Inno script `installer/windows/kms_installer.iss` is retained for reference only. The installer never ships a database file: the server initializes its database on first start.
 
 ---
 
@@ -89,5 +91,6 @@ chmod +x installer/macos/build_dmg.sh
 ./installer/macos/build_dmg.sh
 ```
 Output: `out/installer/KMS-1.0.0-macOS.dmg`
-- Bundles `KMS.app` containing `Info.plist`, `kms-server`, `kms-agent`, `kms-certgen`, and initial `data/kms_database.json`.
+- Bundles `KMS.app` containing `Info.plist`, `kms-server`, `kms-agent`, and `kms-certgen`.
+- Runtime database lives in `~/Library/Application Support/KMS/` (never bundled).
 - Drag-and-drop installer to `/Applications`.

@@ -12,6 +12,7 @@ struct NetworkConfig {
     bool enableTls = false;
     std::string tlsCertPath;
     std::string tlsKeyPath;
+    std::string tlsCaPath; // trusted CA bundle (KMS_TLS_CA) for server cert verification
 };
 
 class ConsoleConfig {

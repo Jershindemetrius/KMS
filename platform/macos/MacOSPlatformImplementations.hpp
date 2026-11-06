@@ -152,6 +152,7 @@ public:
     
     [[nodiscard]] core::Result<void> clearRestrictions() override;
     [[nodiscard]] bool isRestrictionActive() const noexcept override;
+    [[nodiscard]] bool administratorOverrideRelease() override;
 
     [[nodiscard]] std::vector<std::string> getBlockedApps() const;
     [[nodiscard]] std::vector<std::string> getAllowedApps() const;

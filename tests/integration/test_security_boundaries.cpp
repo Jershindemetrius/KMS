@@ -1,4 +1,4 @@
-#include "apps/kms-server/services/AuthService.hpp"
+    #include "apps/kms-server/services/AuthService.hpp"
 #include "apps/kms-server/services/DeviceRegistryService.hpp"
 #include "apps/kms-server/http/HttpServer.hpp"
 #include "apps/kms-server/http/HttpRequest.hpp"
@@ -311,7 +311,7 @@ void testTokenExpiration() {
 
     // Verify token contains expiration time
     auto sess = authService.validateToken(token);
-    KMS_TEST_CHECK(sess->expiresAt > std::chrono::system_clock::now(), "Token expiration must be in future");
+    KMS_TEST_CHECK(sess->expiresAt > std::chrono::steady_clock::now(), "Token expiration must be in future");
     std::cout << "  ✓ Token has expiration time set\n";
 
     // Cleanup

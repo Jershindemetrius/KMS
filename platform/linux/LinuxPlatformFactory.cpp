@@ -1,6 +1,7 @@
 #include "platform/interface/PlatformFactory.hpp"
 #include "LinuxPlatformImplementations.hpp"
 #include "LinuxWaylandScreenCapture.hpp"
+#include "LinuxCredentialStore.hpp"
 #include <cstdlib>
 #include <cstring>
 
@@ -48,6 +49,10 @@ std::unique_ptr<ISessionManager> PlatformFactory::createSessionManager() {
     return std::make_unique<linux_pal::LinuxSessionManager>();
 }
 
+std::unique_ptr<ICredentialStore> PlatformFactory::createCredentialStore() {
+    return std::make_unique<linux_pal::LinuxCredentialStore>();
+}
+
 } // namespace kms::platform
 #else
 namespace kms::platform {
@@ -60,6 +65,7 @@ std::unique_ptr<ISystemInfo> PlatformFactory::createSystemInfo() { return nullpt
 std::unique_ptr<IProcessManager> PlatformFactory::createProcessManager() { return nullptr; }
 std::unique_ptr<IPermissions> PlatformFactory::createPermissions() { return nullptr; }
 std::unique_ptr<ISessionManager> PlatformFactory::createSessionManager() { return nullptr; }
+std::unique_ptr<ICredentialStore> PlatformFactory::createCredentialStore() { return nullptr; }
 
 } // namespace kms::platform
 #endif

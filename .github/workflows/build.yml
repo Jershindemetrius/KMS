@@ -1,0 +1,156 @@
+name: Build and Test
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+
+env:
+  # Cache vcpkg on Windows
+  VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+  # PostgreSQL test database (not available in CI by default)
+  KMS_TEST_DB_NAME: ""
+
+jobs:
+  build:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            preset: x64-release
+            artifact_prefix: windows
+            cmake_args: ""
+          - os: macos-latest
+            preset: macos-release
+            artifact_prefix: macos
+            cmake_args: "-DCMAKE_BUILD_TYPE=Release"
+          - os: ubuntu-latest
+            preset: linux-release
+            artifact_prefix: linux
+            cmake_args: "-DCMAKE_BUILD_TYPE=Release"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup environment (Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            ninja-build \
+            pkg-config \
+            libssl-dev \
+            libpq-dev \
+            libx11-dev \
+            libxtst-dev \
+            postgresql-client \
+            cmake
+          echo "OPENSSL_ROOT_DIR=/usr" >> $GITHUB_ENV
+          echo "PostgreSQL_ROOT=/usr" >> $GITHUB_ENV
+
+      - name: Setup environment (macOS)
+        if: matrix.os == 'macos-latest'
+        run: |
+          brew update
+          brew install ninja pkg-config openssl@3 libpq postgresql cmake
+          # Ensure pkg-config can find openssl and libpq
+          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> $GITHUB_ENV
+          echo "PostgreSQL_ROOT=$(brew --prefix libpq)" >> $GITHUB_ENV
+          echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix libpq)/lib/pkgconfig" >> $GITHUB_ENV
+
+      - name: Setup environment (Windows)
+        if: matrix.os == 'windows-latest'
+        run: |
+          # vcpkg is already available on windows-latest
+          echo "VCPKG_ROOT=C:/vcpkg" >> $GITHUB_ENV
+          # Use VS 2022 Developer Command Prompt
+          echo "VCPKG_DEFAULT_TRIPLET=x64-windows" >> $GITHUB_ENV
+
+      - name: Configure CMake (Windows with vcpkg)
+        if: matrix.os == 'windows-latest'
+        shell: cmd
+        run: |
+          call "C:/Program Files/Microsoft Visual Studio/2022/Enterprise/VC/Auxiliary/Build/vcvars64.bat"
+          cmake --preset ${{ matrix.preset }}
+
+      - name: Configure CMake (macOS/Linux)
+        if: matrix.os != 'windows-latest'
+        run: |
+          cmake -B out/build/${{ matrix.preset }} -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_STANDARD=20 \
+            -DCMAKE_CXX_STANDARD_REQUIRED=ON \
+            -DOPENSSL_ROOT_DIR=$OPENSSL_ROOT_DIR \
+            -DPostgreSQL_ROOT=$PostgreSQL_ROOT \
+            -DKMS_BUILD_TESTS=ON
+
+      - name: Build (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: cmd
+        run: |
+          call "C:/Program Files/Microsoft Visual Studio/2022/Enterprise/VC/Auxiliary/Build/vcvars64.bat"
+          cmake --build out/build/${{ matrix.preset }} --config Release -- -j 4
+
+      - name: Build (macOS/Linux)
+        if: matrix.os != 'windows-latest'
+        run: |
+          cmake --build out/build/${{ matrix.preset }} --config Release -- -j 4
+
+      - name: Run unit tests (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: cmd
+        run: |
+          call "C:/Program Files/Microsoft Visual Studio/2022/Enterprise/VC/Auxiliary/Build/vcvars64.bat"
+          cd out/build/${{ matrix.preset }}
+          ctest --output-on-failure -E "(winthread|wininput|winproc|winnet|winsec|winready|winverify61|winpilot7|winphase8|winphase10|tls_transport|phase3_database|phase4_auth|phase5_admin|phase6_faculty|stress_screen_capture)"
+
+      - name: Run unit tests (macOS/Linux)
+        if: matrix.os != 'windows-latest'
+        run: |
+          cd out/build/${{ matrix.preset }}
+          ctest --output-on-failure -E "(tls_transport|phase3_database|phase4_auth|phase5_admin|phase6_faculty|stress_screen_capture)"
+
+      - name: Upload Windows artifacts
+        if: matrix.os == 'windows-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kms-${{ matrix.artifact_prefix }}
+          path: |
+            out/build/${{ matrix.preset }}/apps/kms-server/kms-server.exe
+            out/build/${{ matrix.preset }}/apps/kms-agent/kms-agent.exe
+            out/build/${{ matrix.preset }}/apps/kms-console/kms-console.exe
+            out/build/${{ matrix.preset }}/apps/kms-tools/kms-certgen.exe
+            out/build/${{ matrix.preset }}/apps/kms-tools/kms-setup.exe
+          retention-days: 7
+
+      - name: Upload macOS artifacts
+        if: matrix.os == 'macos-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kms-${{ matrix.artifact_prefix }}
+          path: |
+            out/build/${{ matrix.preset }}/apps/kms-server/kms-server
+            out/build/${{ matrix.preset }}/apps/kms-agent/kms-agent
+            out/build/${{ matrix.preset }}/apps/kms-console/kms-console
+            out/build/${{ matrix.preset }}/apps/kms-tools/kms-certgen
+          retention-days: 7
+
+      - name: Upload Linux artifacts
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kms-${{ matrix.artifact_prefix }}
+          path: |
+            out/build/${{ matrix.preset }}/apps/kms-server/kms-server
+            out/build/${{ matrix.preset }}/apps/kms-agent/kms-agent
+            out/build/${{ matrix.preset }}/apps/kms-console/kms-console
+            out/build/${{ matrix.preset }}/apps/kms-tools/kms-certgen
+          retention-days: 7

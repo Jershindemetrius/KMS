@@ -4,6 +4,7 @@
 #include "database/src/DatabaseManager.hpp"
 #include "core/logging/Logger.hpp"
 #include "core/common/Constants.hpp"
+#include "core/common/Uuid.hpp"
 #include <chrono>
 
 namespace kms::server::services {
@@ -40,12 +41,10 @@ core::Result<void> StreamSignalingService::authorizeStreamAccess(
     }
 
     if (requestingRole == core::UserRole::Student) {
-        // Workstation agent accessing or uploading its own stream feed
-        if (requestingUserId == deviceId) {
+        // Workstation device itself uploading/accessing its stream or authenticated student
+        if (requestingUserId == deviceId || (!dev.currentUserId.empty() && dev.currentUserId == requestingUserId)) {
             return core::Result<void>::ok();
         }
-        // Require authenticated student OR device token verification
-        if (!dev.currentUserId.empty() && dev.currentUserId == requestingUserId) {
             return core::Result<void>::ok();
         }
         auto stuOpt = db::DatabaseManager::instance().getUserById(requestingUserId);
@@ -70,7 +69,8 @@ core::Result<void> StreamSignalingService::authorizeStreamAccess(
             if (studentOpt.has_value() && !studentOpt->assignedClassId.empty()) {
                 auto clOpt = db::DatabaseManager::instance().getClassById(studentOpt->assignedClassId);
                 if (clOpt.has_value()) {
-                    if (clOpt->assignedFacultyId == requestingUserId || core::iequals(clOpt->assignedFacultyEmail, facEmail)) {
+                    if ((!requestingUserId.empty() && clOpt->assignedFacultyId == requestingUserId) ||
+                        (!facEmail.empty() && !clOpt->assignedFacultyEmail.empty() && core::iequals(clOpt->assignedFacultyEmail, facEmail))) {
                         return core::Result<void>::ok();
                     }
                 }
@@ -158,7 +158,14 @@ core::Result<void> StreamSignalingService::updateStreamMetrics(
     int width,
     int height,
     int bitrateKbps,
-    int latencyMs) {
+    int latencyMs,
+    const std::string& requestingUserId,
+    core::UserRole requestingRole) {
+
+    auto auth = authorizeStreamAccess(deviceId, requestingUserId, requestingRole);
+    if (!auth.isOk()) {
+        return auth;
+    }
 
     std::lock_guard<std::mutex> lock(m_mutex);
     auto& state = m_streams[deviceId];
@@ -353,7 +360,249 @@ std::vector<core::media::IceCandidate> StreamSignalingService::getAndClearIceCan
 void StreamSignalingService::clearDeviceSession(const core::DeviceId& deviceId) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_streams.erase(deviceId);
+    // Also clean up focus stream if any
+    auto fit = m_focusStreams.find(deviceId);
+    if (fit != m_focusStreams.end()) {
+        m_facultyFocus[fit->second.facultyId].erase(deviceId);
+        if (m_facultyFocus[fit->second.facultyId].empty()) {
+            m_facultyFocus.erase(fit->second.facultyId);
+        }
+        m_focusStreams.erase(fit);
+    }
 }
+
+// ============================================================================
+// Focus mode (QOI-based single-student live view)
+// ============================================================================
+
+core::Result<std::string> StreamSignalingService::startFocus(
+    const core::DeviceId& deviceId,
+    const std::string& requestingUserId,
+    core::UserRole requestingRole,
+    int width,
+    int height,
+    int fps) {
+
+    // Authorization: same rule as stream access
+    auto auth = authorizeStreamAccess(deviceId, requestingUserId, requestingRole);
+    if (!auth.isOk()) {
+        AuditService::instance().recordEvent(requestingUserId, requestingRole, "FOCUS_START_REJECTED", "FAILURE", auth.error(), deviceId);
+        return core::Result<std::string>::err(auth.error());
+    }
+
+    // Students cannot start focus (only faculty/admin)
+    if (requestingRole == core::UserRole::Student) {
+        auto err = core::Result<std::string>::err("Forbidden: Students cannot start focus view");
+        AuditService::instance().recordEvent(requestingUserId, requestingRole, "FOCUS_START_REJECTED", "FAILURE", err.error(), deviceId);
+        return err;
+    }
+
+    // Clamp dimensions and fps (limits from Constants.hpp)
+    if (width < 160) width = 160;
+    if (width > core::constants::FOCUS_WIDTH_MAX) width = core::constants::FOCUS_WIDTH_MAX;
+    if (height < 144) height = 144;
+    if (height > core::constants::FOCUS_HEIGHT_MAX) height = core::constants::FOCUS_HEIGHT_MAX;
+    if (fps < core::constants::FOCUS_FPS_MIN) fps = core::constants::FOCUS_FPS_MIN;
+    if (fps > core::constants::FOCUS_FPS_MAX) fps = core::constants::FOCUS_FPS_MAX;
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    // One focus per faculty
+    auto facIt = m_facultyFocus.find(requestingUserId);
+    if (facIt != m_facultyFocus.end() && !facIt->second.empty()) {
+        auto err = core::Result<std::string>::err("Forbidden: Faculty already has an active focus stream");
+        AuditService::instance().recordEvent(requestingUserId, requestingRole, "FOCUS_START_REJECTED", "FAILURE", err.error(), deviceId);
+        return err;
+    }
+
+    // Global cap
+    if (static_cast<int>(m_focusStreams.size()) >= core::constants::FOCUS_GLOBAL_MAX_DEFAULT) {
+        auto err = core::Result<std::string>::err("Forbidden: Global focus stream cap reached");
+        AuditService::instance().recordEvent(requestingUserId, requestingRole, "FOCUS_START_REJECTED", "FAILURE", err.error(), deviceId);
+        return err;
+    }
+
+    // Device must not already be in focus
+    if (m_focusStreams.find(deviceId) != m_focusStreams.end()) {
+        auto err = core::Result<std::string>::err("Forbidden: Device already in focus view");
+        AuditService::instance().recordEvent(requestingUserId, requestingRole, "FOCUS_START_REJECTED", "FAILURE", err.error(), deviceId);
+        return err;
+    }
+
+    // Create focus session
+    std::string focusSessionId = "focus-" + core::Uuid::generateV4().substr(0, 12);
+    int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+
+    // Apply defaults when caller did not specify (0 means unset)
+    if (width <= 0) width = core::constants::FOCUS_WIDTH_DEFAULT;
+    if (height <= 0) height = core::constants::FOCUS_HEIGHT_DEFAULT;
+    if (fps <= 0) fps = core::constants::FOCUS_FPS_DEFAULT;
+
+    FocusStreamInfo info;
+    info.focusSessionId = focusSessionId;
+    info.facultyId = requestingUserId;
+    info.width = width;
+    info.height = height;
+    info.fps = fps;
+    info.startedAtMs = nowMs;
+    info.lastPolledMs = nowMs;
+    info.maxDurationMs = static_cast<int64_t>(core::constants::FOCUS_MAX_DURATION_MIN) * 60 * 1000;
+
+    m_focusStreams[deviceId] = info;
+    m_facultyFocus[requestingUserId].insert(deviceId);
+
+    AuditService::instance().recordEvent(requestingUserId, requestingRole, "FOCUS_STARTED", "SUCCESS",
+        "width=" + std::to_string(width) + " height=" + std::to_string(height) + " fps=" + std::to_string(fps), deviceId);
+    KMS_LOG_INFO("Focus view started for device " + deviceId + " by faculty " + requestingUserId);
+
+    return core::Result<std::string>::ok(focusSessionId);
+}
+
+core::Result<void> StreamSignalingService::stopFocus(
+    const core::DeviceId& deviceId,
+    const std::string& requestingUserId,
+    core::UserRole requestingRole) {
+
+    auto auth = authorizeStreamAccess(deviceId, requestingUserId, requestingRole);
+    if (!auth.isOk()) {
+        return auth;
+    }
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto fit = m_focusStreams.find(deviceId);
+    if (fit == m_focusStreams.end()) {
+        return core::Result<void>::err("No active focus stream for device: " + deviceId);
+    }
+
+    // Faculty can only stop their own focus; admin can stop any
+    if (requestingRole == core::UserRole::Faculty &&
+        fit->second.facultyId != requestingUserId) {
+        return core::Result<void>::err("Forbidden: Not your focus stream");
+    }
+
+    m_facultyFocus[fit->second.facultyId].erase(deviceId);
+    if (m_facultyFocus[fit->second.facultyId].empty()) {
+        m_facultyFocus.erase(fit->second.facultyId);
+    }
+    m_focusStreams.erase(fit);
+
+    AuditService::instance().recordEvent(requestingUserId, requestingRole, "FOCUS_STOPPED", "SUCCESS", "Focus view halted", deviceId);
+    KMS_LOG_INFO("Focus view stopped for device " + deviceId);
+    return core::Result<void>::ok();
+}
+
+std::optional<StreamSignalingService::FocusState> StreamSignalingService::getFocusState(
+    const core::DeviceId& deviceId,
+    const std::string& requestingUserId,
+    core::UserRole requestingRole) {
+
+    auto auth = authorizeStreamAccess(deviceId, requestingUserId, requestingRole);
+    if (!auth.isOk()) {
+        return std::nullopt;
+    }
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto fit = m_focusStreams.find(deviceId);
+    if (fit == m_focusStreams.end()) {
+        return std::nullopt;
+    }
+
+    FocusState state;
+    state.active = true;
+    state.focusSessionId = fit->second.focusSessionId;
+    state.facultyId = fit->second.facultyId;
+    state.width = fit->second.width;
+    state.height = fit->second.height;
+    state.fps = fit->second.fps;
+    state.startedAtMs = fit->second.startedAtMs;
+    state.lastPolledMs = fit->second.lastPolledMs;
+    state.maxDurationMs = fit->second.maxDurationMs;
+    return state;
+}
+
+core::Result<void> StreamSignalingService::recordFocusPoll(
+    const core::DeviceId& deviceId,
+    const std::string& requestingUserId,
+    core::UserRole requestingRole) {
+
+    auto auth = authorizeStreamAccess(deviceId, requestingUserId, requestingRole);
+    if (!auth.isOk()) {
+        return auth;
+    }
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto fit = m_focusStreams.find(deviceId);
+    if (fit == m_focusStreams.end()) {
+        return core::Result<void>::err("No active focus stream for device: " + deviceId);
+    }
+
+    fit->second.lastPolledMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    return core::Result<void>::ok();
+}
+
+void StreamSignalingService::stopFocusForFaculty(const std::string& facultyId) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto fit = m_facultyFocus.find(facultyId);
+    if (fit == m_facultyFocus.end()) return;
+
+    auto devices = fit->second;
+    for (const auto& devId : devices) {
+        m_focusStreams.erase(devId);
+        AuditService::instance().recordEvent(facultyId, core::UserRole::Faculty, "FOCUS_STOPPED", "SUCCESS", "Faculty logout/session end", devId);
+    }
+    m_facultyFocus.erase(fit);
+}
+
+void StreamSignalingService::stopAllFocus() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const auto& [devId, info] : m_focusStreams) {
+        AuditService::instance().recordEvent(info.facultyId, core::UserRole::Faculty, "FOCUS_STOPPED", "SUCCESS", "Server shutdown / session end", devId);
+    }
+    m_focusStreams.clear();
+    m_facultyFocus.clear();
+}
+
+std::vector<core::DeviceId> StreamSignalingService::reapExpiredFocus() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    int64_t idleStopMs = static_cast<int64_t>(core::constants::FOCUS_CONSOLE_IDLE_STOP_SEC) * 1000;
+    return reapExpiredFocusLocked(nowMs, idleStopMs);
+}
+
+std::vector<core::DeviceId> StreamSignalingService::reapExpiredFocusLocked(int64_t nowMs, int64_t idleStopMs) {
+    std::vector<core::DeviceId> stopped;
+    for (auto it = m_focusStreams.begin(); it != m_focusStreams.end(); ) {
+        const auto& info = it->second;
+        bool expired = false;
+        // Max duration exceeded
+        if (nowMs - info.startedAtMs >= info.maxDurationMs) {
+            expired = true;
+        }
+        // Console idle stop: no poll within the idle window
+        else if (nowMs - info.lastPolledMs >= idleStopMs) {
+            expired = true;
+        }
+        if (expired) {
+            AuditService::instance().recordEvent(info.facultyId, core::UserRole::Faculty, "FOCUS_STOPPED", "SUCCESS",
+                "Reaper: focus expired (max-duration or console idle)", it->first);
+            KMS_LOG_INFO("Focus reaper stopped device " + it->first + " (faculty " + info.facultyId + ")");
+            m_facultyFocus[info.facultyId].erase(it->first);
+            if (m_facultyFocus[info.facultyId].empty()) {
+                m_facultyFocus.erase(info.facultyId);
+            }
+            stopped.push_back(it->first);
+            it = m_focusStreams.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    return stopped;
+}
+
+// ============================================================================
 
 void StreamSignalingService::pruneStaleSessionsLocked(int64_t nowMs) {
     for (auto it = m_streams.begin(); it != m_streams.end(); ) {

@@ -15,6 +15,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic, copy) NSString *serverHost;
 @property (nonatomic, assign) uint16_t serverPort;
+// Phase 10: explicit TLS state. NSURLSession validates the chain/hostname via
+// the OS trust store; this flag only selects the https:// scheme (never a bypass).
 @property (nonatomic, assign) BOOL useTls;
 @property (nonatomic, copy, readonly) NSString *baseUrl;
 @property (nonatomic, copy, readonly, nullable) NSString *authToken;
@@ -39,6 +41,11 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)checkHealth:(void (^)(BOOL online, NSDictionary * _Nullable healthData, NSString *statusString))completion;
 
 // Authentication
+// Phase 2 (KMS-D-010): first-run bootstrap for the macOS console.
+- (void)setupAdminWithEmail:(NSString *)email
+                   password:(NSString *)password
+                   fullName:(NSString *)fullName
+                 completion:(void (^)(BOOL success, NSString * _Nullable errorMessage, NSInteger statusCode))completion;
 - (void)loginWithEmail:(NSString *)email
               password:(NSString *)password
             completion:(void (^)(BOOL success, NSDictionary * _Nullable userRecord, NSString * _Nullable errorMessage, NSInteger statusCode))completion;
@@ -88,6 +95,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)setStudentHandRaised:(BOOL)raised completion:(void (^)(BOOL success, NSString * _Nullable errorMessage))completion;
 
 // Remote Controls & Broadcast
+- (void)remoteBroadcastWithTitle:(NSString *)title
+                         content:(NSString *)content
+                      completion:(void (^)(BOOL success, NSString * _Nullable errorMessage))completion;
 - (void)remoteLockAll:(void (^)(BOOL success, NSString * _Nullable errorMessage))completion;
 - (void)remoteUnlockAll:(void (^)(BOOL success, NSString * _Nullable errorMessage))completion;
 - (void)remoteSendMessage:(NSString *)message target:(NSString *)target completion:(void (^)(BOOL success, NSString * _Nullable errorMessage))completion;

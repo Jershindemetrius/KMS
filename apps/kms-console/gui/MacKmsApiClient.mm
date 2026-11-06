@@ -36,15 +36,17 @@
     if (self) {
         _serverHost = [host copy];
         _serverPort = port;
-        _useTls = NO;
+        // Honor operator TLS flags and secure-port convention (upgrade-only).
+        _useTls = (port == 443 || port == 8443) ? YES : NO;
         if (host && [host hasPrefix:@"https://"]) {
             _useTls = YES;
         }
-        if (port == 443 || port == 8443) {
+        const char *envTls = getenv("KMS_SERVER_TLS");
+        if (!envTls) envTls = getenv("KMS_TLS_ENABLED");
+        if (envTls && (strcmp(envTls, "1") == 0 || strcmp(envTls, "true") == 0 ||
+                       strcmp(envTls, "TRUE") == 0 || strcmp(envTls, "yes") == 0)) {
             _useTls = YES;
         }
-        const char *envTls = std::getenv("KMS_TLS_ENABLED");
-        if (envTls && (std::strcmp(envTls, "1") == 0 || std::strcmp(envTls, "true") == 0)) {
             _useTls = YES;
         }
         _isAuthenticated = NO;
@@ -65,6 +67,8 @@
 }
 
 - (void)updateServerHost:(NSString *)host port:(uint16_t)port {
+    BOOL sawHttps = ([host rangeOfString:@"https://"].location != NSNotFound);
+    BOOL sawHttp = ([host rangeOfString:@"http://"].location != NSNotFound);
     if (host && host.length > 0) {
         NSString *clean = [host stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         if ([clean hasPrefix:@"https://"]) {
@@ -92,6 +96,17 @@
             self.useTls = YES;
         }
     }
+    // Upgrade-only scheme/port handling: explicit https:// or 443/8443 enables
+    // TLS; an http:// prefix never silently clears a previously enabled TLS flag.
+    if (sawHttps) self.useTls = YES;
+    if (self.serverPort == 443 || self.serverPort == 8443) self.useTls = YES;
+    const char *envTls = getenv("KMS_SERVER_TLS");
+    if (!envTls) envTls = getenv("KMS_TLS_ENABLED");
+    if (envTls && (strcmp(envTls, "1") == 0 || strcmp(envTls, "true") == 0 ||
+                   strcmp(envTls, "TRUE") == 0 || strcmp(envTls, "yes") == 0)) {
+        self.useTls = YES;
+    }
+    (void)sawHttp;
 }
 
 - (NSString *)baseUrl {
@@ -138,7 +153,7 @@
     }
 
     NSString *cleanHost = [host stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    BOOL reqTls = self.useTls || port == 443 || port == 8443;
+    BOOL reqTls = self.useTls || (port == 443 || port == 8443);
     if ([cleanHost hasPrefix:@"https://"]) {
         reqTls = YES;
         cleanHost = [cleanHost substringFromIndex:8];
@@ -148,6 +163,16 @@
     NSRange colon = [cleanHost rangeOfString:@":"];
     if (colon.location != NSNotFound) {
         cleanHost = [cleanHost substringToIndex:colon.location];
+    }
+
+    // Production fail-closed — never emit plaintext http:// in production.
+    const char *envProd = getenv("KMS_ENV");
+    BOOL isProd = (envProd && (strcmp(envProd, "production") == 0 || strcmp(envProd, "PRODUCTION") == 0)) ? YES : NO;
+    if (isProd && !reqTls) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            completion(NO, nil, @"Production mode requires TLS (plaintext HTTP forbidden).", 0);
+        });
+        return;
     }
 
     NSString *scheme = reqTls ? @"https" : @"http";
@@ -287,6 +312,28 @@
 }
 
 #pragma mark - Authentication
+
+// Phase 2 (KMS-D-010): first-run bootstrap for the macOS console.
+- (void)setupAdminWithEmail:(NSString *)email
+                   password:(NSString *)password
+                   fullName:(NSString *)fullName
+                 completion:(void (^)(BOOL success, NSString * _Nullable errorMessage, NSInteger statusCode))completion {
+    NSDictionary *payload = @{
+        @"email": email ? email : @"",
+        @"username": email ? email : @"",
+        @"password": password ? password : @"",
+        @"fullName": fullName ? fullName : @"System Administrator"
+    };
+    [self sendRequestToPath:@"/api/v1/auth/setup-admin"
+                     method:@"POST"
+                       body:payload
+                 customHost:nil
+                 customPort:0
+                 completion:^(BOOL success, id  _Nullable json, NSString * _Nullable errorMessage, NSInteger statusCode) {
+        (void)json;
+        completion(success, errorMessage, statusCode);
+    }];
+}
 
 - (void)loginWithEmail:(NSString *)email
               password:(NSString *)password
@@ -788,9 +835,11 @@
 }
 
 - (void)remotePowerAction:(NSString *)action target:(NSString *)target completion:(void (^)(BOOL success, NSString * _Nullable errorMessage))completion {
+    // Phase 9: server requires explicit confirmation for power commands.
     NSDictionary *body = @{
         @"action": action ? action : @"reboot",
-        @"target": target ? target : @"All Lab Workstations"
+        @"target": target ? target : @"All Lab Workstations",
+        @"confirm": @YES
     };
     [self sendRequestToPath:@"/api/v1/remote/power"
                      method:@"POST"
@@ -807,6 +856,24 @@
     [self sendRequestToPath:@"/api/v1/remote/enforce-rules"
                      method:@"POST"
                        body:rules ? rules : @{}
+                 customHost:nil
+                 customPort:0
+                 completion:^(BOOL success, id  _Nullable json, NSString * _Nullable errorMessage, NSInteger statusCode) {
+        (void)json; (void)statusCode;
+        completion(success, errorMessage);
+    }];
+}
+
+- (void)remoteBroadcastWithTitle:(NSString *)title
+                         content:(NSString *)content
+                      completion:(void (^)(BOOL success, NSString * _Nullable errorMessage))completion {
+    NSDictionary *body = @{
+        @"title": title ? title : @"",
+        @"content": content ? content : @""
+    };
+    [self sendRequestToPath:@"/api/v1/remote/broadcast"
+                     method:@"POST"
+                       body:body
                  customHost:nil
                  customPort:0
                  completion:^(BOOL success, id  _Nullable json, NSString * _Nullable errorMessage, NSInteger statusCode) {

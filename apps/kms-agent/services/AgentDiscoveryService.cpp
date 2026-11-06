@@ -17,14 +17,15 @@ void AgentDiscoveryService::startDiscovery() {
     if (m_discovering) return;
 
     m_discovering = true;
-    KMS_LOG_INFO("Agent network discovery started (UDP Broadcast probe on port 8081 + Fallback Hostname/IP)");
+    uint16_t beaconPort = core::constants::getUdpBeaconPort();
+    KMS_LOG_INFO("Agent network discovery started (UDP Broadcast probe on port " + std::to_string(beaconPort) + " + Fallback Hostname/IP)");
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_servers.clear();
     }
 
-    // 1. Listen for UDP broadcast beacon on port 5353 (Constants::UDP_BEACON_PORT)
+    // 1. Listen for UDP broadcast beacon on port (Constants::getUdpBeaconPort())
     core::networking::WinsockGuard::ensureInitialized();
     socket_t udpSock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (udpSock != INVALID_SOCK) {
@@ -36,72 +37,89 @@ void AgentDiscoveryService::startDiscovery() {
         setsockopt(udpSock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
 #else
         setsockopt(udpSock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+        // SO_REUSEPORT allows multiple processes to bind to the same UDP port (Linux/macOS)
+        setsockopt(udpSock, SOL_SOCKET, SO_REUSEPORT, &opt, sizeof(opt));
         setsockopt(udpSock, SOL_SOCKET, SO_BROADCAST, &opt, sizeof(opt));
         struct timeval tv{0, 300000};
         setsockopt(udpSock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 #endif
         sockaddr_in bindAddr{};
         bindAddr.sin_family = AF_INET;
-        bindAddr.sin_port = htons(core::constants::UDP_BEACON_PORT);
+        bindAddr.sin_port = htons(beaconPort);
         bindAddr.sin_addr.s_addr = INADDR_ANY;
-        (void)bind(udpSock, reinterpret_cast<sockaddr*>(&bindAddr), sizeof(bindAddr));
-
-        // Listen for server beacon on port 5353
-        char buf[2048];
-        sockaddr_in senderAddr{};
-#ifdef _WIN32
-        int senderLen = sizeof(senderAddr);
-#else
-        socklen_t senderLen = sizeof(senderAddr);
-#endif
-        int r = recvfrom(udpSock, buf, sizeof(buf) - 1, 0, reinterpret_cast<sockaddr*>(&senderAddr), &senderLen);
-        if (r > 0) {
-            buf[r] = '\0';
-            try {
-                auto parsed = core::json::Value::parse(buf);
-                if (parsed.isObject() && (parsed.hasKey("httpPort") || parsed.hasKey("port") || parsed.hasKey("service"))) {
-                    char senderIp[INET_ADDRSTRLEN] = {0};
-                    inet_ntop(AF_INET, &(senderAddr.sin_addr), senderIp, INET_ADDRSTRLEN);
-                    std::string ip = senderIp;
-                    std::string payloadIp = parsed.hasKey("ip") ? parsed["ip"].asString() : "";
-                    if (!payloadIp.empty() && payloadIp != "0.0.0.0" && payloadIp != "127.0.0.1") {
-                        ip = payloadIp;
-                    } else if (ip.empty() || ip == "0.0.0.0" || ip == "127.0.0.1") {
-                        if (!payloadIp.empty()) ip = payloadIp;
-                    }
-                    bool isSecure = parsed["enableTls"].asBool(false);
-                    uint16_t port = isSecure ? core::constants::DEFAULT_HTTPS_PORT : core::constants::DEFAULT_HTTP_PORT;
-                    if (parsed.hasKey("port")) {
-                        port = static_cast<uint16_t>(parsed["port"].asInt(port));
-                    } else if (isSecure && parsed.hasKey("httpsPort")) {
-                        port = static_cast<uint16_t>(parsed["httpsPort"].asInt(core::constants::DEFAULT_HTTPS_PORT));
-                    } else if (!isSecure && parsed.hasKey("httpPort")) {
-                        port = static_cast<uint16_t>(parsed["httpPort"].asInt(core::constants::DEFAULT_HTTP_PORT));
-                    }
-
-                    core::DiscoveredServer ds;
-                    ds.ipAddress = ip;
-                    ds.port = port;
-                    ds.hostname = parsed["hostname"].isString() ? parsed["hostname"].asString() : ip;
-                    ds.serverVersion = parsed["version"].isString() ? parsed["version"].asString() : "1.0.0";
-                    ds.isSecure = isSecure;
-
-                    std::lock_guard<std::mutex> lock(m_mutex);
-                    m_servers.push_back(ds);
-                    if (m_callback) m_callback(ds);
-                }
-            } catch (...) {}
+        int bindResult = bind(udpSock, reinterpret_cast<sockaddr*>(&bindAddr), sizeof(bindAddr));
+        if (bindResult != 0) {
+            KMS_LOG_ERROR("Failed to bind UDP discovery socket on port " + std::to_string(beaconPort) + ": " + strerror(errno) + ". Falling back to KMS_SERVER_HOST/KMS_SERVER_PORT.");
+            CLOSE_SOCK(udpSock);
+            udpSock = INVALID_SOCK;
         }
-        CLOSE_SOCK(udpSock);
+
+        // Listen for server beacon on the beacon port
+        if (udpSock != INVALID_SOCK) {
+            char buf[2048];
+            sockaddr_in senderAddr{};
+#ifdef _WIN32
+            int senderLen = sizeof(senderAddr);
+#else
+            socklen_t senderLen = sizeof(senderAddr);
+#endif
+            int r = recvfrom(udpSock, buf, sizeof(buf) - 1, 0, reinterpret_cast<sockaddr*>(&senderAddr), &senderLen);
+            if (r > 0) {
+                buf[r] = '\0';
+                try {
+                    auto parsed = core::json::Value::parse(buf);
+                    if (parsed.isObject() && (parsed.hasKey("httpPort") || parsed.hasKey("port") || parsed.hasKey("service"))) {
+                        char senderIp[INET_ADDRSTRLEN] = {0};
+                        inet_ntop(AF_INET, &(senderAddr.sin_addr), senderIp, INET_ADDRSTRLEN);
+                        std::string ip = senderIp;
+                        std::string payloadIp = parsed.hasKey("ip") ? parsed["ip"].asString() : "";
+                        if (!payloadIp.empty() && payloadIp != "0.0.0.0" && payloadIp != "127.0.0.1") {
+                            ip = payloadIp;
+                        } else if (ip.empty() || ip == "0.0.0.0" || ip == "127.0.0.1") {
+                            if (!payloadIp.empty()) ip = payloadIp;
+                        }
+                        bool isSecure = parsed["enableTls"].asBool(false);
+                        uint16_t port = isSecure ? core::constants::DEFAULT_HTTPS_PORT : core::constants::DEFAULT_HTTP_PORT;
+                        if (parsed.hasKey("port")) {
+                            port = static_cast<uint16_t>(parsed["port"].asInt(port));
+                        } else if (isSecure && parsed.hasKey("httpsPort")) {
+                            port = static_cast<uint16_t>(parsed["httpsPort"].asInt(core::constants::DEFAULT_HTTPS_PORT));
+                        } else if (!isSecure && parsed.hasKey("httpPort")) {
+                            port = static_cast<uint16_t>(parsed["httpPort"].asInt(core::constants::DEFAULT_HTTP_PORT));
+                        }
+
+                        core::DiscoveredServer ds;
+                        ds.ipAddress = ip;
+                        ds.port = port;
+                        ds.hostname = parsed["hostname"].isString() ? parsed["hostname"].asString() : ip;
+                        ds.serverVersion = parsed["version"].isString() ? parsed["version"].asString() : "1.0.0";
+                        ds.isSecure = isSecure;
+
+                        std::lock_guard<std::mutex> lock(m_mutex);
+                        m_servers.push_back(ds);
+                        if (m_callback) m_callback(ds);
+                    }
+                } catch (...) {}
+            }
+            CLOSE_SOCK(udpSock);
+        }
     }
 
-    // Fall back to configured fallback server if UDP broadcast yielded no server
+    // Include configured fallback server if explicitly provided
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        if (m_servers.empty()) {
-            if (!m_fallbackServer.hostname.empty() && !m_fallbackServer.ipAddress.empty() && m_fallbackServer.port != 0) {
+        if (!m_fallbackServer.hostname.empty() && !m_fallbackServer.ipAddress.empty() && m_fallbackServer.port != 0) {
+            bool exists = false;
+            for (const auto& s : m_servers) {
+                if (s.ipAddress == m_fallbackServer.ipAddress && s.port == m_fallbackServer.port) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
                 m_servers.push_back(m_fallbackServer);
-            } else {
+            }
+        } else if (m_servers.empty()) {
                 // Default local fallback (HTTP Port 8080)
                 uint16_t fallbackPort = core::constants::DEFAULT_HTTP_PORT;
                 std::string fallbackHost = "127.0.0.1";
@@ -158,7 +176,6 @@ void AgentDiscoveryService::startDiscovery() {
                 localFallback.isSecure = false;
                 m_servers.push_back(localFallback);
             }
-        }
         if (m_callback && !m_servers.empty()) {
             m_callback(m_servers.front());
         }

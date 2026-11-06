@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <climits>
 
 namespace kms::core::media {
 
@@ -65,6 +66,14 @@ inline std::vector<uint8_t> downsampleBgra4x(const uint8_t* src, int srcW, int s
 
 inline std::vector<uint8_t> encodeQoi(const uint8_t* pixels, int width, int height, bool isBgra = true) {
     if (!pixels || width <= 0 || height <= 0) return {};
+
+    // Validate input buffer size to prevent out-of-bounds reads
+    constexpr int MAX_DIM = 16384;
+    constexpr size_t MAX_PIXELS = 35389440;  // 8192 x 4320 = 35,389,440 pixels (~135 MB decoded)
+    if (width > MAX_DIM || height > MAX_DIM) return {};
+    if (static_cast<size_t>(width) > SIZE_MAX / static_cast<size_t>(height)) return {};
+    size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
+    if (pixelCount > MAX_PIXELS) return {};
 
     std::vector<uint8_t> out;
     out.reserve(static_cast<size_t>(width * height) + 1024);
@@ -163,27 +172,43 @@ inline std::vector<uint8_t> decodeQoi(const uint8_t* data, size_t size, int& out
     outH = 0;
     if (!isQoi(data, size)) return {};
 
+    // Read dimensions from header (bytes 4-11)
+    if (size < 14) return {};  // QOI header is 14 bytes minimum
     outW = (static_cast<int>(data[4]) << 24) | (static_cast<int>(data[5]) << 16) | (static_cast<int>(data[6]) << 8) | static_cast<int>(data[7]);
     outH = (static_cast<int>(data[8]) << 24) | (static_cast<int>(data[9]) << 16) | (static_cast<int>(data[10]) << 8) | static_cast<int>(data[11]);
-    if (outW <= 0 || outH <= 0 || outW > 8192 || outH > 8192) return {};
 
-    size_t pixelCount = static_cast<size_t>(outW * outH);
+    // Reject invalid dimensions:
+    // - Max per-dimension: 16384 (allows up to 3 x 4K width)
+    // - Max total pixels: 35,389,440 (8192 x 4320 = ~35 MP, ~135 MB decoded)
+    // - Prevent size_t overflow in pixelCount * 4 (allocation size)
+    constexpr int MAX_DIM = 16384;
+    constexpr size_t MAX_PIXELS = 35389440;  // 8192 x 4320 = 35,389,440 pixels (~135 MB decoded)
+    if (outW <= 0 || outH <= 0 || outW > MAX_DIM || outH > MAX_DIM) return {};
+
+    // Check for size_t overflow in pixelCount * 4 (allocation size)
+    if (static_cast<size_t>(outW) > SIZE_MAX / 4 / static_cast<size_t>(outH)) return {};
+    size_t pixelCount = static_cast<size_t>(outW) * static_cast<size_t>(outH);
+    if (pixelCount > MAX_PIXELS || pixelCount > SIZE_MAX / 4) return {};
+
     std::vector<uint8_t> pixels(pixelCount * 4);
 
     QoiRgba index[64] = {};
     QoiRgba px = {0, 0, 0, 255};
-    size_t p = 14;
+    size_t p = 14;  // Start after 14-byte header
     size_t pxPos = 0;
+    bool truncated = false;
 
     while (pxPos < pixelCount && p < size) {
+        if (p >= size) { truncated = true; break; }
         uint8_t b1 = data[p++];
+        
         if (b1 == QOI_OP_RGB) {
-            if (p + 3 > size) break;
+            if (p + 3 > size) { truncated = true; break; }
             px.r = data[p++];
             px.g = data[p++];
             px.b = data[p++];
         } else if (b1 == QOI_OP_RGBA) {
-            if (p + 4 > size) break;
+            if (p + 4 > size) { truncated = true; break; }
             px.r = data[p++];
             px.g = data[p++];
             px.b = data[p++];
@@ -195,7 +220,7 @@ inline std::vector<uint8_t> decodeQoi(const uint8_t* data, size_t size, int& out
             px.g = static_cast<uint8_t>(px.g + ((b1 >> 2) & 0x03) - 2);
             px.b = static_cast<uint8_t>(px.b + (b1 & 0x03) - 2);
         } else if ((b1 & QOI_MASK_2) == QOI_OP_LUMA) {
-            if (p >= size) break;
+            if (p >= size) { truncated = true; break; }
             uint8_t b2 = data[p++];
             int vg = (b1 & 0x3f) - 32;
             px.r = static_cast<uint8_t>(px.r + vg - 8 + ((b2 >> 4) & 0x0f));
@@ -203,6 +228,7 @@ inline std::vector<uint8_t> decodeQoi(const uint8_t* data, size_t size, int& out
             px.b = static_cast<uint8_t>(px.b + vg - 8 + (b2 & 0x0f));
         } else if ((b1 & QOI_MASK_2) == QOI_OP_RUN) {
             int run = (b1 & 0x3f);
+            if (pxPos + run + 1 > pixelCount) { truncated = true; break; }
             for (int r = 0; r <= run && pxPos < pixelCount; ++r) {
                 if (toBgra) {
                     pixels[pxPos * 4 + 0] = px.b;
@@ -235,6 +261,27 @@ inline std::vector<uint8_t> decodeQoi(const uint8_t* data, size_t size, int& out
         pxPos++;
     }
 
+    // Verify end marker: 7 zero bytes + 0x01 (8 bytes total) at the end
+    // This is mandatory per QOI spec
+    if (!truncated && pxPos == pixelCount) {
+        // Check that we have at least 8 bytes remaining for the end marker
+        if (p + 8 > size) { truncated = true; }
+        else {
+            // Verify the 7 zero bytes + 0x01 end marker
+            for (int i = 0; i < 7; ++i) {
+                if (data[p + i] != 0x00) { truncated = true; break; }
+            }
+            if (!truncated && data[p + 7] != 0x01) { truncated = true; }
+        }
+    }
+
+    // Truncated/corrupt payloads must fail loudly so callers can return 400
+    // instead of rendering a half-black frame (zero-filled tail).
+    if (truncated || pxPos < pixelCount) {
+        outW = 0;
+        outH = 0;
+        return {};
+    }
     return pixels;
 }
 

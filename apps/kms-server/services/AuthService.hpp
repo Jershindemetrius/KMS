@@ -21,10 +21,15 @@ struct ActiveSession {
     std::string email;
     std::string deviceId;
     std::string clientIp;
-    std::chrono::system_clock::time_point expiresAt;
+    std::chrono::steady_clock::time_point expiresAt;  // BUG-009: Use steady_clock for immunity to clock skew
     bool mustChangePassword{false};
     int tokenExpiryMinutes{60};
     int64_t createdAtMs{0};
+    // Steady-clock creation point for the 24h sliding-window cap.
+    // createdAtMs (system clock, persisted/displayed) must never be mixed
+    // with steady_clock arithmetic (see BUG-009 fix in validateToken).
+    std::chrono::steady_clock::time_point createdSteady{};
+    bool hasCreatedSteady{false};
 };
 
 class AuthService {

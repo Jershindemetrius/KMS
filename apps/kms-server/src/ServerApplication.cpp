@@ -1,6 +1,8 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include "ServerApplication.hpp"
 #include "apps/kms-server/api/ApiController.hpp"
+#include "apps/kms-server/services/DeviceRegistryService.hpp"
+#include "apps/kms-server/services/StreamSignalingService.hpp"
 #include "database/src/DatabaseManager.hpp"
 #include "core/common/PathManager.hpp"
 #include "core/logging/Logger.hpp"
@@ -8,6 +10,7 @@
 #include "core/discovery/DiscoveryPacket.hpp"
 #include "core/networking/WinsockGuard.hpp"
 #include "core/networking/SocketCompat.hpp"
+#include "platform/interface/PlatformFactory.hpp"
 #include <iostream>
 #include <thread>
 #include <chrono>
@@ -248,7 +251,7 @@ void ServerApplication::startBeacon() {
 #endif
         sockaddr_in broadcastAddr{};
         broadcastAddr.sin_family = AF_INET;
-        broadcastAddr.sin_port = htons(core::constants::UDP_BEACON_PORT);
+        broadcastAddr.sin_port = htons(core::constants::getUdpBeaconPort());
         broadcastAddr.sin_addr.s_addr = INADDR_BROADCAST;
 
         std::string lanIp = (m_config.network.bindAddress != "0.0.0.0" && m_config.network.bindAddress != "127.0.0.1")
@@ -260,7 +263,7 @@ void ServerApplication::startBeacon() {
             hostName = std::string(hostBuf);
         }
 
-        KMS_LOG_INFO("UDP Beacon 5353 actively broadcasting LAN endpoint: " + lanIp + ":" + std::to_string(m_config.network.httpPort));
+        KMS_LOG_INFO("UDP Beacon " + std::to_string(core::constants::getUdpBeaconPort()) + " actively broadcasting LAN endpoint: " + lanIp + ":" + std::to_string(m_config.network.httpPort));
 
         while (m_beaconRunning) {
             core::discovery::DiscoveryBroadcastPayload payload;
@@ -297,6 +300,42 @@ void ServerApplication::stopBeacon() {
     m_beaconThread.reset();
 }
 
+void ServerApplication::startFocusReaper() {
+    if (m_focusReaperRunning) return;
+    m_focusReaperRunning = true;
+    m_focusReaperThread = std::make_unique<std::thread>(&ServerApplication::focusReaperLoop, this);
+    KMS_LOG_INFO("Focus view reaper started (5s interval).");
+}
+
+void ServerApplication::stopFocusReaper() {
+    if (!m_focusReaperRunning) return;
+    m_focusReaperRunning = false;
+    if (m_focusReaperThread && m_focusReaperThread->joinable()) {
+        m_focusReaperThread->join();
+    }
+    m_focusReaperThread.reset();
+    KMS_LOG_INFO("Focus view reaper stopped.");
+}
+
+void ServerApplication::focusReaperLoop() {
+    while (m_focusReaperRunning) {
+        for (int i = 0; i < 50 && m_focusReaperRunning; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        if (!m_focusReaperRunning) break;
+        auto stopped = services::StreamSignalingService::instance().reapExpiredFocus();
+        if (!stopped.empty()) {
+            KMS_LOG_INFO("Focus reaper stopped " + std::to_string(stopped.size()) + " expired focus stream(s).");
+            // Notify affected consoles by recording device state change; the
+            // next /focus/state poll for each device will report inactive.
+            for (const auto& devId : stopped) {
+                services::DeviceRegistryService::instance().setDeviceStatus(
+                    devId, core::DeviceStatus::Online);
+            }
+        }
+    }
+}
+
 bool ServerApplication::start(const config::ServerConfig* customConfig) {
     if (m_running) return true;
 
@@ -309,6 +348,26 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
         m_config = *customConfig;
     } else {
         m_config = config::ServerConfig::loadFromFileOrDefault(core::PathManager::instance().getServerConfigFilePath());
+    }
+
+    if (m_config.database.password.empty()) {
+        auto credStore = platform::PlatformFactory::createCredentialStore();
+        if (credStore) {
+            auto secRes = credStore->retrieveSecret("kms_db_password");
+            if (secRes.isOk() && !secRes.value().empty()) {
+                m_config.database.password = secRes.value();
+            }
+        }
+    }
+
+    bool isProduction = m_config.isProductionMode();
+    KMS_LOG_INFO("KMS server security mode: " + std::string(isProduction ? "PRODUCTION (strict)" : "development"));
+
+    auto valRes = m_config.validate(isProduction);
+    if (!valRes.isOk()) {
+        m_lastError = "KMS Server configuration validation failed: " + valRes.error();
+        KMS_LOG_ERROR(m_lastError);
+        return false;
     }
 
     // Only default role to "primary" when empty; preserve --viewer/--role/env.
@@ -331,11 +390,13 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
     KMS_LOG_INFO("KMS SERVER STARTING [PRIMARY MODE]");
     KMS_LOG_INFO("Authority:");
     KMS_LOG_INFO("  THIS INSTANCE");
+    KMS_LOG_INFO("Storage Backend:");
+    KMS_LOG_INFO("  " + m_config.database.storageBackend + (m_config.database.storageBackend == "postgres" ? " [PostgreSQL Authoritative]" : " [JSON Offline/Dev]"));
     KMS_LOG_INFO("Database:");
-    KMS_LOG_INFO("  " + dbPath);
+    KMS_LOG_INFO("  " + (m_config.database.storageBackend == "postgres" ? (m_config.database.host + ":" + std::to_string(m_config.database.port) + "/" + m_config.database.dbName) : dbPath));
     KMS_LOG_INFO("API:");
     KMS_LOG_INFO("  " + apiEndpoint);
-    KMS_LOG_INFO("UDP Beacon 5353:");
+    KMS_LOG_INFO("UDP Beacon " + std::to_string(core::constants::getUdpBeaconPort()) + ":");
     KMS_LOG_INFO("  ACTIVE");
     KMS_LOG_INFO("=================================================");
 
@@ -347,12 +408,27 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
     }
 
     // 3. DatabaseManager initialization (Single Authoritative Database)
-    if (!db::DatabaseManager::instance().initialize(dbPath)) {
-        m_lastError = "KMS Database initialization failed for " + dbPath + ". See server log for details.";
+    db::DatabaseConfig dbCfg;
+    dbCfg.storageBackend = m_config.database.storageBackend;
+    dbCfg.host = m_config.database.host;
+    dbCfg.port = m_config.database.port;
+    dbCfg.dbName = m_config.database.dbName;
+    dbCfg.user = m_config.database.user;
+    dbCfg.password = m_config.database.password;
+    dbCfg.connectTimeoutSeconds = m_config.database.connectTimeoutSeconds;
+    dbCfg.sslMode = m_config.database.sslMode;
+    dbCfg.sslRootCert = m_config.database.sslRootCert;
+    dbCfg.filePath = dbPath;
+    db::DatabaseManager::instance().setDatabaseConfig(dbCfg);
+    db::DatabaseManager::instance().setStorageBackend(m_config.database.storageBackend);
+    auto initRes = db::DatabaseManager::instance().initialize(dbPath);
+    if (!initRes.isOk()) {
+        m_lastError = "KMS Database initialization failed for " + dbPath + ": " + initRes.error();
         KMS_LOG_ERROR(m_lastError);
         shutdown();
         return false;
     }
+
 
     // 4. Embedded Authoritative HTTP REST API Server
     if (m_config.network.enableTls) {
@@ -370,13 +446,16 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
         }
     }
 
-    uint16_t effectivePort = m_config.network.enableTls ? m_config.network.httpsPort : m_config.network.httpPort;
+    uint16_t effectivePort = m_config.explicitPort != 0
+        ? m_config.explicitPort
+        : (m_config.network.enableTls ? m_config.network.httpsPort : m_config.network.httpPort);
     m_httpServer = std::make_unique<http::HttpServer>(
         m_config.network.bindAddress,
         effectivePort,
         m_config.network.enableTls,
         m_config.network.tlsCertPath,
-        m_config.network.tlsKeyPath
+        m_config.network.tlsKeyPath,
+        m_config.network.tlsCaPath
     );
     api::ApiController::registerRoutes(m_httpServer->router());
     auto startRes = m_httpServer->start();
@@ -387,13 +466,53 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
         return false;
     }
     KMS_LOG_INFO("REST API Server successfully listening on " + m_config.network.bindAddress + ":" + std::to_string(effectivePort) + (m_config.network.enableTls ? " (HTTPS/TLS)" : " (HTTP)"));
+    if (m_config.network.enableTls && m_config.explicitPort != 0) {
+        KMS_LOG_INFO("Explicit port override active: TLS listener is bound on port " + std::to_string(effectivePort) + " (configured httpsPort " + std::to_string(m_config.network.httpsPort) + " not used)");
+    }
     if (m_config.network.enableTls) {
-        KMS_LOG_INFO("TLS active: HTTPS=" + std::to_string(m_config.network.httpsPort) + " HTTP=" + std::to_string(m_config.network.httpPort) + " WSS=" + std::to_string(m_config.network.wssPort) + " UDP-Beacon=" + std::to_string(core::constants::UDP_BEACON_PORT));
+        KMS_LOG_INFO("TLS active: HTTPS=" + std::to_string(m_config.network.httpsPort) + " HTTP=" + std::to_string(m_config.network.httpPort) + " WSS=" + std::to_string(m_config.network.wssPort) + " UDP-Beacon=" + std::to_string(core::constants::getUdpBeaconPort()));
+    } else if (m_config.network.bindAddress == "0.0.0.0" || (m_config.network.bindAddress != "127.0.0.1" && m_config.network.bindAddress != "::1" && m_config.network.bindAddress != "localhost")) {
+        // Phase 2 (KMS-D-020): plaintext on a LAN-wide bind used to start with
+        // only an HttpServer NOTICE. Escalate: LAN pilots must see that
+        // passwords, session tokens and screen frames traverse the network
+        // unencrypted until TLS is enabled (kms-certgen + KMS_SERVER_TLS=1).
+        KMS_LOG_ERROR("SECURITY: serving PLAINTEXT HTTP on LAN-visible " + m_config.network.bindAddress + ":" + std::to_string(effectivePort) + ". Credentials and screen frames traverse the LAN unencrypted. Enable TLS for any pilot: run kms-certgen, then set KMS_SERVER_TLS=1 (or KMS_TLS_ENABLED=1) with KMS_SERVER_TLS_CERT/KEY.");
     }
 
-    // 5. Start UDP Beacon on port 5353 broadcasting server info and dbVersion
+    // 5. Start UDP Beacon on port 34567 broadcasting server info and dbVersion
     startBeacon();
 
+    // 5b. Start focus view reaper (stops expired / idle focus streams)
+    startFocusReaper();
+
+    // 6. Workstation agent is for student PCs. Do NOT auto-launch on server PC unless explicitly requested
+    const char* envAutoAgent = std::getenv("KMS_AUTO_LAUNCH_AGENT");
+    bool shouldAutoLaunchAgent = (envAutoAgent && (std::string(envAutoAgent) == "1" || std::string(envAutoAgent) == "true"));
+    if (shouldAutoLaunchAgent) {
+        std::string agentExe = core::PathManager::instance().getAgentExecutablePath();
+        if (fs::exists(agentExe)) {
+            std::string agentHost = m_config.network.bindAddress;
+            if (agentHost == "0.0.0.0" || agentHost.empty()) agentHost = "127.0.0.1";
+            std::string agentPort = std::to_string(effectivePort);
+#ifdef _WIN32
+            _putenv(("KMS_SERVER_HOST=" + agentHost).c_str());
+            _putenv(("KMS_SERVER_PORT=" + agentPort).c_str());
+            std::string agentDir = fs::path(agentExe).parent_path().string();
+            std::string quotedExe = "\"" + agentExe + "\"";
+            ShellExecuteA(nullptr, "open", quotedExe.c_str(), "--background", agentDir.c_str(), SW_HIDE);
+            KMS_LOG_INFO("Auto-started background Workstation Agent: " + agentExe);
+#else
+            setenv("KMS_SERVER_HOST", agentHost.c_str(), 1);
+            setenv("KMS_SERVER_PORT", agentPort.c_str(), 1);
+            std::string agentCmd = "\"" + agentExe + "\" --background &";
+            (void)std::system(agentCmd.c_str());
+            KMS_LOG_INFO("Auto-started background Workstation Agent: " + agentExe);
+#endif
+        }
+    }
+
+    // 7. Start periodic background offline sweep
+    services::DeviceRegistryService::instance().startPeriodicSweep(std::chrono::seconds(10));
     m_running = true;
 
     KMS_LOG_INFO("KMS Server is now running in headless mode. Use kms-console to connect.");
@@ -401,12 +520,20 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
 }
 
 int ServerApplication::run(int argc, char* argv[]) {
+    bool headless = false;
+    core::PathManager::instance().initializeEnvironment();
     config::ServerConfig cfg = config::ServerConfig::loadFromFileOrDefault(core::PathManager::instance().getServerConfigFilePath());
 
     for (int i = 1; i < argc; ++i) {
         std::string_view arg(argv[i]);
         if (arg == "--headless" || arg == "--no-gui") {
-            // Server is always headless; retain flag for backward compatibility
+            headless = true;
+        } else if (arg == "--production" || arg == "--prod") {
+#ifdef _WIN32
+            _putenv("KMS_ENV=production");
+#else
+            setenv("KMS_ENV", "production", 1);
+#endif
         } else if (arg == "--viewer" || arg == "--role=viewer" || arg == "-viewer") {
             cfg.role = "viewer";
         } else if (arg == "--role" && i + 1 < argc) {
@@ -437,6 +564,7 @@ int ServerApplication::run(int argc, char* argv[]) {
                     KMS_LOG_WARN("Invalid --port value '" + portStr + "'; keeping default " + std::to_string(cfg.network.httpPort));
                 } else {
                     cfg.network.httpPort = static_cast<uint16_t>(rawPort);
+                    cfg.explicitPort = static_cast<uint16_t>(rawPort);
                 }
             } catch (...) {
                 KMS_LOG_WARN("Invalid --port value '" + portStr + "'; keeping default " + std::to_string(cfg.network.httpPort));
@@ -468,15 +596,19 @@ int ServerApplication::run(int argc, char* argv[]) {
 }
 
 void ServerApplication::shutdown() {
+    stopFocusReaper();
     stopBeacon();
+    services::DeviceRegistryService::instance().stopPeriodicSweep();
     if (!m_running && !m_authorityLockHeld) return;
 
     m_running = false;
     if (m_httpServer && m_httpServer->isRunning()) {
         m_httpServer->stop();
     }
+    db::DatabaseManager::instance().disconnect();
     releaseAuthorityLock();
     KMS_LOG_INFO("KMS Server shutting down gracefully.");
 }
+
 
 } // namespace kms::server

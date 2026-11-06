@@ -44,6 +44,17 @@ AgentRegistrationService::AgentRegistrationService(std::string identityFilePath)
 }
 
 core::DeviceId AgentRegistrationService::loadOrCreatePermanentDeviceId() {
+    auto credStore = platform::PlatformFactory::createCredentialStore();
+
+    // 1. Try credential store first (secure storage)
+    if (credStore) {
+        auto secRes = credStore->retrieveSecret("agent_permanent_device_id");
+        if (secRes.isOk() && !secRes.value().empty()) {
+            KMS_LOG_INFO("Loaded permanent KMS Device ID from secure credential store: " + secRes.value());
+            return secRes.value();
+        }
+    }
+
     auto tryLoadFromFile = [](const std::string& path) -> std::string {
         if (path.empty()) return "";
         std::ifstream inFile(path);
@@ -61,14 +72,17 @@ core::DeviceId AgentRegistrationService::loadOrCreatePermanentDeviceId() {
         return "";
     };
 
-    // 1. Try reading from the primary identity file path
+    // 2. Try reading from the primary identity file path
     std::string existingId = tryLoadFromFile(m_identityFilePath);
     if (!existingId.empty()) {
         KMS_LOG_INFO("Loaded permanent KMS Device ID from vault: " + existingId);
+        if (credStore) {
+            (void)credStore->storeSecret("agent_permanent_device_id", existingId);
+        }
         return existingId;
     }
 
-    // 2. If primary path doesn't exist, check fallback path ONLY IF primary path is inaccessible/unwriteable
+    // 3. If primary path doesn't exist, check fallback path ONLY IF primary path is inaccessible/unwriteable
     std::string fallbackPath = (std::filesystem::path(core::PathManager::instance().getConfigDirectory()) / "device_identity.json").string();
     if (m_identityFilePath != fallbackPath) {
         bool primaryWritable = false;
@@ -87,13 +101,19 @@ core::DeviceId AgentRegistrationService::loadOrCreatePermanentDeviceId() {
             if (!existingId.empty()) {
                 KMS_LOG_INFO("Loaded permanent KMS Device ID from fallback vault: " + existingId);
                 m_identityFilePath = fallbackPath;
+                if (credStore) {
+                    (void)credStore->storeSecret("agent_permanent_device_id", existingId);
+                }
                 return existingId;
             }
         }
     }
 
-    // 3. Generate permanent cryptographic UUIDv4
+    // 4. Generate new permanent cryptographic UUIDv4
     std::string newId = core::Uuid::generateV4();
+    if (credStore) {
+        (void)credStore->storeSecret("agent_permanent_device_id", newId);
+    }
     bool saved = persistDeviceId(m_identityFilePath, newId);
     if (!saved && m_identityFilePath != fallbackPath) {
         KMS_LOG_WARN("Primary identity vault inaccessible; falling back to user configuration directory: " + fallbackPath);
@@ -110,9 +130,14 @@ bool AgentRegistrationService::persistDeviceId(const std::string& identityFilePa
     if (identityFilePath.empty() || deviceId.empty()) {
         return false;
     }
+    auto credStore = platform::PlatformFactory::createCredentialStore();
+    if (credStore) {
+        (void)credStore->storeSecret("agent_permanent_device_id", deviceId);
+    }
     core::json::Value val(core::json::Object{});
     val["deviceId"] = deviceId;
     val["created"] = true;
+
 
     try {
         if (auto p = std::filesystem::path(identityFilePath).parent_path(); !p.empty()) {
@@ -174,7 +199,21 @@ core::DeviceInfo AgentRegistrationService::collectDeviceInfo() {
         return m_deviceInfo;
     }
     {
-        m_deviceInfo.hostname = sysInfo->getHostname();
+        if (!m_customHostname.empty()) {
+            m_deviceInfo.hostname = m_customHostname;
+        } else {
+            m_deviceInfo.hostname = sysInfo->getHostname();
+        }
+        std::string cleanHost;
+        for (char ch : m_deviceInfo.hostname) {
+            if (std::isalnum(static_cast<unsigned char>(ch)) || ch == '-' || ch == '_' || ch == '.') {
+                cleanHost += ch;
+            } else if (ch == ' ' || ch == '\t') {
+                cleanHost += '-';
+            }
+        }
+        m_deviceInfo.hostname = cleanHost.empty() ? "Workstation" : cleanHost;
+
         m_deviceInfo.macAddresses.clear();
         for (const auto& rawMac : sysInfo->getMacAddresses()) {
             std::string norm = core::normalizeMac(rawMac);

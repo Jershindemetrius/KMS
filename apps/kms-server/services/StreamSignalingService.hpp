@@ -9,6 +9,7 @@
 #include <deque>
 #include <mutex>
 #include <optional>
+#include <set>
 
 namespace kms::server::services {
 
@@ -42,7 +43,9 @@ public:
         int width,
         int height,
         int bitrateKbps,
-        int latencyMs
+        int latencyMs,
+        const std::string& requestingUserId,
+        core::UserRole requestingRole
     );
 
     [[nodiscard]] std::optional<core::media::StreamSessionMetrics> getStreamMetrics(
@@ -95,6 +98,57 @@ public:
     // Cleanup
     void clearDeviceSession(const core::DeviceId& deviceId);
 
+    // ---- Focus mode (QOI-based single-student live view) ----
+    // Start focus for a device. Returns the focus session id.
+    // Enforces: one focus per faculty, global cap, authorization.
+    [[nodiscard]] core::Result<std::string> startFocus(
+        const core::DeviceId& deviceId,
+        const std::string& requestingUserId,
+        core::UserRole requestingRole,
+        int width,
+        int height,
+        int fps);
+
+    // Stop focus for a device.
+    [[nodiscard]] core::Result<void> stopFocus(
+        const core::DeviceId& deviceId,
+        const std::string& requestingUserId,
+        core::UserRole requestingRole);
+
+    // Query focus state for a device (console polling).
+    struct FocusState {
+        bool active{false};
+        std::string focusSessionId;
+        std::string facultyId;
+        int width{0};
+        int height{0};
+        int fps{0};
+        int64_t startedAtMs{0};
+        int64_t lastPolledMs{0};
+        int64_t maxDurationMs{0};
+    };
+    [[nodiscard]] std::optional<FocusState> getFocusState(
+        const core::DeviceId& deviceId,
+        const std::string& requestingUserId,
+        core::UserRole requestingRole);
+
+    // Record that the console polled for focus frames (used for idle-stop).
+    [[nodiscard]] core::Result<void> recordFocusPoll(
+        const core::DeviceId& deviceId,
+        const std::string& requestingUserId,
+        core::UserRole requestingRole);
+
+    // Stop all focus streams for a faculty (logout / session end).
+    void stopFocusForFaculty(const std::string& facultyId);
+
+    // Stop all focus streams (server shutdown / session end).
+    void stopAllFocus();
+
+    // Reap expired focus streams: stops any focus whose max duration elapsed
+    // or whose console has not polled within the idle stop window. Returns the
+    // list of device ids that were stopped. Call with no lock held.
+    std::vector<core::DeviceId> reapExpiredFocus();
+
 private:
     StreamSignalingService() = default;
 
@@ -118,8 +172,25 @@ private:
     mutable std::mutex m_mutex;
     std::map<core::DeviceId, DeviceStreamState> m_streams;
 
+    // Focus mode tracking: deviceId -> focus state, facultyId -> set of deviceIds
+    struct FocusStreamInfo {
+        std::string focusSessionId;
+        std::string facultyId;
+        int width{0};
+        int height{0};
+        int fps{0};
+        int64_t startedAtMs{0};
+        int64_t lastPolledMs{0};
+        int64_t maxDurationMs{0};
+    };
+    std::map<core::DeviceId, FocusStreamInfo> m_focusStreams;      // device -> focus
+    std::map<std::string, std::set<core::DeviceId>> m_facultyFocus; // faculty -> devices
+
     // Evict idle entries and enforce the entry cap. Call with m_mutex held.
     void pruneStaleSessionsLocked(int64_t nowMs);
+
+    // Reap expired focus streams. Call with m_mutex held.
+    std::vector<core::DeviceId> reapExpiredFocusLocked(int64_t nowMs, int64_t idleStopMs);
 };
 
 } // namespace kms::server::services

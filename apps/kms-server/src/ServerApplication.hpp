@@ -25,6 +25,9 @@ private:
     void releaseAuthorityLock();
     void startBeacon();
     void stopBeacon();
+    void startFocusReaper();
+    void stopFocusReaper();
+    void focusReaperLoop();
 
     std::atomic<bool> m_running{false};
     bool m_authorityLockHeld{false};
@@ -34,6 +37,8 @@ private:
     std::unique_ptr<http::HttpServer> m_httpServer;
     std::unique_ptr<std::thread> m_beaconThread;
     std::atomic<bool> m_beaconRunning{false};
+    std::unique_ptr<std::thread> m_focusReaperThread;
+    std::atomic<bool> m_focusReaperRunning{false};
 };
 
 } // namespace kms::server
