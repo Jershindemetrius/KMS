@@ -345,10 +345,10 @@ core::Result<void> ServerConfig::validate(bool isProduction) const {
             return core::Result<void>::err("Production mode requires TLS to be enabled (plaintext HTTP is forbidden)");
         }
         if (!fs::exists(network.tlsCertPath)) {
-            return core::Result<void>::err("Production TLS certificate file not found: " + network.tlsCertPath);
+            return core::Result<void>::err("Production TLS certificate file is missing: " + network.tlsCertPath);
         }
         if (!fs::exists(network.tlsKeyPath)) {
-            return core::Result<void>::err("Production TLS private key file not found: " + network.tlsKeyPath);
+            return core::Result<void>::err("Production TLS private key file is missing: " + network.tlsKeyPath);
         }
 #ifdef OPENSSL_FOUND
         // Validate that the certificate and key are loadable PEM files so that
@@ -410,10 +410,10 @@ core::Result<void> ServerConfig::validate(bool isProduction) const {
     } else {
         if (network.enableTls) {
             if (!fs::exists(network.tlsCertPath)) {
-                return core::Result<void>::err("TLS certificate file not found: " + network.tlsCertPath);
+                return core::Result<void>::err("TLS certificate file is missing: " + network.tlsCertPath);
             }
             if (!fs::exists(network.tlsKeyPath)) {
-                return core::Result<void>::err("TLS private key file not found: " + network.tlsKeyPath);
+                return core::Result<void>::err("TLS private key file is missing: " + network.tlsKeyPath);
             }
         }
     }
