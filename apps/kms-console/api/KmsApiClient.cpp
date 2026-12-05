@@ -4,6 +4,7 @@
 
 #define _CRT_SECURE_NO_WARNINGS
 #include "KmsApiClient.hpp"
+#include "core/common/Constants.hpp"
 #include "core/networking/SocketCompat.hpp"
 #include "core/networking/WinsockGuard.hpp"
 #include "core/serialization/JsonSerializer.hpp"
@@ -11,11 +12,15 @@
 #include <sstream>
 #include <cstring>
 #include <cstdlib>
+#include <cstdio>
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#ifndef _WIN32
 #include <fcntl.h>
 #include <cerrno>
+#include <sys/select.h>
+#endif
 #ifdef OPENSSL_FOUND
 #include <openssl/ssl.h>
 #include <openssl/err.h>
@@ -118,6 +123,9 @@ void KmsApiClient::setServerEndpoint(std::string host, uint16_t port) {
     }
     m_serverHost = host;
     m_serverPort = (port == 0) ? core::constants::DEFAULT_HTTP_PORT : port;
+    if (m_serverPort == 443 || m_serverPort == 8443) {
+        m_useTls = true;
+    }
 }
 
 void KmsApiClient::setTlsEnabled(bool enabled) {
@@ -160,6 +168,11 @@ std::string KmsApiClient::getAuthToken() const {
     return m_authToken;
 }
 
+void KmsApiClient::setAuthToken(const std::string& token) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_authToken = token;
+}
+
 bool KmsApiClient::isAuthenticated() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return !m_authToken.empty();
@@ -174,6 +187,19 @@ void KmsApiClient::clearAuth() {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_authToken.clear();
     m_currentUser = AuthModel{};
+    m_sessionExpired = false;
+}
+
+bool KmsApiClient::consumeSessionExpired() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    bool expired = m_sessionExpired;
+    m_sessionExpired = false;
+    return expired;
+}
+
+void KmsApiClient::setSessionExpiredCallback(SessionExpiredCallback cb) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_sessionExpiredCallback = std::move(cb);
 }
 
 static std::string extractErrorMessage(const KmsApiClient::HttpResponseRaw& r) {
@@ -246,7 +272,9 @@ static std::string dechunkBody(const std::string& raw) {
     return out;
 }
 
-KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, const std::string& path, const std::string& jsonBody) const {
+KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, const std::string& path,
+                                                     const std::string& jsonBody,
+                                                     const std::vector<std::pair<std::string, std::string>>& extraHeaders) const {
     HttpResponseRaw res;
     core::networking::WinsockGuard::ensureInitialized();
 
@@ -255,7 +283,7 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
     std::string token;
     bool useTls = false;
     std::string caPath;
-    bool allowSelfSigned = true;
+    bool allowSelfSigned = false;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         host = m_serverHost;
@@ -264,6 +292,55 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
         useTls = m_useTls;
         caPath = m_tlsCaPath;
         allowSelfSigned = m_allowSelfSigned;
+    }
+    // Upgrade-only: an operator TLS flag can enable TLS, never silently downgrade it.
+    if (!useTls) {
+        if (const char* e1 = std::getenv("KMS_SERVER_TLS")) {
+            std::string s(e1);
+            if (s == "1" || s == "true" || s == "TRUE" || s == "yes") useTls = true;
+        } else if (const char* e2 = std::getenv("KMS_TLS_ENABLED")) {
+            std::string s(e2);
+            if (s == "1" || s == "true" || s == "TRUE" || s == "yes") useTls = true;
+        }
+    }
+    if (caPath.empty()) {
+        if (const char* eca = std::getenv("KMS_TLS_CA")) {
+            if (eca && std::strlen(eca) > 0) caPath = eca;
+        }
+    }
+    if (!allowSelfSigned) {
+        if (const char* envInsecure = std::getenv("KMS_ALLOW_INSECURE_DEV")) {
+            bool devBypass = (std::strcmp(envInsecure, "1") == 0 || std::strcmp(envInsecure, "true") == 0);
+            if (devBypass) {
+                // Development-only bypass: never honored in production.
+                bool isProd = false;
+                if (const char* e = std::getenv("KMS_ENV")) {
+                    isProd = (std::strcmp(e, "production") == 0 || std::strcmp(e, "PRODUCTION") == 0);
+                }
+                if (!isProd) {
+                    allowSelfSigned = true;
+                }
+            }
+        }
+    }
+    // Production fail-closed: plaintext transport is never sent.
+    {
+        bool isProd = false;
+        if (const char* e = std::getenv("KMS_ENV")) {
+            isProd = (std::strcmp(e, "production") == 0 || std::strcmp(e, "PRODUCTION") == 0);
+        }
+        if (isProd && !useTls) {
+            res.statusCode = 0;
+            res.body = "Production mode requires TLS (plaintext HTTP forbidden). Set KMS_SERVER_TLS=1 / KMS_TLS_ENABLED=1 with a trusted CA.";
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                m_serverOnline = false;
+                m_lastConnectionError = res.body;
+            }
+            return res;
+        }
+        // Production ignores the dev bypass even if it slipped through.
+        if (isProd) allowSelfSigned = false;
     }
 
     if (host.empty()) {
@@ -303,55 +380,65 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
         sock = socket(ptr->ai_family, ptr->ai_socktype, ptr->ai_protocol);
         if (sock == INVALID_SOCK) continue;
 
-        // Enforce bounded connect timeout using non-blocking connect
+        // Enforce bounded non-blocking connect (3s)
+        bool connected = false;
 #ifdef _WIN32
         u_long nonblock = 1;
-        ioctlsocket(sock, FIONBIO, &nonblock);
-#else
-        int origFlags = fcntl(sock, F_GETFL, 0);
-        if (origFlags >= 0) {
-            fcntl(sock, F_SETFL, origFlags | O_NONBLOCK);
-        }
-#endif
-
-        int connRes = connect(sock, ptr->ai_addr, static_cast<int>(ptr->ai_addrlen));
-        bool connected = false;
-        if (connRes == 0) {
-            connected = true;
-        } else {
-#ifdef _WIN32
-            int err = WSAGetLastError();
-            if (err == WSAEWOULDBLOCK || err == WSAEINPROGRESS)
-#else
-            int err = errno;
-            if (err == EINPROGRESS)
-#endif
-            {
+        if (ioctlsocket(sock, FIONBIO, &nonblock) == 0) {
+            int rc = connect(sock, ptr->ai_addr, static_cast<int>(ptr->ai_addrlen));
+            if (rc == 0) {
+                connected = true;
+            } else if (WSAGetLastError() == WSAEWOULDBLOCK || WSAGetLastError() == WSAEINPROGRESS) {
                 fd_set wfds, efds;
                 FD_ZERO(&wfds);
-                FD_ZERO(&efds);
                 FD_SET(sock, &wfds);
+                FD_ZERO(&efds);
                 FD_SET(sock, &efds);
                 struct timeval tvConn;
-                tvConn.tv_sec = 2; // 2.0s bounded connect timeout
+                tvConn.tv_sec = 3;
                 tvConn.tv_usec = 0;
-                int sel = select(static_cast<int>(sock + 1), nullptr, &wfds, &efds, &tvConn);
-                if (sel > 0 && FD_ISSET(sock, &wfds) && !FD_ISSET(sock, &efds)) {
-                    int sockErr = 0;
-                    socklen_t len = sizeof(sockErr);
-                    if (getsockopt(sock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&sockErr), &len) == 0 && sockErr == 0) {
-                        connected = true;
+                if (select(0, nullptr, &wfds, &efds, &tvConn) > 0) {
+                    if (FD_ISSET(sock, &wfds) && !FD_ISSET(sock, &efds)) {
+                        int sockErr = 0;
+                        int len = sizeof(sockErr);
+                        getsockopt(sock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&sockErr), &len);
+                        connected = (sockErr == 0);
                     }
                 }
             }
+            nonblock = 0;
+            ioctlsocket(sock, FIONBIO, &nonblock);
+        } else if (connect(sock, ptr->ai_addr, static_cast<int>(ptr->ai_addrlen)) != SOCK_ERR) {
+            connected = true;
         }
-
-#ifdef _WIN32
-        nonblock = 0;
-        ioctlsocket(sock, FIONBIO, &nonblock);
 #else
-        if (origFlags >= 0) {
+        int origFlags = fcntl(sock, F_GETFL, 0);
+        bool nbOk = (origFlags >= 0) && (fcntl(sock, F_SETFL, origFlags | O_NONBLOCK) == 0);
+        if (nbOk) {
+            int rc = connect(sock, ptr->ai_addr, static_cast<int>(ptr->ai_addrlen));
+            if (rc == 0) {
+                connected = true;
+            } else if (errno == EINPROGRESS) {
+                fd_set wfds, efds;
+                FD_ZERO(&wfds);
+                FD_SET(sock, &wfds);
+                FD_ZERO(&efds);
+                FD_SET(sock, &efds);
+                struct timeval tvConn;
+                tvConn.tv_sec = 3;
+                tvConn.tv_usec = 0;
+                if (select(sock + 1, nullptr, &wfds, &efds, &tvConn) > 0) {
+                    if (FD_ISSET(sock, &wfds) && !FD_ISSET(sock, &efds)) {
+                        int sockErr = 0;
+                        socklen_t len = sizeof(sockErr);
+                        getsockopt(sock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&sockErr), &len);
+                        connected = (sockErr == 0);
+                    }
+                }
+            }
             fcntl(sock, F_SETFL, origFlags);
+        } else if (connect(sock, ptr->ai_addr, static_cast<int>(ptr->ai_addrlen)) != SOCK_ERR) {
+            connected = true;
         }
 #endif
 
@@ -496,8 +583,7 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
             }
 
             bool hostMatch = (X509_check_host(peerCert, resolveHost.c_str(), resolveHost.length(), 0, nullptr) == 1) ||
-                             (X509_check_ip_asc(peerCert, resolveHost.c_str(), 0) == 1) ||
-                             (resolveHost == "127.0.0.1" || resolveHost == "localhost");
+                             (X509_check_ip_asc(peerCert, resolveHost.c_str(), 0) == 1);
             X509_free(peerCert);
 
             if (!hostMatch) {
@@ -551,8 +637,20 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
     reqStream << method << " " << path << " HTTP/1.1\r\n";
     reqStream << "Host: " << host << ":" << port << "\r\n";
     reqStream << "User-Agent: KMS-NativeClient/1.0\r\n";
-    reqStream << "Accept: application/json\r\n";
+    bool acceptSet = false;
+    for (const auto& h : extraHeaders) {
+        if (h.first == "accept" || h.first == "Accept") {
+            reqStream << "Accept: " << h.second << "\r\n";
+            acceptSet = true;
+        }
+    }
+    if (!acceptSet) reqStream << "Accept: application/json\r\n";
     reqStream << "Connection: close\r\n";
+    for (const auto& h : extraHeaders) {
+        if (h.first != "accept" && h.first != "Accept") {
+            reqStream << h.first << ": " << h.second << "\r\n";
+        }
+    }
     if (!token.empty()) {
         reqStream << "Authorization: Bearer " << token << "\r\n";
     }
@@ -683,9 +781,22 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
 
     // Mark server as online on successful response
     if (res.statusCode > 0) {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        m_serverOnline = true;
-        m_lastConnectionError.clear();
+        SessionExpiredCallback onExpired;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_serverOnline = true;
+            m_lastConnectionError.clear();
+            // Phase 2 (KMS-D-005): a 401 answered to a token-bearing request means
+            // the session died server-side (expiry/revocation). Login failures
+            // without a token must never trigger session expiration.
+            if (res.statusCode == 401 && !token.empty()) {
+                m_sessionExpired = true;
+                onExpired = m_sessionExpiredCallback;
+            }
+        }
+        if (onExpired) {
+            onExpired();
+        }
     }
 
     return res;
@@ -724,16 +835,11 @@ core::Result<HealthModel> KmsApiClient::checkHealth() {
 }
 
 bool KmsApiClient::isServerOnline() const {
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        if (m_serverOnline) {
-            return true;
-        }
-        if (!m_lastConnectionError.empty()) {
-            return false;
-        }
-    }
-    (void)(const_cast<KmsApiClient*>(this))->checkHealth();
+    auto res = const_cast<KmsApiClient*>(this)->checkHealth();
+    return res.isOk();
+}
+
+bool KmsApiClient::wasServerOnline() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_serverOnline;
 }
@@ -758,9 +864,15 @@ core::Result<void> KmsApiClient::setupAdmin(const std::string& email, const std:
 }
 
 core::Result<AuthModel> KmsApiClient::login(const std::string& emailOrUser, const std::string& password) {
+    return login(emailOrUser, password, "", "");
+}
+
+core::Result<AuthModel> KmsApiClient::login(const std::string& emailOrUser, const std::string& password, const std::string& deviceId, const std::string& deviceToken) {
     core::json::Value body(core::json::Object{});
     body["email"] = emailOrUser;
     body["password"] = password;
+    if (!deviceId.empty()) body["deviceId"] = deviceId;
+    if (!deviceToken.empty()) body["deviceToken"] = deviceToken;
 
     auto r = request("POST", "/api/v1/auth/login", body.serialize());
     if (r.statusCode != 200) {
@@ -788,6 +900,7 @@ core::Result<AuthModel> KmsApiClient::login(const std::string& emailOrUser, cons
         std::lock_guard<std::mutex> lock(m_mutex);
         m_authToken = auth.token;
         m_currentUser = auth;
+        m_sessionExpired = false;
     }
 
     return core::Result<AuthModel>::ok(auth);
@@ -1248,6 +1361,9 @@ core::Result<UserModel> KmsApiClient::getUserById(const std::string& userId) {
     u.assignedClassName = json["assignedClassName"].asStringOr("");
     u.assignedClassId = json["assignedClassId"].asStringOr("");
     u.assignedDeviceId = json["assignedDeviceId"].asStringOr("");
+    // Phase 5: isActive was dropped here, so deactivation was invisible to
+    // the console (and every status pill read active).
+    u.isActive = json["isActive"].asBool(true);
     return core::Result<UserModel>::ok(u);
 }
 
@@ -1268,6 +1384,8 @@ core::Result<UserModel> KmsApiClient::getUserByEmail(const std::string& email) {
     u.assignedClassName = json["assignedClassName"].asStringOr("");
     u.assignedClassId = json["assignedClassId"].asStringOr("");
     u.assignedDeviceId = json["assignedDeviceId"].asStringOr("");
+    // Phase 5: see getUserById — isActive must round-trip.
+    u.isActive = json["isActive"].asBool(true);
     return core::Result<UserModel>::ok(u);
 }
 
@@ -1314,6 +1432,9 @@ core::Result<void> KmsApiClient::updateUser(const std::string& userId, const Use
     body["assignedDeviceId"] = user.assignedDeviceId;
     body["macAddress"] = user.macAddress;
     body["ipOrHostname"] = user.ipOrHostname;
+    // Phase 2: the admin console's disable/enable flows depend on this. It
+    // was silently dropped, so "disabled" students stayed active server-side.
+    body["isActive"] = user.isActive;
 
     auto r = request("PUT", "/api/v1/users/" + userId, body.serialize());
     return (r.statusCode == 200 || r.statusCode == 204) ? core::Result<void>::ok() : core::Result<void>::err("Failed to update user");
@@ -1338,10 +1459,56 @@ core::Result<void> KmsApiClient::changePasswordByEmail(const std::string& email,
 }
 
 core::Result<void> KmsApiClient::importUsersCsv(const std::string& csvContent) {
+    auto r = importUsersCsvSummary(csvContent);
+    return r.isOk() ? core::Result<void>::ok() : core::Result<void>::err(r.error());
+}
+
+core::Result<CsvImportSummaryModel> KmsApiClient::importUsersCsvSummary(const std::string& csvContent) {
     core::json::Value body(core::json::Object{});
     body["csv"] = csvContent;
     auto r = request("POST", "/api/v1/users/import", body.serialize());
-    return (r.statusCode == 200 || r.statusCode == 201) ? core::Result<void>::ok() : core::Result<void>::err("Failed to import CSV");
+    if (r.statusCode != 200 && r.statusCode != 201) {
+        return core::Result<CsvImportSummaryModel>::err(extractErrorMessage(r));
+    }
+    CsvImportSummaryModel summary;
+    auto json = core::json::Value::parse(r.body);
+    if (json.isObject()) {
+        // Phase 5: accept both the GUI schema (imported/failed) and the
+        // legacy bulk keys (importedCount/failedCount).
+        summary.imported = json["imported"].asInt(json["importedCount"].asInt(0));
+        summary.failed = json["failed"].asInt(json["failedCount"].asInt(0));
+    }
+    return core::Result<CsvImportSummaryModel>::ok(summary);
+}
+
+core::Result<void> KmsApiClient::importFacultyCsv(const std::string& filePath) {
+    auto r = importFacultyCsvSummary(filePath);
+    return r.isOk() ? core::Result<void>::ok() : core::Result<void>::err(r.error());
+}
+
+core::Result<CsvImportSummaryModel> KmsApiClient::importFacultyCsvSummary(const std::string& filePath) {
+    std::ifstream file(filePath);
+    if (!file.is_open()) {
+        return core::Result<CsvImportSummaryModel>::err("Cannot open faculty CSV file");
+    }
+    std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    file.close();
+    return importUsersCsvSummary(content);
+}
+
+core::Result<void> KmsApiClient::importStudentsCsv(const std::string& filePath) {
+    auto r = importStudentsCsvSummary(filePath);
+    return r.isOk() ? core::Result<void>::ok() : core::Result<void>::err(r.error());
+}
+
+core::Result<CsvImportSummaryModel> KmsApiClient::importStudentsCsvSummary(const std::string& filePath) {
+    std::ifstream file(filePath);
+    if (!file.is_open()) {
+        return core::Result<CsvImportSummaryModel>::err("Cannot open student CSV file");
+    }
+    std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    file.close();
+    return importUsersCsvSummary(content);
 }
 
 core::Result<std::vector<ClassModel>> KmsApiClient::fetchClasses() {
@@ -1708,13 +1875,37 @@ core::Result<void> KmsApiClient::configureActiveTiming(const std::string& course
 }
 
 core::Result<std::vector<AuditModel>> KmsApiClient::fetchAuditLogs(size_t limit) {
-    auto r = request("GET", "/api/v1/audit?limit=" + std::to_string(limit));
+    return fetchAuditLogsFiltered(limit, "");
+}
+
+core::Result<std::vector<AuditModel>> KmsApiClient::fetchAuditLogsFiltered(size_t limit, const std::string& search) {
+    std::string path = "/api/v1/audit?limit=" + std::to_string(limit);
+    if (!search.empty()) {
+        std::string encoded;
+        for (unsigned char c : search) {
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                c == '-' || c == '_' || c == '.' || c == '~') {
+                encoded.push_back(static_cast<char>(c));
+            } else if (c == ' ') {
+                encoded += "%20";
+            } else {
+                char buf[4];
+                std::snprintf(buf, sizeof(buf), "%%%02X", c);
+                encoded += buf;
+            }
+        }
+        path += "&search=" + encoded;
+    }
+    auto r = request("GET", path);
     if (r.statusCode != 200) {
         return core::Result<std::vector<AuditModel>>::err("Failed to fetch audit logs");
     }
     auto json = core::json::Value::parse(r.body);
     core::json::Array items;
-    if (json.isObject() && json.hasKey("logs") && json["logs"].isArray()) {
+    // Phase 5: server sends "auditLogs" (legacy "logs" accepted too).
+    if (json.isObject() && json.hasKey("auditLogs") && json["auditLogs"].isArray()) {
+        items = json["auditLogs"].asArray();
+    } else if (json.isObject() && json.hasKey("logs") && json["logs"].isArray()) {
         items = json["logs"].asArray();
     } else if (json.isArray()) {
         items = json.asArray();
@@ -1725,12 +1916,14 @@ core::Result<std::vector<AuditModel>> KmsApiClient::fetchAuditLogs(size_t limit)
         AuditModel a;
         a.eventId = item["eventId"].asStringOr("");
         a.timestamp = item["timestamp"].asStringOr("");
-        a.userId = item["userId"].asStringOr("");
-        a.role = item["role"].asStringOr("");
+        // Phase 5: server stamps actorId/actorRole/outcome (legacy
+        // userId/role/status accepted too).
+        a.userId = item["actorId"].asStringOr(item["userId"].asStringOr(""));
+        a.role = item["actorRole"].asStringOr(item["role"].asStringOr(""));
         a.action = item["action"].asStringOr("");
-        a.status = item["status"].asStringOr("");
-        a.details = item["details"].asStringOr("");
-        a.clientIp = item["clientIp"].asStringOr("");
+        a.status = item["outcome"].asStringOr(item["status"].asStringOr(""));
+        a.details = item["details"].asStringOr(item["targetDeviceId"].asStringOr(""));
+        a.clientIp = item["ipAddress"].asStringOr(item["clientIp"].asStringOr(""));
         list.push_back(a);
     }
     return core::Result<std::vector<AuditModel>>::ok(list);
@@ -1751,26 +1944,6 @@ core::Result<void> KmsApiClient::recordEvent(const std::string& userId, core::Us
     body["clientIp"] = clientIp;
     auto r = request("POST", "/api/v1/audit/events", body.serialize());
     return (r.statusCode == 200 || r.statusCode == 201) ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
-}
-
-core::Result<void> KmsApiClient::importFacultyCsv(const std::string& filePath) {
-    std::ifstream file(filePath);
-    if (!file.is_open()) {
-        return core::Result<void>::err("Cannot open faculty CSV file");
-    }
-    std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    file.close();
-    return importUsersCsv(content);
-}
-
-core::Result<void> KmsApiClient::importStudentsCsv(const std::string& filePath) {
-    std::ifstream file(filePath);
-    if (!file.is_open()) {
-        return core::Result<void>::err("Cannot open student CSV file");
-    }
-    std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    file.close();
-    return importUsersCsv(content);
 }
 
 core::Result<void> KmsApiClient::remoteLockAll() {
@@ -1803,6 +1976,9 @@ core::Result<void> KmsApiClient::remotePowerAction(const std::string& action, co
     core::json::Value body(core::json::Object{});
     body["action"] = action;
     if (!target.empty()) body["target"] = target;
+    // Phase 9: the server rejects high-impact power commands without explicit
+    // confirmation. The console only calls this after its modal YES dialog.
+    body["confirm"] = true;
     auto r = request("POST", "/api/v1/remote/power", body.serialize());
     return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
 }
@@ -1812,6 +1988,11 @@ core::Result<void> KmsApiClient::remoteEnforceRules(const PolicyModel& rules) {
     body["lockScreens"] = rules.lockScreens;
     body["blockUsb"] = rules.blockUsb;
     body["restrictInternet"] = rules.restrictInternet;
+    // Phase 2 (KMS-D-016): fields the server actually applies to session policy.
+    body["blockClipboard"] = rules.blockClipboard;
+    body["blockAppSwitching"] = rules.blockAppSwitching;
+    body["screenMonitoring"] = rules.screenMonitoring;
+    if (!rules.classId.empty()) body["classId"] = rules.classId;
     core::json::Value allowArr(core::json::Array{});
     for (const auto& d : rules.allowedDomains) allowArr.push_back(core::json::Value(d));
     core::json::Value blockArr(core::json::Array{});
@@ -1820,6 +2001,38 @@ core::Result<void> KmsApiClient::remoteEnforceRules(const PolicyModel& rules) {
     body["blockedApps"] = blockArr;
     auto r = request("POST", "/api/v1/remote/enforce-rules", body.serialize());
     return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
+}
+
+core::Result<void> KmsApiClient::remoteBroadcast(const std::string& title, const std::string& content) {
+    core::json::Value body(core::json::Object{});
+    body["title"] = title;
+    body["content"] = content;
+    auto r = request("POST", "/api/v1/remote/broadcast", body.serialize());
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
+}
+
+core::Result<StudentActiveSessionModel> KmsApiClient::fetchStudentActiveSession() {
+    auto r = request("GET", "/api/v1/student/active-session");
+    if (r.statusCode != 200) {
+        return core::Result<StudentActiveSessionModel>::err(extractErrorMessage(r));
+    }
+    auto json = core::json::Value::parse(r.body);
+    StudentActiveSessionModel info;
+    info.active = json["active"].asBool(false);
+    if (!info.active) return core::Result<StudentActiveSessionModel>::ok(info);
+    info.sessionId = json["sessionId"].asStringOr("");
+    info.title = json["title"].asStringOr("");
+    info.classId = json["classId"].asStringOr("");
+    info.facultyName = json["facultyName"].asStringOr("");
+    info.startTime = json["startTime"].asStringOr("");
+    if (json.hasKey("policy") && json["policy"].isObject()) {
+        const auto& p = json["policy"];
+        info.screenMonitoring = p["screenMonitoring"].asBool(true);
+        info.remoteControl = p["remoteControl"].asBool(false);
+        info.blockClipboard = p["blockClipboard"].asBool(false);
+        info.blockAppSwitching = p["blockAppSwitching"].asBool(false);
+    }
+    return core::Result<StudentActiveSessionModel>::ok(info);
 }
 
 static int clampNorm(int v) {
@@ -1932,7 +2145,8 @@ core::Result<void> KmsApiClient::lowerHandRaise(const std::string& userId) {
     return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err(extractErrorMessage(r));
 }
 
-KmsApiClient::ScreenFrameResult KmsApiClient::fetchScreenFrame(const std::string& macOrId, bool thumb, int64_t sinceMs) {
+KmsApiClient::ScreenFrameResult KmsApiClient::fetchScreenFrame(const std::string& macOrId, bool thumb,
+                                                                 int64_t sinceMs, bool wantQoi) {
     ScreenFrameResult result;
     const auto hexDigits = std::count_if(macOrId.begin(), macOrId.end(), [](unsigned char c) {
         return std::isxdigit(c) != 0;
@@ -1947,7 +2161,11 @@ KmsApiClient::ScreenFrameResult KmsApiClient::fetchScreenFrame(const std::string
     if (thumb) path += "?thumb=true";
     if (sinceMs > 0) path += (thumb ? "&" : "?") + std::string("sinceMs=") + std::to_string(sinceMs);
 
-    auto r = request("GET", path);
+    std::vector<std::pair<std::string, std::string>> extraHeaders;
+    if (wantQoi) {
+        extraHeaders.emplace_back("Accept", "image/qoi");
+    }
+    auto r = request("GET", path, "", extraHeaders);
     result.statusCode = r.statusCode;
     
     if (r.statusCode == 200 || r.statusCode == 304) {
@@ -1977,6 +2195,22 @@ KmsApiClient::ScreenFrameResult KmsApiClient::fetchScreenFrame(const std::string
                 std::memcpy(&h, &result.data[22], 4);
                 if (w > 0) result.width = w;
                 if (h > 0) result.height = std::abs(h);
+            }
+            // QOI header dimension extraction fallback if headers missing/zero
+            else if ((result.width <= 0 || result.height <= 0) && result.data.size() >= 14 &&
+                     result.data[0] == 'q' && result.data[1] == 'o' && result.data[2] == 'i' && result.data[3] == 'f') {
+                int32_t w = (static_cast<int32_t>(result.data[4]) << 24) |
+                            (static_cast<int32_t>(result.data[5]) << 16) |
+                            (static_cast<int32_t>(result.data[6]) << 8)  |
+                             static_cast<int32_t>(result.data[7]);
+                int32_t h = (static_cast<int32_t>(result.data[8]) << 24) |
+                            (static_cast<int32_t>(result.data[9]) << 16) |
+                            (static_cast<int32_t>(result.data[10]) << 8) |
+                             static_cast<int32_t>(result.data[11]);
+                if (w > 0 && h > 0) {
+                    result.width = w;
+                    result.height = h;
+                }
             }
         }
     }
@@ -2095,6 +2329,47 @@ core::Result<core::media::StreamSessionMetrics> KmsApiClient::fetchStreamStatus(
     m.latencyMs = json["latencyMs"].asInt(45);
     m.lastFrameTimestampMs = json["lastFrameTimestampMs"].asInt64(0);
     return m;
+}
+
+core::Result<KmsApiClient::FocusState> KmsApiClient::startFocus(
+    const std::string& deviceId, int width, int height, int fps) {
+    core::json::Value body(core::json::Object{});
+    body["width"] = width;
+    body["height"] = height;
+    body["fps"] = fps;
+    auto r = request("POST", "/api/v1/devices/" + urlEncodePathSegment(deviceId) + "/focus/start", body.serialize());
+    if (r.statusCode != 200) return core::Result<FocusState>::err("Failed to start focus: " + r.body);
+    auto json = core::json::Value::parse(r.body);
+    FocusState fs;
+    fs.active = true;
+    fs.focusSessionId = json["focusSessionId"].asStringOr("");
+    fs.width = json["width"].asInt(width);
+    fs.height = json["height"].asInt(height);
+    fs.fps = json["fps"].asInt(fps);
+    return fs;
+}
+
+core::Result<void> KmsApiClient::stopFocus(const std::string& deviceId) {
+    auto r = request("POST", "/api/v1/devices/" + urlEncodePathSegment(deviceId) + "/focus/stop");
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to stop focus: " + r.body);
+}
+
+core::Result<KmsApiClient::FocusState> KmsApiClient::getFocusState(const std::string& deviceId) {
+    auto r = request("GET", "/api/v1/devices/" + urlEncodePathSegment(deviceId) + "/focus/state");
+    if (r.statusCode != 200) return core::Result<FocusState>::err("Failed to get focus state: " + r.body);
+    auto json = core::json::Value::parse(r.body);
+    FocusState fs;
+    fs.active = json["active"].asBool(false);
+    fs.focusSessionId = json["focusSessionId"].asStringOr("");
+    fs.width = json["width"].asInt(core::constants::FOCUS_WIDTH_DEFAULT);
+    fs.height = json["height"].asInt(core::constants::FOCUS_HEIGHT_DEFAULT);
+    fs.fps = json["fps"].asInt(core::constants::FOCUS_FPS_DEFAULT);
+    return fs;
+}
+
+core::Result<void> KmsApiClient::recordFocusPoll(const std::string& deviceId) {
+    auto r = request("POST", "/api/v1/devices/" + urlEncodePathSegment(deviceId) + "/focus/poll");
+    return r.statusCode == 200 ? core::Result<void>::ok() : core::Result<void>::err("Failed to record focus poll: " + r.body);
 }
 
 } // namespace kms::console::api

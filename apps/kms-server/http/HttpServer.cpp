@@ -58,7 +58,10 @@ core::Result<void> HttpServer::start() {
                 SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
                 KMS_LOG_INFO("HttpServer: Mutual TLS (mTLS) enabled with CA cert: " + caPath);
             } else {
-                KMS_LOG_WARN("HttpServer: Failed to load TLS CA file from: " + caPath);
+                // Fail closed: an explicitly configured CA that cannot be loaded must
+                // abort startup rather than silently drop mutual-TLS verification.
+                SSL_CTX_free(ctx);
+                return core::Result<void>::err("Failed to load TLS CA file: " + caPath);
             }
         }
 
@@ -109,6 +112,14 @@ core::Result<void> HttpServer::start() {
     if (bind(listenSock, reinterpret_cast<sockaddr*>(&serverAddr), sizeof(serverAddr)) == SOCK_ERR) {
         CLOSE_SOCK(listenSock);
         return core::Result<void>::err("Failed to bind socket to " + m_bindAddress + ":" + std::to_string(m_port));
+    }
+
+    if (m_port == 0) {
+        sockaddr_in boundAddr{};
+        socklen_t len = sizeof(boundAddr);
+        if (getsockname(listenSock, reinterpret_cast<sockaddr*>(&boundAddr), &len) == 0) {
+            m_port = ntohs(boundAddr.sin_port);
+        }
     }
 
     if (listen(listenSock, SOMAXCONN) == SOCK_ERR) {
@@ -304,6 +315,13 @@ void HttpServer::serverLoop() {
             }
 
             if (!capacityAcquired) {
+                if (m_enableTls) {
+                    // Never emit plaintext bytes on a TLS listener (not even a 503):
+                    // clients would see raw HTTP on an encrypted port.
+                    KMS_LOG_WARN("TLS listener at capacity: closing connection without sending plaintext");
+                    CLOSE_SOCK(clientSock);
+                    continue;
+                }
                 const char* busyResp = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 28\r\n\r\nServer Busy: Max Load Exceeded";
                 send(clientSock, busyResp, static_cast<int>(strlen(busyResp)), 0);
                 CLOSE_SOCK(clientSock);
@@ -313,8 +331,40 @@ void HttpServer::serverLoop() {
             auto finishedFlag = std::make_shared<std::atomic<bool>>(false);
             uintptr_t sockHandle = static_cast<uintptr_t>(clientSock);
 
+            // BUG-008: Check worker thread queue backpressure and perform periodic cleanup
             {
                 std::lock_guard<std::mutex> lock(m_clientMutex);
+                
+                // Periodic cleanup of finished workers (every 10 connections)
+                static std::atomic<int> connectionCount(0);
+                if (++connectionCount % 10 == 0) {
+                    // Remove finished workers from the queue
+                    for (auto it = m_clientWorkers.begin(); it != m_clientWorkers.end(); ) {
+                        if (it->thread.joinable() && it->done && *it->done) {
+                            it->thread.join();
+                            it = m_clientWorkers.erase(it);
+                        } else {
+                            ++it;
+                        }
+                    }
+                }
+                
+                // Watermark check: reject if worker queue is backing up beyond capacity
+                size_t workerCount = m_clientWorkers.size();
+                if (workerCount > static_cast<size_t>(core::constants::MAX_CONCURRENT_HTTP_CLIENTS) * 1.5) {
+                    if (m_enableTls) {
+                        KMS_LOG_WARN("Worker queue oversubscribed (" + std::to_string(workerCount) + "); closing without response");
+                        m_activeClients--;
+                        CLOSE_SOCK(clientSock);
+                        continue;
+                    }
+                    const char* overloadResp = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n";
+                    send(clientSock, overloadResp, static_cast<int>(strlen(overloadResp)), 0);
+                    m_activeClients--;
+                    CLOSE_SOCK(clientSock);
+                    continue;
+                }
+                
                 m_activeSockets.push_back(sockHandle);
                 m_clientWorkers.push_back(ClientWorker{
                     std::thread([this, sockHandle, ipStr = std::string(clientIp), finishedFlag]() {
@@ -362,16 +412,33 @@ static std::string urlDecode(std::string_view in) {
 void HttpServer::handleClient(uintptr_t clientSocket, std::string clientIp) {
     socket_t sock = static_cast<socket_t>(clientSocket);
 
+    // Fail closed (defense in depth): a TLS listener must never fall back to
+    // plaintext recv/send when the SSL context is missing. start() guarantees
+    // a context, so this branch indicates a serious internal error.
+    if (m_enableTls && m_sslCtx == nullptr) {
+        KMS_LOG_ERROR("TLS is enabled but no SSL context exists for peer " + clientIp + " (socket " + std::to_string(clientSocket) + "); closing without reading or writing");
+        CLOSE_SOCK(sock);
+        return;
+    }
+
 #ifdef OPENSSL_FOUND
     SSL* ssl = nullptr;
     if (m_enableTls && m_sslCtx != nullptr) {
         ssl = SSL_new(static_cast<SSL_CTX*>(m_sslCtx));
         if (!ssl) {
+            KMS_LOG_WARN("TLS handshake failed for peer " + clientIp + " (socket " + std::to_string(clientSocket) + "): SSL_new failed");
             CLOSE_SOCK(sock);
             return;
         }
         SSL_set_fd(ssl, static_cast<int>(sock));
         if (SSL_accept(ssl) <= 0) {
+            unsigned long errQueue = ERR_get_error();
+            char errBuf[256] = {0};
+            if (errQueue != 0) {
+                ERR_error_string_n(errQueue, errBuf, sizeof(errBuf));
+            }
+            KMS_LOG_WARN("TLS handshake failed for peer " + clientIp + " (socket " + std::to_string(clientSocket) + "): " +
+                         (errQueue != 0 ? std::string(errBuf) : std::string("no OpenSSL error queued")));
             SSL_free(ssl);
             CLOSE_SOCK(sock);
             return;

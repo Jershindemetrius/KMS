@@ -2,6 +2,7 @@
 #include "core/logging/Logger.hpp"
 #include <chrono>
 #include <cstdlib>
+#include <future>
 #include <sstream>
 #include <fstream>
 #include <algorithm>
@@ -62,9 +63,9 @@ core::Result<void> LinuxScreenCapture::startCapture(int targetFps, int targetWid
 
     if (m_isCapturing) stopCapture();
 
-    m_targetFps.store((targetFps > 0) ? targetFps : 2);
-    m_targetWidth.store((targetWidth > 0) ? targetWidth : 1280);
-    m_targetHeight.store((targetHeight > 0) ? targetHeight : 720);
+    m_targetFps.store((targetFps < 1) ? 1 : ((targetFps > 30) ? 30 : targetFps));
+    m_targetWidth.store((targetWidth < 160) ? 160 : ((targetWidth > 1920) ? 1920 : targetWidth));
+    m_targetHeight.store((targetHeight < 144) ? 144 : ((targetHeight > 1080) ? 1080 : targetHeight));
     m_stopRequested = false;
     m_isCapturing = true;
 
@@ -79,7 +80,14 @@ void LinuxScreenCapture::stopCapture() {
     m_stopRequested = true;
     m_isCapturing = false;
     if (m_workerThread.joinable()) {
-        m_workerThread.join();
+        // Bounded join: the worker sleeps in short interruptible slices (see
+        // captureWorker), so it exits promptly. Never hang teardown forever
+        // on a wedged X server round-trip.
+        auto joinFuture = std::async(std::launch::async, [this]() { m_workerThread.join(); });
+        if (joinFuture.wait_for(std::chrono::seconds(5)) == std::future_status::timeout) {
+            m_workerThread.detach();
+            core::Logger::instance().warn("LinuxScreenCapture worker did not exit within 5s; detached to avoid hanging shutdown");
+        }
     }
 }
 
@@ -167,7 +175,14 @@ void LinuxScreenCapture::captureWorker() {
 
         auto elapsed = duration_cast<milliseconds>(steady_clock::now() - startTime);
         if (elapsed < frameInterval) {
-            std::this_thread::sleep_for(frameInterval - elapsed);
+            // Interruptible sleep: wake every 50ms so stopCapture() takes
+            // effect promptly even at 1 FPS (1000ms frame interval).
+            auto remaining = frameInterval - elapsed;
+            while (remaining > milliseconds(0) && !m_stopRequested) {
+                auto slice = (remaining > milliseconds(50)) ? milliseconds(50) : remaining;
+                std::this_thread::sleep_for(slice);
+                remaining -= slice;
+            }
         }
     }
 
@@ -491,6 +506,9 @@ core::Result<void> LinuxAppRestriction::clearRestrictions() {
     if (m_workerThread.joinable()) {
         m_workerThread.join();
     }
+#ifdef HAVE_X11
+    x11UngrabKeys(m_x11Display);
+#endif
     std::lock_guard<std::mutex> lock(m_mutex);
     m_blockedApps.clear();
     m_allowedApps.clear();
@@ -498,9 +516,92 @@ core::Result<void> LinuxAppRestriction::clearRestrictions() {
     return core::Result<void>::ok();
 }
 
+bool LinuxAppRestriction::administratorOverrideRelease() {
+    bool wasActive = m_isActive.load();
+    if (wasActive) {
+        m_stopRequested = true;
+        m_isActive = false;
+        if (m_workerThread.joinable()) {
+            m_workerThread.join();
+        }
+#ifdef HAVE_X11
+        x11UngrabKeys(m_x11Display);
+#endif
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_blockedApps.clear();
+        m_allowedApps.clear();
+        m_blockAppSwitching = false;
+        core::Logger::instance().warn("Administrator override: all application restrictions forcefully released.");
+    }
+    return wasActive;
+}
+
 bool LinuxAppRestriction::isRestrictionActive() const noexcept { return m_isActive; }
 
+void LinuxAppRestriction::x11GrabKeys(Display* dpy) {
+#ifdef HAVE_X11
+    if (!dpy || m_x11KeysGrabbed) return;
+    
+    // Grab Alt+Tab (Mod1+Tab), Super/Win key, Alt+Esc, Ctrl+Esc
+    Window root = DefaultRootWindow(dpy);
+    
+    // Grab Alt+Tab (Mod1Mask + XK_Tab)
+    XGrabKey(dpy, XKeysymToKeycode(dpy, XK_Tab), Mod1Mask, root, True, GrabModeAsync, GrabModeAsync);
+    // Grab Alt+Esc (Mod1Mask + XK_Escape)
+    XGrabKey(dpy, XKeysymToKeycode(dpy, XK_Escape), Mod1Mask, root, True, GrabModeAsync, GrabModeAsync);
+    // Grab Ctrl+Esc (ControlMask + XK_Escape)
+    XGrabKey(dpy, XKeysymToKeycode(dpy, XK_Escape), ControlMask, root, True, GrabModeAsync, GrabModeAsync);
+    // Grab Super/Win key (Mod4Mask) - both left and right
+    XGrabKey(dpy, XKeysymToKeycode(dpy, XK_Super_L), Mod4Mask, root, True, GrabModeAsync, GrabModeAsync);
+    XGrabKey(dpy, XKeysymToKeycode(dpy, XK_Super_R), Mod4Mask, root, True, GrabModeAsync, GrabModeAsync);
+    
+    XSync(dpy, False);
+    m_x11KeysGrabbed = true;
+    core::Logger::instance().info("X11 keys grabbed for app switching restriction (Alt+Tab, Super, Alt+Esc, Ctrl+Esc).");
+#endif
+}
+
+void LinuxAppRestriction::x11UngrabKeys(Display* dpy) {
+#ifdef HAVE_X11
+    if (!dpy || !m_x11KeysGrabbed) return;
+    
+    Window root = DefaultRootWindow(dpy);
+    XUngrabKey(dpy, XKeysymToKeycode(dpy, XK_Tab), Mod1Mask, root);
+    XUngrabKey(dpy, XKeysymToKeycode(dpy, XK_Escape), Mod1Mask, root);
+    XUngrabKey(dpy, XKeysymToKeycode(dpy, XK_Escape), ControlMask, root);
+    XUngrabKey(dpy, XKeysymToKeycode(dpy, XK_Super_L), Mod4Mask, root);
+    XUngrabKey(dpy, XKeysymToKeycode(dpy, XK_Super_R), Mod4Mask, root);
+    
+    XSync(dpy, False);
+    m_x11KeysGrabbed = false;
+    core::Logger::instance().info("X11 keys ungrabbed for app switching restriction.");
+#endif
+}
+
 void LinuxAppRestriction::monitorWorker() {
+    // Check for Wayland at startup
+    bool isWayland = false;
+    const char* xdgSessionType = std::getenv("XDG_SESSION_TYPE");
+    if (xdgSessionType && std::string(xdgSessionType) == "wayland") isWayland = true;
+    const char* waylandDisplay = std::getenv("WAYLAND_DISPLAY");
+    if (waylandDisplay && waylandDisplay[0] != '\0') isWayland = true;
+    
+    if (isWayland && m_blockAppSwitching) {
+        core::Logger::instance().warn("App switching restriction requested but running on Wayland - X11 key grabs not available. Process monitoring still active.");
+    }
+
+    // Initialize X11 connection if needed for key grabbing
+    if (m_blockAppSwitching && !isWayland) {
+#ifdef HAVE_X11
+        m_x11Display = XOpenDisplay(nullptr);
+        if (m_x11Display) {
+            x11GrabKeys(m_x11Display);
+        } else {
+            core::Logger::instance().warn("Could not open X11 display for key grabbing - app switching keys not blocked.");
+        }
+#endif
+    }
+
     while (!m_stopRequested) {
 #if defined(__linux__) && !defined(__APPLE__)
         DIR* procDir = opendir("/proc");
@@ -536,6 +637,22 @@ void LinuxAppRestriction::monitorWorker() {
                             while (!procName.empty() && (procName.back() == '\r' || procName.back() == '\n')) {
                                 procName.pop_back();
                             }
+
+                            // Protected system processes - never kill
+                            static const std::vector<std::string> protectedProcs = {
+                                "systemd", "init", "bash", "sh", "kms-agent", "sshd",
+                                "Xorg", "wayland", "gnome-shell", "dbus-daemon", "systemd-journal",
+                                "login", "getty", "udevd", "systemd-logind", "polkitd",
+                                "NetworkManager", "ModemManager", "chronyd", "rsyslogd"
+                            };
+                            bool isProtected = false;
+                            for (const auto& p : protectedProcs) {
+                                if (core::iequals(procName, p)) {
+                                    isProtected = true;
+                                    break;
+                                }
+                            }
+                            if (isProtected) continue;
 
                             bool shouldKill = false;
                             // Exact case-insensitive match for blocked apps
@@ -597,6 +714,15 @@ void LinuxAppRestriction::monitorWorker() {
 #endif
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
     }
+    
+    // Cleanup X11 on exit
+#ifdef HAVE_X11
+    x11UngrabKeys(m_x11Display);
+    if (m_x11Display) {
+        XCloseDisplay(m_x11Display);
+        m_x11Display = nullptr;
+    }
+#endif
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -817,6 +943,18 @@ bool LinuxProcessManager::isProcessRunning(std::string_view processName) {
 // -------------------------------------------------------------------------------------------------
 // 7. Permissions
 // -------------------------------------------------------------------------------------------------
+
+namespace {
+bool isWaylandSession() {
+    // Check common Wayland environment variables
+    const char* xdgSessionType = std::getenv("XDG_SESSION_TYPE");
+    if (xdgSessionType && std::string(xdgSessionType) == "wayland") return true;
+    const char* waylandDisplay = std::getenv("WAYLAND_DISPLAY");
+    if (waylandDisplay && waylandDisplay[0] != '\0') return true;
+    return false;
+}
+} // anonymous namespace
+
 bool LinuxPermissions::hasScreenRecordingPermission() {
 #if defined(__linux__) && !defined(__APPLE__)
 #ifdef HAVE_X11
@@ -826,6 +964,8 @@ bool LinuxPermissions::hasScreenRecordingPermission() {
         return true;
     }
 #endif
+    // On Wayland, screen recording requires PipeWire portal (xdg-desktop-portal)
+    // which cannot be probed without user interaction. Report false with context.
     return false;
 #else
     return false;
@@ -843,6 +983,7 @@ bool LinuxPermissions::hasAccessibilityPermission() {
         if (hasXTest) return true;
     }
 #endif
+    // /dev/uinput works for input injection if accessible (typically requires root or udev rules)
     return (access("/dev/uinput", W_OK) == 0);
 #else
     return false;
@@ -858,10 +999,67 @@ bool LinuxPermissions::isRunningAsAdministrator() {
 }
 
 core::Result<void> LinuxPermissions::requestPermissions() {
-    if (isRunningAsAdministrator()) {
-        return core::Result<void>::ok();
+#if defined(__linux__) && !defined(__APPLE__)
+    std::vector<std::string> missing;
+    bool isAdmin = isRunningAsAdministrator();
+
+    // Check screen recording
+    bool hasScreen = false;
+#ifdef HAVE_X11
+    Display* dpy = XOpenDisplay(nullptr);
+    if (dpy) {
+        hasScreen = true;
+        XCloseDisplay(dpy);
     }
-    return core::Result<void>::err("Root privileges required to manage workstation policies and input devices");
+#endif
+    if (!hasScreen) {
+        if (isWaylandSession()) {
+            missing.push_back("Screen Recording: Wayland session detected - requires PipeWire/xdg-desktop-portal (cannot auto-probe)");
+        } else {
+            missing.push_back("Screen Recording: X11 display unavailable");
+        }
+    }
+
+    // Check accessibility (input injection)
+    bool hasInput = false;
+#ifdef HAVE_X11_XTEST
+    dpy = XOpenDisplay(nullptr);
+    if (dpy) {
+        int eventBase, errorBase, majorVersion, minorVersion;
+        Bool hasXTest = XTestQueryExtension(dpy, &eventBase, &errorBase, &majorVersion, &minorVersion);
+        XCloseDisplay(dpy);
+        if (hasXTest) hasInput = true;
+    }
+#endif
+    if (!hasInput && access("/dev/uinput", W_OK) == 0) {
+        hasInput = true;
+    }
+    if (!hasInput) {
+        if (isWaylandSession()) {
+            missing.push_back("Input Injection: Wayland session - XTEST unavailable, requires uinput or portal");
+        } else {
+            missing.push_back("Input Injection: XTEST extension unavailable and /dev/uinput not writable");
+        }
+    }
+
+    // Check admin
+    if (!isAdmin) {
+        missing.push_back("Administrator: root privileges required for policy enforcement");
+    }
+
+    if (!missing.empty()) {
+        std::string msg = "Missing permissions: ";
+        for (size_t i = 0; i < missing.size(); ++i) {
+            if (i > 0) msg += "; ";
+            msg += missing[i];
+        }
+        msg += ". Configure accordingly and restart the agent.";
+        return core::Result<void>::err(msg);
+    }
+    return core::Result<void>::ok();
+#else
+    return core::Result<void>::ok();
+#endif
 }
 
 // -------------------------------------------------------------------------------------------------

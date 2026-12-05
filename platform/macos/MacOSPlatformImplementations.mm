@@ -950,6 +950,23 @@ core::Result<void> MacOSAppRestriction::clearRestrictions() {
     return core::Result<void>::ok();
 }
 
+bool MacOSAppRestriction::administratorOverrideRelease() {
+    bool wasActive = m_isActive.load();
+    if (wasActive) {
+        m_stopRequested = true;
+        m_isActive = false;
+        if (m_workerThread.joinable()) {
+            m_workerThread.join();
+        }
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_blockedApps.clear();
+        m_allowedApps.clear();
+        m_blockAppSwitching = false;
+        core::Logger::instance().warn("Administrator override: all application restrictions forcefully released.");
+    }
+    return wasActive;
+}
+
 bool MacOSAppRestriction::isRestrictionActive() const noexcept { return m_isActive; }
 
 void MacOSAppRestriction::monitorWorker() {
@@ -1002,6 +1019,14 @@ void MacOSAppRestriction::monitorWorker() {
                     }
                 }
             }
+
+            // If app switching blocking is requested, we would use NSApplicationPresentationOptions
+            // but this requires the agent to be running as a GUI application in the user session.
+            // A root daemon cannot manipulate the user's NSApplication. If the agent runs as a
+            // LaunchAgent in the user session, it could call:
+            // [[NSApplication sharedApplication] setPresentationOptions:
+            //     NSApplicationPresentationDisableProcessSwitching | NSApplicationPresentationAutoHideDock];
+            // For now, we rely on the process monitoring above.
         }
 #endif
         std::unique_lock<std::mutex> lock(m_mutex);

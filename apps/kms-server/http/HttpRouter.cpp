@@ -1,5 +1,7 @@
 #include "HttpRouter.hpp"
+#include <cstdio>
 #include <sstream>
+#include <stdexcept>
 
 namespace kms::server::http {
 
@@ -59,8 +61,30 @@ void HttpRouter::addRoute(HttpMethod method, const std::string& path, HttpHandle
     }
 
     if (!entry.isParameterized) {
+        auto mit = m_exactRoutes.find(method);
+        if (mit != m_exactRoutes.end() && mit->second.count(path) != 0) {
+            // Phase 2 (KMS-D-001): an exact route registered twice used to
+            // silently shadow the first handler. Fail loudly instead so a
+            // duplicate registration can never change API behaviour silently.
+            std::fprintf(stderr,
+                "[KMS][FATAL] Duplicate route registration: method=%d path=%s. "
+                "Refusing to shadow the existing handler.\n",
+                static_cast<int>(method), path.c_str());
+            std::fflush(stderr);
+            throw std::runtime_error(std::string("Duplicate route registration: ") + path);
+        }
         m_exactRoutes[method][path] = handler;
     } else {
+        for (const auto& existing : m_parameterizedRoutes) {
+            if (existing.method == method && existing.path == path) {
+                std::fprintf(stderr,
+                    "[KMS][FATAL] Duplicate parameterized route registration: method=%d path=%s. "
+                    "Refusing to shadow the existing handler.\n",
+                    static_cast<int>(method), path.c_str());
+                std::fflush(stderr);
+                throw std::runtime_error(std::string("Duplicate route registration: ") + path);
+            }
+        }
         m_parameterizedRoutes.push_back(entry);
     }
     m_routes.push_back(std::move(entry));

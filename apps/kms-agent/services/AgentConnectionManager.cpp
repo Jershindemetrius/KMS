@@ -2,6 +2,7 @@
 #include "AgentConnectionManager.hpp"
 #include "AgentPolicyWatchdog.hpp"
 #include "platform/interface/PlatformFactory.hpp"
+#include "platform/interface/IPermissions.hpp"
 #include "core/logging/Logger.hpp"
 #include "core/common/Constants.hpp"
 #include "core/media/QoiCodec.hpp"
@@ -10,6 +11,8 @@
 #include <sstream>
 #include <random>
 #include <cstdlib>
+#include <cstring>
+#include <optional>
 
 #include "core/networking/WinsockGuard.hpp"
 #include "core/networking/SocketCompat.hpp"
@@ -57,23 +60,37 @@ static int nextBackoffWithJitter(int currentMs) {
     return (std::min)(doubled + jitter(rng), core::constants::RECONNECT_MAX_DELAY_MS);
 }
 
-static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port, const std::string& path, const void* data, size_t dataLen, const std::string& contentType, const std::string& token = "", const std::string& method = "POST") {
+static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port, const std::string& path,
+                                        const void* data, size_t dataLen, const std::string& contentType,
+                                        const std::string& token = "", const std::string& method = "POST",
+                                        bool isSecure = false, const std::string& expectedHost = "") {
     HttpAgentResponse resp{};
     if (host.empty()) {
         return resp;
     }
     core::networking::WinsockGuard::ensureInitialized();
 
-    bool useTls = false;
+    bool useTls = isSecure;
+    // Upgrade-only: env flags may enable TLS, never silently downgrade an
+    // explicitly secure endpoint back to plaintext.
+    bool envTlsVal = false;
     if (const char* envTls = std::getenv("KMS_TLS_ENABLED")) {
         std::string s(envTls);
-        useTls = (s == "1" || s == "true" || s == "TRUE" || s == "yes");
+        envTlsVal = (s == "1" || s == "true" || s == "TRUE" || s == "yes");
     } else if (const char* envServerTls = std::getenv("KMS_SERVER_TLS")) {
         std::string s(envServerTls);
-        useTls = (s == "1" || s == "true" || s == "TRUE" || s == "yes");
+        envTlsVal = (s == "1" || s == "true" || s == "TRUE" || s == "yes");
     }
+    if (envTlsVal) useTls = true;
     if (port == 443 || port == 8443) {
         useTls = true;
+    }
+    if (const char* envProd = std::getenv("KMS_ENV")) {
+        bool isProd = (std::strcmp(envProd, "production") == 0 || std::strcmp(envProd, "PRODUCTION") == 0);
+        if (isProd && !useTls) {
+            KMS_LOG_ERROR("AgentConnectionManager: production mode forbids plaintext HTTP to " + host + ":" + std::to_string(port));
+            return resp;
+        }
     }
 
     addrinfo hints{};
@@ -187,24 +204,36 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
             return resp;
         }
 
-        bool strictTls = false;
-        if (const char* envStrict = std::getenv("KMS_TLS_STRICT")) {
-            strictTls = (std::strcmp(envStrict, "1") == 0 || std::strcmp(envStrict, "true") == 0);
+        bool allowInsecureDev = false;
+        if (const char* envInsecure = std::getenv("KMS_ALLOW_INSECURE_DEV")) {
+            bool devBypass = (std::strcmp(envInsecure, "1") == 0 || std::strcmp(envInsecure, "true") == 0);
+            bool isProd = false;
+            if (const char* e = std::getenv("KMS_ENV")) {
+                isProd = (std::strcmp(e, "production") == 0 || std::strcmp(e, "PRODUCTION") == 0);
+            }
+            // Development-only bypass: ignored in production (fail closed).
+            if (devBypass && !isProd) allowInsecureDev = true;
+            if (devBypass && isProd) {
+                KMS_LOG_ERROR("AgentConnectionManager: KMS_ALLOW_INSECURE_DEV is forbidden in production; ignoring bypass");
+            }
         }
 
         const char* envCa = std::getenv("KMS_TLS_CA");
         if (envCa && std::strlen(envCa) > 0) {
             if (SSL_CTX_load_verify_locations(sslCtx, envCa, nullptr) > 0) {
                 SSL_CTX_set_verify(sslCtx, SSL_VERIFY_PEER, nullptr);
-                strictTls = true;
             } else {
-                SSL_CTX_set_verify(sslCtx, SSL_VERIFY_NONE, nullptr);
+                KMS_LOG_ERROR("AgentConnectionManager: Failed to load TLS CA file from: " + std::string(envCa));
+                CLOSE_SOCK(s);
+                return resp;
             }
-        } else if (strictTls) {
+        } else if (allowInsecureDev) {
+            KMS_LOG_WARN("AgentConnectionManager: KMS_ALLOW_INSECURE_DEV active, SSL_VERIFY_NONE enabled (DEV ONLY)");
+            SSL_CTX_set_verify(sslCtx, SSL_VERIFY_NONE, nullptr);
+        } else {
+            // Production default: enforce trusted CA verification using system/OpenSSL default paths
             SSL_CTX_set_default_verify_paths(sslCtx);
             SSL_CTX_set_verify(sslCtx, SSL_VERIFY_PEER, nullptr);
-        } else {
-            SSL_CTX_set_verify(sslCtx, SSL_VERIFY_NONE, nullptr);
         }
 
         ssl = SSL_new(sslCtx);
@@ -214,19 +243,22 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
             return resp;
         }
 
-        SSL_set_tlsext_host_name(ssl, host.c_str());
+        std::string sniHost = expectedHost.empty() ? host : expectedHost;
+        SSL_set_tlsext_host_name(ssl, sniHost.c_str());
         SSL_set_fd(ssl, static_cast<int>(s));
 
         if (SSL_connect(ssl) <= 0) {
+            KMS_LOG_ERROR("AgentConnectionManager: TLS handshake failed connecting to " + host + ":" + std::to_string(port));
             SSL_free(ssl);
             SSL_CTX_free(sslCtx);
             CLOSE_SOCK(s);
             return resp;
         }
 
-        if (strictTls) {
+        if (!allowInsecureDev) {
             long verifyRes = SSL_get_verify_result(ssl);
             if (verifyRes != X509_V_OK) {
+                KMS_LOG_ERROR("AgentConnectionManager: TLS peer certificate verification failed (code=" + std::to_string(verifyRes) + ")");
                 SSL_free(ssl);
                 SSL_CTX_free(sslCtx);
                 CLOSE_SOCK(s);
@@ -234,16 +266,17 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
             }
             X509* peerCert = SSL_get_peer_certificate(ssl);
             if (!peerCert) {
+                KMS_LOG_ERROR("AgentConnectionManager: TLS peer certificate missing from server");
                 SSL_free(ssl);
                 SSL_CTX_free(sslCtx);
                 CLOSE_SOCK(s);
                 return resp;
             }
-            bool hostMatch = (X509_check_host(peerCert, host.c_str(), host.length(), 0, nullptr) == 1) ||
-                             (X509_check_ip_asc(peerCert, host.c_str(), 0) == 1) ||
-                             (host == "127.0.0.1" || host == "localhost");
+            bool hostMatch = (X509_check_host(peerCert, sniHost.c_str(), sniHost.length(), 0, nullptr) == 1) ||
+                             (X509_check_ip_asc(peerCert, sniHost.c_str(), 0) == 1);
             X509_free(peerCert);
             if (!hostMatch) {
+                KMS_LOG_ERROR("AgentConnectionManager: TLS certificate hostname mismatch for target: " + sniHost);
                 SSL_free(ssl);
                 SSL_CTX_free(sslCtx);
                 CLOSE_SOCK(s);
@@ -350,7 +383,7 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
 }
 
 AgentConnectionManager::AgentConnectionManager() {
-    const auto& info = m_registrationService.getDeviceInfo();
+    auto& info = const_cast<core::DeviceInfo&>(m_registrationService.getDeviceInfo());
     m_heartbeatService = std::make_unique<AgentHeartbeatService>(info);
 
     m_heartbeatService->setSender([this](const core::json::Value& pingData) {
@@ -372,7 +405,7 @@ AgentConnectionManager::AgentConnectionManager() {
         }
 
         std::string jsonStr = pingData.serialize();
-        auto resp = sendHttpRequest(activeServer.ipAddress, activeServer.port, "/api/v1/devices/heartbeat", jsonStr.data(), jsonStr.size(), "application/json", token);
+        auto resp = sendHttpRequest(activeServer.ipAddress, activeServer.port, "/api/v1/devices/heartbeat", jsonStr.data(), jsonStr.size(), "application/json", token, "POST", activeServer.isSecure, activeServer.hostname);
         if (resp.statusCode == 401) {
             KMS_LOG_WARN("Server rejected heartbeat with 401 Unauthorized - renewing registration");
             m_heartbeatFailures = 0;
@@ -404,41 +437,140 @@ AgentConnectionManager::AgentConnectionManager() {
                     core::LabSessionPolicy policy = AgentPolicyWatchdog::instance().getCurrentPolicy();
                     const auto& pObj = respVal["policy"];
                     if (pObj.hasKey("screenMonitoringEnabled")) policy.screenMonitoringEnabled = pObj["screenMonitoringEnabled"].asBool(policy.screenMonitoringEnabled);
-                    if (pObj.hasKey("screenMonitoringFps")) policy.screenMonitoringFps = pObj["screenMonitoringFps"].asInt(policy.screenMonitoringFps);
-                    if (pObj.hasKey("screenMonitoringWidth")) policy.screenMonitoringWidth = pObj["screenMonitoringWidth"].asInt(policy.screenMonitoringWidth);
-                    if (pObj.hasKey("screenMonitoringHeight")) policy.screenMonitoringHeight = pObj["screenMonitoringHeight"].asInt(policy.screenMonitoringHeight);
+                    // Phase 9: bound fps/dimensions (unbounded values exhaust CPU/RAM).
+                    if (pObj.hasKey("screenMonitoringFps")) {
+                        int fps = pObj["screenMonitoringFps"].asInt(policy.screenMonitoringFps);
+                        if (fps < 1) fps = 1;
+                        if (fps > 30) fps = 30;
+                        policy.screenMonitoringFps = fps;
+                    }
+                    if (pObj.hasKey("screenMonitoringWidth")) {
+                        int w = pObj["screenMonitoringWidth"].asInt(policy.screenMonitoringWidth);
+                        if (w < 160) w = 160;
+                        if (w > 1920) w = 1920;
+                        policy.screenMonitoringWidth = w;
+                    }
+                    if (pObj.hasKey("screenMonitoringHeight")) {
+                        int h = pObj["screenMonitoringHeight"].asInt(policy.screenMonitoringHeight);
+                        if (h < 144) h = 144;
+                        if (h > 1080) h = 1080;
+                        policy.screenMonitoringHeight = h;
+                    }
                     if (pObj.hasKey("clipboardAccess")) policy.clipboardAccess = (pObj["clipboardAccess"].asString() == "Deny") ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
-                    if (pObj.hasKey("screenLock")) policy.screenLock = (pObj["screenLock"].asString() == "Deny") ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
+                    if (pObj.hasKey("remoteControl")) policy.remoteControl = (pObj["remoteControl"].asString() == "Allow") ? core::PolicyPermission::Allow : core::PolicyPermission::Deny;
+                    if (pObj.hasKey("screenLock")) policy.screenLock = (pObj["screenLock"].asString() == "Allow") ? core::PolicyPermission::Allow : core::PolicyPermission::Deny;
                     if (pObj.hasKey("appSwitching")) policy.appSwitching = (pObj["appSwitching"].asString() == "Deny") ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
+                    // Phase 9: replace (not append) process lists — appending
+                    // every heartbeat grew them without bound and duplicates.
                     if (pObj.hasKey("blockedProcessNames") && pObj["blockedProcessNames"].isArray()) {
+                        policy.blockedProcessNames.clear();
                         for (const auto& item : pObj["blockedProcessNames"].asArray()) {
-                            policy.blockedProcessNames.push_back(item.asString());
+                            std::string name = item.asString();
+                            if (!name.empty() && name.size() <= 128 && policy.blockedProcessNames.size() < 256) {
+                                policy.blockedProcessNames.push_back(name);
+                            }
                         }
                     }
                     if (pObj.hasKey("allowedProcessNames") && pObj["allowedProcessNames"].isArray()) {
+                        policy.allowedProcessNames.clear();
                         for (const auto& item : pObj["allowedProcessNames"].asArray()) {
-                            policy.allowedProcessNames.push_back(item.asString());
+                            std::string name = item.asString();
+                            if (!name.empty() && name.size() <= 128 && policy.allowedProcessNames.size() < 256) {
+                                policy.allowedProcessNames.push_back(name);
+                            }
                         }
                     }
                     AgentPolicyWatchdog::instance().applyPolicy(policy);
+                } else {
+                    // No active lab session policy attached to this device: restore normal default workstation state
+                    AgentPolicyWatchdog::instance().resetToDefaultState();
                 }
 
-                // Execute real commands received from server
+                // Execute real commands received from server.
+                // Phase 9: per-command isolation (one malformed payload must not
+                // drop the rest of the batch), commandId dedup (no double
+                // execution after retries), strict validation, outcome reports.
                 if (respVal.hasKey("commands") && respVal["commands"].isArray()) {
+                    std::string hbDeviceId;
+                    try {
+                        hbDeviceId = m_registrationService.getDeviceInfo().deviceId;
+                    } catch (...) {}
                     for (const auto& cmdObj : respVal["commands"].asArray()) {
-                        std::string action = cmdObj["action"].asString();
+                      try {
+                        std::string action = cmdObj["action"].isString() ? cmdObj["action"].asString() : "";
                         std::string payload = cmdObj["payload"].isString() ? cmdObj["payload"].asString() : "";
+                        std::string commandId = cmdObj["commandId"].isString() ? cmdObj["commandId"].asString() : "";
+                        if (action.empty()) {
+                            if (!commandId.empty()) reportCommandOutcome(hbDeviceId, token, activeServer, commandId, "REJECTED", "missing action");
+                            continue;
+                        }
+                        // Idempotency: skip already-executed commandIds.
+                        if (!commandId.empty()) {
+                            if (haveSeenCommand(commandId)) {
+                                reportCommandOutcome(hbDeviceId, token, activeServer, commandId, "DELIVERED", "duplicate suppressed");
+                                continue;
+                            }
+                            markCommandSeen(commandId);
+                        }
                         KMS_LOG_INFO("Agent executing command from master: " + action);
 
                         auto mgr = platform::PlatformFactory::createSessionManager();
                         auto input = platform::PlatformFactory::createRemoteInput();
+
+                        // Check accessibility/input permission once per process (static cache)
+                        static std::optional<bool> s_accessibilityChecked;
+                        static bool s_accessibilityOk = false;
+                        if (!s_accessibilityChecked.has_value()) {
+                            auto perms = platform::PlatformFactory::createPermissions();
+                            if (perms) {
+                                s_accessibilityOk = perms->hasAccessibilityPermission();
+                                if (!s_accessibilityOk) {
+                                    KMS_LOG_ERROR("Input injection (accessibility) permission not granted. On Windows: run as Administrator with desktop access. On macOS: grant Accessibility in System Settings > Privacy & Security. On Linux: ensure XTEST extension is available (Wayland requires uinput or portal). Remote input commands will fail.");
+                                }
+                            }
+                            s_accessibilityChecked = true;
+                        }
+
+                        auto finish = [&](const std::string& status, const std::string& detail) {
+                            if (!commandId.empty()) reportCommandOutcome(hbDeviceId, token, activeServer, commandId, status, detail);
+                        };
                         if (action == "lock") {
-                            if (mgr) { (void)mgr->lockScreen("Workstation locked by faculty"); }
-                        } else if (action == "unlock") {
-                            if (mgr) { (void)mgr->unlockScreen(); }
+                            if (mgr) {
+                                auto r = mgr->lockScreen("Workstation locked by faculty");
+                                finish(r.isOk() ? "EXECUTED" : "FAILED", r.isOk() ? "locked" : r.error().substr(0, 200));
+                            } else { finish("FAILED", "no session manager"); }
+                        } else if (action == "unlock" || action == "restore_normal") {
+                            // restore_normal (queued on session end): full
+                            // zero-residual restore, not just curtain dismiss.
+                            if (action == "restore_normal") {
+                                AgentPolicyWatchdog::instance().resetToDefaultState();
+                                if (mgr) { (void)mgr->unlockScreen(); }
+                                finish("EXECUTED", "restored normal state");
+                            } else if (mgr) {
+                                auto r = mgr->unlockScreen();
+                                finish(r.isOk() ? "EXECUTED" : "FAILED", r.isOk() ? "unlocked" : r.error().substr(0, 200));
+                            } else { finish("FAILED", "no session manager"); }
                         } else if (action == "input") {
+                            // Defense in depth: the server gates takeover input
+                            // on session policy, but a stale/queued command must
+                            // not inject input into a restricted exam if the
+                            // active policy denies remote control. Outside an
+                            // active policy (ad-hoc support) input stays allowed.
+                            {
+                                auto activePolicy = AgentPolicyWatchdog::instance().getCurrentPolicy();
+                                if (AgentPolicyWatchdog::instance().isPolicyActive() &&
+                                    activePolicy.remoteControl == core::PolicyPermission::Deny) {
+                                    finish("REJECTED", "remote control denied by active lab policy");
+                                    continue;
+                                }
+                            }
                             // Faculty takeover input: coordinates arrive normalized
                             // 0..10000 relative to the displayed frame.
+                            // Phase 9: strict validation — unknown button/state
+                            // values are REJECTED (never defaulted to down/left,
+                            // which pinned keys down on typos).
+                            std::string outcome = "EXECUTED", outcomeDetail = "input applied";
+                            try {
                             auto p = core::json::Value::parse(payload);
                             std::string kind = p.hasKey("kind") ? p["kind"].asString() : "";
                             int x = p.hasKey("x") ? p["x"].asInt(0) : 0;
@@ -483,48 +615,119 @@ AgentConnectionManager::AgentConnectionManager() {
                             }
 #endif
                             std::string state = p.hasKey("state") ? p["state"].asString() : "";
+                            bool stateOk = (state == "up" || state == "down");
                             platform::KeyState ks = (state == "up") ? platform::KeyState::Up : platform::KeyState::Down;
-                            if (kind == "mouse_move") {
-                                if (input) { (void)input->injectMouseMove(px, py); }
+                            // Gate all input injection on accessibility permission
+                            if (!s_accessibilityOk) {
+                                outcome = "REJECTED";
+                                outcomeDetail = "Input injection (accessibility) permission not granted. See startup logs for platform-specific instructions.";
+                            } else if (kind == "mouse_move") {
+                                if (!input) { outcome = "FAILED"; outcomeDetail = "no input backend"; }
+                                else {
+                                    auto r = input->injectMouseMove(px, py);
+                                    if (!r.isOk()) { outcome = "FAILED"; outcomeDetail = r.error().substr(0, 200); }
+                                }
                             } else if (kind == "mouse_button") {
-                                std::string button = p.hasKey("button") ? p["button"].asString() : "left";
+                                std::string button = p.hasKey("button") ? p["button"].asString() : "";
                                 platform::MouseButton btn = platform::MouseButton::Left;
-                                if (button == "right") btn = platform::MouseButton::Right;
+                                bool btnOk = true;
+                                if (button == "left") btn = platform::MouseButton::Left;
+                                else if (button == "right") btn = platform::MouseButton::Right;
                                 else if (button == "middle") btn = platform::MouseButton::Middle;
-                                if (input) { (void)input->injectMouseButton(btn, ks, px, py); }
+                                else btnOk = false;
+                                if (!btnOk || !stateOk) { outcome = "REJECTED"; outcomeDetail = "button must be left/right/middle and state down/up"; }
+                                else if (!input) { outcome = "FAILED"; outcomeDetail = "no input backend"; }
+                                else {
+                                    auto r = input->injectMouseButton(btn, ks, px, py);
+                                    if (!r.isOk()) { outcome = "FAILED"; outcomeDetail = r.error().substr(0, 200); }
+                                }
                             } else if (kind == "key") {
                                 int vk = p.hasKey("vk") ? p["vk"].asInt(0) : 0;
-                                if (vk > 0 && vk <= 255) {
-                                    if (input) { (void)input->injectKey(static_cast<uint32_t>(vk), ks); }
+                                if (vk <= 0 || vk > 255 || !stateOk) { outcome = "REJECTED"; outcomeDetail = "vk must be 1..255 and state down/up"; }
+                                else if (!input) { outcome = "FAILED"; outcomeDetail = "no input backend"; }
+                                else {
+                                    auto r = input->injectKey(static_cast<uint32_t>(vk), ks);
+                                    if (!r.isOk()) { outcome = "FAILED"; outcomeDetail = r.error().substr(0, 200); }
                                 }
                             } else if (kind == "scroll") {
                                 int dx = p.hasKey("dx") ? p["dx"].asInt(0) : 0;
                                 int dy = p.hasKey("dy") ? p["dy"].asInt(0) : 0;
-                                if ((dx != 0 || dy != 0) && input) {
-                                    (void)input->injectScroll(dx, dy, px, py);
+                                if ((dx == 0 && dy == 0) || dx < -1200 || dx > 1200 || dy < -1200 || dy > 1200) {
+                                    outcome = "REJECTED"; outcomeDetail = "scroll needs non-zero dx/dy in -1200..1200";
+                                } else if (!input) { outcome = "FAILED"; outcomeDetail = "no input backend"; }
+                                else {
+                                    auto r = input->injectScroll(dx, dy, px, py);
+                                    if (!r.isOk()) { outcome = "FAILED"; outcomeDetail = r.error().substr(0, 200); }
                                 }
                             } else if (kind == "text") {
                                 std::string text = p.hasKey("text") ? p["text"].asString() : "";
-                                if (!text.empty() && text.size() <= 256 && input) {
-                                    (void)input->injectText(text);
+                                if (text.empty() || text.size() > 256) { outcome = "REJECTED"; outcomeDetail = "text must be 1..256 bytes"; }
+                                else if (!input) { outcome = "FAILED"; outcomeDetail = "no input backend"; }
+                                else {
+                                    auto r = input->injectText(text);
+                                    // Partial input failure: report detail, and
+                                    // release any held keys so a failed stroke
+                                    // cannot pin a key down.
+                                    if (!r.isOk()) {
+                                        outcome = "FAILED"; outcomeDetail = r.error().substr(0, 200);
+                                        (void)input->resetInputState();
+                                    }
                                 }
                             } else {
-                                KMS_LOG_WARN("Unknown remote input kind ignored");
+                                outcome = "REJECTED"; outcomeDetail = "unknown input kind: " + kind.substr(0, 64);
+                                KMS_LOG_WARN("Unknown remote input kind rejected");
                             }
+                            } catch (...) {
+                                outcome = "REJECTED"; outcomeDetail = "malformed input payload";
+                            }
+                            finish(outcome, outcomeDetail);
+                        } else if (action == "set_clipboard" || action == "clipboard") {
+                            try {
+                            auto p = core::json::Value::parse(payload);
+                            std::string text = p.hasKey("text") ? p["text"].asString() : payload;
+                            if (text.size() > 65536) { finish("REJECTED", "clipboard text exceeds 65536 bytes"); }
+                            else {
+                                auto cb = platform::PlatformFactory::createClipboardControl();
+                                if (cb && !cb->isClipboardLocked()) {
+                                    auto r = cb->setText(text);
+                                    finish(r.isOk() ? "EXECUTED" : "FAILED", r.isOk() ? ("clipboard set (" + std::to_string(text.size()) + " bytes)") : r.error().substr(0, 200));
+                                } else { finish("REJECTED", "clipboard locked by policy or unavailable"); }
+                            }
+                            } catch (...) { finish("REJECTED", "malformed clipboard payload"); }
                         } else if (action == "message" || action == "broadcast") {
+                            try {
                             auto p = core::json::Value::parse(payload);
                             std::string title = p.hasKey("title") ? p["title"].asString() : "Laboratory Announcement";
                             std::string msg = p.hasKey("message") ? p["message"].asString() : (p.hasKey("content") ? p["content"].asString() : payload);
-                            if (mgr) { (void)mgr->displayBroadcastMessage(title, msg); }
+                            // Phase 9: bound announcement payloads (server caps
+                            // at 2048; truncate defensively here too).
+                            if (title.size() > 128) title = title.substr(0, 128);
+                            if (msg.size() > 2048) msg = msg.substr(0, 2048);
+                            if (msg.empty()) { finish("REJECTED", "empty announcement"); }
+                            else if (mgr) {
+                                auto r = mgr->displayBroadcastMessage(title, msg);
+                                finish(r.isOk() ? "EXECUTED" : "FAILED", r.isOk() ? "announcement shown" : r.error().substr(0, 200));
+                            } else { finish("FAILED", "no session manager"); }
+                            } catch (...) { finish("REJECTED", "malformed announcement payload"); }
                         } else if (action == "open_url") {
+                            try {
                             auto p = core::json::Value::parse(payload);
                             std::string url = p.hasKey("url") ? p["url"].asString() : payload;
                             // Sanitize and validate URL: strictly http or https schemes only
                             bool isValidScheme = (url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0);
                             bool hasInvalidChars = (url.find_first_of(" \"'`$;|&<>\r\n") != std::string::npos);
-                            if (!url.empty() && isValidScheme && !hasInvalidChars) {
+                            if (url.empty() || url.size() > 2048 || !isValidScheme || hasInvalidChars) {
+                                KMS_LOG_WARN("Blocked invalid or malicious URL in open_url command");
+                                finish("REJECTED", "URL must be http(s), <=2048 chars, no shell chars");
+                            } else {
+                            bool launched = false;
+                            std::string launchErr;
 #ifdef _WIN32
-                                ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                                {
+                                    HINSTANCE rc = ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                                    launched = (rc > (HINSTANCE)32);
+                                    if (!launched) launchErr = "ShellExecute failed";
+                                }
 #elif defined(__APPLE__)
                                 pid_t pid = fork();
                                 if (pid == 0) {
@@ -538,7 +741,8 @@ AgentConnectionManager::AgentConnectionManager() {
                                     _exit(1);
                                 } else if (pid > 0) {
                                     waitpid(pid, nullptr, 0);
-                                }
+                                    launched = true;
+                                } else { launchErr = "fork failed"; }
 #else
                                 pid_t pid = fork();
                                 if (pid == 0) {
@@ -552,27 +756,36 @@ AgentConnectionManager::AgentConnectionManager() {
                                     _exit(1);
                                 } else if (pid > 0) {
                                     waitpid(pid, nullptr, 0);
-                                }
+                                    launched = true;
+                                } else { launchErr = "fork failed"; }
 #endif
-                            } else if (!url.empty()) {
-                                KMS_LOG_WARN("Blocked invalid or malicious URL in open_url command: " + url);
+                                finish(launched ? "EXECUTED" : "FAILED", launched ? "URL launched" : launchErr);
                             }
+                            } catch (...) { finish("REJECTED", "malformed open_url payload"); }
                         } else if (action == "power") {
+                            try {
                             auto p = core::json::Value::parse(payload);
                             std::string subAction = p.hasKey("action") ? p["action"].asString() : payload;
+                            // Phase 9: allowlisted power actions only. The server
+                            // requires confirm:true; a power command arriving here
+                            // was already confirmed in the console.
+                            if (subAction != "reboot" && subAction != "shutdown" && subAction != "logoff") {
+                                KMS_LOG_WARN("Unknown power sub-action rejected");
+                                finish("REJECTED", "action must be reboot/shutdown/logoff");
+                            } else {
 #ifdef _WIN32
                             if (subAction == "reboot") {
                                 std::system("shutdown /r /t 5");
+                                finish("EXECUTED", "reboot scheduled in 5s");
                             } else if (subAction == "shutdown") {
                                 std::system("shutdown /s /t 5");
+                                finish("EXECUTED", "shutdown scheduled in 5s");
                             } else if (subAction == "logoff") {
                                 std::system("shutdown /l");
-                            } else if (!subAction.empty()) {
-                                KMS_LOG_WARN("Unknown power sub-action ignored: " + subAction);
+                                finish("EXECUTED", "logoff initiated");
                             }
 #else
-                            // No shell: fixed argument invocation only; unknown actions are
-                            // logged and ignored instead of silently dropped.
+                            // No shell: fixed argument invocation only.
                             auto runShutdown = [](const char* arg1, const char* arg2) {
                                 pid_t pid = fork();
                                 if (pid == 0) {
@@ -590,13 +803,23 @@ AgentConnectionManager::AgentConnectionManager() {
                             };
                             if (subAction == "reboot") {
                                 runShutdown("-r", "now");
+                                finish("EXECUTED", "reboot scheduled");
                             } else if (subAction == "shutdown") {
                                 runShutdown("-h", "now");
-                            } else if (!subAction.empty()) {
-                                KMS_LOG_WARN("Unknown power sub-action ignored: " + subAction);
+                                finish("EXECUTED", "shutdown scheduled");
+                            } else {  // logoff has no POSIX shutdown equivalent
+                                finish("REJECTED", "logoff is Windows-only on this agent");
                             }
 #endif
+                            }
+                            } catch (...) { finish("REJECTED", "malformed power payload"); }
+                        } else {
+                            finish("REJECTED", "unknown action: " + action.substr(0, 64));
+                            KMS_LOG_WARN("Unknown remote command action rejected: " + action);
                         }
+                      } catch (...) {
+                          KMS_LOG_WARN("Exception processing remote command");
+                      }
                     }
                 }
             } catch (...) {}
@@ -671,10 +894,22 @@ void AgentConnectionManager::frameUploadLoop() {
         int w = frame.width > 0 ? frame.width : 1280;
         int h = frame.height > 0 ? frame.height : 720;
         std::vector<uint8_t> compressed = core::media::encodeQoi(frame.buffer.data(), w, h, true);
+        
+        // BUG-006: Missing OOM error handling after QOI encoding
+        if (compressed.empty()) {
+            if (frame.buffer.size() > 100 * 1024 * 1024) {
+                KMS_LOG_ERROR("QOI encoding failed (likely OOM): frame size " + std::to_string(frame.buffer.size()) + " bytes; dropping frame");
+                continue; // Skip this frame
+            } else {
+                KMS_LOG_ERROR("QOI encoding failed: corrupt frame, skipping");
+                continue;
+            }
+        }
+        
         if (!compressed.empty()) {
-            sendHttpRequest(activeServer.ipAddress, activeServer.port, path, compressed.data(), compressed.size(), "image/qoi", token);
+            sendHttpRequest(activeServer.ipAddress, activeServer.port, path, compressed.data(), compressed.size(), "image/qoi", token, "POST", activeServer.isSecure, activeServer.hostname);
         } else {
-            sendHttpRequest(activeServer.ipAddress, activeServer.port, path, frame.buffer.data(), frame.buffer.size(), "application/octet-stream", token);
+            sendHttpRequest(activeServer.ipAddress, activeServer.port, path, frame.buffer.data(), frame.buffer.size(), "application/octet-stream", token, "POST", activeServer.isSecure, activeServer.hostname);
         }
     }
 }
@@ -689,16 +924,60 @@ AgentConnectionManager::~AgentConnectionManager() {
     stop();
 }
 
-void AgentConnectionManager::setServerEndpoint(const std::string& host, uint16_t port) {
+bool AgentConnectionManager::haveSeenCommand(const std::string& id) const {
+    std::lock_guard<std::mutex> lock(m_seenCmdMutex);
+    return m_seenCommandIds.count(id) != 0;
+}
+
+void AgentConnectionManager::markCommandSeen(const std::string& id) {
+    std::lock_guard<std::mutex> lock(m_seenCmdMutex);
+    if (m_seenCommandIds.count(id) != 0) return;
+    m_seenCommandIds.insert(id);
+    m_seenCommandOrder.push_back(id);
+    // Bound memory: drop oldest half past 1000 entries.
+    constexpr size_t kMaxSeen = 1000;
+    while (m_seenCommandOrder.size() > kMaxSeen) {
+        size_t drop = m_seenCommandOrder.size() - kMaxSeen + kMaxSeen / 2;
+        for (size_t i = 0; i < drop && !m_seenCommandOrder.empty(); ++i) {
+            m_seenCommandIds.erase(m_seenCommandOrder.front());
+            m_seenCommandOrder.pop_front();
+        }
+    }
+}
+
+void AgentConnectionManager::reportCommandOutcome(const std::string& deviceId, const std::string& token,
+                                                 const core::DiscoveredServer& server,
+                                                 const std::string& commandId,
+                                                 const std::string& status,
+                                                 const std::string& detail) {
+    if (commandId.empty() || deviceId.empty() || server.ipAddress.empty() || token.empty()) return;
+    try {
+        core::json::Value body(core::json::Object{});
+        body["commandId"] = commandId;
+        body["status"] = status;
+        body["detail"] = detail.substr(0, 512);
+        std::string jsonStr = body.serialize();
+        std::string path = "/api/v1/devices/" + deviceId + "/command-results";
+        // Best-effort: never let outcome reporting break the heartbeat loop.
+        (void)sendHttpRequest(server.ipAddress, server.port, path, jsonStr.data(), jsonStr.size(),
+                              "application/json", token, "POST", server.isSecure, server.hostname);
+    } catch (...) {}
+}
+
+void AgentConnectionManager::setServerEndpoint(const std::string& host, uint16_t port, bool isSecure) {
     std::lock_guard<std::mutex> lock(m_serverMutex);
     m_activeServer.ipAddress = host;
     m_activeServer.hostname = host;
     m_activeServer.port = port;
-    m_activeServer.isSecure = false;  // HTTP by default (TLS support is future work)
-    // TODO: default to TLS / fail-closed when the server advertises HTTPS so
-    // device tokens and screen frames are not sent in cleartext. Kept as
-    // plaintext HTTP for now to avoid breaking existing lab deployments.
-    KMS_LOG_WARN("Agent transport is plaintext HTTP (isSecure=false); credentials and screen frames are not encrypted");
+    if (port == 443 || port == 8443) {
+        isSecure = true;
+    }
+    m_activeServer.isSecure = isSecure;
+    if (isSecure) {
+        KMS_LOG_INFO("Agent transport configured: TLS/HTTPS enabled on " + host + ":" + std::to_string(port));
+    } else {
+        KMS_LOG_WARN("Agent transport configured: Plaintext HTTP on " + host + ":" + std::to_string(port) + " (development mode)");
+    }
     KMS_LOG_INFO("Agent server endpoint configured: " + host + ":" + std::to_string(port));
 }
 
@@ -722,6 +1001,17 @@ void AgentConnectionManager::start() {
     // One-time platform permission probe; enforcement objects are created
     // lazily by the watchdog, but surface misconfiguration early here.
     {
+        auto credStore = platform::PlatformFactory::createCredentialStore();
+        if (credStore) {
+            auto tokenRes = credStore->retrieveSecret("agent_auth_token");
+            if (tokenRes.isOk() && !tokenRes.value().empty()) {
+                std::lock_guard<std::mutex> lock(m_authMutex);
+                m_deviceAuthToken = tokenRes.value();
+                KMS_LOG_INFO("Loaded protected device authentication token from secure credential store.");
+            }
+        }
+    }
+    {
         auto perms = platform::PlatformFactory::createPermissions();
         if (!perms) {
             KMS_LOG_WARN("PlatformFactory::createPermissions() returned null - policy enforcement may be unavailable on this host");
@@ -734,12 +1024,26 @@ void AgentConnectionManager::start() {
     }
     m_loopThread = std::make_unique<std::thread>(&AgentConnectionManager::stateMachineLoop, this);
     KMS_LOG_INFO("Agent Connection Lifecycle Manager started.");
+    // Phase 9: run the fail-secure watchdog while connected so a dropped
+    // server (>15s) re-affirms exam locks instead of silently unlocking.
+    AgentPolicyWatchdog::instance().start();
 }
+
 
 void AgentConnectionManager::stop() {
     if (!m_running) return;
 
     m_running = false;
+    // Phase 9: release any held remote-input keys/buttons FIRST so a
+    // shutdown mid-takeover cannot leave a key pinned down.
+    try {
+        auto input = platform::PlatformFactory::createRemoteInput();
+        if (input) { (void)input->resetInputState(); }
+    } catch (...) {}
+    // Restore normal workstation state (clears curtain/clipboard/app rules).
+    try {
+        AgentPolicyWatchdog::instance().stop();
+    } catch (...) {}
     if (m_heartbeatService) {
         m_heartbeatService->stop();
     }
@@ -807,7 +1111,7 @@ void AgentConnectionManager::stateMachineLoop() {
                     break;
                 }
                 // Verify socket connection to server
-                auto testResp = sendHttpRequest(activeServer.ipAddress, activeServer.port, "/api/v1/health", nullptr, 0, "application/json", "", "GET");
+                auto testResp = sendHttpRequest(activeServer.ipAddress, activeServer.port, "/api/v1/health", nullptr, 0, "application/json", "", "GET", activeServer.isSecure, activeServer.hostname);
                 // Any valid HTTP response confirms socket connectivity to server
                 if (testResp.statusCode > 0) {
                     setState(AgentConnectionState::Authenticating);
@@ -841,7 +1145,7 @@ void AgentConnectionManager::stateMachineLoop() {
                     std::lock_guard<std::mutex> lock(m_authMutex);
                     existingToken = m_deviceAuthToken;
                 }
-                auto resp = sendHttpRequest(activeServer.ipAddress, activeServer.port, "/api/v1/devices/register", body.data(), body.size(), "application/json", existingToken);
+                auto resp = sendHttpRequest(activeServer.ipAddress, activeServer.port, "/api/v1/devices/register", body.data(), body.size(), "application/json", existingToken, "POST", activeServer.isSecure, activeServer.hostname);
 
                 if (!m_running) break;
 
@@ -851,7 +1155,12 @@ void AgentConnectionManager::stateMachineLoop() {
                         if (respVal.hasKey("authToken") && respVal["authToken"].isString()) {
                             std::lock_guard<std::mutex> lock(m_authMutex);
                             m_deviceAuthToken = respVal["authToken"].asString();
+                            auto credStore = platform::PlatformFactory::createCredentialStore();
+                            if (credStore) {
+                                (void)credStore->storeSecret("agent_auth_token", m_deviceAuthToken);
+                            }
                         }
+
                         // Adopt the server's canonical device ID when the record
                         // was merged (pre-provisioned/MAC-matched with another UUID).
                         // Guarded by m_deviceIdMutex: the frame-upload thread
@@ -872,7 +1181,7 @@ void AgentConnectionManager::stateMachineLoop() {
                     activePolicy.screenMonitoringEnabled = true;
                     AgentPolicyWatchdog::instance().applyPolicy(activePolicy);
                 } else {
-                    KMS_LOG_WARN("Could not reach KMS Server at " + activeServer.ipAddress + ":" + std::to_string(activeServer.port) + ", retrying in " + std::to_string(m_backoffMs) + "ms");
+                    KMS_LOG_WARN("KMS Server registration failed [HTTP " + std::to_string(resp.statusCode) + "]: " + (resp.body.empty() ? "(empty response)" : resp.body) + ", retrying in " + std::to_string(m_backoffMs) + "ms");
                     setState(AgentConnectionState::Reconnecting);
                 }
                 break;

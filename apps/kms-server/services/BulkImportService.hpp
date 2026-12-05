@@ -30,7 +30,6 @@ public:
 
     // General user / roster importers
     [[nodiscard]] core::Result<ImportSummary> importUsersFromCsv(const std::string& csvContent);
-    [[nodiscard]] core::Result<ImportSummary> importClassRosterCsv(const core::ClassId& classId, const std::string& csvContent);
 
 private:
     BulkImportService() = default;

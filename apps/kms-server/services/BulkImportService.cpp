@@ -130,6 +130,7 @@ core::Result<ImportSummary> BulkImportService::importFacultyCsv(const std::strin
         u.department = "Computer Science & Engineering";
         u.employeeId = row.email;
         u.isActive = true;
+        u.mustChangePassword = true;
 
         auto createRes = AuthService::instance().createUser(u);
         if (createRes.isOk()) {
@@ -193,6 +194,7 @@ core::Result<ImportSummary> BulkImportService::importStudentCsv(const std::strin
     std::vector<StagedStudent> staged;
     std::unordered_set<std::string> seenEmails;
     std::unordered_set<std::string> seenRegNos;
+    std::unordered_set<std::string> seenMacs;
 
     // Pass 1: Validation
     while (std::getline(stream, line)) {
@@ -243,7 +245,21 @@ core::Result<ImportSummary> BulkImportService::importStudentCsv(const std::strin
             continue;
         }
 
-        staged.push_back({lineNumber, email, regNo, password, mac, ipOrHost});
+        // Normalize MACs (AA-BB-CC / aabbcc -> AA:BB:CC form) and reject
+        // intra-batch duplicates so one workstation cannot be bound twice.
+        std::string normMac = core::normalizeMac(mac);
+        if (!mac.empty() && normMac.empty()) {
+            summary.failedCount++;
+            summary.errorMessages.push_back("Line " + std::to_string(lineNumber) + ": Invalid MAC address: " + mac);
+            continue;
+        }
+        if (!normMac.empty() && !seenMacs.insert(normMac).second) {
+            summary.failedCount++;
+            summary.errorMessages.push_back("Line " + std::to_string(lineNumber) + ": Duplicate MAC address within CSV batch: " + mac);
+            continue;
+        }
+
+        staged.push_back({lineNumber, email, regNo, password, normMac, ipOrHost});
     }
 
     if (summary.failedCount > 0) {
@@ -270,9 +286,11 @@ core::Result<ImportSummary> BulkImportService::importStudentCsv(const std::strin
         u.role = core::UserRole::Student;
         u.department = "Computer Science & Engineering";
         u.isActive = true;
+        u.mustChangePassword = true;
 
         auto createRes = AuthService::instance().createUser(u);
         bool success = createRes.isOk();
+        std::string failureDetail = success ? "" : createRes.error();
         if (success) {
             createdUserIds.push_back(u.userId);
         } else {
@@ -288,6 +306,7 @@ core::Result<ImportSummary> BulkImportService::importStudentCsv(const std::strin
                 if (!row.ipOrHost.empty()) existing.ipOrHostname = row.ipOrHost;
                 auto updateRes = AuthService::instance().updateUser(existing);
                 success = updateRes.isOk();
+                if (!success) failureDetail = updateRes.error();
             }
         }
 
@@ -300,15 +319,16 @@ core::Result<ImportSummary> BulkImportService::importStudentCsv(const std::strin
             }
             summary.importedCount = 0;
             summary.failedCount = summary.totalRows;
-            summary.errorMessages.push_back("Line " + std::to_string(row.lineNum) + " (" + row.email + "): " + createRes.error() + ". Rolled back transaction.");
+            summary.errorMessages.push_back("Line " + std::to_string(row.lineNum) + " (" + row.email + "): " + failureDetail + ". Rolled back transaction.");
             return core::Result<ImportSummary>::ok(summary);
         }
 
         summary.importedCount++;
 
-        // Only register a device if a valid MAC address is explicitly provided in the CSV.
-        // Never auto-create phantom devices with fabricated fake IP addresses or fake MAC addresses.
-        if (!row.mac.empty() && row.mac.find(':') != std::string::npos) {
+        // Only register a device if a validated, normalized MAC is present
+        // (validation pass above guarantees normMac is well-formed here).
+        // The device is bound to the student so the roster shows ownership.
+        if (!row.mac.empty()) {
             core::DeviceInfo dev;
             dev.deviceId = core::Uuid::generateV4();
             dev.hostname = !row.ipOrHost.empty() ? row.ipOrHost : ("LAB-" + row.regNo);
@@ -320,6 +340,8 @@ core::Result<ImportSummary> BulkImportService::importStudentCsv(const std::strin
             auto devRes = DeviceRegistryService::instance().registerOrUpdateDevice(dev);
             if (devRes.isOk()) {
                 createdDeviceIds.push_back(dev.deviceId);
+                // Bind the provisioned workstation to the imported student.
+                (void)DeviceRegistryService::instance().assignDeviceToUser(dev.deviceId, u.userId, std::string());
             }
         }
     }
@@ -432,6 +454,7 @@ core::Result<ImportSummary> BulkImportService::importUsersFromCsv(const std::str
         u.role = role;
         u.isActive = true;
         u.department = row.dept;
+        u.mustChangePassword = true;
 
         if (role == core::UserRole::Student) {
             u.registrationNumber = row.regId.empty() ? row.username : row.regId;
@@ -457,40 +480,6 @@ core::Result<ImportSummary> BulkImportService::importUsersFromCsv(const std::str
 
     return core::Result<ImportSummary>::ok(summary);
 }
-
-core::Result<ImportSummary> BulkImportService::importClassRosterCsv(const core::ClassId& classId, const std::string& csvContent) {
-    auto preview = SessionCoordinatorService::instance().previewRosterImport(classId, csvContent);
-    ImportSummary summary;
-    summary.totalRows = preview.totalRows;
-
-    std::vector<std::string> validIds;
-    for (const auto& item : preview.items) {
-        if (item.status == "VALID") {
-            validIds.push_back(item.studentId.empty() ? item.identifier : item.studentId);
-        } else {
-            summary.failedCount++;
-            if (item.status == "ALREADY_ASSIGNED") {
-                summary.errorMessages.push_back("Student '" + item.identifier + "' is already assigned to another class (" + item.currentClassName + ")");
-            } else if (item.status == "NOT_FOUND") {
-                summary.errorMessages.push_back("Student '" + item.identifier + "' not found in directory");
-            } else if (item.status == "INVALID_ROLE") {
-                summary.errorMessages.push_back("User '" + item.identifier + "' is not a student account");
-            } else if (item.status == "DUPLICATE") {
-                summary.errorMessages.push_back("Duplicate student identifier in CSV: " + item.identifier);
-            } else if (item.status == "INACTIVE") {
-                summary.errorMessages.push_back("Student account is inactive: " + item.identifier);
-            }
-        }
-    }
-
-    auto commitRes = SessionCoordinatorService::instance().commitRosterImport(classId, validIds);
-    summary.importedCount = commitRes.importedCount;
-    for (const auto& err : commitRes.errorMessages) {
-        summary.errorMessages.push_back(err);
-    }
-    return core::Result<ImportSummary>::ok(summary);
-}
-
 
 core::Result<ImportSummary> BulkImportService::importFacultyCsvFile(const std::string& filePath) {
     std::ifstream file(filePath);

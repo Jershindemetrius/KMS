@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Measurement page — continuous scroll (KMS focus view)</title>
+<style>
+  body { font-family: Consolas, "Segoe UI", sans-serif; font-size: 16px; line-height: 1.6; color: #222; margin: 0; padding: 40px; background: #fafafa; }
+  h1 { font-size: 32px; margin-bottom: 20px; }
+  .section { margin-bottom: 60px; page-break-inside: avoid; }
+  .card { border: 1px solid #ccc; padding: 16px; margin: 16px 0; background: #fff; }
+  .image-block { width: 340px; height: 220px; background: linear-gradient(135deg, #4a90e2, #9013fe); margin: 12px 0; display: inline-block; }
+  code { font-family: Consolas, monospace; background: #eee; padding: 2px 6px; }
+  ul { margin: 10px 0 10px 24px; }
+  .marker { height: 4px; background: #0e7c86; margin: 8px 0; width: 90%; }
+</style>
+</head>
+<body>
+<h1>KMS Focus View — scroll measurement page</h1>
+<p>This page is scrolled continuously with VK_PAGEDOWN while the measurement tool captures real rendered frames through GDI. Nothing here is synthetic.</p>
+
+<script>
+  document.write('<p style="font-size:14px;color:#666">Generated at load time: ' + new Date().toISOString() + '</p>');
+</script>
+
+<div class="section">
+<h2>1. Class roster and lab schedule</h2>
+<ul>
+  <li>CS-101 Introduction to Computing — Mon 09:00-11:00, Lab A</li>
+  <li>CS-202 Data Structures — Tue 13:00-15:00, Lab B</li>
+  <li>CS-305 Operating Systems — Wed 10:00-12:00, Lab C</li>
+  <li>CS-410 Computer Networks — Thu 14:00-16:00, Lab D</li>
+  <li>EE-211 Circuits and Signals — Fri 09:00-11:00, Lab E</li>
+  <li>MA-301 Discrete Mathematics — Mon 15:00-17:00, Room 101</li>
+  <li>PH-102 Mechanics — Tue 09:00-11:00, Room 202</li>
+  <li>CH-203 Organic Chemistry — Wed 13:00-15:00, Room 303</li>
+</ul>
+<div class="card">
+<h3>Faculty assignments</h3>
+<p>Faculty A (auth-fac-a@karunya.edu) teaches CS-101, CS-202 and supervises lab sessions for students STU-001..STU-030. Faculty B teaches CS-410 and EE-211.</p>
+</div>
+<div class="image-block"></div>
+</div>
+
+<div class="section">
+<h2>2. Device inventory and monitoring grid</h2>
+<p>The KMS console polls each workstation thumbnail at 2 FPS over HTTPS. Each tile renders a 320x180 QOI/BMP thumbnail produced by downsampleBgra4x + encodeQoi of the agent's captured frame.</p>
+<table border="1" cellpadding="6">
+<tr><th>Device</th><th>Hostname</th><th>Class</th><th>Bound student</th><th>State</th></tr>
+</table>
+<div class="image-block"></div>
+<div class="marker"></div>
+</div>
+
+<div class="section">
+<h2>3. Focus view authorization rules</h2>
+<p>StreamSignalingService.authorizeStreamAccess allows a faculty to view a device screen only when the device is bound to a student in one of the faculty's own classes. Admins may view any device. Students may view only their own bound workstation.</p>
+<div class="card"><p>Rule: faculty A -> S1's device (class AUTH101) = 200 QOI. Faculty B -> S1's device (class AUTH102) = 403.</p></div>
+<div class="image-block"></div>
+<div class="marker"></div>
+</div>
+
+<script>
+  const total = 200;
+  const container = document.body;
+  for (let i = 0; i < total; i++) {
+    const sec = document.createElement('div');
+    sec.className = 'section';
+    sec.innerHTML = '<h2>Content block ' + (i + 1) + '</h2>' +
+      '<p>Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.</p>' +
+      '<p>Code excerpt: <code>if (!devOpt) return HttpResponse::error(404, \"Device not registered\");</code></p>' +
+      '<ul><li>Item one for block ' + (i + 1) + ' with some wrapping text to fill vertical space.</li>' +
+      '<li>Item two: QOI encoding of screen thumbnails at 320x180 @ 2 fps across 60 concurrent tiles.</li>' +
+      '<li>Item three: real screen capture via GDI StretchBlt and GetDIBits, identical on every frame slot.</li></ul>' +
+      '<div style="height:140px;width:260px;background:#d9e8ff;border:1px solid #99bbcc;display:inline-block;margin:8px 0;"></div>';
+    container.appendChild(sec);
+    const m = document.createElement('div'); m.className = 'marker'; container.appendChild(m);
+  }
+</script>
+</body>
+</html>

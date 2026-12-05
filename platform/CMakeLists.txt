@@ -10,6 +10,7 @@ set(PLATFORM_SOURCES
     interface/IProcessManager.hpp
     interface/IPermissions.hpp
     interface/ISessionManager.hpp
+    interface/ICredentialStore.hpp
 )
 
 if(WIN32)
@@ -29,6 +30,8 @@ if(WIN32)
         windows/WindowsProcessManager.cpp
         windows/WindowsSessionManager.hpp
         windows/WindowsSessionManager.cpp
+        windows/WindowsCredentialStore.hpp
+        windows/WindowsCredentialStore.cpp
     )
 elseif(APPLE)
     enable_language(OBJCXX)
@@ -36,6 +39,8 @@ elseif(APPLE)
         macos/MacOSPlatformFactory.cpp
         macos/MacOSPlatformImplementations.hpp
         macos/MacOSPlatformImplementations.mm
+        macos/MacOSCredentialStore.hpp
+        macos/MacOSCredentialStore.mm
     )
 elseif(UNIX)
     list(APPEND PLATFORM_SOURCES
@@ -44,6 +49,8 @@ elseif(UNIX)
         linux/LinuxPlatformImplementations.cpp
         linux/LinuxWaylandScreenCapture.hpp
         linux/LinuxWaylandScreenCapture.cpp
+        linux/LinuxCredentialStore.hpp
+        linux/LinuxCredentialStore.cpp
     )
 else()
     list(APPEND PLATFORM_SOURCES
@@ -68,7 +75,9 @@ if(WIN32)
         gdi32
         user32
         advapi32
+        crypt32
     )
+
 elseif(APPLE)
     find_library(CORE_GRAPHICS_FRAMEWORK CoreGraphics REQUIRED)
     find_library(APPLICATION_SERVICES_FRAMEWORK ApplicationServices REQUIRED)
@@ -77,6 +86,7 @@ elseif(APPLE)
     find_library(SCREEN_CAPTURE_KIT_FRAMEWORK ScreenCaptureKit REQUIRED)
     find_library(CORE_MEDIA_FRAMEWORK CoreMedia REQUIRED)
     find_library(CORE_VIDEO_FRAMEWORK CoreVideo REQUIRED)
+    find_library(SECURITY_FRAMEWORK Security REQUIRED)
     target_link_libraries(kms_platform PUBLIC
         ${CORE_GRAPHICS_FRAMEWORK}
         ${APPLICATION_SERVICES_FRAMEWORK}
@@ -85,6 +95,7 @@ elseif(APPLE)
         ${SCREEN_CAPTURE_KIT_FRAMEWORK}
         ${CORE_MEDIA_FRAMEWORK}
         ${CORE_VIDEO_FRAMEWORK}
+        ${SECURITY_FRAMEWORK}
     )
 elseif(UNIX)
     find_package(X11)

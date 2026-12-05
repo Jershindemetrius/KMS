@@ -40,6 +40,12 @@ struct CachedFrame {
     bool isOnline{false};
     bool isLocked{false};
     bool requestInFlight{false};
+    // Consecutive-failure counters for debounced offline transitions.
+    // 404 with cached data and transport errors (statusCode 0) must not
+    // flap Live->Offline on a single blip; Offline is declared only after
+    // a sustained run of failures. Reset on any successful (200/304) fetch.
+    int consecutiveNotFound{0};
+    int consecutiveTransportError{0};
     std::string statusText;
     int64_t ageMs{0};
 };
@@ -73,18 +79,39 @@ public:
     // Set currently focused device for focus view monitoring (5-10 FPS)
     void setFocusedDevice(const std::string& deviceId);
     void clearFocusedDevice();
+    // Phase 4: drop every cached frame (all devices), the grid device list,
+    // and the focus selection. Called on logout so no other user's screen
+    // data remains in memory after the session ends.
+    void clearAllFrames();
     [[nodiscard]] std::string getFocusedDevice() const;
 
     // Non-blocking query of cached frame for GUI rendering
     [[nodiscard]] std::optional<CachedFrame> getCachedFrame(const std::string& deviceId) const;
     [[nodiscard]] std::vector<CachedFrame> getAllCachedFrames() const;
 
+    // Phase 6: lightweight status probe (no pixel copy) for state pills and
+    // attention filters. Same freshness rule as the getters above.
+    struct FrameStatus {
+        bool known{false};
+        bool hasData{false};
+        FrameState state{FrameState::Offline};
+        int64_t ageMs{999999};
+        bool inFlight{false};
+        std::string statusText;
+    };
+    [[nodiscard]] FrameStatus frameStatus(const std::string& deviceId) const;
     // Check if new frames arrived since last check
     [[nodiscard]] bool hasNewFrames() const;
     void resetNewFrameFlag();
 
     // Trigger immediate refresh pass
     void triggerRefresh();
+
+    // Phase 6: observability for tests and status UI (all lock-guarded,
+    // non-blocking). queueDepth bounds the parallelism claim.
+    [[nodiscard]] size_t queueDepth() const;
+    [[nodiscard]] size_t inFlightCount() const;
+    [[nodiscard]] size_t cachedCount() const;
 
 private:
     void schedulerLoop();

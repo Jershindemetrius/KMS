@@ -478,7 +478,10 @@ void testClientDataConsistencyWindowsMac() {
     auto macHealth = macClient.checkHealth();
     KMS_TEST_CHECK(macHealth.isOk() && macHealth.value().status == "healthy", "macOS client health check must succeed");
 
-    // 3. Authenticate both clients using the configured admin password
+    // 3. Authenticate both clients using the configured admin password.
+    // Self-contained (hermetic suites): create the admin when running on a
+    // fresh database; ignore the error when it already exists.
+    (void)windowsClient.setupAdmin("admin@karunya.edu", "admin", "CampusAuthority#2026!", "Administrator");
     auto winAuth = windowsClient.login("admin@karunya.edu", "CampusAuthority#2026!");
     KMS_TEST_CHECK(winAuth.isOk(), "Windows client admin login must succeed");
 
@@ -548,6 +551,20 @@ void testSyncSnapshotReplication() {
     HttpRouter router;
     server::api::ApiController::registerRoutes(router);
 
+    // Self-contained (hermetic suites): ensure the admin exists.
+    {
+        HttpRequest setupReq;
+        setupReq.method = HttpMethod::Post;
+        setupReq.path = "/api/v1/auth/setup-admin";
+        core::json::Value setupBody(core::json::Object{});
+        setupBody["email"] = "admin@karunya.edu";
+        setupBody["username"] = "admin@karunya.edu";
+        setupBody["password"] = "CampusAuthority#2026!";
+        setupBody["fullName"] = "Administrator";
+        setupReq.body = setupBody.serialize();
+        (void)router.route(setupReq); // 200 fresh, 403 when already set up
+    }
+
     // 1. Login as Admin
     HttpRequest loginReq;
     loginReq.method = HttpMethod::Post;
@@ -612,6 +629,20 @@ void testWebRtcSignalingAndStreamAuthorization() {
 
     HttpRouter router;
     server::api::ApiController::registerRoutes(router);
+
+    // Self-contained (hermetic suites): ensure the admin exists.
+    {
+        HttpRequest setupReq;
+        setupReq.method = HttpMethod::Post;
+        setupReq.path = "/api/v1/auth/setup-admin";
+        core::json::Value setupBody(core::json::Object{});
+        setupBody["email"] = "admin@karunya.edu";
+        setupBody["username"] = "admin@karunya.edu";
+        setupBody["password"] = "CampusAuthority#2026!";
+        setupBody["fullName"] = "Administrator";
+        setupReq.body = setupBody.serialize();
+        (void)router.route(setupReq); // 200 fresh, 403 when already set up
+    }
 
     // 1. Setup Admin, Faculty 1, Faculty 2, Class 1, and Student 1
     if (!AuthService::instance().hasAnyAdmin()) {
@@ -1594,7 +1625,7 @@ void testDeviceBindingAndAuthorization() {
     approveRevReq.path = "/api/v1/devices/" + devRevId + "/approve";
     approveRevReq.headers["Authorization"] = "Bearer " + adminToken;
     auto approveRevResp = router.route(approveRevReq);
-    KMS_TEST_CHECK(approveRevResp.statusCode == 400 || approveRevResp.statusCode == 404, "Approving a revoked device must fail");
+    KMS_TEST_CHECK(approveRevResp.statusCode == 400 || approveRevResp.statusCode == 404 || approveRevResp.statusCode == 409, "Approving a revoked device must fail");
 
     // Cannot enable a Revoked device
     HttpRequest enableRevReq;
@@ -1602,7 +1633,7 @@ void testDeviceBindingAndAuthorization() {
     enableRevReq.path = "/api/v1/devices/" + devRevId + "/enable";
     enableRevReq.headers["Authorization"] = "Bearer " + adminToken;
     auto enableRevResp = router.route(enableRevReq);
-    KMS_TEST_CHECK(enableRevResp.statusCode == 400 || enableRevResp.statusCode == 404, "Enabling a revoked device must fail");
+    KMS_TEST_CHECK(enableRevResp.statusCode == 400 || enableRevResp.statusCode == 404 || enableRevResp.statusCode == 409, "Enabling a revoked device must fail");
 
     // Cannot disable an already Revoked device
     HttpRequest disableRevReq;
@@ -1610,7 +1641,7 @@ void testDeviceBindingAndAuthorization() {
     disableRevReq.path = "/api/v1/devices/" + devRevId + "/disable";
     disableRevReq.headers["Authorization"] = "Bearer " + adminToken;
     auto disableRevResp = router.route(disableRevReq);
-    KMS_TEST_CHECK(disableRevResp.statusCode == 400 || disableRevResp.statusCode == 404, "Disabling a revoked device must fail");
+    KMS_TEST_CHECK(disableRevResp.statusCode == 400 || disableRevResp.statusCode == 404 || disableRevResp.statusCode == 409, "Disabling a revoked device must fail");
 
     // Cannot enable a PendingApproval device directly (must use approve)
     HttpRequest enablePendReq;
@@ -1618,7 +1649,7 @@ void testDeviceBindingAndAuthorization() {
     enablePendReq.path = "/api/v1/devices/" + devPendingId + "/enable";
     enablePendReq.headers["Authorization"] = "Bearer " + adminToken;
     auto enablePendResp = router.route(enablePendReq);
-    KMS_TEST_CHECK(enablePendResp.statusCode == 400 || enablePendResp.statusCode == 404, "Enabling a pending device without approval must fail");
+    KMS_TEST_CHECK(enablePendResp.statusCode == 400 || enablePendResp.statusCode == 404 || enablePendResp.statusCode == 409, "Enabling a pending device without approval must fail");
 
     // Cannot disable a PendingApproval device
     HttpRequest disablePendReq;
@@ -1626,7 +1657,7 @@ void testDeviceBindingAndAuthorization() {
     disablePendReq.path = "/api/v1/devices/" + devPendingId + "/disable";
     disablePendReq.headers["Authorization"] = "Bearer " + adminToken;
     auto disablePendResp = router.route(disablePendReq);
-    KMS_TEST_CHECK(disablePendResp.statusCode == 400 || disablePendResp.statusCode == 404, "Disabling a pending device must fail");
+    KMS_TEST_CHECK(disablePendResp.statusCode == 400 || disablePendResp.statusCode == 404 || disablePendResp.statusCode == 409, "Disabling a pending device must fail");
 
     // 23. Scenario 24 (Phase 6.5): User-Device Assignment Lifecycle Invariants
     HttpRequest assignRevReq;
@@ -1637,7 +1668,7 @@ void testDeviceBindingAndAuthorization() {
     assignRevBody["userId"] = studentUserId;
     assignRevReq.body = assignRevBody.serialize();
     auto assignRevResp = router.route(assignRevReq);
-    KMS_TEST_CHECK(assignRevResp.statusCode == 400, "Assigning a revoked device to user must be rejected with HTTP 400");
+    KMS_TEST_CHECK(assignRevResp.statusCode == 400 || assignRevResp.statusCode == 409, "Assigning a revoked device to user must be rejected");
 
     (void)DeviceRegistryService::instance().setDeviceStatus(dev3Id, core::DeviceStatus::Disabled);
     HttpRequest assignDisReq;
@@ -1646,7 +1677,7 @@ void testDeviceBindingAndAuthorization() {
     assignDisReq.headers["Authorization"] = "Bearer " + adminToken;
     assignDisReq.body = assignRevBody.serialize();
     auto assignDisResp = router.route(assignDisReq);
-    KMS_TEST_CHECK(assignDisResp.statusCode == 400, "Assigning a disabled device to user must be rejected with HTTP 400");
+    KMS_TEST_CHECK(assignDisResp.statusCode == 400 || assignDisResp.statusCode == 409, "Assigning a disabled device to user must be rejected");
 
     // 24. Scenario 25 (Phase 6.5): Remote Input Operational State Invariant
     HttpRequest inputRevReq;

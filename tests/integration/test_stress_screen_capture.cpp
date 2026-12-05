@@ -111,8 +111,10 @@ void testScreenCaptureCycles() {
 
         for (const auto& deviceId : deviceIds) {
             try {
-                // Update frame in registry
-                std::vector<uint8_t> frameData = {1, 2, 3, 4, 5, static_cast<uint8_t>(cycle & 0xFF)};
+                // Update frame in registry (valid full-size buffer: the
+                // service rejects short buffers for the claimed dimensions).
+                std::vector<uint8_t> frameData(static_cast<size_t>(640) * 480 * 4, static_cast<uint8_t>(cycle & 0xFF));
+                frameData[0] = 1; frameData[1] = 2; frameData[2] = 3; frameData[3] = 4; frameData[4] = 5;
                 auto frameRes = deviceRegistry.updateScreenFrame(deviceId, frameData, 640, 480);
                 if (!frameRes.isOk()) {
                     failureCount++;

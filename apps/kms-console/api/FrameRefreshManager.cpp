@@ -132,6 +132,15 @@ void FrameRefreshManager::clearFocusedDevice() {
     m_focusGeneration++;
 }
 
+void FrameRefreshManager::clearAllFrames() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_cache.clear();
+    m_pendingKeys.clear();
+    m_gridDevices.clear();
+    m_focusedDevice.clear();
+    m_focusGeneration++;
+}
+
 std::string FrameRefreshManager::getFocusedDevice() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_focusedDevice;
@@ -147,10 +156,10 @@ std::optional<CachedFrame> FrameRefreshManager::getCachedFrame(const std::string
         frame.ageMs = (refTime > 0) ? std::max<int64_t>(0, now - refTime) : 999999;
 
         if (frame.state == FrameState::Error || frame.state == FrameState::PermissionRequired) {
-            // Preserve explicit error / permission-required state without silencing it
+            // Auth/permission failures are sticky until the next fetch
+            // resolves them; freshness must not mask them as LIVE.
             return frame;
         }
-
         if (frame.data.empty()) {
             frame.state = FrameState::Offline;
             if (frame.statusText.empty() || frame.statusText == "LIVE") {
@@ -189,7 +198,6 @@ std::vector<CachedFrame> FrameRefreshManager::getAllCachedFrames() const {
             result.push_back(frame);
             continue;
         }
-
         if (frame.data.empty()) {
             frame.state = FrameState::Offline;
             if (frame.statusText.empty() || frame.statusText == "LIVE") {
@@ -223,14 +231,71 @@ void FrameRefreshManager::resetNewFrameFlag() {
     m_hasNewFrames = false;
 }
 
+FrameRefreshManager::FrameStatus FrameRefreshManager::frameStatus(const std::string& deviceId) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    FrameStatus st;
+    auto it = m_cache.find(deviceId);
+    if (it == m_cache.end()) return st;
+    st.known = true;
+    st.hasData = !it->second.data.empty();
+    st.inFlight = it->second.requestInFlight;
+    st.statusText = it->second.statusText;
+    int64_t now = getCurrentTimeMs();
+    int64_t refTime = (it->second.timestampMs > 0) ? it->second.timestampMs : it->second.lastFetchedMs;
+    st.ageMs = (refTime > 0) ? (now - refTime) : 999999;
+    if (!st.hasData) {
+        st.state = FrameState::Offline;
+    } else if (st.ageMs > 3000) {
+        st.state = FrameState::Stale;
+    } else {
+        st.state = it->second.state == FrameState::Error ? FrameState::Error : FrameState::Live;
+    }
+    if (it->second.state == FrameState::Error) st.state = FrameState::Error;
+    return st;
+}
+
 void FrameRefreshManager::triggerRefresh() {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_lastGridRefreshMs = 0;
     m_lastFocusRefreshMs = 0;
 }
 
+size_t FrameRefreshManager::queueDepth() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_requestQueue.size();
+}
+
+size_t FrameRefreshManager::inFlightCount() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    size_t n = 0;
+    for (const auto& kv : m_cache) {
+        if (kv.second.requestInFlight) ++n;
+    }
+    return n;
+}
+
+size_t FrameRefreshManager::cachedCount() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_cache.size();
+}
+
 void FrameRefreshManager::schedulerLoop() {
     while (m_running) {
+        if (!KmsApiClient::instance().isAuthenticated()) {
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                while (!m_requestQueue.empty()) m_requestQueue.pop();
+                m_pendingKeys.clear();
+                // Release stale in-flight flags so post-login scheduling
+                // resumes immediately instead of starving on dead requests.
+                for (auto& kv : m_cache) {
+                    kv.second.requestInFlight = false;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            continue;
+        }
+
         int64_t now = getCurrentTimeMs();
         std::vector<FrameRequest> newRequests;
 
@@ -327,7 +392,8 @@ void FrameRefreshManager::workerLoop(size_t /*workerIndex*/) {
 
 void FrameRefreshManager::processRequest(const FrameRequest& req) {
     // Perform non-blocking HTTP fetch on worker thread
-    auto res = KmsApiClient::instance().fetchScreenFrame(req.deviceId, req.isThumb, req.lastTimestampMs);
+    auto res = KmsApiClient::instance().fetchScreenFrame(req.deviceId, req.isThumb,
+                                                          req.lastTimestampMs, req.isThumb);
 
     std::lock_guard<std::mutex> lock(m_mutex);
     m_pendingKeys.erase(req.deviceId);
@@ -336,9 +402,10 @@ void FrameRefreshManager::processRequest(const FrameRequest& req) {
     if (it != m_cache.end()) {
         it->second.requestInFlight = false;
 
-        // If focus request, verify focus generation match to prevent stale overwrites.
-        // Also apply to grid thumbnails to prevent stale overwrites during rapid focus changes.
-        if (req.focusGeneration != m_focusGeneration) {
+        // Phase 6: the generation guard applies to focus requests only.
+        // Grid thumbnails carry generation 0 and must never be discarded by
+        // focus navigation (rapid focus changes used to starve the grid).
+        if (req.focusGeneration != 0 && req.focusGeneration != m_focusGeneration) {
             return;
         }
 
@@ -350,6 +417,8 @@ void FrameRefreshManager::processRequest(const FrameRequest& req) {
             it->second.lastFetchedMs = getCurrentTimeMs();
             it->second.state = FrameState::Live;
             it->second.statusText = "LIVE";
+            it->second.consecutiveNotFound = 0;
+            it->second.consecutiveTransportError = 0;
             m_hasNewFrames = true;
         } else if (res.statusCode == 304) {
             it->second.lastFetchedMs = getCurrentTimeMs();
@@ -360,22 +429,42 @@ void FrameRefreshManager::processRequest(const FrameRequest& req) {
                 it->second.state = FrameState::Live;
                 it->second.statusText = "LIVE";
             }
+            it->second.consecutiveNotFound = 0;
+            it->second.consecutiveTransportError = 0;
         } else if (res.statusCode == 401) {
             it->second.data.clear();
             it->second.state = FrameState::Error;
             it->second.statusText = "UNAUTHORIZED (401)";
+            while (!m_requestQueue.empty()) m_requestQueue.pop();
+            m_pendingKeys.clear();
+            // Auth is dead: release every in-flight flag so a later re-login
+            // can schedule fresh fetches instead of starving on stale flags.
+            for (auto& kv : m_cache) {
+                kv.second.requestInFlight = false;
+            }
         } else if (res.statusCode == 403) {
             it->second.data.clear();
             it->second.state = FrameState::Error;
             it->second.statusText = "FORBIDDEN (403)";
         } else if (res.statusCode == 404) {
+            it->second.consecutiveTransportError = 0;
             if (it->second.data.empty()) {
                 it->second.state = FrameState::Offline;
                 it->second.statusText = "NO FRAME YET";
+            } else if (++it->second.consecutiveNotFound >= 5) {
+                // Frame went away server-side (evicted/expired): after a
+                // sustained run of 404s the device is effectively offline.
+                it->second.state = FrameState::Offline;
+                it->second.statusText = "OFFLINE";
             }
         } else if (res.statusCode == 0) {
-            it->second.state = FrameState::Offline;
-            it->second.statusText = "OFFLINE";
+            it->second.consecutiveNotFound = 0;
+            // Debounce single transport blips: keep the last known state
+            // until failures persist.
+            if (++it->second.consecutiveTransportError >= 3 || it->second.data.empty()) {
+                it->second.state = FrameState::Offline;
+                it->second.statusText = "OFFLINE";
+            }
         } else {
             it->second.state = FrameState::Error;
             it->second.statusText = "ERROR (" + std::to_string(res.statusCode) + ")";
