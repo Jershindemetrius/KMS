@@ -42,7 +42,7 @@ void DeviceRegistryService::startPeriodicSweep(std::chrono::seconds interval) {
                 m_sweepCv.wait_for(lk, interval, [this]() { return !m_sweepRunning.load(); });
             }
             if (!m_sweepRunning.load()) break;
-            sweepOfflineDevices(std::chrono::seconds(core::constants::HEARTBEAT_TIMEOUT_SECONDS));
+            (void)sweepOfflineDevices(std::chrono::seconds(core::constants::HEARTBEAT_TIMEOUT_SECONDS));
         }
     });
     KMS_LOG_INFO("DeviceRegistryService: Periodic background offline sweep started (interval=" + std::to_string(interval.count()) + "s)");
@@ -64,8 +64,12 @@ void DeviceRegistryService::reloadFromDatabase() {
     auto devices = db::DatabaseManager::instance().getAllDevices();
     m_devices.clear();
     m_macIndex.clear();
+    m_adminDisabledDevices.clear();
     for (const auto& d : devices) {
         m_devices[d.deviceId] = d;
+        if (d.status == core::DeviceStatus::Disabled) {
+            m_adminDisabledDevices.insert(d.deviceId);
+        }
         for (const auto& mac : d.macAddresses) {
             std::string norm = core::normalizeMac(mac);
             if (!norm.empty()) {
@@ -207,7 +211,7 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
         std::string devHostLower = toLower(device.hostname);
         for (auto entry = m_devices.begin(); entry != m_devices.end(); ++entry) {
             if (!entry->second.provisioningSecret.empty() && entry->second.macAddresses.empty()) {
-                bool ipMatch = (!entry->second.currentIpAddress.empty() && 
+                bool ipMatch = (!entry->second.currentIpAddress.empty() &&
                                entry->second.currentIpAddress != "127.0.0.1" &&
                                entry->second.currentIpAddress != "::1" &&
                                entry->second.currentIpAddress != "localhost" &&
@@ -230,9 +234,6 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
 
     if (it != m_devices.end()) {
         // Enforce administrative lifecycle status constraints
-        if (it->second.status == core::DeviceStatus::Disabled) {
-            return core::Result<void>::err("Device disabled by administrator");
-        }
         if (it->second.status == core::DeviceStatus::Revoked) {
             return core::Result<void>::err("Device identity has been revoked");
         }
@@ -312,7 +313,9 @@ core::Result<void> DeviceRegistryService::registerOrUpdateDevice(const core::Dev
             updatedDev.registeredAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         }
 
-        if (device.status != core::DeviceStatus::Unregistered) {
+        if (it->second.status == core::DeviceStatus::Disabled) {
+            updatedDev.status = core::DeviceStatus::Disabled;
+        } else if (device.status != core::DeviceStatus::Unregistered) {
             updatedDev.status = device.status;
         } else if (updatedDev.status == core::DeviceStatus::Approved || updatedDev.status == core::DeviceStatus::Offline ||
             (!it->second.provisioningSecret.empty())) {
@@ -372,6 +375,9 @@ core::Result<void> DeviceRegistryService::approveDevice(const core::DeviceId& de
     if (it == m_devices.end()) {
         return core::Result<void>::err("Device not found: " + deviceId);
     }
+    if (it->second.status == core::DeviceStatus::Revoked) {
+        return core::Result<void>::err("Cannot approve a revoked device; device must be re-enrolled");
+    }
 
     core::DeviceInfo updatedDev = it->second;
     updatedDev.status = core::DeviceStatus::Approved;
@@ -392,6 +398,9 @@ core::Result<void> DeviceRegistryService::rejectDevice(const core::DeviceId& dev
     auto it = m_devices.find(deviceId);
     if (it == m_devices.end()) {
         return core::Result<void>::err("Device not found: " + deviceId);
+    }
+    if (it->second.status == core::DeviceStatus::Revoked) {
+        return core::Result<void>::err("Cannot reject an already revoked device");
     }
 
     core::DeviceInfo updatedDev = it->second;
@@ -417,10 +426,9 @@ core::Result<void> DeviceRegistryService::updateHeartbeat(const core::DeviceId& 
     if (it->second.status == core::DeviceStatus::Revoked) {
         return core::Result<void>::err("Device identity has been revoked");
     }
-    // Phase 9: Disabled (locked) devices keep heartbeating so command pickup
-    // and policy sync keep working; only the status transition below is
-    // skipped, so a lock is never silently lifted by a heartbeat.
+    int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     it->second.lastSeen = std::chrono::system_clock::now();
+    it->second.lastSeenAtMs = nowMs;
     if (!currentIp.empty()) {
         it->second.currentIpAddress = currentIp;
     }
@@ -429,11 +437,8 @@ core::Result<void> DeviceRegistryService::updateHeartbeat(const core::DeviceId& 
         it->second.status = core::DeviceStatus::Online;
         statusChanged = true;
     }
-    int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     auto& lastPersist = m_lastHeartbeatPersistedMs[deviceId];
-    // BUG-012 FIX: Align persistence interval with heartbeat frequency (10s default)
-    // Use 10 seconds instead of 15 to ensure more timely DB updates
-    if (statusChanged || (nowMs - lastPersist > 10000)) {
+    if (statusChanged || (nowMs - lastPersist > 15000)) {
         lastPersist = nowMs;
         (void)db::DatabaseManager::instance().saveDevice(it->second);
     }
@@ -447,6 +452,12 @@ core::Result<void> DeviceRegistryService::setDeviceStatus(const core::DeviceId& 
     auto it = m_devices.find(deviceId);
     if (it == m_devices.end()) {
         return core::Result<void>::err("Device not found: " + deviceId);
+    }
+    if (it->second.status == core::DeviceStatus::Revoked && status != core::DeviceStatus::Revoked) {
+        return core::Result<void>::err("Forbidden: Cannot change status of a revoked device");
+    }
+    if (it->second.status == core::DeviceStatus::PendingApproval && status == core::DeviceStatus::Online) {
+        return core::Result<void>::err("Forbidden: Cannot transition pending-approval device directly to Online; must be approved first");
     }
 
     core::DeviceInfo updatedDev = it->second;
@@ -485,8 +496,12 @@ core::Result<void> DeviceRegistryService::assignDeviceToUser(const core::DeviceI
     if (devIt == m_devices.end()) {
         return core::Result<void>::err("Device not found: " + deviceId);
     }
-    if (devIt->second.status == core::DeviceStatus::Disabled) {
-        return core::Result<void>::err("Cannot assign disabled device");
+    if (devIt->second.status == core::DeviceStatus::Disabled ||
+        devIt->second.status == core::DeviceStatus::Revoked) {
+        return core::Result<void>::err("Cannot assign disabled or revoked device");
+    }
+    if (devIt->second.status == core::DeviceStatus::PendingApproval) {
+        devIt->second.status = core::DeviceStatus::Approved;
     }
 
     // Idempotent check
@@ -643,12 +658,19 @@ core::Result<void> DeviceRegistryService::disableDevice(const core::DeviceId& de
     if (it == m_devices.end()) {
         return core::Result<void>::err("Device not found: " + deviceId);
     }
+    if (it->second.status == core::DeviceStatus::Revoked) {
+        return core::Result<void>::err("Cannot disable an already revoked device");
+    }
+    if (it->second.status == core::DeviceStatus::PendingApproval) {
+        return core::Result<void>::err("Cannot disable a pending device; device has not been approved");
+    }
     core::DeviceInfo updatedDev = it->second;
     updatedDev.status = core::DeviceStatus::Disabled;
     updatedDev.revision++;
     auto dbRes = db::DatabaseManager::instance().saveDevice(updatedDev);
     if (!dbRes.isOk()) return dbRes;
     it->second = updatedDev;
+    m_adminDisabledDevices.insert(deviceId);
     if (!updatedDev.currentUserId.empty()) {
         AuthService::instance().invalidateUserSessions(updatedDev.currentUserId);
     }
@@ -662,12 +684,19 @@ core::Result<void> DeviceRegistryService::enableDevice(const core::DeviceId& dev
     if (it == m_devices.end()) {
         return core::Result<void>::err("Device not found: " + deviceId);
     }
+    if (it->second.status == core::DeviceStatus::Revoked) {
+        return core::Result<void>::err("Cannot enable a revoked device; credentials have been permanently revoked");
+    }
+    if (it->second.status == core::DeviceStatus::PendingApproval) {
+        return core::Result<void>::err("Cannot enable a pending-approval device; use approve endpoint");
+    }
     core::DeviceInfo updatedDev = it->second;
     updatedDev.status = core::DeviceStatus::Approved;
     updatedDev.revision++;
     auto dbRes = db::DatabaseManager::instance().saveDevice(updatedDev);
     if (!dbRes.isOk()) return dbRes;
     it->second = updatedDev;
+    m_adminDisabledDevices.erase(deviceId);
     AuditService::instance().recordEvent(actorId.empty() ? "admin" : actorId, core::UserRole::Admin, "DEVICE_ENABLED", "SUCCESS", "Enabled device " + deviceId, deviceId);
     return core::Result<void>::ok();
 }
@@ -1218,11 +1247,11 @@ void DeviceRegistryService::queueCommand(const core::DeviceId& deviceId, const D
     oc.status = "QUEUED";
     oc.updatedMs = cmd.timestampMs;
     m_commandOutcomes[cmd.commandId] = oc;
-    
+
     // BUG-012: Track per-device command IDs for targeted eviction
     auto& deviceCmdIds = m_deviceCommandIds[deviceId];
     deviceCmdIds.push_back(cmd.commandId);
-    
+
     // Per-device cap: keep only 100 most recent outcomes for this device
     constexpr size_t kMaxOutcomesPerDevice = 100;
     while (deviceCmdIds.size() > kMaxOutcomesPerDevice) {
@@ -1230,7 +1259,7 @@ void DeviceRegistryService::queueCommand(const core::DeviceId& deviceId, const D
         deviceCmdIds.pop_front();
         m_commandOutcomes.erase(oldId);
     }
-    
+
     // Global cap: keep only 1000 total outcomes across all devices
     constexpr size_t kMaxGlobalOutcomes = 1000;
     while (m_commandOutcomes.size() > kMaxGlobalOutcomes) {
@@ -1266,11 +1295,11 @@ void DeviceRegistryService::queueBroadcastCommand(const DeviceCommand& cmd) {
     oc.status = "QUEUED";
     oc.updatedMs = nowMs;
     m_commandOutcomes[cmd.commandId] = oc;
-    
+
     // BUG-012: Track in a synthetic * device for broadcast
     auto& broadcastCmdIds = m_deviceCommandIds["*"];
     broadcastCmdIds.push_back(cmd.commandId);
-    
+
     // Per-broadcast cap: keep only 100 most recent broadcast outcomes
     constexpr size_t kMaxOutcomesPerBroadcast = 100;
     while (broadcastCmdIds.size() > kMaxOutcomesPerBroadcast) {
@@ -1278,7 +1307,7 @@ void DeviceRegistryService::queueBroadcastCommand(const DeviceCommand& cmd) {
         broadcastCmdIds.pop_front();
         m_commandOutcomes.erase(oldId);
     }
-    
+
     // Global cap: keep only 1000 total outcomes across all devices
     constexpr size_t kMaxGlobalOutcomes = 1000;
     while (m_commandOutcomes.size() > kMaxGlobalOutcomes) {
@@ -1322,8 +1351,8 @@ std::vector<DeviceRegistryService::DeviceCommand> DeviceRegistryService::popPend
         for (const auto& [id, dev] : m_devices) {
             if (dev.status == core::DeviceStatus::Online || dev.status == core::DeviceStatus::InSession) {
                 ++activeCount;
-                auto itSeq = m_deviceLastBroadcastSeq.find(id);
-                uint64_t seq = (itSeq != m_deviceLastBroadcastSeq.end()) ? itSeq->second : 0;
+                auto itDevSeq = m_deviceLastBroadcastSeq.find(id);
+                uint64_t seq = (itDevSeq != m_deviceLastBroadcastSeq.end()) ? itDevSeq->second : 0;
                 if (seq < minSeenSeq) {
                     minSeenSeq = seq;
                 }
@@ -1373,6 +1402,21 @@ std::vector<DeviceRegistryService::DeviceCommand> DeviceRegistryService::popPend
     }
 
     return cmds;
+}
+
+bool DeviceRegistryService::isAdministrativelyDisabled(const core::DeviceId& deviceId) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_adminDisabledDevices.find(deviceId) != m_adminDisabledDevices.end();
+}
+
+void DeviceRegistryService::markAdministrativelyDisabled(const core::DeviceId& deviceId) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_adminDisabledDevices.insert(deviceId);
+}
+
+void DeviceRegistryService::unmarkAdministrativelyDisabled(const core::DeviceId& deviceId) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_adminDisabledDevices.erase(deviceId);
 }
 
 std::string DeviceRegistryService::queueCommandTracked(const core::DeviceId& deviceId,

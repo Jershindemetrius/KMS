@@ -14,10 +14,6 @@ public:
     // Main entry point
     int run(int argc, char* argv[]);
 
-private:
-    config::ConsoleConfig m_config;
-    std::atomic<bool> m_running{false};
-
     // Parse command-line arguments
     void parseArguments(int argc, char* argv[]);
 
@@ -26,6 +22,10 @@ private:
 
     // Shutdown console subsystems
     void shutdown();
+
+private:
+    config::ConsoleConfig m_config;
+    std::atomic<bool> m_running{false};
 
     // Launch native GUI (does NOT start a server)
     bool launchGui();

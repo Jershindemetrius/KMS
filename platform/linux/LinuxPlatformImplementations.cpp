@@ -397,8 +397,11 @@ core::Result<void> LinuxClipboardControl::clearClipboard() {
 }
 
 core::Result<std::string> LinuxClipboardControl::getText() {
-    if (m_isLocked) {
-        return core::Result<std::string>::err("Clipboard is locked by policy");
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_isLocked) {
+            return core::Result<std::string>::err("Clipboard is locked by policy");
+        }
     }
 #if defined(__linux__) && !defined(__APPLE__)
     int pipefd[2];
@@ -687,9 +690,19 @@ void LinuxAppRestriction::monitorWorker() {
 
                             if (shouldKill) {
                                 kill(static_cast<pid_t>(pid), SIGTERM);
-                                // Follow up with SIGKILL if still running
+                                
+                                // Grace period: wait up to 1 second for graceful termination
+                                for (int i = 0; i < 10; ++i) {
+                                    int status;
+                                    pid_t result = waitpid(static_cast<pid_t>(pid), &status, WNOHANG);
+                                    if (result > 0) break;  // Process exited
+                                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                                }
+                                
+                                // Final check - if still running, force kill
                                 if (kill(static_cast<pid_t>(pid), 0) == 0) {
                                     kill(static_cast<pid_t>(pid), SIGKILL);
+                                    waitpid(static_cast<pid_t>(pid), nullptr, 0);
                                 }
                             }
                         }

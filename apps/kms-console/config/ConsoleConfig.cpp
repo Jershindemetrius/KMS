@@ -36,6 +36,9 @@ ConsoleConfig ConsoleConfig::loadFromFileOrDefault(const std::string& configPath
                     if (root.hasKey("serverPort")) {
                         cfg.network.serverPort = static_cast<uint16_t>(root["serverPort"].asInt(cfg.network.serverPort));
                     }
+                    if (root.hasKey("enableTls")) {
+                        cfg.network.enableTls = root["enableTls"].asBool(cfg.network.enableTls);
+                    }
                     if (root.hasKey("windowTitle")) {
                         cfg.windowTitle = root["windowTitle"].asStringOr(cfg.windowTitle);
                     }
@@ -86,14 +89,16 @@ ConsoleConfig ConsoleConfig::loadFromFileOrDefault(const std::string& configPath
         }
     }
 
-        if (const char* envCa = std::getenv("KMS_TLS_CA")) {
+    if (const char* envCa = std::getenv("KMS_TLS_CA")) {
         if (envCa && std::strlen(envCa) > 0) {
             cfg.network.tlsCaPath = envCa;
         }
     }
 
-    KMS_LOG_INFO("Console configured to connect to: " + cfg.network.serverHost + ":" + 
-                 std::to_string(cfg.network.serverPort) + " (TLS=" + (cfg.network.enableTls ? "true" : "false") + ")");
+    if (!cfg.network.serverHost.empty()) {
+        KMS_LOG_INFO("Console configured to connect to: " + cfg.network.serverHost + ":" + 
+                     std::to_string(cfg.network.serverPort) + " (TLS=" + (cfg.network.enableTls ? "true" : "false") + ")");
+    }
 
     return cfg;
 }

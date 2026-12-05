@@ -29,7 +29,7 @@ public:
     [[nodiscard]] const std::string& getCustomHostname() const noexcept { return m_customHostname; }
 
 private:
-    static void persistDeviceId(const std::string& identityFilePath, const std::string& deviceId);
+    static bool persistDeviceId(const std::string& identityFilePath, const std::string& deviceId);
 
     std::string m_identityFilePath;
     std::string m_customHostname;

@@ -1,6 +1,8 @@
 #ifdef __APPLE__
 
 #import "MacKmsApiClient.hpp"
+#include <cstdlib>
+#include <cstring>
 
 @interface MacKmsApiClient () {
     NSURLSession *_urlSession;
@@ -20,7 +22,11 @@
     static MacKmsApiClient *s_instance = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        s_instance = [[MacKmsApiClient alloc] initWithHost:@"127.0.0.1" port:8080];
+        const char *envH = std::getenv("KMS_SERVER_HOST");
+        NSString *initHost = (envH && std::strlen(envH) > 0) ? [NSString stringWithUTF8String:envH] : @"";
+        const char *envP = std::getenv("KMS_SERVER_PORT");
+        uint16_t initPort = (envP && std::strlen(envP) > 0) ? static_cast<uint16_t>(std::atoi(envP)) : 8080;
+        s_instance = [[MacKmsApiClient alloc] initWithHost:initHost port:initPort];
     });
     return s_instance;
 }
@@ -30,8 +36,11 @@
     if (self) {
         _serverHost = [host copy];
         _serverPort = port;
-        // Phase 10: honor operator TLS flags and secure-port convention (upgrade-only).
+        // Honor operator TLS flags and secure-port convention (upgrade-only).
         _useTls = (port == 443 || port == 8443) ? YES : NO;
+        if (host && [host hasPrefix:@"https://"]) {
+            _useTls = YES;
+        }
         const char *envTls = getenv("KMS_SERVER_TLS");
         if (!envTls) envTls = getenv("KMS_TLS_ENABLED");
         if (envTls && (strcmp(envTls, "1") == 0 || strcmp(envTls, "true") == 0 ||
@@ -60,8 +69,13 @@
     BOOL sawHttp = ([host rangeOfString:@"http://"].location != NSNotFound);
     if (host && host.length > 0) {
         NSString *clean = [host stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        clean = [clean stringByReplacingOccurrencesOfString:@"http://" withString:@""];
-        clean = [clean stringByReplacingOccurrencesOfString:@"https://" withString:@""];
+        if ([clean hasPrefix:@"https://"]) {
+            self.useTls = YES;
+            clean = [clean substringFromIndex:8];
+        } else if ([clean hasPrefix:@"http://"]) {
+            self.useTls = NO;
+            clean = [clean substringFromIndex:7];
+        }
         NSRange colon = [clean rangeOfString:@":"];
         if (colon.location != NSNotFound) {
             NSString *h = [clean substringToIndex:colon.location];
@@ -76,6 +90,9 @@
     }
     if (port > 0) {
         self.serverPort = port;
+        if (port == 443 || port == 8443) {
+            self.useTls = YES;
+        }
     }
     // Upgrade-only scheme/port handling: explicit https:// or 443/8443 enables
     // TLS; an http:// prefix never silently clears a previously enabled TLS flag.
@@ -99,7 +116,8 @@
     if (colon.location != NSNotFound) {
         clean = [clean substringToIndex:colon.location];
     }
-    NSString *scheme = self.useTls ? @"https" : @"http";
+    if (clean.length == 0) return @"";
+    NSString *scheme = (self.useTls || self.serverPort == 443 || self.serverPort == 8443) ? @"https" : @"http";
     return [NSString stringWithFormat:@"%@://%@:%u", scheme, clean, self.serverPort];
 }
 
@@ -125,18 +143,38 @@
     NSString *host = (customHost && customHost.length > 0) ? customHost : self.serverHost;
     uint16_t port = (customPort > 0) ? customPort : self.serverPort;
 
-    // Phase 10: production fail-closed — never emit plaintext http:// in production.
+    if (!host || host.length == 0) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            completion(NO, nil, @"OFFLINE", 0);
+        });
+        return;
+    }
+
+    NSString *cleanHost = [host stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    BOOL reqTls = self.useTls || (port == 443 || port == 8443);
+    if ([cleanHost hasPrefix:@"https://"]) {
+        reqTls = YES;
+        cleanHost = [cleanHost substringFromIndex:8];
+    } else if ([cleanHost hasPrefix:@"http://"]) {
+        cleanHost = [cleanHost substringFromIndex:7];
+    }
+    NSRange colon = [cleanHost rangeOfString:@":"];
+    if (colon.location != NSNotFound) {
+        cleanHost = [cleanHost substringToIndex:colon.location];
+    }
+
+    // Production fail-closed — never emit plaintext http:// in production.
     const char *envProd = getenv("KMS_ENV");
     BOOL isProd = (envProd && (strcmp(envProd, "production") == 0 || strcmp(envProd, "PRODUCTION") == 0)) ? YES : NO;
-    BOOL effectiveTls = self.useTls || (port == 443 || port == 8443) ? YES : NO;
-    if (isProd && !effectiveTls) {
+    if (isProd && !reqTls) {
         dispatch_async(dispatch_get_main_queue(), ^{
             completion(NO, nil, @"Production mode requires TLS (plaintext HTTP forbidden).", 0);
         });
         return;
     }
-    NSString *scheme = effectiveTls ? @"https" : @"http";
-    NSString *urlString = [NSString stringWithFormat:@"%@://%@:%u%@", scheme, host, port, path];
+
+    NSString *scheme = reqTls ? @"https" : @"http";
+    NSString *urlString = [NSString stringWithFormat:@"%@://%@:%u%@", scheme, cleanHost, port, path];
     NSURL *url = [NSURL URLWithString:urlString];
     if (!url) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -241,22 +279,28 @@
 - (void)checkHealthWithHost:(NSString *)host
                        port:(uint16_t)port
                  completion:(void (^)(BOOL online, NSDictionary * _Nullable healthData, NSString *statusString))completion {
+    if (!host || host.length == 0) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            completion(NO, nil, @"OFFLINE");
+        });
+        return;
+    }
+
     [self sendRequestToPath:@"/api/v1/health"
                      method:@"GET"
                        body:nil
                  customHost:host
                  customPort:port
                  completion:^(BOOL success, id  _Nullable json, NSString * _Nullable errorMessage, NSInteger statusCode) {
+        (void)errorMessage;
         if (success && [json isKindOfClass:[NSDictionary class]]) {
-            completion(YES, (NSDictionary *)json, @"CONNECTED");
-        } else if ([errorMessage isEqualToString:@"TIMEOUT"]) {
-            completion(NO, nil, @"TIMEOUT");
-        } else if ([errorMessage isEqualToString:@"UNREACHABLE"]) {
-            completion(NO, nil, @"UNREACHABLE");
-        } else if (statusCode > 0 && statusCode != 200) {
-            completion(NO, nil, @"INVALID SERVER");
+            completion(YES, (NSDictionary *)json, @"ONLINE");
+        } else if (statusCode == 401 || statusCode == 403) {
+            completion(NO, nil, @"AUTHENTICATION ERROR");
+        } else if (statusCode >= 500 && statusCode < 600) {
+            completion(NO, nil, @"SERVER ERROR");
         } else {
-            completion(NO, nil, errorMessage ? errorMessage : @"UNREACHABLE");
+            completion(NO, nil, @"OFFLINE");
         }
     }];
 }

@@ -1,12 +1,23 @@
 #include "platform/interface/PlatformFactory.hpp"
 #include "LinuxPlatformImplementations.hpp"
+#include "LinuxWaylandScreenCapture.hpp"
 #include "LinuxCredentialStore.hpp"
+#include <cstdlib>
+#include <cstring>
 
 #if defined(__linux__) && !defined(__APPLE__)
 
 namespace kms::platform {
 
 std::unique_ptr<IScreenCapture> PlatformFactory::createScreenCapture() {
+    const char* waylandDisplay = std::getenv("WAYLAND_DISPLAY");
+    const char* sessionType = std::getenv("XDG_SESSION_TYPE");
+    bool isWayland = (waylandDisplay != nullptr && waylandDisplay[0] != '\0') ||
+                     (sessionType != nullptr && std::strcmp(sessionType, "wayland") == 0);
+
+    if (isWayland) {
+        return std::make_unique<linux_pal::LinuxWaylandScreenCapture>();
+    }
     return std::make_unique<linux_pal::LinuxScreenCapture>();
 }
 
@@ -58,4 +69,3 @@ std::unique_ptr<ICredentialStore> PlatformFactory::createCredentialStore() { ret
 
 } // namespace kms::platform
 #endif
-

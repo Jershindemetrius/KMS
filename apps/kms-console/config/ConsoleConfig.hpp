@@ -7,7 +7,7 @@
 namespace kms::console::config {
 
 struct NetworkConfig {
-    std::string serverHost = "127.0.0.1";
+    std::string serverHost = "";
     uint16_t serverPort = core::constants::DEFAULT_HTTP_PORT;
     bool enableTls = false;
     std::string tlsCertPath;

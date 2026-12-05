@@ -18,7 +18,7 @@
 #include <fstream>
 #ifndef _WIN32
 #include <fcntl.h>
-#include <errno.h>
+#include <cerrno>
 #include <sys/select.h>
 #endif
 #ifdef OPENSSL_FOUND
@@ -121,7 +121,7 @@ void KmsApiClient::setServerEndpoint(std::string host, uint16_t port) {
     if (!host.empty() && host.front() == '[' && host.back() == ']') {
         host = host.substr(1, host.size() - 2);
     }
-    m_serverHost = host.empty() ? "127.0.0.1" : host;
+    m_serverHost = host;
     m_serverPort = (port == 0) ? core::constants::DEFAULT_HTTP_PORT : port;
     if (m_serverPort == 443 || m_serverPort == 8443) {
         m_useTls = true;
@@ -343,7 +343,18 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
         if (isProd) allowSelfSigned = false;
     }
 
-    std::string resolveHost = host.empty() ? "127.0.0.1" : host;
+    if (host.empty()) {
+        res.statusCode = 0;
+        res.body = "KMS Console server endpoint is unconfigured. Localhost fallback is disabled.";
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_serverOnline = false;
+            m_lastConnectionError = res.body;
+        }
+        return res;
+    }
+
+    std::string resolveHost = host;
     std::string portStr = std::to_string(port);
 
     addrinfo hints{};
@@ -369,86 +380,80 @@ KmsApiClient::HttpResponseRaw KmsApiClient::request(const std::string& method, c
         sock = socket(ptr->ai_family, ptr->ai_socktype, ptr->ai_protocol);
         if (sock == INVALID_SOCK) continue;
 
-#ifdef _WIN32
-        DWORD timeout = 4000;
-        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-#else
-        struct timeval tv;
-        tv.tv_sec = 4;
-        tv.tv_usec = 0;
-        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-#endif
-
-        // Phase 4: bounded non-blocking connect (5s). A plain blocking
-        // connect() can stall the caller for OS-dependent tens of seconds
-        // against a blackhole host; the GUI must never wait that long.
+        // Enforce bounded non-blocking connect (3s)
         bool connected = false;
 #ifdef _WIN32
-        {
-            u_long nonBlock = 1;
-            if (ioctlsocket(sock, FIONBIO, &nonBlock) == 0) {
-                int rc = connect(sock, ptr->ai_addr, static_cast<int>(ptr->ai_addrlen));
-                if (rc == 0) {
-                    connected = true;
-                } else if (WSAGetLastError() == WSAEWOULDBLOCK) {
-                    fd_set wfds, efds;
-                    FD_ZERO(&wfds);
-                    FD_SET(sock, &wfds);
-                    FD_ZERO(&efds);
-                    FD_SET(sock, &efds);
-                    struct timeval ctv;
-                    ctv.tv_sec = 3;
-                    ctv.tv_usec = 0;
-                    if (select(0, nullptr, &wfds, &efds, &ctv) > 0) {
-                        if (FD_ISSET(sock, &wfds)) {
-                            int soErr = 0;
-                            int soLen = sizeof(soErr);
-                            getsockopt(sock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&soErr), &soLen);
-                            connected = (soErr == 0);
-                        }
+        u_long nonblock = 1;
+        if (ioctlsocket(sock, FIONBIO, &nonblock) == 0) {
+            int rc = connect(sock, ptr->ai_addr, static_cast<int>(ptr->ai_addrlen));
+            if (rc == 0) {
+                connected = true;
+            } else if (WSAGetLastError() == WSAEWOULDBLOCK || WSAGetLastError() == WSAEINPROGRESS) {
+                fd_set wfds, efds;
+                FD_ZERO(&wfds);
+                FD_SET(sock, &wfds);
+                FD_ZERO(&efds);
+                FD_SET(sock, &efds);
+                struct timeval tvConn;
+                tvConn.tv_sec = 3;
+                tvConn.tv_usec = 0;
+                if (select(0, nullptr, &wfds, &efds, &tvConn) > 0) {
+                    if (FD_ISSET(sock, &wfds) && !FD_ISSET(sock, &efds)) {
+                        int sockErr = 0;
+                        int len = sizeof(sockErr);
+                        getsockopt(sock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&sockErr), &len);
+                        connected = (sockErr == 0);
                     }
                 }
-                u_long blocking = 0;
-                ioctlsocket(sock, FIONBIO, &blocking);
-            } else if (connect(sock, ptr->ai_addr, static_cast<int>(ptr->ai_addrlen)) != SOCK_ERR) {
-                connected = true;
             }
+            nonblock = 0;
+            ioctlsocket(sock, FIONBIO, &nonblock);
+        } else if (connect(sock, ptr->ai_addr, static_cast<int>(ptr->ai_addrlen)) != SOCK_ERR) {
+            connected = true;
         }
 #else
-        {
-            int flags = fcntl(sock, F_GETFL, 0);
-            bool nbOk = (flags >= 0) && (fcntl(sock, F_SETFL, flags | O_NONBLOCK) == 0);
-            if (nbOk) {
-                int rc = connect(sock, ptr->ai_addr, static_cast<int>(ptr->ai_addrlen));
-                if (rc == 0) {
-                    connected = true;
-                } else if (errno == EINPROGRESS) {
-                    fd_set wfds, efds;
-                    FD_ZERO(&wfds);
-                    FD_SET(sock, &wfds);
-                    FD_ZERO(&efds);
-                    FD_SET(sock, &efds);
-                    struct timeval ctv;
-                    ctv.tv_sec = 3;
-                    ctv.tv_usec = 0;
-                    if (select(sock + 1, nullptr, &wfds, &efds, &ctv) > 0) {
-                        if (FD_ISSET(sock, &wfds)) {
-                            int soErr = 0;
-                            socklen_t soLen = sizeof(soErr);
-                            getsockopt(sock, SOL_SOCKET, SO_ERROR, &soErr, &soLen);
-                            connected = (soErr == 0);
-                        }
+        int origFlags = fcntl(sock, F_GETFL, 0);
+        bool nbOk = (origFlags >= 0) && (fcntl(sock, F_SETFL, origFlags | O_NONBLOCK) == 0);
+        if (nbOk) {
+            int rc = connect(sock, ptr->ai_addr, static_cast<int>(ptr->ai_addrlen));
+            if (rc == 0) {
+                connected = true;
+            } else if (errno == EINPROGRESS) {
+                fd_set wfds, efds;
+                FD_ZERO(&wfds);
+                FD_SET(sock, &wfds);
+                FD_ZERO(&efds);
+                FD_SET(sock, &efds);
+                struct timeval tvConn;
+                tvConn.tv_sec = 3;
+                tvConn.tv_usec = 0;
+                if (select(sock + 1, nullptr, &wfds, &efds, &tvConn) > 0) {
+                    if (FD_ISSET(sock, &wfds) && !FD_ISSET(sock, &efds)) {
+                        int sockErr = 0;
+                        socklen_t len = sizeof(sockErr);
+                        getsockopt(sock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&sockErr), &len);
+                        connected = (sockErr == 0);
                     }
                 }
-                fcntl(sock, F_SETFL, flags);
-            } else if (connect(sock, ptr->ai_addr, static_cast<int>(ptr->ai_addrlen)) != SOCK_ERR) {
-                connected = true;
             }
+            fcntl(sock, F_SETFL, origFlags);
+        } else if (connect(sock, ptr->ai_addr, static_cast<int>(ptr->ai_addrlen)) != SOCK_ERR) {
+            connected = true;
         }
 #endif
+
         if (connected) {
+#ifdef _WIN32
+            DWORD timeout = 4000;
+            setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+            setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+#else
+            struct timeval tv;
+            tv.tv_sec = 4;
+            tv.tv_usec = 0;
+            setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#endif
             break;
         }
 
@@ -932,7 +937,9 @@ core::Result<AuthModel> KmsApiClient::getMe() {
 }
 
 core::Result<void> KmsApiClient::logout() {
-    (void)request("POST", "/api/v1/auth/logout");
+    if (isAuthenticated()) {
+        (void)request("POST", "/api/v1/auth/logout");
+    }
     clearAuth();
     return core::Result<void>::ok();
 }

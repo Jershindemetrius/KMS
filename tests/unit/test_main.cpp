@@ -27,6 +27,14 @@ extern "C" {
     void runStressResourcesTests();
 }
 
+#ifdef __APPLE__
+void runMacOSScreenCaptureTests();
+void runMacOSPhase2Tests();
+void runMacOSPhase3Tests();
+void runMacOSPackagingTests();
+void runMacOSPhase5Tests();
+#endif
+
 namespace kms::tests {
     void runPermissionsTests();
     void runCredentialStoreTests();
@@ -121,7 +129,8 @@ int main(int argc, char* argv[]) {
         "frames304", "reconnect", "stress-screen", "stress-res",
         "tls", "classmgmt", "hardening24", "phase3db", "phase4auth", "phase5admin", "phase6faculty", "focusview", "focusview-reaper", "focusview-restart", "phase7layout", "phase9remote", "phase1stability", "winthread", "wininput",
         "winproc", "winnet", "winsec", "winready", "winverify61",
-        "winpilot7", "winphase8", "winphase10", "permissions", "credential_store", "app_restriction", "app_restriction_basic"
+        "winpilot7", "winphase8", "winphase10", "permissions", "credential_store", "app_restriction", "app_restriction_basic",
+        "macscreen", "macphase2", "macphase3", "macpackaging", "macphase5"
     };
     if (listOnly) {
         for (const char* n : kSuiteNames) std::cout << n << "\n";
@@ -318,6 +327,13 @@ int main(int argc, char* argv[]) {
         {"winpilot7", []() { kms::tests::runPhase7PilotVerificationTests(); }},
         {"winphase8", []() { kms::tests::runPhase8DeploymentSecurityTests(); }},
         {"winphase10", []() { kms::tests::runPhase10SecurityHardeningTests(); }},
+#endif
+#ifdef __APPLE__
+        {"macscreen", []() { runMacOSScreenCaptureTests(); }},
+        {"macphase2", []() { runMacOSPhase2Tests(); }},
+        {"macphase3", []() { runMacOSPhase3Tests(); }},
+        {"macpackaging", []() { runMacOSPackagingTests(); }},
+        {"macphase5", []() { runMacOSPhase5Tests(); }},
 #endif
     };
     for (const auto& entry : allSuites) {

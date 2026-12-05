@@ -240,28 +240,17 @@ core::Result<void> WindowsClipboardControl::setText(std::string_view text) {
         return core::Result<void>::error("Clipboard is locked by active lab policy");
     }
 
-    if (text.size() > MAX_CLIPBOARD_TEXT_BYTES) {
-        return core::Result<void>::error("Clipboard payload exceeds maximum permitted size of 4 MB");
+    // Empty string is a no-op: do not wipe the system clipboard.
+    if (text.empty()) {
+        return core::Result<void>::ok();
     }
 
-    int wideLen = 0;
-    if (!text.empty()) {
-        wideLen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0);
-        if (wideLen <= 0) {
-            DWORD err = (m_hooks && m_hooks->getLastErrorHook) ? m_hooks->getLastErrorHook() : GetLastError();
-            return core::Result<void>::error("Invalid UTF-8 encoding in clipboard text (Win32 error: " + std::to_string(err) + ")");
-        }
+    int wideLen = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    if (wideLen <= 0) {
+        return clearClipboard();
     }
 
-    // Allocate global moveable memory block including null terminator
-    size_t allocBytes = (static_cast<size_t>(wideLen) + 1) * sizeof(wchar_t);
-    HGLOBAL hGlob = nullptr;
-    if (m_hooks && m_hooks->globalAllocHook) {
-        hGlob = static_cast<HGLOBAL>(m_hooks->globalAllocHook(GMEM_MOVEABLE, allocBytes));
-    } else {
-        hGlob = GlobalAlloc(GMEM_MOVEABLE, allocBytes);
-    }
-
+    HGLOBAL hGlob = GlobalAlloc(GMEM_MOVEABLE, (wideLen + 1) * sizeof(wchar_t));
     if (!hGlob) {
         return core::Result<void>::error("Failed to allocate global memory for clipboard (allocation failure)");
     }

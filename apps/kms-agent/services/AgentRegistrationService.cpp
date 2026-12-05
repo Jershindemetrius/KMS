@@ -3,9 +3,11 @@
 #include "core/common/Uuid.hpp"
 #include "core/common/Constants.hpp"
 #include "core/logging/Logger.hpp"
+#include "core/common/PathManager.hpp"
 #include <fstream>
 #include <sstream>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 
 #ifndef _WIN32
@@ -26,6 +28,17 @@ namespace kms::agent::services {
 
 AgentRegistrationService::AgentRegistrationService(std::string identityFilePath)
     : m_identityFilePath(std::move(identityFilePath)) {
+    if (m_identityFilePath == "configs/device_identity.json" || m_identityFilePath.empty()) {
+        const char* envPath = std::getenv("KMS_DEVICE_IDENTITY_PATH");
+        if (envPath && std::strlen(envPath) > 0) {
+            m_identityFilePath = envPath;
+        } else {
+            namespace fs = std::filesystem;
+            if (!fs::exists("configs") && !fs::exists(m_identityFilePath)) {
+                m_identityFilePath = (fs::path(core::PathManager::instance().getConfigDirectory()) / "device_identity.json").string();
+            }
+        }
+    }
     m_deviceInfo.deviceId = loadOrCreatePermanentDeviceId();
     m_deviceInfo = collectDeviceInfo();
 }
@@ -33,47 +46,101 @@ AgentRegistrationService::AgentRegistrationService(std::string identityFilePath)
 core::DeviceId AgentRegistrationService::loadOrCreatePermanentDeviceId() {
     auto credStore = platform::PlatformFactory::createCredentialStore();
 
-    // 1. Try credential store first (secure storage)
+    auto tryLoadFromFile = [](const std::string& path) -> std::string {
+        if (path.empty()) return "";
+        std::ifstream inFile(path);
+        if (inFile.is_open()) {
+            std::stringstream buffer;
+            buffer << inFile.rdbuf();
+            auto val = core::json::Value::parse(buffer.str());
+            if (val.isObject() && val.hasKey("deviceId")) {
+                std::string savedId = val["deviceId"].asString();
+                if (!savedId.empty()) {
+                    return savedId;
+                }
+            }
+        }
+        return "";
+    };
+
+    // 1. Try reading from the primary identity file path
+    std::string existingId = tryLoadFromFile(m_identityFilePath);
+    if (!existingId.empty()) {
+        KMS_LOG_INFO("Loaded permanent KMS Device ID from vault: " + existingId);
+        if (credStore) {
+            (void)credStore->storeSecret("agent_permanent_device_id", existingId);
+        }
+        return existingId;
+    }
+
+    std::string fallbackPath = (std::filesystem::path(core::PathManager::instance().getConfigDirectory()) / "device_identity.json").string();
+
+    // 2. Try credential store (secure storage), and sync to identity file if found
     if (credStore) {
         auto secRes = credStore->retrieveSecret("agent_permanent_device_id");
         if (secRes.isOk() && !secRes.value().empty()) {
             KMS_LOG_INFO("Loaded permanent KMS Device ID from secure credential store: " + secRes.value());
+            bool saved = persistDeviceId(m_identityFilePath, secRes.value());
+            if (!saved && m_identityFilePath != fallbackPath) {
+                if (persistDeviceId(fallbackPath, secRes.value())) {
+                    m_identityFilePath = fallbackPath;
+                }
+            }
             return secRes.value();
         }
     }
 
-    // 2. Fallback to plain file (migrate if found)
-    std::ifstream inFile(m_identityFilePath);
-    if (inFile.is_open()) {
-        std::stringstream buffer;
-        buffer << inFile.rdbuf();
-        auto val = core::json::Value::parse(buffer.str());
-        if (val.isObject() && val.hasKey("deviceId")) {
-            std::string savedId = val["deviceId"].asString();
-            if (!savedId.empty()) {
-                KMS_LOG_WARN("Loaded permanent KMS Device ID from plain file fallback (" + m_identityFilePath + "). Migrating to secure credential store.");
-                if (credStore) {
-                    (void)credStore->storeSecret("agent_permanent_device_id", savedId);
+    // 3. If primary path doesn't exist, check fallback path ONLY IF primary path is inaccessible/unwriteable
+    if (m_identityFilePath != fallbackPath) {
+        bool primaryWritable = false;
+        try {
+            auto parent = std::filesystem::path(m_identityFilePath).parent_path();
+            if (parent.empty() || std::filesystem::exists(parent)) {
+                std::ofstream testOut(m_identityFilePath, std::ios::app);
+                if (testOut.is_open()) {
+                    primaryWritable = true;
                 }
-                return savedId;
+            }
+        } catch (...) {}
+
+        if (!primaryWritable) {
+            existingId = tryLoadFromFile(fallbackPath);
+            if (!existingId.empty()) {
+                KMS_LOG_INFO("Loaded permanent KMS Device ID from fallback vault: " + existingId);
+                m_identityFilePath = fallbackPath;
+                if (credStore) {
+                    (void)credStore->storeSecret("agent_permanent_device_id", existingId);
+                }
+                return existingId;
             }
         }
     }
 
-    // 3. Generate new permanent cryptographic UUIDv4
+    // 4. Generate new permanent cryptographic UUIDv4
     std::string newId = core::Uuid::generateV4();
-    persistDeviceId(m_identityFilePath, newId);
+    if (credStore) {
+        (void)credStore->storeSecret("agent_permanent_device_id", newId);
+    }
+    bool saved = persistDeviceId(m_identityFilePath, newId);
+    if (!saved && m_identityFilePath != fallbackPath) {
+        KMS_LOG_WARN("Primary identity vault inaccessible; falling back to user configuration directory: " + fallbackPath);
+        if (persistDeviceId(fallbackPath, newId)) {
+            m_identityFilePath = fallbackPath;
+        }
+    }
 
     KMS_LOG_INFO("Generated and securely persisted permanent KMS Device ID: " + newId);
     return newId;
 }
 
-void AgentRegistrationService::persistDeviceId(const std::string& identityFilePath, const std::string& deviceId) {
+bool AgentRegistrationService::persistDeviceId(const std::string& identityFilePath, const std::string& deviceId) {
+    if (identityFilePath.empty() || deviceId.empty()) {
+        return false;
+    }
     auto credStore = platform::PlatformFactory::createCredentialStore();
     if (credStore) {
         (void)credStore->storeSecret("agent_permanent_device_id", deviceId);
     }
-
     core::json::Value val(core::json::Object{});
     val["deviceId"] = deviceId;
     val["created"] = true;
@@ -81,15 +148,20 @@ void AgentRegistrationService::persistDeviceId(const std::string& identityFilePa
 
     try {
         if (auto p = std::filesystem::path(identityFilePath).parent_path(); !p.empty()) {
-            std::filesystem::create_directories(p);
+            std::error_code ec;
+            std::filesystem::create_directories(p, ec);
         }
         std::string tmpPath = identityFilePath + ".tmp." + core::Uuid::generateV4();
         {
             std::ofstream outFile(tmpPath, std::ios::binary | std::ios::trunc);
-            if (outFile.is_open()) {
-                std::string s = val.serialize();
-                outFile.write(s.data(), s.size());
-                outFile.flush();
+            if (!outFile.is_open()) {
+                return false;
+            }
+            std::string s = val.serialize();
+            outFile.write(s.data(), s.size());
+            outFile.flush();
+            if (!outFile.good()) {
+                return false;
             }
         }
 #ifndef _WIN32
@@ -104,8 +176,10 @@ void AgentRegistrationService::persistDeviceId(const std::string& identityFilePa
 #else
         std::filesystem::rename(tmpPath, identityFilePath);
 #endif
+        return true;
     } catch (const std::exception& e) {
         KMS_LOG_WARN("Could not atomically write identity vault: " + std::string(e.what()));
+        return false;
     }
 }
 
@@ -114,7 +188,14 @@ void AgentRegistrationService::updateDeviceId(const core::DeviceId& deviceId) {
         return;
     }
     m_deviceInfo.deviceId = deviceId;
-    persistDeviceId(m_identityFilePath, deviceId);
+    if (!persistDeviceId(m_identityFilePath, deviceId)) {
+        std::string fallbackPath = (std::filesystem::path(core::PathManager::instance().getConfigDirectory()) / "device_identity.json").string();
+        if (m_identityFilePath != fallbackPath) {
+            if (persistDeviceId(fallbackPath, deviceId)) {
+                m_identityFilePath = fallbackPath;
+            }
+        }
+    }
     KMS_LOG_INFO("Adopted canonical KMS Device ID from server: " + deviceId);
 }
 

@@ -78,7 +78,7 @@ static core::OperatingSystemType parseOsType(const core::json::Value& body) {
 // which case the caller acts as the device itself. Returns nullopt when
 // neither holds — callers must answer 401. There is no unauthenticated
 // "agent" fallback: a bare string grants nothing.
-static std::optional<std::pair<std::string, core::UserRole>> resolveStreamIdentity(
+[[maybe_unused]] static std::optional<std::pair<std::string, core::UserRole>> resolveStreamIdentity(
     const HttpRequest& req, const std::string& deviceId) {
     std::string bearerToken = req.getBearerToken();
     std::string deviceToken = req.getHeader("x-device-token");
@@ -159,7 +159,7 @@ static std::optional<HttpResponse> checkCommandTarget(const SessionOpt& sess, co
     auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
     if (!devOpt) return HttpResponse::error(404, "Device not registered: " + deviceId);
     if (sess && sess->role == core::UserRole::Faculty) {
-        auto authRes = StreamSignalingService::instance().authorizeStreamAccess(devOpt->deviceId, sess->userId, sess->role);
+        auto authRes = StreamSignalingService::instance().authorizeStreamAccess(devOpt->deviceId, sess->userId, sess->role, /*allowDisabled=*/true);
         if (!authRes.isOk()) return HttpResponse::error(403, "Forbidden: " + authRes.error());
     }
     return std::nullopt;
@@ -1599,6 +1599,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             pvInactive = preview.inactiveCount;
             collectValid(preview);
         }
+        (void)pvValid;
 
         if (validIds.empty() && pvTotal == 0) {
             return HttpResponse::error(400, "Empty or invalid roster import payload");
@@ -2391,17 +2392,19 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         std::string deviceId = req.getPathParam("id");
         if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
-        // Phase 6: validate first, audit the real outcome. Faculty are scoped
-        // to their own classes/sessions (same rule as screen/input access);
-        // admins stay unrestricted. Previously any faculty could lock any
-        // workstation fleet-wide and SUCCESS was audited even for unknown ids.
+        if (deviceId.empty()) return HttpResponse::error(400, "deviceId is required");
+
         auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
         if (!devOpt) {
             AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_LOCK_DENIED", "FAILURE", "Device not registered", deviceId, req.clientIp);
             return HttpResponse::error(404, "Device not registered: " + deviceId);
         }
+        if (devOpt->status == core::DeviceStatus::Revoked || devOpt->status == core::DeviceStatus::PendingApproval) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_LOCK_DENIED", "FAILURE", "Cannot lock a revoked or pending-approval device", deviceId, req.clientIp);
+            return HttpResponse::error(400, "Cannot lock a revoked or pending-approval device");
+        }
         if (sess->role == core::UserRole::Faculty) {
-            auto authRes = StreamSignalingService::instance().authorizeStreamAccess(devOpt->deviceId, sess->userId, sess->role);
+            auto authRes = StreamSignalingService::instance().authorizeStreamAccess(devOpt->deviceId, sess->userId, sess->role, /*allowDisabled=*/true);
             if (!authRes.isOk()) {
                 AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_LOCK_DENIED", "FAILURE", authRes.error(), devOpt->deviceId, req.clientIp);
                 return HttpResponse::error(403, "Forbidden: " + authRes.error());
@@ -2434,22 +2437,29 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         std::string deviceId = req.getPathParam("id");
         if (deviceId.empty() && req.queryParams.count("id")) deviceId = req.queryParams.at("id");
-        // Phase 6: same validate-then-audit discipline as lock above.
+        if (deviceId.empty()) return HttpResponse::error(400, "deviceId is required");
+
         auto devOpt = DeviceRegistryService::instance().getDevice(deviceId);
         if (!devOpt) {
             AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UNLOCK_DENIED", "FAILURE", "Device not registered", deviceId, req.clientIp);
             return HttpResponse::error(404, "Device not registered: " + deviceId);
         }
+        if (devOpt->status == core::DeviceStatus::Revoked || devOpt->status == core::DeviceStatus::PendingApproval) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UNLOCK_DENIED", "FAILURE", "Cannot unlock a revoked or unapproved device", deviceId, req.clientIp);
+            return HttpResponse::error(403, "Forbidden: Cannot unlock a revoked or unapproved device");
+        }
+        if (services::DeviceRegistryService::instance().isAdministrativelyDisabled(deviceId)) {
+            AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UNLOCK_DENIED", "FAILURE", "Cannot unlock an administratively disabled device", deviceId, req.clientIp);
+            return HttpResponse::error(403, "Forbidden: Cannot unlock an administratively disabled device; administrator reactivation required");
+        }
         if (sess->role == core::UserRole::Faculty) {
-            auto authRes = StreamSignalingService::instance().authorizeStreamAccess(devOpt->deviceId, sess->userId, sess->role);
+            auto authRes = StreamSignalingService::instance().authorizeStreamAccess(devOpt->deviceId, sess->userId, sess->role, /*allowDisabled=*/true);
             if (!authRes.isOk()) {
                 AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_UNLOCK_DENIED", "FAILURE", authRes.error(), devOpt->deviceId, req.clientIp);
                 return HttpResponse::error(403, "Forbidden: " + authRes.error());
             }
         }
         auto setRes = services::DeviceRegistryService::instance().setDeviceStatus(deviceId, core::DeviceStatus::Online);
-        // Preserve an in-exam device's InSession marker: a manual unlock only
-        // queues the unlock command, it must not clobber exam membership.
         if (setRes.isOk() && devOpt->status == core::DeviceStatus::InSession) {
             (void)services::DeviceRegistryService::instance().setDeviceStatus(deviceId, core::DeviceStatus::InSession);
         }
@@ -2492,6 +2502,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (!devOpt) {
             AuditService::instance().recordEvent(sess->userId, sess->role, "REMOTE_INPUT_DENIED", "FAILURE", "Device not registered", deviceId, req.clientIp);
             return HttpResponse::error(404, "Device not registered");
+        }
+        if (devOpt->status == core::DeviceStatus::Disabled ||
+            devOpt->status == core::DeviceStatus::Revoked ||
+            devOpt->status == core::DeviceStatus::PendingApproval) {
+            return HttpResponse::error(403, "Forbidden: Cannot send remote input to disabled, revoked, or unapproved device");
         }
 
         auto authRes = StreamSignalingService::instance().authorizeStreamAccess(devOpt->deviceId, sess->userId, sess->role);
@@ -2656,12 +2671,29 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(403, "Forbidden: only an administrator can disable a workstation");
         }
 
+        auto currentDev = services::DeviceRegistryService::instance().getDevice(deviceId);
+        if (!currentDev) {
+            return HttpResponse::error(404, "Device not found: " + deviceId);
+        }
+        if (currentDev->status == core::DeviceStatus::Revoked && sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Only administrator can change status of a revoked device");
+        }
+        if (currentDev->status == core::DeviceStatus::PendingApproval && sess->role != core::UserRole::Admin) {
+            return HttpResponse::error(403, "Forbidden: Only administrator can approve a pending device");
+        }
+
         auto setRes = services::DeviceRegistryService::instance().setDeviceStatus(deviceId, status);
         if (!setRes.isOk()) {
             if (setRes.error().find("not found") != std::string::npos) {
                 return HttpResponse::error(404, setRes.error());
             }
             return HttpResponse::error(500, "Failed to set device status: " + setRes.error());
+        }
+
+        if (status == core::DeviceStatus::Disabled) {
+            services::DeviceRegistryService::instance().markAdministrativelyDisabled(deviceId);
+        } else {
+            services::DeviceRegistryService::instance().unmarkAdministrativelyDisabled(deviceId);
         }
 
         AuditService::instance().recordEvent(sess->userId, sess->role, "DEVICE_STATUS_CHANGED", "SUCCESS", statusStr, deviceId, req.clientIp);
@@ -3063,9 +3095,6 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
 
         if (existing) {
-            if (existing->status == core::DeviceStatus::Disabled) {
-                return HttpResponse::error(403, "Device disabled by administrator");
-            }
             if (existing->status == core::DeviceStatus::Revoked) {
                 return HttpResponse::error(403, "Device identity has been revoked");
             }
@@ -3085,35 +3114,49 @@ void ApiController::registerRoutes(HttpRouter& router) {
             }
 
             // 2. Impersonation & takeover check:
-            // - Active/enrolled devices with hardware MAC binding require valid credentials to update.
-            // - Legitimate physical machines matching bound MAC or initial pre-provisioned claim can enroll smoothly.
+            // - Active online devices require valid credentials to update, even if MAC matches (security invariant against LAN spoofing).
+            // - Disabled devices require valid credentials to update.
+            // - Enrolled devices whose MAC does not match require valid credentials.
             bool hasHardwareBinding = !existing->macAddresses.empty();
-            bool isEnrolled = (existing->status == core::DeviceStatus::Online) ||
-                              (existing->status == core::DeviceStatus::InSession) ||
-                              (!dev.hostname.empty() && !existing->hostname.empty() && dev.hostname != existing->hostname);
-            if (hasHardwareBinding && !dev.macAddresses.empty()) {
-                bool macMatches = false;
-                for (const auto& m : dev.macAddresses) {
-                    if (std::find(existing->macAddresses.begin(), existing->macAddresses.end(), m) != existing->macAddresses.end()) {
-                        macMatches = true;
-                        break;
-                    }
-                }
-                if (!macMatches) {
-                    isEnrolled = true;
-                }
-            }
-            if (isEnrolled) {
-                bool macMatches = false;
-                for (const auto& m : dev.macAddresses) {
-                    if (std::find(existing->macAddresses.begin(), existing->macAddresses.end(), m) != existing->macAddresses.end()) {
-                        macMatches = true;
-                        break;
-                    }
-                }
-                if (!existing->authToken.empty() && !isAuthenticated && !macMatches) {
+            bool isActiveOnline = (existing->status == core::DeviceStatus::Online || existing->status == core::DeviceStatus::InSession);
+            if (isActiveOnline) {
+                if (!existing->authToken.empty() && !isAuthenticated) {
                     if (devToken.empty() || !core::security::CryptoUtils::constantTimeCompare(devToken, existing->authToken)) {
-                        return HttpResponse::error(403, "Invalid device credentials: valid device token required to update enrolled device");
+                        return HttpResponse::error(403, "Invalid device credentials: valid device token required to update active online device");
+                    }
+                }
+            } else if (existing->status == core::DeviceStatus::Disabled) {
+                if (!existing->authToken.empty() && !isAuthenticated) {
+                    if (devToken.empty() || !core::security::CryptoUtils::constantTimeCompare(devToken, existing->authToken)) {
+                        return HttpResponse::error(403, "Device disabled by administrator: valid device token required");
+                    }
+                }
+            } else {
+                bool isEnrolled = (!dev.hostname.empty() && !existing->hostname.empty() && dev.hostname != existing->hostname);
+                if (hasHardwareBinding && !dev.macAddresses.empty()) {
+                    bool macMatches = false;
+                    for (const auto& m : dev.macAddresses) {
+                        if (std::find(existing->macAddresses.begin(), existing->macAddresses.end(), m) != existing->macAddresses.end()) {
+                            macMatches = true;
+                            break;
+                        }
+                    }
+                    if (!macMatches) {
+                        isEnrolled = true;
+                    }
+                }
+                if (isEnrolled) {
+                    bool macMatches = false;
+                    for (const auto& m : dev.macAddresses) {
+                        if (std::find(existing->macAddresses.begin(), existing->macAddresses.end(), m) != existing->macAddresses.end()) {
+                            macMatches = true;
+                            break;
+                        }
+                    }
+                    if (!existing->authToken.empty() && !isAuthenticated && !macMatches) {
+                        if (devToken.empty() || !core::security::CryptoUtils::constantTimeCompare(devToken, existing->authToken)) {
+                            return HttpResponse::error(403, "Invalid device credentials: valid device token required to update enrolled device");
+                        }
                     }
                 }
             }
@@ -3146,7 +3189,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         resp["success"] = true;
         resp["deviceId"] = dev.deviceId;
         resp["authToken"] = dev.authToken;
-        resp["status"] = (dev.status == core::DeviceStatus::Approved) ? "Approved" : "PendingApproval";
+        resp["status"] = std::string(core::deviceStatusToString(dev.status));
         return HttpResponse::ok(resp);
     });
 
@@ -3162,12 +3205,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (!devOpt) {
             return HttpResponse::error(404, "Device not registered");
         }
-        // Phase 9: a locked (Disabled) device must still heartbeat so it can
-        // collect its own lock/unlock/policy commands. Without this, lock-all
-        // bricks the lab: Disabled agents can never fetch the unlock queued
-        // for them. Revoked identities stay fully rejected.
-        if (devOpt->status == core::DeviceStatus::Revoked) {
-            return HttpResponse::error(403, "Device identity has been revoked");
+        if (devOpt->status == core::DeviceStatus::Disabled ||
+            devOpt->status == core::DeviceStatus::Revoked ||
+            devOpt->status == core::DeviceStatus::PendingApproval) {
+            return HttpResponse::error(403, "Device is disabled, revoked, or pending approval");
         }
 
         // Validate agent authentication token
@@ -3177,6 +3218,12 @@ void ApiController::registerRoutes(HttpRouter& router) {
         }
         if (token.empty() || devOpt->authToken.empty() || !core::security::CryptoUtils::constantTimeCompare(token, devOpt->authToken)) {
             return HttpResponse::error(401, "Invalid or missing device authentication token");
+        }
+
+        if (devOpt->status == core::DeviceStatus::Disabled ||
+            devOpt->status == core::DeviceStatus::Revoked ||
+            devOpt->status == core::DeviceStatus::PendingApproval) {
+            return HttpResponse::error(403, "Device is disabled, revoked, or pending approval");
         }
 
         std::string clientIp = body["currentIp"].isString() ? body["currentIp"].asString() : "";
@@ -3308,6 +3355,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (!devOpt) {
             return HttpResponse::error(404, "Device not registered");
         }
+        if (devOpt->status == core::DeviceStatus::Disabled ||
+            devOpt->status == core::DeviceStatus::Revoked ||
+            devOpt->status == core::DeviceStatus::PendingApproval) {
+            return HttpResponse::error(403, "Device is disabled, revoked, or pending approval");
+        }
 
         // Validate agent authentication token belongs strictly to this device
         std::string token = req.getHeader("x-device-token");
@@ -3331,7 +3383,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             if (contentType.size() > 0) {
                 contentType.erase(contentType.find_last_not_of(" \t") + 1);
             }
-            
+
             // Allow only specific types
             static const std::set<std::string> kAllowedTypes = {
                 "application/octet-stream", "image/bmp", "image/qoi"
@@ -3366,7 +3418,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             // BUG-004 FIX: Validate buffer size matches decoded dimensions
             size_t expectedSize = static_cast<size_t>(qoiW) * static_cast<size_t>(qoiH) * 4;
             if (decoded.size() != expectedSize) {
-                return HttpResponse::error(400, "QOI buffer size mismatch: got " + std::to_string(decoded.size()) + 
+                return HttpResponse::error(400, "QOI buffer size mismatch: got " + std::to_string(decoded.size()) +
                                                  " expected " + std::to_string(expectedSize));
             }
             frameData = std::move(decoded);
@@ -3404,6 +3456,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
         auto devOpt = DeviceRegistryService::instance().getDevice(targetId);
         if (!devOpt) {
             return HttpResponse::error(404, "Device not registered");
+        }
+        if (devOpt->status == core::DeviceStatus::Disabled ||
+            devOpt->status == core::DeviceStatus::Revoked ||
+            devOpt->status == core::DeviceStatus::PendingApproval) {
+            return HttpResponse::error(403, "Device is disabled, revoked, or pending approval");
         }
 
         bool isDevOwner = (!devOpt->authToken.empty() &&
@@ -3653,8 +3710,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
             item["status"] = deriveDisplayStatus(dev.status, dev.lastSeen);
 
-            // Phase 6: per-item freshness so consoles can render online-fresh
-            // vs. stale vs. offline distinctly without extra round-trips.
+            // Freshness metadata
             int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
             int64_t lastSeenMs = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -3665,8 +3721,11 @@ void ApiController::registerRoutes(HttpRouter& router) {
                 ? static_cast<int64_t>(-1)
                 : (nowMs - latestFrame.timestampMs);
 
-            std::string macOrId = !normMac.empty() ? normMac : dev.deviceId;
-            item["thumbUrl"] = "/api/v1/devices/by-mac/" + macOrId + "/screen?thumb=320x180";
+            if (!dev.deviceId.empty()) {
+                item["thumbUrl"] = "/api/v1/devices/" + dev.deviceId + "/screen?thumb=320x180";
+            } else if (!normMac.empty()) {
+                item["thumbUrl"] = "/api/v1/devices/by-mac/" + normMac + "/screen?thumb=320x180";
+            }
 
             arr.push_back(std::move(item));
         }
@@ -3781,66 +3840,83 @@ void ApiController::registerRoutes(HttpRouter& router) {
     });
 
     // 24e. WebRTC Screen Streaming & Signaling Endpoints
-    struct StreamCallerAuth {
-        bool authenticated = false;
-        std::string callerId;
+    struct StreamAuthPrincipal {
+        std::string userId;
         core::UserRole role = core::UserRole::Student;
-        bool isDevice = false;
+        bool authenticated = false;
+        int status = 200;
         std::string error;
     };
 
-    auto authenticateStreamCaller = [](const HttpRequest& req, const std::string& targetDeviceId) -> StreamCallerAuth {
-        StreamCallerAuth res;
-        std::string bearer = req.getBearerToken();
+    auto authenticateStreamRequest = [](const HttpRequest& req, const std::string& targetDeviceId) -> StreamAuthPrincipal {
+        StreamAuthPrincipal princ;
+
+        // 1. Extract credentials
         std::string devToken = req.getHeader("x-device-token");
+        std::string bearerToken = req.getBearerToken();
+        std::string token = !devToken.empty() ? devToken : bearerToken;
 
-        // 1. Bearer session token (Faculty or Admin)
-        if (!bearer.empty()) {
-            auto sess = AuthService::instance().validateToken(bearer);
-            if (sess) {
-                res.authenticated = true;
-                res.callerId = sess->userId;
-                res.role = sess->role;
-                res.isDevice = false;
-                return res;
-            }
+        if (token.empty()) {
+            princ.status = 401;
+            princ.error = "Authentication token required";
+            return princ;
         }
 
-        // 2. Device token (Agent)
-        std::string candidateToken = !devToken.empty() ? devToken : bearer;
-        if (!candidateToken.empty() && !targetDeviceId.empty()) {
+        // 2. Try User Session authentication (Faculty, Admin, Student)
+        auto sess = AuthService::instance().validateToken(bearerToken.empty() ? token : bearerToken);
+        if (sess) {
+            princ.userId = sess->userId;
+            princ.role = sess->role;
+            princ.authenticated = true;
+            return princ;
+        }
+
+        // 3. Try Device Token authentication (Bound strictly to targetDeviceId)
+        if (!targetDeviceId.empty()) {
             auto devOpt = DeviceRegistryService::instance().getDevice(targetDeviceId);
-            if (devOpt && !devOpt->authToken.empty() &&
-                core::security::CryptoUtils::constantTimeCompare(devOpt->authToken, candidateToken)) {
-                res.authenticated = true;
-                res.callerId = targetDeviceId;
-                res.role = core::UserRole::Student;
-                res.isDevice = true;
-                return res;
+            if (devOpt && !devOpt->authToken.empty()) {
+                bool tokenMatches = (!devToken.empty() && core::security::CryptoUtils::constantTimeCompare(devOpt->authToken, devToken)) ||
+                                    (!bearerToken.empty() && core::security::CryptoUtils::constantTimeCompare(devOpt->authToken, bearerToken));
+                if (tokenMatches) {
+                    if (devOpt->status == core::DeviceStatus::Disabled ||
+                        devOpt->status == core::DeviceStatus::Revoked ||
+                        devOpt->status == core::DeviceStatus::PendingApproval) {
+                        princ.status = 403;
+                        princ.error = "Forbidden: Workstation is disabled, revoked, or pending approval";
+                        return princ;
+                    }
+                    princ.userId = targetDeviceId; // Authenticated principal is bound to this device identity
+                    princ.role = core::UserRole::Student;
+                    princ.authenticated = true;
+                    return princ;
+                }
             }
         }
 
-        res.authenticated = false;
-        res.error = (bearer.empty() && devToken.empty()) ? "Authentication token required" : "Invalid or expired authentication credentials";
-        return res;
+        // 4. If neither user session nor valid device token for this device matched, reject with 401
+        princ.status = 401;
+        princ.error = "Invalid or expired authentication credentials";
+        return princ;
     };
 
-    // 24a. Post WebRTC Offer
-    router.post("/api/v1/streams/:deviceId/offer", [authenticateStreamCaller](const HttpRequest& req) {
+    // 24f. Post WebRTC Offer
+    router.post("/api/v1/streams/:deviceId/offer", [authenticateStreamRequest](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("deviceId");
-        auto auth = authenticateStreamCaller(req, deviceId);
-        if (!auth.authenticated) return HttpResponse::error(401, auth.error);
+        auto princ = authenticateStreamRequest(req, deviceId);
+        if (!princ.authenticated) {
+            return HttpResponse::error(princ.status, princ.error);
+        }
 
         auto body = req.json();
         core::media::SdpSessionDescription offer;
         offer.type = body["type"].isString() ? body["type"].asString() : "offer";
         offer.sdp = body["sdp"].isString() ? body["sdp"].asString() : "";
-        offer.senderId = auth.callerId;
+        offer.senderId = princ.userId;
         offer.targetDeviceId = deviceId;
 
         if (offer.sdp.empty()) return HttpResponse::error(400, "sdp is required");
 
-        auto res = StreamSignalingService::instance().postOffer(deviceId, offer, auth.callerId, auth.role);
+        auto res = StreamSignalingService::instance().postOffer(deviceId, offer, princ.userId, princ.role);
         if (!res.isOk()) return HttpResponse::error(403, res.error());
 
         core::json::Value resp(core::json::Object{});
@@ -3849,19 +3925,24 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 24b. Get WebRTC Offer
-    router.get("/api/v1/streams/:deviceId/offer", [authenticateStreamCaller](const HttpRequest& req) {
+    // 24g. Get WebRTC Offer
+    router.get("/api/v1/streams/:deviceId/offer", [authenticateStreamRequest](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("deviceId");
-        auto auth = authenticateStreamCaller(req, deviceId);
-        if (!auth.authenticated) return HttpResponse::error(401, auth.error);
-
-        auto authAccess = StreamSignalingService::instance().authorizeStreamAccess(deviceId, auth.callerId, auth.role);
-        if (!authAccess.isOk()) {
-            return HttpResponse::error(403, authAccess.error());
+        auto princ = authenticateStreamRequest(req, deviceId);
+        if (!princ.authenticated) {
+            return HttpResponse::error(princ.status, princ.error);
         }
 
-        auto offerOpt = StreamSignalingService::instance().getOffer(deviceId, auth.callerId, auth.role);
+        auto auth = StreamSignalingService::instance().authorizeStreamAccess(deviceId, princ.userId, princ.role);
+        if (!auth.isOk()) {
+            return HttpResponse::error(403, auth.error());
+        }
+
+        auto offerOpt = StreamSignalingService::instance().getOffer(deviceId, princ.userId, princ.role);
         if (!offerOpt.has_value()) {
+            if (princ.role != core::UserRole::Admin && princ.role != core::UserRole::Faculty) {
+                return HttpResponse::error(403, "Forbidden: Only faculty or administrator can retrieve stream offers");
+            }
             return HttpResponse::error(404, "No pending offer for device: " + deviceId);
         }
 
@@ -3873,22 +3954,24 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 24c. Post WebRTC Answer
-    router.post("/api/v1/streams/:deviceId/answer", [authenticateStreamCaller](const HttpRequest& req) {
+    // 24h. Post WebRTC Answer
+    router.post("/api/v1/streams/:deviceId/answer", [authenticateStreamRequest](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("deviceId");
-        auto auth = authenticateStreamCaller(req, deviceId);
-        if (!auth.authenticated) return HttpResponse::error(401, auth.error);
+        auto princ = authenticateStreamRequest(req, deviceId);
+        if (!princ.authenticated) {
+            return HttpResponse::error(princ.status, princ.error);
+        }
 
         auto body = req.json();
         core::media::SdpSessionDescription answer;
         answer.type = body["type"].isString() ? body["type"].asString() : "answer";
         answer.sdp = body["sdp"].isString() ? body["sdp"].asString() : "";
-        answer.senderId = auth.callerId;
+        answer.senderId = princ.userId;
         answer.targetDeviceId = deviceId;
 
         if (answer.sdp.empty()) return HttpResponse::error(400, "sdp is required");
 
-        auto res = StreamSignalingService::instance().postAnswer(deviceId, answer, auth.callerId, auth.role);
+        auto res = StreamSignalingService::instance().postAnswer(deviceId, answer, princ.userId, princ.role);
         if (!res.isOk()) return HttpResponse::error(403, res.error());
 
         core::json::Value resp(core::json::Object{});
@@ -3897,18 +3980,20 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 24d. Get WebRTC Answer
-    router.get("/api/v1/streams/:deviceId/answer", [authenticateStreamCaller](const HttpRequest& req) {
+    // 24i. Get WebRTC Answer
+    router.get("/api/v1/streams/:deviceId/answer", [authenticateStreamRequest](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("deviceId");
-        auto auth = authenticateStreamCaller(req, deviceId);
-        if (!auth.authenticated) return HttpResponse::error(401, auth.error);
-
-        auto authAccess = StreamSignalingService::instance().authorizeStreamAccess(deviceId, auth.callerId, auth.role);
-        if (!authAccess.isOk()) {
-            return HttpResponse::error(403, authAccess.error());
+        auto princ = authenticateStreamRequest(req, deviceId);
+        if (!princ.authenticated) {
+            return HttpResponse::error(princ.status, princ.error);
         }
 
-        auto ansOpt = StreamSignalingService::instance().getAnswer(deviceId, auth.callerId, auth.role);
+        auto auth = StreamSignalingService::instance().authorizeStreamAccess(deviceId, princ.userId, princ.role);
+        if (!auth.isOk()) {
+            return HttpResponse::error(403, auth.error());
+        }
+
+        auto ansOpt = StreamSignalingService::instance().getAnswer(deviceId, princ.userId, princ.role);
         if (!ansOpt.has_value()) {
             return HttpResponse::error(404, "No answer available for device: " + deviceId);
         }
@@ -3921,11 +4006,13 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 24e. Exchange ICE Candidate
-    router.post("/api/v1/streams/:deviceId/ice-candidate", [authenticateStreamCaller](const HttpRequest& req) {
+    // 24j. Exchange ICE Candidate
+    router.post("/api/v1/streams/:deviceId/ice-candidate", [authenticateStreamRequest](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("deviceId");
-        auto auth = authenticateStreamCaller(req, deviceId);
-        if (!auth.authenticated) return HttpResponse::error(401, auth.error);
+        auto princ = authenticateStreamRequest(req, deviceId);
+        if (!princ.authenticated) {
+            return HttpResponse::error(princ.status, princ.error);
+        }
 
         auto body = req.json();
         core::media::IceCandidate cand;
@@ -3933,10 +4020,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
         cand.sdpMid = body["sdpMid"].isString() ? body["sdpMid"].asString() : "";
         cand.sdpMLineIndex = body["sdpMLineIndex"].isNumber() ? body["sdpMLineIndex"].asInt() : 0;
         cand.usernameFragment = body["usernameFragment"].isString() ? body["usernameFragment"].asString() : "";
-        cand.senderId = auth.callerId;
+        cand.senderId = princ.userId;
         cand.targetDeviceId = deviceId;
 
-        auto res = StreamSignalingService::instance().addIceCandidate(deviceId, cand, auth.callerId, auth.role);
+        auto res = StreamSignalingService::instance().addIceCandidate(deviceId, cand, princ.userId, princ.role);
         if (!res.isOk()) return HttpResponse::error(403, res.error());
 
         core::json::Value resp(core::json::Object{});
@@ -3944,18 +4031,20 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 24f. Get Queued ICE Candidates
-    router.get("/api/v1/streams/:deviceId/ice-candidates", [authenticateStreamCaller](const HttpRequest& req) {
+    // 24k. Get Queued ICE Candidates
+    router.get("/api/v1/streams/:deviceId/ice-candidates", [authenticateStreamRequest](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("deviceId");
-        auto auth = authenticateStreamCaller(req, deviceId);
-        if (!auth.authenticated) return HttpResponse::error(401, auth.error);
-
-        auto authAccess = StreamSignalingService::instance().authorizeStreamAccess(deviceId, auth.callerId, auth.role);
-        if (!authAccess.isOk()) {
-            return HttpResponse::error(403, authAccess.error());
+        auto princ = authenticateStreamRequest(req, deviceId);
+        if (!princ.authenticated) {
+            return HttpResponse::error(princ.status, princ.error);
         }
 
-        auto cands = StreamSignalingService::instance().getAndClearIceCandidates(deviceId, auth.callerId, auth.role);
+        auto auth = StreamSignalingService::instance().authorizeStreamAccess(deviceId, princ.userId, princ.role);
+        if (!auth.isOk()) {
+            return HttpResponse::error(403, auth.error());
+        }
+
+        auto cands = StreamSignalingService::instance().getAndClearIceCandidates(deviceId, princ.userId, princ.role);
 
         core::json::Value arr(core::json::Array{});
         for (const auto& c : cands) {
@@ -3973,11 +4062,13 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 24g. Start Real-Time Stream Session
-    router.post("/api/v1/streams/:deviceId/start", [authenticateStreamCaller](const HttpRequest& req) {
+    // 24l. Start Real-Time Stream Session
+    router.post("/api/v1/streams/:deviceId/start", [authenticateStreamRequest](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("deviceId");
-        auto auth = authenticateStreamCaller(req, deviceId);
-        if (!auth.authenticated) return HttpResponse::error(401, auth.error);
+        auto princ = authenticateStreamRequest(req, deviceId);
+        if (!princ.authenticated) {
+            return HttpResponse::error(princ.status, princ.error);
+        }
 
         auto body = req.json();
         std::string transportStr = body["transport"].isString() ? body["transport"].asString() : "WEBRTC_H264";
@@ -3985,7 +4076,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         if (transportStr == "WEBRTC_VP8") transport = core::media::StreamTransportType::WebRtc_VP8;
         else if (transportStr == "QOI_FALLBACK") transport = core::media::StreamTransportType::Qoi_Fallback;
 
-        auto res = StreamSignalingService::instance().startStream(deviceId, transport, auth.callerId, auth.role);
+        auto res = StreamSignalingService::instance().startStream(deviceId, transport, princ.userId, princ.role);
         if (!res.isOk()) return HttpResponse::error(403, res.error());
 
         core::json::Value resp(core::json::Object{});
@@ -3996,13 +4087,15 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 24h. Stop Real-Time Stream Session
-    router.post("/api/v1/streams/:deviceId/stop", [authenticateStreamCaller](const HttpRequest& req) {
+    // 24m. Stop Real-Time Stream Session
+    router.post("/api/v1/streams/:deviceId/stop", [authenticateStreamRequest](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("deviceId");
-        auto auth = authenticateStreamCaller(req, deviceId);
-        if (!auth.authenticated) return HttpResponse::error(401, auth.error);
+        auto princ = authenticateStreamRequest(req, deviceId);
+        if (!princ.authenticated) {
+            return HttpResponse::error(princ.status, princ.error);
+        }
 
-        auto res = StreamSignalingService::instance().stopStream(deviceId, auth.callerId, auth.role);
+        auto res = StreamSignalingService::instance().stopStream(deviceId, princ.userId, princ.role);
         if (!res.isOk()) return HttpResponse::error(403, res.error());
 
         core::json::Value resp(core::json::Object{});
@@ -4012,13 +4105,15 @@ void ApiController::registerRoutes(HttpRouter& router) {
         return HttpResponse::ok(resp);
     });
 
-    // 24i. Get Stream Session Metrics & Status
-    router.get("/api/v1/streams/:deviceId/status", [authenticateStreamCaller](const HttpRequest& req) {
+    // 24n. Get Stream Session Metrics & Status
+    router.get("/api/v1/streams/:deviceId/status", [authenticateStreamRequest](const HttpRequest& req) {
         std::string deviceId = req.getPathParam("deviceId");
-        auto auth = authenticateStreamCaller(req, deviceId);
-        if (!auth.authenticated) return HttpResponse::error(401, auth.error);
+        auto princ = authenticateStreamRequest(req, deviceId);
+        if (!princ.authenticated) {
+            return HttpResponse::error(princ.status, princ.error);
+        }
 
-        auto metricsOpt = StreamSignalingService::instance().getStreamMetrics(deviceId, auth.callerId, auth.role);
+        auto metricsOpt = StreamSignalingService::instance().getStreamMetrics(deviceId, princ.userId, princ.role);
         if (!metricsOpt.has_value()) {
             return HttpResponse::error(403, "Forbidden: Unauthorized access to stream metrics for device " + deviceId);
         }
@@ -4751,7 +4846,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         auto devices = DeviceRegistryService::instance().getAllDevices();
         for (const auto& d : devices) {
-            (void)DeviceRegistryService::instance().setDeviceStatus(d.deviceId, core::DeviceStatus::Disabled);
+            if (d.status == core::DeviceStatus::Online || d.status == core::DeviceStatus::Approved || d.status == core::DeviceStatus::InSession) {
+                (void)DeviceRegistryService::instance().setDeviceStatus(d.deviceId, core::DeviceStatus::Disabled);
+                DeviceRegistryService::instance().queueCommand(d.deviceId, "lock", "{}");
+            }
         }
         DeviceRegistryService::instance().queueBroadcastCommand("lock", "{}");
         AuditService::instance().recordEvent(sess->userId, sess->role, "LOCK_ALL_SCREENS", "QUEUED", "All student workstation screens locked", "", req.clientIp);
@@ -4797,7 +4895,10 @@ void ApiController::registerRoutes(HttpRouter& router) {
 
         auto devices = DeviceRegistryService::instance().getAllDevices();
         for (const auto& d : devices) {
-            (void)DeviceRegistryService::instance().setDeviceStatus(d.deviceId, core::DeviceStatus::Online);
+            if (d.status == core::DeviceStatus::Disabled && !DeviceRegistryService::instance().isAdministrativelyDisabled(d.deviceId)) {
+                (void)DeviceRegistryService::instance().setDeviceStatus(d.deviceId, core::DeviceStatus::Online);
+                DeviceRegistryService::instance().queueCommand(d.deviceId, "unlock", "{}");
+            }
         }
         DeviceRegistryService::instance().queueBroadcastCommand("unlock", "{}");
         AuditService::instance().recordEvent(sess->userId, sess->role, "UNLOCK_ALL_SCREENS", "QUEUED", "All student workstation screens unlocked", "", req.clientIp);

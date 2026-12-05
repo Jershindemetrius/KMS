@@ -329,7 +329,7 @@ void ServerApplication::focusReaperLoop() {
             // Notify affected consoles by recording device state change; the
             // next /focus/state poll for each device will report inactive.
             for (const auto& devId : stopped) {
-                services::DeviceRegistryService::instance().setDeviceStatus(
+                (void)services::DeviceRegistryService::instance().setDeviceStatus(
                     devId, core::DeviceStatus::Online);
             }
         }
@@ -431,6 +431,21 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
 
 
     // 4. Embedded Authoritative HTTP REST API Server
+    if (m_config.network.enableTls) {
+        if (m_config.network.tlsCertPath.empty() || !fs::exists(m_config.network.tlsCertPath)) {
+            m_lastError = "KMS Server TLS enabled, but certificate file is missing: " + m_config.network.tlsCertPath;
+            KMS_LOG_ERROR(m_lastError);
+            shutdown();
+            return false;
+        }
+        if (m_config.network.tlsKeyPath.empty() || !fs::exists(m_config.network.tlsKeyPath)) {
+            m_lastError = "KMS Server TLS enabled, but private key file is missing: " + m_config.network.tlsKeyPath;
+            KMS_LOG_ERROR(m_lastError);
+            shutdown();
+            return false;
+        }
+    }
+
     uint16_t effectivePort = m_config.explicitPort != 0
         ? m_config.explicitPort
         : (m_config.network.enableTls ? m_config.network.httpsPort : m_config.network.httpPort);
@@ -498,7 +513,6 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
 
     // 7. Start periodic background offline sweep
     services::DeviceRegistryService::instance().startPeriodicSweep(std::chrono::seconds(10));
-
     m_running = true;
 
     KMS_LOG_INFO("KMS Server is now running in headless mode. Use kms-console to connect.");
@@ -507,6 +521,7 @@ bool ServerApplication::start(const config::ServerConfig* customConfig) {
 
 int ServerApplication::run(int argc, char* argv[]) {
     bool headless = false;
+    (void)headless;
     core::PathManager::instance().initializeEnvironment();
     config::ServerConfig cfg = config::ServerConfig::loadFromFileOrDefault(core::PathManager::instance().getServerConfigFilePath());
 
@@ -561,34 +576,7 @@ int ServerApplication::run(int argc, char* argv[]) {
     }
 
     if (!start(&cfg)) {
-#ifdef _WIN32
-        if (!headless) {
-            std::wstring wErr(m_lastError.begin(), m_lastError.end());
-            if (wErr.empty()) wErr = L"KMS Server failed to start. See the server log for details.";
-            std::wstring wLog(core::PathManager::instance().getServerLogFilePath().begin(),
-                              core::PathManager::instance().getServerLogFilePath().end());
-            MessageBoxW(nullptr, (wErr + L"\n\nLog: " + wLog).c_str(), L"KMS Server failed to start", MB_OK | MB_ICONERROR);
-        }
-#endif
         return 1;
-    }
-
-    if (!headless) {
-        std::string consoleExe = core::PathManager::instance().getConsoleExecutablePath();
-        if (fs::exists(consoleExe)) {
-#ifdef _WIN32
-            std::string consoleDir = fs::path(consoleExe).parent_path().string();
-            std::string quotedExe = "\"" + consoleExe + "\"";
-            HINSTANCE hInst = ShellExecuteA(nullptr, "open", quotedExe.c_str(), nullptr, consoleDir.c_str(), SW_SHOWNORMAL);
-            if (reinterpret_cast<INT_PTR>(hInst) <= 32) {
-                KMS_LOG_WARN("Could not auto-start Native Desktop GUI Console (ShellExecute error " + std::to_string(reinterpret_cast<INT_PTR>(hInst)) + "). Please run kms-console.exe directly.");
-            } else {
-                KMS_LOG_INFO("Auto-started Native Desktop GUI Console: " + consoleExe);
-            }
-#endif
-        } else {
-            KMS_LOG_INFO("Console executable not found at " + consoleExe + "; running server in headless mode.");
-        }
     }
 
     KMS_LOG_INFO("KMS Server running in background service mode.");

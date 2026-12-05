@@ -57,11 +57,14 @@ bool tlsCertAndKeyMismatch(const std::string& certContent, const std::string& ke
         return false;  // unparseable placeholder -> skip, baseline behavior
     }
 
-    // EVP_PKEY_cmp compares the public key parameters (for RSA: modulus n and
-    // exponent e), so a certificate's public key matches a private key exactly
-    // when they are a valid certificate/key pair. Returns 1 on match, 0 on
-    // mismatch, -1 on internal error; treat only 0 as a mismatch.
+    // Compare the public key parameters: a certificate's public key matches
+    // a private key exactly when they are a valid certificate/key pair.
+    // Returns 1 on match, 0 on mismatch, -1 on internal error; treat only 0 as a mismatch.
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+    int match = EVP_PKEY_eq(certPubKey, pkey);
+#else
     int match = EVP_PKEY_cmp(certPubKey, pkey);
+#endif
     EVP_PKEY_free(pkey);
     EVP_PKEY_free(certPubKey);
     return match == 0;
@@ -345,10 +348,10 @@ core::Result<void> ServerConfig::validate(bool isProduction) const {
             return core::Result<void>::err("Production mode requires TLS to be enabled (plaintext HTTP is forbidden)");
         }
         if (!fs::exists(network.tlsCertPath)) {
-            return core::Result<void>::err("Production TLS certificate file not found: " + network.tlsCertPath);
+            return core::Result<void>::err("Production TLS certificate file is missing: " + network.tlsCertPath);
         }
         if (!fs::exists(network.tlsKeyPath)) {
-            return core::Result<void>::err("Production TLS private key file not found: " + network.tlsKeyPath);
+            return core::Result<void>::err("Production TLS private key file is missing: " + network.tlsKeyPath);
         }
 #ifdef OPENSSL_FOUND
         // Validate that the certificate and key are loadable PEM files so that
@@ -410,10 +413,10 @@ core::Result<void> ServerConfig::validate(bool isProduction) const {
     } else {
         if (network.enableTls) {
             if (!fs::exists(network.tlsCertPath)) {
-                return core::Result<void>::err("TLS certificate file not found: " + network.tlsCertPath);
+                return core::Result<void>::err("TLS certificate file is missing: " + network.tlsCertPath);
             }
             if (!fs::exists(network.tlsKeyPath)) {
-                return core::Result<void>::err("TLS private key file not found: " + network.tlsKeyPath);
+                return core::Result<void>::err("TLS private key file is missing: " + network.tlsKeyPath);
             }
         }
     }

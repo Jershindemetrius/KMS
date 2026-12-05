@@ -21,7 +21,8 @@ public:
     [[nodiscard]] core::Result<void> authorizeStreamAccess(
         const core::DeviceId& deviceId,
         const std::string& requestingUserId,
-        core::UserRole requestingRole
+        core::UserRole requestingRole,
+        bool allowDisabled = false
     );
 
     [[nodiscard]] core::Result<void> startStream(

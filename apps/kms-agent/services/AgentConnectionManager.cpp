@@ -109,17 +109,75 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
         s = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
         if (s == INVALID_SOCK) continue;
 
+        // Enforce bounded connect timeout using non-blocking connect
 #ifdef _WIN32
-        DWORD timeout = 2500;
-        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-        setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+        u_long nonblock = 1;
+        ioctlsocket(s, FIONBIO, &nonblock);
 #else
-        struct timeval tv{2, 500000};
-        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-        setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        int origFlags = fcntl(s, F_GETFL, 0);
+        if (origFlags >= 0) {
+            fcntl(s, F_SETFL, origFlags | O_NONBLOCK);
+        }
 #endif
 
-        if (connect(s, p->ai_addr, static_cast<int>(p->ai_addrlen)) == 0) {
+        int connRes = connect(s, p->ai_addr, static_cast<int>(p->ai_addrlen));
+        bool connected = false;
+        if (connRes == 0) {
+            connected = true;
+        } else {
+#ifdef _WIN32
+            int err = WSAGetLastError();
+            if (err == WSAEWOULDBLOCK || err == WSAEINPROGRESS)
+#else
+            int err = errno;
+            if (err == EINPROGRESS)
+#endif
+            {
+                fd_set wfds, efds;
+                FD_ZERO(&wfds);
+                FD_ZERO(&efds);
+                FD_SET(s, &wfds);
+                FD_SET(s, &efds);
+                struct timeval tvConn;
+                tvConn.tv_sec = 2; // 2.0s bounded connect timeout
+                tvConn.tv_usec = 0;
+                int sel = select(static_cast<int>(s + 1), nullptr, &wfds, &efds, &tvConn);
+                if (sel > 0 && FD_ISSET(s, &wfds) && !FD_ISSET(s, &efds)) {
+                    int sockErr = 0;
+#ifdef _WIN32
+                    int len = sizeof(sockErr);
+                    if (getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&sockErr), &len) == 0 && sockErr == 0) {
+                        connected = true;
+                    }
+#else
+                    socklen_t len = sizeof(sockErr);
+                    if (getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&sockErr), &len) == 0 && sockErr == 0) {
+                        connected = true;
+                    }
+#endif
+                }
+            }
+        }
+
+#ifdef _WIN32
+        nonblock = 0;
+        ioctlsocket(s, FIONBIO, &nonblock);
+#else
+        if (origFlags >= 0) {
+            fcntl(s, F_SETFL, origFlags);
+        }
+#endif
+
+        if (connected) {
+#ifdef _WIN32
+            DWORD timeout = 2500;
+            setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+            setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+#else
+            struct timeval tv{2, 500000};
+            setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#endif
             break;
         }
         CLOSE_SOCK(s);
@@ -325,18 +383,6 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
 }
 
 AgentConnectionManager::AgentConnectionManager() {
-    auto credStore = platform::PlatformFactory::createCredentialStore();
-    if (credStore) {
-        auto tokenRes = credStore->retrieveSecret("agent_auth_token");
-        if (tokenRes.isOk() && !tokenRes.value().empty()) {
-            std::lock_guard<std::mutex> lock(m_authMutex);
-            m_deviceAuthToken = tokenRes.value();
-            KMS_LOG_INFO("Loaded protected device authentication token from secure credential store.");
-        }
-    } else {
-        KMS_LOG_WARN("Credential store unavailable - device auth token will not persist across restarts (plain file fallback not implemented for auth token).");
-    }
-
     auto& info = const_cast<core::DeviceInfo&>(m_registrationService.getDeviceInfo());
     m_heartbeatService = std::make_unique<AgentHeartbeatService>(info);
 

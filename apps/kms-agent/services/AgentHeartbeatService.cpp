@@ -5,7 +5,7 @@
 
 namespace kms::agent::services {
 
-AgentHeartbeatService::AgentHeartbeatService(core::DeviceInfo& deviceInfo)
+AgentHeartbeatService::AgentHeartbeatService(const core::DeviceInfo& deviceInfo)
     : m_deviceInfo(deviceInfo) {}
 
 AgentHeartbeatService::~AgentHeartbeatService() {

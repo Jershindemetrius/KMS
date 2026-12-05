@@ -718,6 +718,8 @@ RosterImportResult SessionCoordinatorService::commitRosterImport(const core::Cla
 }
 
 std::vector<EligibleStudentItem> SessionCoordinatorService::getEligibleStudents(const core::ClassId& classId, const std::string& requestingUserId, core::UserRole requestingRole) {
+    (void)requestingUserId;
+    (void)requestingRole;
     std::vector<EligibleStudentItem> list;
     auto students = db::DatabaseManager::instance().getUsersByRole(core::UserRole::Student);
 

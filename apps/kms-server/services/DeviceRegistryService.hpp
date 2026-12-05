@@ -6,6 +6,7 @@
 #include "core/common/Uuid.hpp"
 #include "core/common/Constants.hpp"
 #include <map>
+#include <set>
 #include <mutex>
 #include <set>
 #include <string>
@@ -40,6 +41,10 @@ public:
     [[nodiscard]] core::Result<void> enableDevice(const core::DeviceId& deviceId, const std::string& actorId = "");
     [[nodiscard]] core::Result<void> revokeDevice(const core::DeviceId& deviceId, const std::string& actorId = "");
     [[nodiscard]] core::Result<std::string> rotateDeviceCredentials(const core::DeviceId& deviceId, const std::string& actorId = "");
+
+    [[nodiscard]] bool isAdministrativelyDisabled(const core::DeviceId& deviceId) const;
+    void markAdministrativelyDisabled(const core::DeviceId& deviceId);
+    void unmarkAdministrativelyDisabled(const core::DeviceId& deviceId);
 
     [[nodiscard]] std::optional<core::DeviceInfo> getDevice(const core::DeviceId& deviceId) const;
     [[nodiscard]] std::optional<core::DeviceInfo> getByMac(const std::string& mac) const;
@@ -139,6 +144,7 @@ struct DeviceCommand {
     uint64_t m_nextBroadcastSeq{1};
     std::map<core::DeviceId, uint64_t> m_deviceLastBroadcastSeq;
     std::map<core::DeviceId, int64_t> m_lastHeartbeatPersistedMs;
+    std::set<core::DeviceId> m_adminDisabledDevices;
 
     std::thread m_sweepThread;
     std::atomic<bool> m_sweepRunning{false};
