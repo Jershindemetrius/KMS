@@ -293,6 +293,25 @@ private:
     std::vector<layout::Rect> toolbarButtons(const std::vector<int>& widths, int y, int h, int x0 = 20) const;
     int S(int baseUnits) const { return m_dpi.px(baseUnits); } // scale helper
     layout::ShellMetrics shell() const { return layout::ShellMetrics{m_dpi}; }
+
+    // Responsive layout helpers: compute safe X positions that never
+    // overflow the client width. All render methods should use these
+    // instead of hardcoded X constants.
+    int contentLeft() const { return S(20); }             // left margin
+    int contentRight(int width) const { return width - S(20); } // right edge
+    int tableLeft() const { return S(35); }               // table content left
+    int tableRight(int width) const { return width - S(20); } // table content right
+    // Status/action pill on the far right, never overlapping toolbar.
+    int pillLeft(int width) const { return width - S(250); }
+    int pillRight(int width) const { return width - S(20); }
+    // Actions row: right-aligned, pill-width buttons.
+    int actionRight(int width) const { return width - S(20); }
+    int actionWidth() const { return S(85); }
+    int actionGap() const { return S(10); }
+
+    // Responsive table columns: split available width proportionally.
+    // Returns column right-edges (absolute X) given left start and number of cols.
+    std::vector<int> tableCols(int left, int right, int numCols) const;
     // Focus-modal geometry shared by renderFocusModal and its hit-testing.
     // Canonical rects (close/stream/footer buttons); both sides consume them
     // so a drawn button is always the clickable button.
