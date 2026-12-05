@@ -1013,8 +1013,8 @@ std::vector<DeviceRegistryService::DeviceCommand> DeviceRegistryService::popPend
         for (const auto& [id, dev] : m_devices) {
             if (dev.status == core::DeviceStatus::Online || dev.status == core::DeviceStatus::InSession) {
                 ++activeCount;
-                auto itSeq = m_deviceLastBroadcastSeq.find(id);
-                uint64_t seq = (itSeq != m_deviceLastBroadcastSeq.end()) ? itSeq->second : 0;
+                auto itDevSeq = m_deviceLastBroadcastSeq.find(id);
+                uint64_t seq = (itDevSeq != m_deviceLastBroadcastSeq.end()) ? itDevSeq->second : 0;
                 if (seq < minSeenSeq) {
                     minSeenSeq = seq;
                 }

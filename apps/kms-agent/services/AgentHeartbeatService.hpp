@@ -17,7 +17,7 @@ using HeartbeatSender = std::function<bool(const core::json::Value&)>;
 
 class AgentHeartbeatService : public core::IHeartbeatService {
 public:
-    explicit AgentHeartbeatService(core::DeviceInfo& deviceInfo);
+    explicit AgentHeartbeatService(const core::DeviceInfo& deviceInfo);
     ~AgentHeartbeatService() override;
 
     void setSender(HeartbeatSender sender);
@@ -29,7 +29,7 @@ public:
 private:
     void heartbeatLoop();
 
-    core::DeviceInfo& m_deviceInfo;
+    const core::DeviceInfo& m_deviceInfo;
     HeartbeatSender m_sender;
     std::atomic<bool> m_running{false};
     std::atomic<bool> m_alive{true};

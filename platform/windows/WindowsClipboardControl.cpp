@@ -132,9 +132,14 @@ core::Result<void> WindowsClipboardControl::setText(std::string_view text) {
         return core::Result<void>::error("Clipboard is locked by active lab policy");
     }
 
+    // Empty string is a no-op: do not wipe the system clipboard.
+    if (text.empty()) {
+        return core::Result<void>::ok();
+    }
+
     int wideLen = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
     if (wideLen <= 0) {
-        return clearClipboard();
+        return core::Result<void>::error("Failed to convert text to wide characters");
     }
 
     HGLOBAL hGlob = GlobalAlloc(GMEM_MOVEABLE, (wideLen + 1) * sizeof(wchar_t));

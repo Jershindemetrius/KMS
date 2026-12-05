@@ -66,8 +66,16 @@ inline std::vector<uint8_t> downsampleBgra4x(const uint8_t* src, int srcW, int s
 inline std::vector<uint8_t> encodeQoi(const uint8_t* pixels, int width, int height, bool isBgra = true) {
     if (!pixels || width <= 0 || height <= 0) return {};
 
+    // Dimension bounds: reject absurd sizes before any multiplication to
+    // prevent integer overflow and runaway allocations.
+    constexpr int MAX_DIM = 8192;
+    if (width > MAX_DIM || height > MAX_DIM) return {};
+    if (static_cast<size_t>(width) > SIZE_MAX / static_cast<size_t>(height)) return {};
+    size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
+    if (pixelCount > SIZE_MAX / 4) return {};
+
     std::vector<uint8_t> out;
-    out.reserve(static_cast<size_t>(width * height) + 1024);
+    out.reserve(pixelCount + 1024);
 
     out.push_back('q');
     out.push_back('o');
@@ -87,7 +95,7 @@ inline std::vector<uint8_t> encodeQoi(const uint8_t* pixels, int width, int heig
     QoiRgba index[64] = {};
     QoiRgba pxPrev = {0, 0, 0, 255};
     int run = 0;
-    int totalPixels = width * height;
+    size_t totalPixels = pixelCount;
 
     for (int i = 0; i < totalPixels; ++i) {
         QoiRgba px;
@@ -235,12 +243,33 @@ inline std::vector<uint8_t> decodeQoi(const uint8_t* data, size_t size, int& out
         pxPos++;
     }
 
+    // Verify end marker: 7 zero bytes + 0x01 (8 bytes total) at the end.
+    // QOI spec mandates this terminator; truncated/corrupt payloads must be
+    // rejected rather than silently accepted.
+    if (pxPos == pixelCount && p + 8 <= size) {
+        for (int i = 0; i < 7; ++i) {
+            if (data[p + i] != 0x00) {
+                return {};
+            }
+        }
+        if (data[p + 7] != 0x01) {
+            return {};
+        }
+    } else {
+        return {};
+    }
+
     return pixels;
 }
 
 inline std::vector<uint8_t> wrapBmp(const uint8_t* bgra, int width, int height) {
     if (!bgra || width <= 0 || height <= 0) return {};
-    uint32_t imageSize = static_cast<uint32_t>(width * height * 4);
+
+    // Dimension bounds and overflow-safe multiplication.
+    constexpr int MAX_DIM = 8192;
+    if (width > MAX_DIM || height > MAX_DIM) return {};
+    if (static_cast<size_t>(width) > SIZE_MAX / static_cast<size_t>(height) / 4) return {};
+    uint32_t imageSize = static_cast<uint32_t>(static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
     uint32_t fileSize = 54 + imageSize;
     std::vector<uint8_t> bmp(fileSize);
     uint8_t* p = bmp.data();

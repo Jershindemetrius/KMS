@@ -350,7 +350,7 @@ static HttpAgentResponse sendHttpRequest(const std::string& host, uint16_t port,
 }
 
 AgentConnectionManager::AgentConnectionManager() {
-    auto& info = const_cast<core::DeviceInfo&>(m_registrationService.getDeviceInfo());
+    const auto& info = m_registrationService.getDeviceInfo();
     m_heartbeatService = std::make_unique<AgentHeartbeatService>(info);
 
     m_heartbeatService->setSender([this](const core::json::Value& pingData) {
