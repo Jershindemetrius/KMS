@@ -4,6 +4,10 @@
 #include <string>
 #include <vector>
 
+#ifdef DeviceCapabilities
+#undef DeviceCapabilities
+#endif
+
 namespace kms::platform {
 
 class ISystemInfo {

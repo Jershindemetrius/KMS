@@ -15,6 +15,14 @@ Logger& Logger::instance() {
     return s_instance;
 }
 
+Logger::~Logger() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_logFileStream.is_open()) {
+        m_logFileStream.flush();
+        m_logFileStream.close();
+    }
+}
+
 void Logger::setLogLevel(LogLevel level) noexcept {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_minLevel = level;
@@ -22,17 +30,28 @@ void Logger::setLogLevel(LogLevel level) noexcept {
 
 void Logger::setLogFile(const std::string& logFilePath) {
     std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_logFileStream.is_open()) {
+        m_logFileStream.flush();
+        m_logFileStream.close();
+    }
     m_logFilePath = logFilePath;
     try {
         fs::path p(m_logFilePath);
         if (p.has_parent_path()) {
             fs::create_directories(p.parent_path());
         }
-    } catch (...) {}
+        m_logFileStream.open(m_logFilePath, std::ios::app | std::ios::out);
+        if (!m_logFileStream.is_open()) {
+            std::cerr << "[Logger] Failed to open log file: " << m_logFilePath << std::endl;
+        }
+    } catch (const std::exception& e) {
+        std::cerr << "[Logger] Failed to set log file '" << m_logFilePath << "': " << e.what() << std::endl;
+    } catch (...) {
+        std::cerr << "[Logger] Failed to set log file '" << m_logFilePath << "' (unknown error)" << std::endl;
+    }
 }
 
 void Logger::log(LogLevel level, std::string_view message, std::string_view file, int line) {
-    std::lock_guard<std::mutex> lock(m_mutex);
     if (static_cast<int>(level) < static_cast<int>(m_minLevel)) {
         return;
     }
@@ -61,18 +80,14 @@ void Logger::log(LogLevel level, std::string_view message, std::string_view file
 
     std::string formatted = ss.str();
 
+    std::lock_guard<std::mutex> lock(m_mutex);
     std::ostream& out = (level >= LogLevel::Error) ? std::cerr : std::cout;
     out << formatted;
-    out.flush();
+    if (level >= LogLevel::Error) out.flush();
 
-    if (!m_logFilePath.empty()) {
-        try {
-            std::ofstream f(m_logFilePath, std::ios::app | std::ios::out);
-            if (f.is_open()) {
-                f << formatted;
-                f.flush();
-            }
-        } catch (...) {}
+    if (m_logFileStream.is_open()) {
+        m_logFileStream << formatted;
+        m_logFileStream.flush();
     }
 }
 

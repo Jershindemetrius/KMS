@@ -5,7 +5,7 @@
 
 namespace kms::agent::services {
 
-AgentHeartbeatService::AgentHeartbeatService(core::DeviceInfo& deviceInfo)
+AgentHeartbeatService::AgentHeartbeatService(const core::DeviceInfo& deviceInfo)
     : m_deviceInfo(deviceInfo) {}
 
 AgentHeartbeatService::~AgentHeartbeatService() {
@@ -30,6 +30,7 @@ void AgentHeartbeatService::stop() {
     if (!m_running) return;
 
     m_running = false;
+    m_cv.notify_all();
     if (m_thread && m_thread->joinable()) {
         m_thread->join();
     }
@@ -47,7 +48,12 @@ bool AgentHeartbeatService::isAlive() const noexcept {
 
 void AgentHeartbeatService::heartbeatLoop() {
     while (m_running) {
-        std::this_thread::sleep_for(std::chrono::seconds(m_intervalSeconds));
+        {
+            std::unique_lock<std::mutex> lock(m_cvMutex);
+            if (m_cv.wait_for(lock, std::chrono::seconds(m_intervalSeconds), [this] { return !m_running; })) {
+                break;
+            }
+        }
         if (!m_running) break;
 
         core::json::Value ping(core::json::Object{});
@@ -55,12 +61,20 @@ void AgentHeartbeatService::heartbeatLoop() {
         ping["deviceId"] = m_deviceInfo.deviceId;
         ping["hostname"] = m_deviceInfo.hostname;
         ping["currentIp"] = m_deviceInfo.currentIpAddress;
+        core::json::Value macs(core::json::Array{});
+        for (const auto& mac : m_deviceInfo.macAddresses) {
+            std::string norm = core::normalizeMac(mac);
+            if (!norm.empty()) macs.push_back(norm);
+        }
+        ping["macAddresses"] = macs;
         ping["status"] = std::string(core::deviceStatusToString(m_deviceInfo.status));
         ping["timestamp"] = core::DateTime::nowIso8601();
 
         if (m_sender) {
             bool ok = m_sender(ping);
-            if (!ok) {
+            if (ok) {
+                recordHeartbeatResponse();
+            } else {
                 m_alive = false;
             }
         }

@@ -69,8 +69,8 @@ if ($LASTEXITCODE -ne 0) {
     Write-Error "CMake configuration failed!"
 }
 
-Write-Host "[2/3] Building All Components (kms-server, kms-agent, kms-certgen, kms-uninstall, kms-setup)..." -ForegroundColor Yellow
-& ninja -C "$BuildDir" kms-server kms-agent kms-certgen kms-uninstall kms-setup
+Write-Host "[2/3] Building All Components (kms-server, kms-console, kms-agent, kms-certgen, kms-uninstall, kms-setup)..." -ForegroundColor Yellow
+& ninja -C "$BuildDir" kms-server kms-console kms-agent kms-certgen kms-uninstall kms-setup
 if ($LASTEXITCODE -ne 0) {
     Write-Error "Ninja build failed!"
 }

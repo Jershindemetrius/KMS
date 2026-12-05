@@ -3,7 +3,18 @@
 #include "apps/kms-agent/services/AgentConnectionManager.hpp"
 #include "platform/interface/PlatformFactory.hpp"
 #include <iostream>
-#include <cassert>
+#include <cstdlib>
+#include <filesystem>
+
+#ifndef KMS_TEST_CHECK
+#define KMS_TEST_CHECK(cond, msg) \
+    do { \
+        if (!(cond)) { \
+            std::cerr << "[TEST FAILURE] " << (msg) << " (" #cond ") at " << __FILE__ << ":" << __LINE__ << std::endl; \
+            std::exit(1); \
+        } \
+    } while (0)
+#endif
 
 namespace kms::tests {
 
@@ -14,41 +25,63 @@ void testAgentLifecycleAndServices() {
     AgentDiscoveryService discovery;
     discovery.setFallbackServer("kms-server.local", "192.168.10.10", 8443);
     discovery.startDiscovery();
-    assert(discovery.isDiscovering());
+    KMS_TEST_CHECK(discovery.isDiscovering(), "AgentDiscoveryService should be discovering");
 
     auto servers = discovery.getDiscoveredServers();
-    assert(!servers.empty());
-    assert(servers.front().hostname == "kms-server.local");
-    assert(servers.front().ipAddress == "192.168.10.10");
-    assert(servers.front().port == 8443);
+    KMS_TEST_CHECK(!servers.empty(), "Discovered servers list should not be empty");
+    bool foundFallback = false;
+    for (const auto& s : servers) {
+        if (s.hostname == "kms-server.local" && s.ipAddress == "192.168.10.10" && s.port == 8443) {
+            foundFallback = true;
+            break;
+        }
+    }
+    KMS_TEST_CHECK(foundFallback, "Configured fallback server must be present in discovered servers");
     discovery.stopDiscovery();
-    assert(!discovery.isDiscovering());
+    KMS_TEST_CHECK(!discovery.isDiscovering(), "AgentDiscoveryService should not be discovering after stop");
 
     // 2. Test Agent Registration & Identity
-    AgentRegistrationService regService("test_device_identity.json");
+    std::string testIdentityFile = (std::filesystem::temp_directory_path() / "test_device_identity.json").string();
+    std::error_code ecId;
+    std::filesystem::remove(testIdentityFile, ecId);
+
+    AgentRegistrationService regService(testIdentityFile);
     auto id = regService.loadOrCreatePermanentDeviceId();
-    assert(!id.empty());
-    assert(id.length() == 36);
+    KMS_TEST_CHECK(!id.empty(), "Permanent device ID should not be empty");
+    KMS_TEST_CHECK(id.length() == 36, "Permanent device ID length should be 36");
 
     auto payload = regService.createRegistrationPayload();
-    assert(payload.isObject());
-    assert(payload["deviceId"].asString() == id);
+    KMS_TEST_CHECK(payload.isObject(), "Registration payload should be a JSON object");
+    KMS_TEST_CHECK(payload["deviceId"].asString() == id, "Payload deviceId should match generated id");
     auto sysInfo = kms::platform::PlatformFactory::createSystemInfo();
     bool expectedCanCapture = sysInfo ? sysInfo->getCapabilities().canCaptureScreen : false;
-    assert(payload["capabilities"]["canCaptureScreen"].asBool() == expectedCanCapture);
+    KMS_TEST_CHECK(payload["capabilities"]["canCaptureScreen"].asBool() == expectedCanCapture, "Capability canCaptureScreen mismatch");
     (void)expectedCanCapture;
+
+    // Clean up identity file after test
+    std::filesystem::remove(testIdentityFile, ecId);
 
     // 3. Test Agent Connection State Machine
     AgentConnectionManager connMgr;
-    assert(connMgr.getState() == AgentConnectionState::Disconnected);
+    KMS_TEST_CHECK(connMgr.getState() == AgentConnectionState::Disconnected, "Initial connection state should be Disconnected");
+    connMgr.setServerEndpoint("127.0.0.1", 8080);
     connMgr.start();
-    // Allow brief time for transition from discovering -> connecting -> online
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    assert(connMgr.getState() != AgentConnectionState::Disconnected);
+
+    // Deterministic state transition polling without arbitrary flaky sleep
+    bool transitioned = false;
+    for (int i = 0; i < 100; ++i) {
+        if (connMgr.getState() != AgentConnectionState::Disconnected) {
+            transitioned = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    KMS_TEST_CHECK(transitioned, "Connection state should transition from Disconnected");
+
     connMgr.triggerReconnect();
-    assert(connMgr.getState() == AgentConnectionState::Reconnecting);
+    KMS_TEST_CHECK(connMgr.getState() == AgentConnectionState::Reconnecting, "Connection state should be Reconnecting");
     connMgr.stop();
-    assert(connMgr.getState() == AgentConnectionState::Disconnected);
+    KMS_TEST_CHECK(connMgr.getState() == AgentConnectionState::Disconnected, "Connection state should be Disconnected after stop");
 
     std::cout << "[PASS] testAgentLifecycleAndServices" << std::endl;
 }

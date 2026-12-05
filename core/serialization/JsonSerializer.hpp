@@ -30,11 +30,11 @@ public:
     Value() : m_type(Type::Null) {}
     Value(std::nullptr_t) : m_type(Type::Null) {}
     Value(bool b) : m_type(Type::Boolean), m_bool(b) {}
-    Value(int n) : m_type(Type::Number), m_num(static_cast<double>(n)) {}
-    Value(int64_t n) : m_type(Type::Number), m_num(static_cast<double>(n)) {}
-    Value(uint32_t n) : m_type(Type::Number), m_num(static_cast<double>(n)) {}
-    Value(uint64_t n) : m_type(Type::Number), m_num(static_cast<double>(n)) {}
-    Value(double n) : m_type(Type::Number), m_num(n) {}
+    Value(int n) : m_type(Type::Number), m_isInteger(true), m_int(n), m_num(static_cast<double>(n)) {}
+    Value(int64_t n) : m_type(Type::Number), m_isInteger(true), m_int(n), m_num(static_cast<double>(n)) {}
+    Value(uint32_t n) : m_type(Type::Number), m_isInteger(true), m_int(static_cast<int64_t>(n)), m_num(static_cast<double>(n)) {}
+    Value(uint64_t n) : m_type(Type::Number), m_isInteger(true), m_int(static_cast<int64_t>(n)), m_num(static_cast<double>(n)) {}
+    Value(double n) : m_type(Type::Number), m_isInteger(false), m_int(static_cast<int64_t>(n)), m_num(n) {}
     Value(const char* s) : m_type(Type::String), m_str(s ? s : "") {}
     Value(std::string s) : m_type(Type::String), m_str(std::move(s)) {}
     Value(std::string_view s) : m_type(Type::String), m_str(s) {}
@@ -45,14 +45,25 @@ public:
     [[nodiscard]] bool isNull() const noexcept { return m_type == Type::Null; }
     [[nodiscard]] bool isBool() const noexcept { return m_type == Type::Boolean; }
     [[nodiscard]] bool isNumber() const noexcept { return m_type == Type::Number; }
+    [[nodiscard]] bool isInteger() const noexcept { return isNumber() && m_isInteger; }
     [[nodiscard]] bool isString() const noexcept { return m_type == Type::String; }
     [[nodiscard]] bool isArray() const noexcept { return m_type == Type::Array; }
     [[nodiscard]] bool isObject() const noexcept { return m_type == Type::Object; }
 
     [[nodiscard]] bool asBool(bool def = false) const noexcept { return isBool() ? m_bool : def; }
-    [[nodiscard]] int asInt(int def = 0) const noexcept { return isNumber() ? static_cast<int>(m_num) : def; }
-    [[nodiscard]] int64_t asInt64(int64_t def = 0) const noexcept { return isNumber() ? static_cast<int64_t>(m_num) : def; }
-    [[nodiscard]] double asDouble(double def = 0.0) const noexcept { return isNumber() ? m_num : def; }
+    [[nodiscard]] int asInt(int def = 0) const noexcept {
+        if (!isNumber()) return def;
+        return m_isInteger ? static_cast<int>(m_int) : static_cast<int>(m_num);
+    }
+    [[nodiscard]] int64_t asInt64(int64_t def = 0) const noexcept {
+        if (!isNumber()) return def;
+        return m_isInteger ? m_int : static_cast<int64_t>(m_num);
+    }
+    [[nodiscard]] int64_t asInt64Or(int64_t def) const noexcept { return asInt64(def); }
+    [[nodiscard]] double asDouble(double def = 0.0) const noexcept {
+        if (!isNumber()) return def;
+        return m_num;
+    }
     [[nodiscard]] const std::string& asString() const noexcept { return m_str; }
     [[nodiscard]] std::string asStringOr(const std::string& def) const noexcept { return isString() ? m_str : def; }
     [[nodiscard]] const Array& asArray() const noexcept { return m_arr; }
@@ -134,7 +145,14 @@ public:
     [[nodiscard]] static Value parse(std::string_view jsonStr) {
         size_t pos = 0;
         skipWhitespace(jsonStr, pos);
-        return parseValue(jsonStr, pos);
+        if (pos >= jsonStr.length()) return Value();
+        Value v = parseValue(jsonStr, pos, 0);
+        skipWhitespace(jsonStr, pos);
+        if (pos < jsonStr.length()) {
+            // Trailing garbage detected -> reject malformed input
+            return Value();
+        }
+        return v;
     }
 
 private:
@@ -147,7 +165,9 @@ private:
                 ss << (m_bool ? "true" : "false");
                 break;
             case Type::Number:
-                if (m_num == static_cast<int64_t>(m_num)) {
+                if (m_isInteger) {
+                    ss << m_int;
+                } else if (m_num == static_cast<int64_t>(m_num)) {
                     ss << static_cast<int64_t>(m_num);
                 } else {
                     ss << m_num;
@@ -210,13 +230,18 @@ private:
         }
     }
 
-    static Value parseValue(std::string_view s, size_t& pos) {
+    static constexpr size_t MAX_DEPTH = 64;
+
+    static Value parseValue(std::string_view s, size_t& pos, size_t depth = 0) {
+        if (depth > MAX_DEPTH) {
+            return Value(); // Recursion depth exceeded
+        }
         skipWhitespace(s, pos);
         if (pos >= s.length()) return Value();
 
         char c = s[pos];
-        if (c == '{') return parseObject(s, pos);
-        if (c == '[') return parseArray(s, pos);
+        if (c == '{') return parseObject(s, pos, depth + 1);
+        if (c == '[') return parseArray(s, pos, depth + 1);
         if (c == '"') return parseString(s, pos);
         if (c == 't' || c == 'f') return parseBool(s, pos);
         if (c == 'n') return parseNull(s, pos);
@@ -225,7 +250,7 @@ private:
         return Value();
     }
 
-    static Value parseObject(std::string_view s, size_t& pos) {
+    static Value parseObject(std::string_view s, size_t& pos, size_t depth) {
         Object obj;
         ++pos; // skip '{'
         skipWhitespace(s, pos);
@@ -242,7 +267,7 @@ private:
             skipWhitespace(s, pos);
             if (pos >= s.length() || s[pos] != ':') break;
             ++pos; // skip ':'
-            Value val = parseValue(s, pos);
+            Value val = parseValue(s, pos, depth);
             obj[std::move(key)] = std::move(val);
 
             skipWhitespace(s, pos);
@@ -258,7 +283,7 @@ private:
         return Value(obj);
     }
 
-    static Value parseArray(std::string_view s, size_t& pos) {
+    static Value parseArray(std::string_view s, size_t& pos, size_t depth) {
         Array arr;
         ++pos; // skip '['
         skipWhitespace(s, pos);
@@ -269,7 +294,7 @@ private:
         }
 
         while (pos < s.length()) {
-            Value val = parseValue(s, pos);
+            Value val = parseValue(s, pos, depth);
             arr.push_back(std::move(val));
 
             skipWhitespace(s, pos);
@@ -379,9 +404,24 @@ private:
             while (pos < s.length() && (s[pos] >= '0' && s[pos] <= '9')) ++pos;
         }
         std::string numStr(s.substr(start, pos - start));
+        bool isFloating = (numStr.find('.') != std::string::npos ||
+                           numStr.find('e') != std::string::npos ||
+                           numStr.find('E') != std::string::npos);
+        if (!isFloating) {
+            try {
+                int64_t val = std::stoll(numStr);
+                Value v;
+                v.m_type = Type::Number;
+                v.m_isInteger = true;
+                v.m_int = val;
+                v.m_num = static_cast<double>(val);
+                return v;
+            } catch (...) {}
+        }
         try {
             double d = std::stod(numStr);
-            return Value(d);
+            Value v(d);
+            return v;
         } catch (...) {
             return Value(0.0);
         }
@@ -389,6 +429,8 @@ private:
 
     Type m_type{Type::Null};
     bool m_bool{false};
+    bool m_isInteger{false};
+    int64_t m_int{0};
     double m_num{0.0};
     std::string m_str{};
     Array m_arr{};

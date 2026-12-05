@@ -1,5 +1,13 @@
 # KMS Phase 0 — Security Baseline Report
 
+> Phase 2 correction note (verified against current source): this document is a
+> historical Phase 0 snapshot. As of Phase 2, a fresh database seeds **no**
+> default admin (`Fresh database: No default admin seeded` — first-run setup
+> via `POST /api/v1/auth/setup-admin` or `KMS_ADMIN_INITIAL_PASSWORD`), and
+> password hashing is PBKDF2 (`CryptoUtils::hashPassword`, see Phase 1
+> `testPasswordHashing`). The `admin123` rows below describe the old Phase 0
+> behavior, not the current code.
+
 ## 1. Executive Summary
 This document records the security posture, secret handling, credentials, identity management, and cryptographic implementations audited across the KMS repository during Phase 0.
 

@@ -8,6 +8,8 @@
 #include <thread>
 #include <memory>
 #include <functional>
+#include <condition_variable>
+#include <mutex>
 
 namespace kms::agent::services {
 
@@ -15,7 +17,7 @@ using HeartbeatSender = std::function<bool(const core::json::Value&)>;
 
 class AgentHeartbeatService : public core::IHeartbeatService {
 public:
-    explicit AgentHeartbeatService(core::DeviceInfo& deviceInfo);
+    explicit AgentHeartbeatService(const core::DeviceInfo& deviceInfo);
     ~AgentHeartbeatService() override;
 
     void setSender(HeartbeatSender sender);
@@ -27,12 +29,14 @@ public:
 private:
     void heartbeatLoop();
 
-    core::DeviceInfo& m_deviceInfo;
+    const core::DeviceInfo& m_deviceInfo;
     HeartbeatSender m_sender;
     std::atomic<bool> m_running{false};
     std::atomic<bool> m_alive{true};
     int m_intervalSeconds{5};
     std::unique_ptr<std::thread> m_thread;
+    std::condition_variable m_cv;
+    std::mutex m_cvMutex;
 };
 
 } // namespace kms::agent::services

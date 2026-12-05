@@ -14,9 +14,14 @@ public:
     int run(int argc, char* argv[]);
     void shutdown();
 
+    bool acquireInstanceLock();
+    void releaseInstanceLock();
+
 private:
     std::atomic<bool> m_running{false};
     std::unique_ptr<services::AgentConnectionManager> m_connManager;
+    std::string m_instanceLockPath;
+    bool m_instanceLockHeld{false};
 };
 
 } // namespace kms::agent

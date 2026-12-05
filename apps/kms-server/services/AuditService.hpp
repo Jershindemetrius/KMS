@@ -18,7 +18,7 @@ public:
         const std::string& outcome,
         const std::string& detailsJson = "{}",
         const core::DeviceId& targetDeviceId = "",
-        const std::string& ipAddress = "127.0.0.1"
+        const std::string& ipAddress = ""
     );
 
     [[nodiscard]] std::vector<core::AuditEvent> getRecentEvents(size_t limit = 100) const;

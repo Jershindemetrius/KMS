@@ -31,9 +31,9 @@ private:
 
     std::atomic<bool> m_isCapturing{false};
     std::atomic<bool> m_stopRequested{false};
-    int m_targetFps{2};
-    int m_targetWidth{320};
-    int m_targetHeight{180};
+    std::atomic<int> m_targetFps{2};
+    std::atomic<int> m_targetWidth{320};
+    std::atomic<int> m_targetHeight{180};
     std::thread m_workerThread;
     std::mutex m_callbackMutex;
     FrameCallback m_callback;
@@ -45,6 +45,7 @@ public:
     [[nodiscard]] core::Result<void> injectMouseButton(MouseButton button, KeyState state, int x, int y) override;
     [[nodiscard]] core::Result<void> injectKey(uint32_t virtualKey, KeyState state) override;
     [[nodiscard]] core::Result<void> injectText(std::string_view text) override;
+    [[nodiscard]] core::Result<void> injectScroll(int deltaX, int deltaY, int x, int y) override;
 };
 
 class LinuxClipboardControl : public IClipboardControl {
@@ -60,6 +61,10 @@ private:
     std::atomic<bool> m_isLocked{false};
     mutable std::mutex m_mutex;
     std::string m_clipboardText;
+    // Best-effort re-clear watchdog while locked (1s interval).
+    std::thread m_watchdogThread;
+    std::atomic<bool> m_watchdogStop{false};
+    void watchdogLoop();
 };
 
 class LinuxAppRestriction : public IAppRestriction {
@@ -75,9 +80,12 @@ public:
     
     [[nodiscard]] core::Result<void> clearRestrictions() override;
     [[nodiscard]] bool isRestrictionActive() const noexcept override;
+    [[nodiscard]] bool administratorOverrideRelease() override;
 
 private:
     void monitorWorker();
+    void x11GrabKeys(Display* dpy);
+    void x11UngrabKeys(Display* dpy);
 
     std::atomic<bool> m_isActive{false};
     std::atomic<bool> m_stopRequested{false};
@@ -86,6 +94,11 @@ private:
     std::vector<std::string> m_allowedApps;
     bool m_blockAppSwitching{false};
     std::thread m_workerThread;
+    
+#ifdef HAVE_X11
+    Display* m_x11Display{nullptr};
+    bool m_x11KeysGrabbed{false};
+#endif
 };
 
 class LinuxSystemInfo : public ISystemInfo {

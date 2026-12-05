@@ -8,10 +8,22 @@
 #include "IProcessManager.hpp"
 #include "IPermissions.hpp"
 #include "ISessionManager.hpp"
+#include "ICredentialStore.hpp"
 #include <memory>
 
 namespace kms::platform {
 
+/**
+ * @brief Platform Abstraction Layer (PAL) Factory.
+ *
+ * Provides factory methods for OS-specific subsystem implementations.
+ *
+ * @note CONTRACT: Any factory method may return `nullptr` if the underlying subsystem
+ * is unsupported on the current host operating system, if required display servers
+ * or hardware interfaces are unavailable (e.g. headless Linux without X11 or Wayland),
+ * or if running in an unmapped platform environment.
+ * All callers MUST perform null-checks before dereferencing returned pointers.
+ */
 class PlatformFactory {
 public:
     [[nodiscard]] static std::unique_ptr<IScreenCapture> createScreenCapture();
@@ -22,6 +34,8 @@ public:
     [[nodiscard]] static std::unique_ptr<IProcessManager> createProcessManager();
     [[nodiscard]] static std::unique_ptr<IPermissions> createPermissions();
     [[nodiscard]] static std::unique_ptr<ISessionManager> createSessionManager();
+    [[nodiscard]] static std::unique_ptr<ICredentialStore> createCredentialStore();
 };
+
 
 } // namespace kms::platform

@@ -12,7 +12,11 @@ echo "Building KMS Debian package v${VERSION} (${ARCH})..."
 
 mkdir -p "${PKG_DIR}/DEBIAN"
 mkdir -p "${PKG_DIR}/opt/kms/bin"
+# Server data dir is created empty (Phase 2, KMS-D-013): data/kms_database.json
+# is not checked in and must never be baked into packages. The server
+# initializes its database on first start (admin via setup-admin API).
 mkdir -p "${PKG_DIR}/opt/kms/data"
+# (no seed database copied by design)
 mkdir -p "${PKG_DIR}/opt/kms/share/kms"
 mkdir -p "${PKG_DIR}/usr/share/applications"
 mkdir -p "${PKG_DIR}/etc/systemd/system"
@@ -25,8 +29,7 @@ cp out/build/linux-release/apps/kms-tools/kms-certgen "${PKG_DIR}/opt/kms/bin/" 
 # Copy system files & shortcuts
 cp installer/linux/kms.desktop "${PKG_DIR}/usr/share/applications/"
 cp installer/linux/kms-agent.service "${PKG_DIR}/etc/systemd/system/"
-cp data/kms_database.json "${PKG_DIR}/opt/kms/data/"
-cp README.md "${PKG_DIR}/opt/kms/share/kms/"
+README.md "${PKG_DIR}/opt/kms/share/kms/"
 
 # Control metadata
 cat <<EOF > "${PKG_DIR}/DEBIAN/control"

@@ -44,8 +44,8 @@ if %ERRORLEVEL% neq 0 (
 )
 
 echo.
-echo [2/4] Compiling Core Components, Server, Agent, CertGen, and Uninstaller in Release mode...
-cmake.exe --build out/build/x64-release --target kms-server kms-agent kms-certgen kms-uninstall kms_unit_tests
+echo [2/4] Compiling Core Components, Server, Console, Agent, CertGen, and Uninstaller in Release mode...
+cmake.exe --build out/build/x64-release --target kms-server kms-console kms-agent kms-certgen kms-uninstall kms_unit_tests
 if %ERRORLEVEL% neq 0 (
     echo [ERROR] Compilation of main targets failed!
     exit /b %ERRORLEVEL%

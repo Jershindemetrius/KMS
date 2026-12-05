@@ -43,6 +43,7 @@ struct HttpRequest {
     std::string path{"/"};
     std::string queryString{};
     std::map<std::string, std::string> queryParams{};
+    std::map<std::string, std::string> pathParams{};
     std::map<std::string, std::string> headers{};
     std::string body{};
     std::string clientIp{"127.0.0.1"};
@@ -56,10 +57,31 @@ struct HttpRequest {
         return def;
     }
 
+    [[nodiscard]] std::string getPathParam(const std::string& name, const std::string& def = "") const {
+        auto it = pathParams.find(name);
+        return (it != pathParams.end()) ? it->second : def;
+    }
+
+    [[nodiscard]] std::string getQueryParam(const std::string& name, const std::string& def = "") const {
+        auto it = queryParams.find(name);
+        return (it != queryParams.end()) ? it->second : def;
+    }
+
     [[nodiscard]] std::string getBearerToken() const {
         std::string auth = getHeader("Authorization");
-        if (auth.rfind("Bearer ", 0) == 0) {
-            return auth.substr(7);
+        size_t start = auth.find_first_not_of(" \t");
+        if (start != std::string::npos) {
+            auth = auth.substr(start);
+        }
+        if (auth.size() >= 7) {
+            std::string prefix = auth.substr(0, 7);
+            if (core::iequals(prefix, "Bearer ")) {
+                std::string token = auth.substr(7);
+                size_t first = token.find_first_not_of(" \t");
+                if (first == std::string::npos) return "";
+                size_t last = token.find_last_not_of(" \t\r\n");
+                return token.substr(first, (last - first + 1));
+            }
         }
         return "";
     }

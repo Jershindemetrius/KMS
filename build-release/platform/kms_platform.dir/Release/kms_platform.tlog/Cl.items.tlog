@@ -1,8 +1,0 @@
-C:\Karunya\KITS\KMS\platform\windows\WindowsPlatformFactory.cpp;C:\Karunya\KITS\KMS\build-release\platform\kms_platform.dir\Release\WindowsPlatformFactory.obj
-C:\Karunya\KITS\KMS\platform\windows\WindowsSystemInfo.cpp;C:\Karunya\KITS\KMS\build-release\platform\kms_platform.dir\Release\WindowsSystemInfo.obj
-C:\Karunya\KITS\KMS\platform\windows\WindowsScreenCapture.cpp;C:\Karunya\KITS\KMS\build-release\platform\kms_platform.dir\Release\WindowsScreenCapture.obj
-C:\Karunya\KITS\KMS\platform\windows\WindowsRemoteInput.cpp;C:\Karunya\KITS\KMS\build-release\platform\kms_platform.dir\Release\WindowsRemoteInput.obj
-C:\Karunya\KITS\KMS\platform\windows\WindowsClipboardControl.cpp;C:\Karunya\KITS\KMS\build-release\platform\kms_platform.dir\Release\WindowsClipboardControl.obj
-C:\Karunya\KITS\KMS\platform\windows\WindowsAppRestriction.cpp;C:\Karunya\KITS\KMS\build-release\platform\kms_platform.dir\Release\WindowsAppRestriction.obj
-C:\Karunya\KITS\KMS\platform\windows\WindowsProcessManager.cpp;C:\Karunya\KITS\KMS\build-release\platform\kms_platform.dir\Release\WindowsProcessManager.obj
-C:\Karunya\KITS\KMS\platform\windows\WindowsSessionManager.cpp;C:\Karunya\KITS\KMS\build-release\platform\kms_platform.dir\Release\WindowsSessionManager.obj

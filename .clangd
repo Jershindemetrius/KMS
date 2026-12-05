@@ -1,0 +1,6 @@
+CompileFlags:
+  Add:
+    - "-isystem"
+    - "/opt/homebrew/Cellar/openssl@4/4.0.3/include"
+    - "-isystem"
+    - "/opt/homebrew/include"

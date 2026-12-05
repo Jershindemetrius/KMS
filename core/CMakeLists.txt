@@ -15,6 +15,8 @@ add_library(kms_core STATIC
     networking/IServerDiscovery.hpp
     networking/IHeartbeatService.hpp
     networking/ProtocolMessages.hpp
+    networking/SocketCompat.hpp
+    networking/WinsockGuard.hpp
     authentication/IDeviceAuthenticator.hpp
     authentication/IUserAuthenticator.hpp
     authentication/UserRecord.hpp
@@ -34,6 +36,16 @@ add_library(kms_core STATIC
 
 target_include_directories(kms_core PUBLIC
     ${CMAKE_SOURCE_DIR}
+    $<$<BOOL:${OpenSSL_FOUND}>:${OPENSSL_INCLUDE_DIR}>
 )
 
+if(OpenSSL_FOUND)
+    target_link_libraries(kms_core PUBLIC
+        OpenSSL::SSL
+        OpenSSL::Crypto
+    )
+endif()
+
 target_compile_features(kms_core PUBLIC cxx_std_20)
+
+

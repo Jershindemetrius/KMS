@@ -1,7 +1,0 @@
-C:\Karunya\KITS\KMS\apps\kms-agent\src\main.cpp;C:\Karunya\KITS\KMS\build-release\apps\kms-agent\kms-agent.dir\Release\main.obj
-C:\Karunya\KITS\KMS\apps\kms-agent\src\AgentApplication.cpp;C:\Karunya\KITS\KMS\build-release\apps\kms-agent\kms-agent.dir\Release\AgentApplication.obj
-C:\Karunya\KITS\KMS\apps\kms-agent\services\AgentDiscoveryService.cpp;C:\Karunya\KITS\KMS\build-release\apps\kms-agent\kms-agent.dir\Release\AgentDiscoveryService.obj
-C:\Karunya\KITS\KMS\apps\kms-agent\services\AgentRegistrationService.cpp;C:\Karunya\KITS\KMS\build-release\apps\kms-agent\kms-agent.dir\Release\AgentRegistrationService.obj
-C:\Karunya\KITS\KMS\apps\kms-agent\services\AgentHeartbeatService.cpp;C:\Karunya\KITS\KMS\build-release\apps\kms-agent\kms-agent.dir\Release\AgentHeartbeatService.obj
-C:\Karunya\KITS\KMS\apps\kms-agent\services\AgentConnectionManager.cpp;C:\Karunya\KITS\KMS\build-release\apps\kms-agent\kms-agent.dir\Release\AgentConnectionManager.obj
-C:\Karunya\KITS\KMS\apps\kms-agent\services\AgentPolicyWatchdog.cpp;C:\Karunya\KITS\KMS\build-release\apps\kms-agent\kms-agent.dir\Release\AgentPolicyWatchdog.obj

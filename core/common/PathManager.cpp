@@ -1,8 +1,10 @@
 #include "PathManager.hpp"
+#include <filesystem>
 #include <fstream>
 #include <cstdlib>
 #include <cstring>
-#include <iostream>
+#include "core/logging/Logger.hpp"
+#include "core/common/Constants.hpp"
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -109,6 +111,18 @@ void PathManager::discoverPlatformPaths() {
     std::string baseConfig = (xdgConfig && strlen(xdgConfig) > 0) ? xdgConfig : (homeDir + "/.config");
 
     m_binDir = baseData + "/kms/bin";
+    // Prefer exe-relative bin dir via /proc/self/exe; fall back to XDG default above.
+    {
+        char exeBuf[PATH_MAX] = {0};
+        ssize_t exeLen = readlink("/proc/self/exe", exeBuf, sizeof(exeBuf) - 1);
+        if (exeLen > 0) {
+            exeBuf[exeLen] = '\0';
+            fs::path exePath(exeBuf);
+            if (!exePath.parent_path().empty()) {
+                m_binDir = exePath.parent_path().string();
+            }
+        }
+    }
     m_dataDir = baseData + "/kms/data";
     m_configDir = baseConfig + "/kms";
     m_logsDir = baseData + "/kms/logs";
@@ -120,17 +134,49 @@ void PathManager::discoverPlatformPaths() {
 std::string PathManager::getBinDirectory() const { return m_binDir; }
 std::string PathManager::getServerExecutablePath() const {
 #if defined(_WIN32)
-    return (fs::path(m_binDir) / "kms-server.exe").string();
+    fs::path p = fs::path(m_binDir) / "kms-server.exe";
+    if (fs::exists(p)) return p.string();
+    fs::path pSibling = fs::path(m_binDir).parent_path() / "kms-server" / "kms-server.exe";
+    if (fs::exists(pSibling)) return pSibling.string();
+    return p.string();
 #else
-    return (fs::path(m_binDir) / "kms-server").string();
+    fs::path p = fs::path(m_binDir) / "kms-server";
+    if (fs::exists(p)) return p.string();
+    fs::path pSibling = fs::path(m_binDir).parent_path() / "kms-server" / "kms-server";
+    if (fs::exists(pSibling)) return pSibling.string();
+    return p.string();
+#endif
+}
+
+std::string PathManager::getConsoleExecutablePath() const {
+#if defined(_WIN32)
+    fs::path p = fs::path(m_binDir) / "kms-console.exe";
+    if (fs::exists(p)) return p.string();
+    fs::path pSibling = fs::path(m_binDir).parent_path() / "kms-console" / "kms-console.exe";
+    if (fs::exists(pSibling)) return pSibling.string();
+    return p.string();
+#else
+    fs::path p = fs::path(m_binDir) / "kms-console";
+    if (fs::exists(p)) return p.string();
+    fs::path pSibling = fs::path(m_binDir).parent_path() / "kms-console" / "kms-console";
+    if (fs::exists(pSibling)) return pSibling.string();
+    return p.string();
 #endif
 }
 
 std::string PathManager::getAgentExecutablePath() const {
 #if defined(_WIN32)
-    return (fs::path(m_binDir) / "kms-agent.exe").string();
+    fs::path p = fs::path(m_binDir) / "kms-agent.exe";
+    if (fs::exists(p)) return p.string();
+    fs::path pSibling = fs::path(m_binDir).parent_path() / "kms-agent" / "kms-agent.exe";
+    if (fs::exists(pSibling)) return pSibling.string();
+    return p.string();
 #else
-    return (fs::path(m_binDir) / "kms-agent").string();
+    fs::path p = fs::path(m_binDir) / "kms-agent";
+    if (fs::exists(p)) return p.string();
+    fs::path pSibling = fs::path(m_binDir).parent_path() / "kms-agent" / "kms-agent";
+    if (fs::exists(pSibling)) return pSibling.string();
+    return p.string();
 #endif
 }
 
@@ -144,8 +190,59 @@ std::string PathManager::getCertGenExecutablePath() const {
 
 std::string PathManager::getDataDirectory() const { return m_dataDir; }
 
+void PathManager::setRole(const std::string& role, const std::string& primaryUrl) {
+    if (role == "viewer") {
+        setViewerMode(true, primaryUrl);
+    } else {
+        setViewerMode(false, "");
+    }
+}
+
+std::string PathManager::getRole() const {
+    return m_isViewerMode ? "viewer" : "primary";
+}
+
+bool PathManager::isPrimaryRole() const noexcept {
+    return !m_isViewerMode;
+}
+
+void PathManager::setViewerMode(bool isViewer, const std::string& primaryUrl) {
+    m_isViewerMode = isViewer;
+    if (!primaryUrl.empty()) {
+        std::string clean = primaryUrl;
+        if (clean.rfind("primary:", 0) == 0) {
+            clean = clean.substr(8);
+        }
+        if (clean.rfind("http://", 0) != 0 && clean.rfind("https://", 0) != 0) {
+            clean = "http://" + clean;
+        }
+        m_primaryServerUrl = clean;
+    }
+}
+
+bool PathManager::isViewerMode() const noexcept {
+    return m_isViewerMode;
+}
+
+std::string PathManager::getPrimaryServerUrl() const {
+    return m_primaryServerUrl;
+}
+
 std::string PathManager::getDatabaseFilePath() const {
+    if (m_isViewerMode) {
+        return m_primaryServerUrl;
+    }
+
 #if defined(_WIN32)
+    char* roleBuf = nullptr;
+    size_t rsz = 0;
+    if (_dupenv_s(&roleBuf, &rsz, "KMS_SERVER_ROLE") == 0 && roleBuf != nullptr) {
+        std::string role(roleBuf);
+        free(roleBuf);
+        if (role == "viewer") {
+            return m_primaryServerUrl;
+        }
+    }
     char* buf = nullptr;
     size_t sz = 0;
     if (_dupenv_s(&buf, &sz, "KMS_DATABASE_PATH") == 0 && buf != nullptr) {
@@ -155,51 +252,40 @@ std::string PathManager::getDatabaseFilePath() const {
             return envPath;
         }
     }
+    char* dataDirBuf = nullptr;
+    if (_dupenv_s(&dataDirBuf, &sz, "KMS_SERVER_DATA_DIR") == 0 && dataDirBuf != nullptr) {
+        std::string envDataDir(dataDirBuf);
+        free(dataDirBuf);
+        if (!envDataDir.empty()) {
+            return (fs::path(envDataDir) / "kms_database.json").string();
+        }
+    }
 #else
+    const char* envRole = std::getenv("KMS_SERVER_ROLE");
+    if (envRole && std::strcmp(envRole, "viewer") == 0) {
+        return m_primaryServerUrl;
+    }
     const char* env = std::getenv("KMS_DATABASE_PATH");
     if (env && strlen(env) > 0) {
         return std::string(env);
     }
+    const char* envDataDir = std::getenv("KMS_SERVER_DATA_DIR");
+    if (envDataDir && strlen(envDataDir) > 0) {
+        return (fs::path(envDataDir) / "kms_database.json").string();
+    }
 #endif
-    // Unified cross-platform database configuration:
-    // If the shared repository/workspace data/kms_database.json exists, both Windows and Mac use it
-    if (fs::exists("data/kms_database.json")) {
-        return fs::canonical("data/kms_database.json").string();
-    }
-    if (fs::exists("../../data/kms_database.json")) {
-        return fs::canonical("../../data/kms_database.json").string();
-    }
-    if (fs::exists("../../../data/kms_database.json")) {
-        return fs::canonical("../../../data/kms_database.json").string();
-    }
-    if (!m_binDir.empty()) {
-        fs::path p1 = fs::path(m_binDir).parent_path().parent_path() / "data" / "kms_database.json";
-        if (fs::exists(p1)) return fs::canonical(p1).string();
-        fs::path p2 = fs::path(m_binDir).parent_path().parent_path().parent_path() / "data" / "kms_database.json";
-        if (fs::exists(p2)) return fs::canonical(p2).string();
-    }
 
-    fs::path targetDb = fs::path(m_dataDir) / "kms_database.json";
-    if (!fs::exists(targetDb)) {
-        // Copy template database if exists in workspace or bundle resources
-        fs::path templateDb = "data/kms_database.json";
-        if (!fs::exists(templateDb)) {
-            templateDb = "../../data/kms_database.json";
-        }
-        if (fs::exists(templateDb)) {
-            try {
-                fs::create_directories(targetDb.parent_path());
-                fs::copy_file(templateDb, targetDb, fs::copy_options::overwrite_existing);
-            } catch (...) {}
-        }
-    }
-
-    return targetDb.string();
+    // Authoritative server database path owned by server data installation
+    return (fs::path(m_dataDir) / "kms_database.json").string();
 }
 
 std::string PathManager::getConfigDirectory() const { return m_configDir; }
 std::string PathManager::getServerConfigFilePath() const {
     return (fs::path(m_configDir) / "server_config.json").string();
+}
+
+std::string PathManager::getConsoleConfigFilePath() const {
+    return (fs::path(m_configDir) / "console_config.json").string();
 }
 
 std::string PathManager::getUserPreferencesFilePath() const {
@@ -231,6 +317,12 @@ std::string PathManager::getBackupsDirectory() const {
 }
 
 void PathManager::initializeEnvironment() {
+    // Viewers have no local DB and skip environment directory initialization
+    if (isViewerMode()) {
+        KMS_LOG_INFO("PathManager: Viewer role active - skipping environment directory initialization.");
+        return;
+    }
+
     try {
         fs::create_directories(m_dataDir);
         fs::create_directories(m_configDir);
@@ -242,7 +334,11 @@ void PathManager::initializeEnvironment() {
 
         seedDefaultConfigIfMissing();
         seedSampleImportTemplates();
-    } catch (...) {}
+    } catch (const std::exception& e) {
+        KMS_LOG_ERROR("Failed to initialize environment directories or seed files: " + std::string(e.what()));
+    } catch (...) {
+        KMS_LOG_ERROR("Unknown error occurred while initializing environment directories.");
+    }
 }
 
 void PathManager::seedDefaultConfigIfMissing() {
@@ -252,17 +348,22 @@ void PathManager::seedDefaultConfigIfMissing() {
             std::ofstream out(configPath);
             out << "{\n"
                 << "  \"server\": {\n"
-                << "    \"name\": \"Karunya Lab Master Server\",\n"
+                << "    \"name\": \"Karunya Monitoring System Server\",\n"
                 << "    \"environment\": \"Campus-Production\",\n"
                 << "    \"version\": \"1.0.0\"\n"
                 << "  },\n"
                 << "  \"network\": {\n"
                 << "    \"bindAddress\": \"0.0.0.0\",\n"
-                << "    \"httpPort\": 8080,\n"
-                << "    \"discoveryPort\": 8081,\n"
-                << "    \"streamPort\": 8082\n"
+                << "    \"httpPort\": " << core::constants::DEFAULT_HTTP_PORT << ",\n"
+                << "    \"httpsPort\": " << core::constants::DEFAULT_HTTPS_PORT << "\n"
                 << "  },\n"
                 << "  \"database\": {\n"
+                << "    \"storageBackend\": \"postgres\",\n"
+                << "    \"host\": \"127.0.0.1\",\n"
+                << "    \"port\": 5432,\n"
+                << "    \"dbName\": \"kms_db\",\n"
+                << "    \"user\": \"postgres\",\n"
+                << "    \"password\": \"\",\n"
                 << "    \"filePath\": \"" << getDatabaseFilePath() << "\"\n"
                 << "  },\n"
                 << "  \"monitoring\": {\n"

@@ -19,6 +19,7 @@ struct CapturedFrame {
     int height{0};
     int stride{0};
     uint64_t timestampMs{0};
+    uint64_t sequenceNumber{0};  // BUG-014: For disambiguating frames at same millisecond
     bool isKeyFrame{false};
 };
 

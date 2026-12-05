@@ -16,7 +16,9 @@ struct UserResponseDto {
     std::string employeeId;
     std::string assignedClassId;
     std::string assignedClassName;
+    std::string assignedDeviceId;
     bool isActive;
+    bool mustChangePassword{false};
 
     static UserResponseDto fromRecord(const struct UserRecord& record);
 };

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/common/Constants.hpp"
 #include "core/common/Types.hpp"
 #include <string>
 #include <vector>
@@ -18,6 +19,9 @@ struct LabSessionPolicy {
     
     // Core Monitoring and Control Flags
     bool screenMonitoringEnabled{true};
+    int screenMonitoringFps{10};
+    int screenMonitoringWidth{1280};
+    int screenMonitoringHeight{720};
     PolicyPermission remoteControl{PolicyPermission::Deny};
     PolicyPermission keyboardInput{PolicyPermission::Allow};
     PolicyPermission mouseInput{PolicyPermission::Allow};
@@ -33,6 +37,12 @@ struct LabSessionPolicy {
     
     // Session Lifespan
     std::chrono::seconds sessionTimeout{7200}; // Default 2 hours
+
+    // Focus mode (single-student live view via QOI)
+    bool focusModeEnabled{false};
+    int focusWidth{core::constants::FOCUS_WIDTH_DEFAULT};
+    int focusHeight{core::constants::FOCUS_HEIGHT_DEFAULT};
+    int focusFps{core::constants::FOCUS_FPS_DEFAULT};
 };
 
 enum class PolicyLifecycleState {

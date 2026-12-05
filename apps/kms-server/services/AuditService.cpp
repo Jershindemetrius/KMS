@@ -49,6 +49,9 @@ void AuditService::recordEvent(
     evt.ipAddress = ipAddress;
 
     m_events.push_back(evt);
+    if (m_events.size() > 5000) {
+        m_events.erase(m_events.begin(), m_events.begin() + (m_events.size() - 5000));
+    }
     db::DatabaseManager::instance().saveAuditEvent(evt);
 
     KMS_LOG_INFO("[AUDIT] " + action + " by " + actorId + " (" + std::string(core::roleToString(role)) + ") -> " + outcome);
@@ -65,6 +68,9 @@ std::vector<core::AuditEvent> AuditService::getRecentEvents(size_t limit) const 
 }
 
 std::vector<core::AuditEvent> AuditService::searchEvents(const std::string& query) const {
+    auto dbResults = db::DatabaseManager::instance().searchAuditEvents(query);
+    if (!dbResults.empty()) return dbResults;
+
     std::lock_guard<std::mutex> lock(m_mutex);
     std::vector<core::AuditEvent> results;
     for (const auto& evt : m_events) {

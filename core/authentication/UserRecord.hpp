@@ -22,7 +22,11 @@ struct UserRecord {
     std::string courseCoordinator;  // Course Coordinator role/name (for faculty)
     std::string assignedClassId;    // Respective Class ID
     std::string assignedClassName;  // Respective Class Name/Section
-    std::string dobPassword;        // Initial DOB password
+    std::string assignedDeviceId;   // Bound Physical Device UUID / DeviceId
+    // Plaintext credential field is permanently deprecated and unused.
+    // Retained strictly as empty migration compatibility placeholder; never persisted or used for auth.
+    std::string dobPassword;
+    bool mustChangePassword{false}; // Requires password update before full access
 
     uint64_t revision{1};
     int64_t updatedAtMs{0};

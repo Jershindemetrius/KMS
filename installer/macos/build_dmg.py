@@ -1,232 +1,264 @@
 #!/usr/bin/env python3
 """
 ==============================================================================
-Karunya Monitoring System (KMS) - macOS DMG & Application Bundle Builder
-Creates real macOS Application Bundle (KMS.app) and Apple Disk Image (.dmg)
+Karunya Monitoring System (KMS) - Deterministic macOS DMG & App Bundle Builder
+Creates isolated, verified distribution with strict role separation:
+  1. KMS Console.app (Native AppKit desktop GUI for faculty/admin)
+  2. Student-Agent/ (Background daemon for student lab workstations)
+  3. Server/ (Central headless server for lab server host)
 ==============================================================================
 """
 
+import argparse
 import os
-import sys
 import shutil
-import zipfile
 import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 VERSION = "1.0.0"
-APP_NAME = "KMS"
-BUNDLE_NAME = f"{APP_NAME}.app"
 
-def build_macos_app_and_dmg(project_root: Path, output_dir: Path):
-    print(f"[*] Packaging KMS for macOS (v{VERSION})...")
+def get_binary_arch(bin_path: Path) -> str:
+    res = subprocess.run(["lipo", "-info", str(bin_path)], capture_output=True, text=True)
+    if res.returncode == 0:
+        out = res.stdout
+        if "arm64" in out and "x86_64" in out:
+            return "Universal"
+        elif "arm64" in out:
+            return "AppleSilicon"
+        elif "x86_64" in out:
+            return "Intel"
+    res = subprocess.run(["file", str(bin_path)], capture_output=True, text=True)
+    if "arm64" in res.stdout:
+        return "AppleSilicon"
+    elif "x86_64" in res.stdout:
+        return "Intel"
+    return "Unknown"
 
-    app_dir = output_dir / BUNDLE_NAME
-    dmg_root = output_dir / "dmg_staging"
+def bundle_dylibs(target_bin: Path, frameworks_dir: Path, rpath_ref: str):
+    frameworks_dir.mkdir(parents=True, exist_ok=True)
+    res = subprocess.run(["otool", "-L", str(target_bin)], capture_output=True, text=True)
+    if res.returncode != 0:
+        return
 
-    # Clean old bundles
-    if app_dir.exists():
-        shutil.rmtree(app_dir)
-    if dmg_root.exists():
-        shutil.rmtree(dmg_root)
+    for line in res.stdout.splitlines():
+        parts = line.strip().split()
+        if not parts:
+            continue
+        lib_path = Path(parts[0])
+        lib_str = str(lib_path)
+        if "/opt/homebrew/" in lib_str or "/usr/local/opt/" in lib_str:
+            lib_name = lib_path.name
+            if lib_path.exists():
+                dst = frameworks_dir / lib_name
+                shutil.copy2(lib_path, dst)
+                dst.chmod(0o755)
 
-    # 1. Create KMS.app Bundle Structure
-    contents_dir = app_dir / "Contents"
-    macos_dir = contents_dir / "MacOS"
-    resources_dir = contents_dir / "Resources"
+                # Check if libssl depends on libcrypto
+                sub_res = subprocess.run(["otool", "-L", str(lib_path)], capture_output=True, text=True)
+                for sub_line in sub_res.stdout.splitlines():
+                    sub_parts = sub_line.strip().split()
+                    if sub_parts and "libcrypto" in sub_parts[0] and ("/opt/homebrew" in sub_parts[0] or "/Cellar/" in sub_parts[0]):
+                        crypto_src = Path(sub_parts[0])
+                        if crypto_src.exists():
+                            crypto_dst = frameworks_dir / crypto_src.name
+                            shutil.copy2(crypto_src, crypto_dst)
+                            crypto_dst.chmod(0o755)
+                            subprocess.run(["install_name_tool", "-id", f"@rpath/{crypto_src.name}", str(crypto_dst)], capture_output=True)
+                            subprocess.run(["install_name_tool", "-change", str(crypto_src), f"@rpath/{crypto_src.name}", str(dst)], capture_output=True)
 
-    macos_dir.mkdir(parents=True, exist_ok=True)
-    resources_dir.mkdir(parents=True, exist_ok=True)
+                subprocess.run(["install_name_tool", "-id", f"@rpath/{lib_name}", str(dst)], capture_output=True)
+                subprocess.run(["install_name_tool", "-change", lib_str, f"@rpath/{lib_name}", str(target_bin)], capture_output=True)
 
-    # 2. Write Contents/PkgInfo
-    with open(contents_dir / "PkgInfo", "wb") as f:
-        f.write(b"APPLKMS1")
+    subprocess.run(["install_name_tool", "-add_rpath", rpath_ref, str(target_bin)], capture_output=True)
 
-    # 3. Write Contents/Info.plist
-    plist_source = project_root / "installer" / "macos" / "Info.plist"
-    if plist_source.exists():
-        shutil.copy2(plist_source, contents_dir / "Info.plist")
-    else:
-        info_plist_content = f"""<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>CFBundleExecutable</key>
-    <string>KMS</string>
-    <key>CFBundleIconFile</key>
-    <string>AppIcon</string>
-    <key>CFBundleIdentifier</key>
-    <string>com.karunya.kms</string>
-    <key>CFBundleName</key>
-    <string>Karunya Monitoring System</string>
-    <key>CFBundleDisplayName</key>
-    <string>Karunya Monitoring System</string>
-    <key>CFBundlePackageType</key>
-    <string>APPL</string>
-    <key>CFBundleShortVersionString</key>
-    <string>{VERSION}</string>
-    <key>CFBundleVersion</key>
-    <string>{VERSION}</string>
-    <key>LSMinimumSystemVersion</key>
-    <string>11.0</string>
-    <key>NSHighResolutionCapable</key>
-    <true/>
-    <key>NSHumanReadableCopyright</key>
-    <string>Copyright © 2026 Karunya Institute of Technology and Sciences. All rights reserved.</string>
-</dict>
-</plist>
-"""
-        with open(contents_dir / "Info.plist", "w", encoding="utf-8") as f:
-            f.write(info_plist_content)
+def build_package(build_dir: Path, output_dir: Path, sign_identity: str = "-"):
+    print("======================================================================")
+    print(f" Karunya Monitoring System (KMS) - macOS Distribution Builder v{VERSION}")
+    print("======================================================================")
+    print(f" Source Build Directory: {build_dir}")
+    print(f" Output Directory:       {output_dir}")
+    print(f" Codesign Identity:      {sign_identity}")
+    print("======================================================================")
 
-    # 4. Create Native Launcher script in MacOS/
-    launcher_script = """#!/bin/bash
-# Karunya Monitoring System (KMS) - Apple macOS Native Launcher
-CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    if sign_identity != "-":
+        print(f"[*] Validating codesign identity '{sign_identity}' in keychain...")
+        sec_res = subprocess.run(["security", "find-identity", "-v", "-p", "codesigning"], capture_output=True, text=True)
+        if sign_identity not in sec_res.stdout:
+            sys.exit(f"ERROR: Developer ID signing identity '{sign_identity}' was not found in the macOS Keychain!\nAvailable identities:\n{sec_res.stdout.strip()}")
+        print("[+] Developer ID identity verified in keychain.")
 
-if [ -f "$CURRENT_DIR/kms-server" ]; then
-    exec "$CURRENT_DIR/kms-server" "$@"
-elif [ -f "$CURRENT_DIR/kms-agent" ]; then
-    exec "$CURRENT_DIR/kms-agent" "$@"
-else
-    echo "ERROR: KMS binary not found in application bundle."
-    exit 1
-fi
-"""
-    launcher_path = macos_dir / "KMS"
-    with open(launcher_path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(launcher_script)
-    try:
-        os.chmod(launcher_path, 0o755)
-    except Exception:
-        pass
+    if not build_dir.exists():
+        sys.exit(f"ERROR: Build directory does not exist: {build_dir}")
 
-    # 5. Copy built binaries if available
-    build_dirs = [
-        project_root / "build-macos-final",
-        project_root / "out" / "build" / "macos-release",
-        project_root / "build-release",
-        project_root / "build-clean",
-        project_root / "out" / "build" / "x64-debug"
-    ]
-    
-    binaries = ["kms-server", "kms-agent", "kms-certgen"]
-    for b in binaries:
-        for bd in build_dirs:
-            src = bd / "apps" / "kms-server" / b
-            if src.exists():
-                shutil.copy2(src, macos_dir / b)
-                break
-            src = bd / "apps" / "kms-agent" / b
-            if src.exists():
-                shutil.copy2(src, macos_dir / b)
-                break
-            src = bd / "apps" / "kms-tools" / b
-            if src.exists():
-                shutil.copy2(src, macos_dir / b)
-                break
+    console_bin = build_dir / "apps" / "kms-console" / "kms-console.app" / "Contents" / "MacOS" / "kms-console"
+    if not console_bin.exists():
+        console_bin = build_dir / "apps" / "kms-console" / "kms-console"
+    server_bin = build_dir / "apps" / "kms-server" / "kms-server"
+    agent_bin = build_dir / "apps" / "kms-agent" / "kms-agent"
 
-    # NOTE: Live mutable runtime database is NOT installed inside the app bundle.
-    # PathManager defaults to ~/Library/Application Support/KMS/data/kms_database.json
+    missing = []
+    if not (console_bin.exists() and os.access(console_bin, os.X_OK)):
+        missing.append("kms-console")
+    if not (server_bin.exists() and os.access(server_bin, os.X_OK)):
+        missing.append("kms-server")
+    if not (agent_bin.exists() and os.access(agent_bin, os.X_OK)):
+        missing.append("kms-agent")
 
-    readme_source = project_root / "README.md"
-    if readme_source.exists():
-        shutil.copy2(readme_source, resources_dir / "README.md")
+    if missing:
+        sys.exit(f"ERROR: Missing executable binaries in {build_dir}: {', '.join(missing)}\nAll 3 role binaries must exist in the specified build directory.")
 
-    # Verify Binary Architecture
-    server_bin = macos_dir / "kms-server"
-    arch_report = "UNKNOWN"
-    arch_tag = "macOS"
-    if server_bin.exists():
-        lipo = shutil.which("lipo")
-        if lipo:
-            res = subprocess.run([lipo, "-info", str(server_bin)], capture_output=True, text=True)
-            if res.returncode == 0:
-                if "x86_64" in res.stdout and "arm64" in res.stdout:
-                    arch_report = "Universal (x86_64 arm64)"
-                    arch_tag = "macOS-Universal"
-                elif "arm64" in res.stdout:
-                    arch_report = "Apple Silicon (arm64)"
-                    arch_tag = "macOS-AppleSilicon"
-                elif "x86_64" in res.stdout:
-                    arch_report = "Intel (x86_64)"
-                    arch_tag = "macOS-Intel"
-    print(f"[*] Architecture Verification: {arch_report}")
+    # Validate architectures
+    print("[*] Validating binary architectures...")
+    c_arch = get_binary_arch(console_bin)
+    s_arch = get_binary_arch(server_bin)
+    a_arch = get_binary_arch(agent_bin)
+    print(f"  - kms-console: {c_arch}")
+    print(f"  - kms-server:  {s_arch}")
+    print(f"  - kms-agent:   {a_arch}")
 
-    dmg_path = output_dir / f"KMS-Setup-{VERSION}-{arch_tag}.dmg"
+    if not (c_arch == s_arch == a_arch):
+        sys.exit(f"ERROR: Architecture mismatch across binaries: console={c_arch}, server={s_arch}, agent={a_arch}")
+    target_arch = c_arch
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    dmg_path = output_dir / f"KMS-Setup-{VERSION}-macOS-{target_arch}.dmg"
     if dmg_path.exists():
         dmg_path.unlink()
 
-    print(f"[+] Application Bundle built: {app_dir}")
-
-    # 6. Prepare DMG Staging Folder
-    dmg_root.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(app_dir, dmg_root / BUNDLE_NAME)
-
-    dmg_readme = """==============================================================================
-Karunya Monitoring System (KMS) - macOS Setup
-==============================================================================
-
-To install KMS on your Mac:
-1. Drag 'KMS.app' into your 'Applications' folder.
-2. Launch 'Karunya Monitoring System' from Applications.
-3. Sign in with your Karunya University credentials.
-
-Runtime Data Location:
-~/Library/Application Support/KMS/
-
-System Requirements:
-- macOS 11.0 (Big Sur) or newer
-- Apple Silicon (arm64) or Intel (x86_64)
-==============================================================================
-"""
-    with open(dmg_root / "Install_Instructions.txt", "w", encoding="utf-8", newline="\r\n") as f:
-        f.write(dmg_readme)
-
+    staging_dir = Path(tempfile.mkdtemp(prefix="kms_dmg_staging_"))
     try:
-        os.symlink("/Applications", dmg_root / "Applications")
-    except Exception:
-        with open(dmg_root / "Drag_To_Applications.url", "w", encoding="utf-8") as f:
-            f.write("[InternetShortcut]\nURL=file:///Applications\n")
+        # 1. Assemble KMS Console.app
+        print("[*] Assembling native KMS Console.app...")
+        app_bundle = staging_dir / "KMS Console.app"
+        macos_dir = app_bundle / "Contents" / "MacOS"
+        res_dir = app_bundle / "Contents" / "Resources"
+        frameworks_dir = app_bundle / "Contents" / "Frameworks"
+        macos_dir.mkdir(parents=True, exist_ok=True)
+        res_dir.mkdir(parents=True, exist_ok=True)
 
-    # 7. Create .dmg Disk Image or .zip Package
-    hdiutil = shutil.which("hdiutil")
-    if hdiutil:
-        print(f"[*] Running Apple hdiutil to produce native UDZO disk image: {dmg_path}...")
-        cmd = [
-            "hdiutil", "create",
-            "-volname", "Karunya Monitoring System",
-            "-srcfolder", str(dmg_root),
-            "-ov",
-            "-format", "UDZO",
-            str(dmg_path)
-        ]
-        res = subprocess.run(cmd, capture_output=True, text=True)
-        if res.returncode == 0 and dmg_path.exists():
-            print(f"[+] Native macOS DMG Created: {dmg_path} ({dmg_path.stat().st_size / (1024*1024):.2f} MB)")
-    
-    # If not on macOS or hdiutil not present, produce a .zip archive instead (NEVER rename tar.gz to .dmg)
-    if not dmg_path.exists():
-        zip_path = output_dir / f"KMS-Setup-{VERSION}-{arch_tag}.zip"
-        print(f"[*] Creating ZIP package: {zip_path}...")
-        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-            for root, dirs, files in os.walk(app_dir):
-                for file in files:
-                    full_file = Path(root) / file
-                    arcname = Path(BUNDLE_NAME) / full_file.relative_to(app_dir)
-                    zf.write(full_file, arcname)
-            zf.write(dmg_root / "Install_Instructions.txt", "Install_Instructions.txt")
+        shutil.copy2(console_bin, macos_dir / "kms-console")
+        (macos_dir / "kms-console").chmod(0o755)
 
-        print(f"[+] macOS ZIP Package Created: {zip_path} ({zip_path.stat().st_size / (1024*1024):.2f} MB)")
+        script_dir = Path(__file__).resolve().parent
+        repo_root = script_dir.parent.parent
+        plist_src = script_dir / "Info.plist"
+        if plist_src.exists():
+            shutil.copy2(plist_src, app_bundle / "Contents" / "Info.plist")
 
-    # Clean staging directory
-    if dmg_root.exists():
-        shutil.rmtree(dmg_root)
+        with open(app_bundle / "Contents" / "PkgInfo", "wb") as f:
+            f.write(b"APPLKMSC")
 
-    print("[SUCCESS] macOS packaging completed successfully!")
+        logo_src = repo_root / "assets" / "kms_logo.png"
+        if logo_src.exists():
+            shutil.copy2(logo_src, res_dir / "kms_logo.png")
+
+        bundle_dylibs(macos_dir / "kms-console", frameworks_dir, "@executable_path/../Frameworks")
+
+        # 2. Stage Student Agent
+        print("[*] Staging Student Agent role...")
+        agent_dir = staging_dir / "Student-Agent"
+        agent_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(agent_bin, agent_dir / "kms-agent")
+        (agent_dir / "kms-agent").chmod(0o755)
+        bundle_dylibs(agent_dir / "kms-agent", agent_dir / "lib", "@executable_path/lib")
+
+        with open(agent_dir / "run_agent.command", "w", encoding="utf-8", newline="\n") as f:
+            f.write("""#!/usr/bin/env bash
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -z "${KMS_SERVER_HOST:-}" ]; then
+    read -r -p "Enter Central KMS Server Host / IP: " SERVER_IP
+    read -r -p "Enter Central KMS Server Port [default 8080]: " SERVER_PORT
+    SERVER_PORT="${SERVER_PORT:-8080}"
+    export KMS_SERVER_HOST="${SERVER_IP}"
+    export KMS_SERVER_PORT="${SERVER_PORT}"
+fi
+exec "${DIR}/kms-agent" "$@"
+""")
+        (agent_dir / "run_agent.command").chmod(0o755)
+
+        with open(agent_dir / "README-Agent.txt", "w", encoding="utf-8") as f:
+            f.write("KMS STUDENT AGENT ROLE\nTarget: Student Lab Workstations ONLY.\nRequires Screen Recording permission.\n")
+
+        # 3. Stage KMS Server
+        print("[*] Staging KMS Server role...")
+        server_dir = staging_dir / "Server"
+        server_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(server_bin, server_dir / "kms-server")
+        (server_dir / "kms-server").chmod(0o755)
+        bundle_dylibs(server_dir / "kms-server", server_dir / "lib", "@executable_path/lib")
+
+        with open(server_dir / "run_server.command", "w", encoding="utf-8", newline="\n") as f:
+            f.write("""#!/usr/bin/env bash
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec "${DIR}/kms-server" "$@"
+""")
+        (server_dir / "run_server.command").chmod(0o755)
+
+        # 4. Documentation & Uninstaller
+        docs_dir = staging_dir / "Documentation"
+        docs_dir.mkdir(parents=True, exist_ok=True)
+        with open(docs_dir / "README-Architecture.txt", "w", encoding="utf-8") as f:
+            f.write("KMS THREE-ROLE ARCHITECTURE:\n1. Server: runs headless on central server host\n2. KMS Console.app: native desktop GUI for faculty\n3. Student Agent: background daemon for student workstations\n")
+
+        uninst_src = script_dir / "uninstall.command"
+        if uninst_src.exists():
+            shutil.copy2(uninst_src, staging_dir / "uninstall.command")
+            (staging_dir / "uninstall.command").chmod(0o755)
+
+        try:
+            os.symlink("/Applications", staging_dir / "Applications")
+        except Exception:
+            pass
+
+        # 5. Sign
+        print(f"[*] Applying code signature with hardened runtime (Identity: {sign_identity})...")
+        subprocess.run(["xattr", "-cr", str(staging_dir)], capture_output=True)
+        for dylib in staging_dir.rglob("*.dylib"):
+            subprocess.run(["codesign", "--force", "--sign", sign_identity, str(dylib)], capture_output=True)
+
+        server_ent = script_dir / "server.entitlements"
+        agent_ent = script_dir / "agent.entitlements"
+        console_ent = script_dir / "console.entitlements"
+
+        subprocess.run(["codesign", "--force", "--sign", sign_identity, "--options", "runtime",
+                        "--entitlements", str(server_ent), str(server_dir / "kms-server")], capture_output=True)
+        subprocess.run(["codesign", "--force", "--sign", sign_identity, "--options", "runtime",
+                        "--entitlements", str(agent_ent), str(agent_dir / "kms-agent")], capture_output=True)
+        subprocess.run(["codesign", "--force", "--sign", sign_identity, "--options", "runtime",
+                        "--entitlements", str(console_ent), str(macos_dir / "kms-console")], capture_output=True)
+        subprocess.run(["codesign", "--force", "--deep", "--sign", sign_identity, "--options", "runtime",
+                        "--entitlements", str(console_ent), str(app_bundle)], capture_output=True)
+
+        ver = subprocess.run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(app_bundle)], capture_output=True, text=True)
+        if ver.returncode == 0:
+            print("[+] Code signature verified clean.")
+        else:
+            print(f"[WARN] Code signature check: {ver.stderr.strip()}")
+
+        # 6. Build DMG
+        hdiutil = shutil.which("hdiutil")
+        if hdiutil:
+            print(f"[*] Building Apple UDZO disk image: {dmg_path}...")
+            cmd = ["hdiutil", "create", "-volname", "Karunya Monitoring System", "-srcfolder", str(staging_dir), "-ov", "-format", "UDZO", str(dmg_path)]
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            if res.returncode != 0 or not dmg_path.exists():
+                sys.exit(f"ERROR: hdiutil failed to create DMG: {res.stderr}")
+
+            dmg_mb = dmg_path.stat().st_size / (1024 * 1024)
+            print(f"[SUCCESS] KMS macOS DMG Created: {dmg_path} ({dmg_mb:.2f} MB)")
+        else:
+            sys.exit("ERROR: hdiutil is required to produce Apple disk images (.dmg).")
+
+    finally:
+        shutil.rmtree(staging_dir, ignore_errors=True)
 
 if __name__ == "__main__":
-    script_dir = Path(__file__).resolve().parent
-    repo_root = script_dir.parent.parent
-    out_dir = repo_root / "out" / "installer"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    build_macos_app_and_dmg(repo_root, out_dir)
+    parser = argparse.ArgumentParser(description="KMS Deterministic macOS DMG Builder")
+    parser.add_argument("--build-dir", type=Path, default=Path(__file__).resolve().parent.parent.parent / "build-macos-final", help="Path to build directory")
+    parser.add_argument("--output-dir", type=Path, default=Path(__file__).resolve().parent.parent.parent / "out" / "installer", help="Path to output installer directory")
+    parser.add_argument("--sign-identity", type=str, default="-", help="Codesign identity ('-' for ad-hoc)")
+    args = parser.parse_args()
+
+    build_package(args.build_dir, args.output_dir, args.sign_identity)
