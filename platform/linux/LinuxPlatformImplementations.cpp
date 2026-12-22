@@ -441,7 +441,7 @@ core::Result<std::string> LinuxClipboardControl::getText() {
 
 core::Result<void> LinuxClipboardControl::setText(std::string_view text) {
     if (m_isLocked) return core::Result<void>::err("Clipboard is locked by policy");
-    
+
     std::string textCopy;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -450,13 +450,26 @@ core::Result<void> LinuxClipboardControl::setText(std::string_view text) {
     }
 
 #if defined(__linux__) && !defined(__APPLE__)
+    // RAII guard to ensure pipe file descriptors are closed
+    struct PipeFDGuard {
+        int fd;
+        explicit PipeFDGuard(int f) : fd(f) {}
+        ~PipeFDGuard() { if (fd >= 0) close(fd); }
+    };
     int pipefd[2];
     if (pipe(pipefd) == 0) {
+        // Guard will close both ends at scope exit
+        PipeFDGuard read_guard(pipefd[0]);
+        PipeFDGuard write_guard(pipefd[1]);
+
         pid_t pid = fork();
         if (pid == 0) {
+            // Child: close the read end (handled by guard) and the write end
+            read_guard.~PipeFDGuard(); // suppress close for child
+            write_guard.~PipeFDGuard();
+            close(pipefd[0]); // explicitly close read end
+            dup2(pipefd[1], STDIN_FILENO);
             close(pipefd[1]);
-            dup2(pipefd[0], STDIN_FILENO);
-            close(pipefd[0]);
             int devNull = open("/dev/null", O_WRONLY);
             if (devNull >= 0) {
                 dup2(devNull, STDOUT_FILENO);
@@ -466,8 +479,16 @@ core::Result<void> LinuxClipboardControl::setText(std::string_view text) {
             execlp("xclip", "xclip", "-selection", "clipboard", (char*)nullptr);
             _exit(1);
         }
-        close(pipefd[0]);
+        // Parent: close child's write end; read guard will close read end on destruction
+        write_guard.~PipeFDGuard(); // release write end so we can close it
+        // Write the text to the pipe (the child will read from stdin) before closing our write descriptor
         write(pipefd[1], textCopy.data(), textCopy.size());
+        close(pipefd[1]); // close parent's write descriptor
+        // Now wait for the child outside the mutex
+        waitpid(pid, nullptr, 0);
+    }
+#endif
+    return core::Result<void>::ok();
         close(pipefd[1]);
         
         // CRITICAL: Join OUTSIDE the lock to prevent deadlock
