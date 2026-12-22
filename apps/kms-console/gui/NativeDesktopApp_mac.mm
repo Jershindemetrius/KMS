@@ -5,12 +5,14 @@
 #include "NativeDesktopApp.hpp"
 #include "core/common/Types.hpp"
 #include "core/common/PathManager.hpp"
+#include "core/common/Constants.hpp"
 #import <objc/runtime.h>
 #include <string>
 #include <vector>
 #include <memory>
 #include <chrono>
 #include <algorithm>
+#include <thread>
 
 using namespace kms::console::gui;
 using kms::console::api::KmsApiClient;
@@ -597,6 +599,16 @@ using ServerState = ServerConnectionState;
     } else {
         [self checkServerReadiness];
     }
+    // Keep the server-side focus session alive while the modal is open; the
+    // server reaper stops focus streams that see no console poll for 15s.
+    if (m_focusModalActive && m_focusStationIndex >= 0 &&
+        m_focusStationIndex < static_cast<int>(m_stations.size()) &&
+        !m_stations[m_focusStationIndex].deviceId.empty()) {
+        const std::string devId = m_stations[m_focusStationIndex].deviceId;
+        std::thread([devId]() {
+            (void)KmsApiClient::instance().recordFocusPoll(devId);
+        }).detach();
+    }
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -641,6 +653,13 @@ using ServerState = ServerConnectionState;
                 card.handRaised = NO;
 
                 self->m_stations.push_back(card);
+                if (!card.deviceId.empty() && !card.ipAddress.empty()) {
+                    kms::console::api::FrameRefreshManager::DirectEndpoint ep;
+                    ep.host = card.ipAddress;
+                    ep.port = kms::core::constants::getDirectStreamPort();
+                    ep.mac = card.macAddress;
+                    kms::console::api::FrameRefreshManager::instance().setDirectEndpoint(card.deviceId, ep);
+                }
             }
 
             std::vector<std::string> gridDeviceIds;
@@ -2508,6 +2527,14 @@ using ServerState = ServerConnectionState;
                     (void)success; (void)errorMessage;
                 }];
             }
+            if (m_focusStationIndex >= 0 && m_focusStationIndex < static_cast<int>(m_stations.size())) {
+                const std::string devId = m_stations[m_focusStationIndex].deviceId;
+                if (!devId.empty()) {
+                    std::thread([devId]() {
+                        (void)KmsApiClient::instance().stopFocus(devId);
+                    }).detach();
+                }
+            }
             m_focusModalActive = NO;
             m_isRemoteControlActive = NO;
             kms::console::api::FrameRefreshManager::instance().clearFocusedDevice();
@@ -2819,6 +2846,17 @@ using ServerState = ServerConnectionState;
                     m_focusStationIndex = static_cast<int>(i);
                     m_focusModalActive = YES;
                     kms::console::api::FrameRefreshManager::instance().setFocusedDevice(m_stations[i].deviceId);
+                    // Authorise the focus session server-side (one per faculty)
+                    // so HD focus capture is enabled for this workstation.
+                    if (!m_stations[i].deviceId.empty()) {
+                        const std::string devId = m_stations[i].deviceId;
+                        std::thread([devId]() {
+                            (void)KmsApiClient::instance().startFocus(devId,
+                                kms::core::constants::FOCUS_WIDTH_DEFAULT,
+                                kms::core::constants::FOCUS_HEIGHT_DEFAULT,
+                                kms::core::constants::FOCUS_FPS_DEFAULT);
+                        }).detach();
+                    }
                     [self setNeedsDisplay:YES];
                     return;
                 }

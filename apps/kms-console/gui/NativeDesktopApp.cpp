@@ -1054,6 +1054,18 @@ void NativeDesktopApp::onTimer() {
     if (m_animationTick % 60 == 0 && !m_focusModalActive && !m_isRemoteControlActive) {
         refreshDataAsync();
     }
+    // Keep the server's focus session alive while the modal is open; the
+    // server reaper stops focus streams that go 15s without a console poll.
+    if (m_focusModalActive && m_focusStationIndex >= 0 &&
+        m_focusStationIndex < static_cast<int>(m_stations.size()) &&
+        (m_animationTick % 10 == 0)) {
+        const std::string devId = m_stations[m_focusStationIndex].deviceId;
+        if (!devId.empty()) {
+            std::thread([devId]() {
+                (void)KmsApiClient::instance().recordFocusPoll(devId);
+            }).detach();
+        }
+    }
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -1766,6 +1778,13 @@ void NativeDesktopApp::refreshDataAsync() {
                 // the capture-unavailable state.
                 card.assignedUserId = d.assignedUserId;
                 card.canCaptureScreen = d.canCaptureScreen;
+                if (!card.deviceId.empty() && !card.ipAddress.empty()) {
+                    api::FrameRefreshManager::DirectEndpoint ep;
+                    ep.host = card.ipAddress;
+                    ep.port = core::constants::getDirectStreamPort();
+                    ep.mac = card.macAddress;
+                    api::FrameRefreshManager::instance().setDirectEndpoint(card.deviceId, ep);
+                }
                 done->stations.push_back(card);
                 if (!card.deviceId.empty()) done->gridIds.push_back(card.deviceId);
             }

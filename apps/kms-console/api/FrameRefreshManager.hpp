@@ -1,6 +1,7 @@
 #pragma once
 
 #include "KmsApiClient.hpp"
+#include "core/networking/DirectScreenStream.hpp"
 #include <string>
 #include <vector>
 #include <map>
@@ -11,6 +12,7 @@
 #include <thread>
 #include <condition_variable>
 #include <optional>
+#include <memory>
 #include <cstdint>
 #include <chrono>
 
@@ -76,6 +78,17 @@ public:
     // Configure visible devices for grid monitoring (1-2 FPS)
     void setGridDevices(const std::vector<std::string>& deviceIds);
 
+    // Peer-to-peer direct LAN stream endpoint info (from the server's device
+    // listing). When present the console streams frames straight from the
+    // agent, bypassing the server entirely (Veyon-style).
+    struct DirectEndpoint {
+        std::string host;
+        uint16_t port{0};
+        std::string mac;
+    };
+    void setDirectEndpoint(const std::string& deviceId, const DirectEndpoint& ep);
+    void clearDirectEndpoints();
+
     // Set currently focused device for focus view monitoring (5-10 FPS)
     void setFocusedDevice(const std::string& deviceId);
     void clearFocusedDevice();
@@ -135,6 +148,14 @@ private:
     std::vector<std::string> m_gridDevices;
     std::string m_focusedDevice;
     uint64_t m_focusGeneration{1};
+
+    // Direct LAN stream clients keyed by deviceId. These connect straight to
+    // the student agent's TCP stream server.
+    std::map<std::string, DirectEndpoint> m_directEndpoints;
+    std::map<std::string, std::unique_ptr<core::networking::DirectScreenStreamClient>> m_directClients;
+    std::map<std::string, uint64_t> m_directLastSeq;
+    // Clients moved aside under the lock, stopped/joined after release.
+    std::vector<std::unique_ptr<core::networking::DirectScreenStreamClient>> m_directEvictionQueue;
 
     mutable std::atomic<bool> m_hasNewFrames{false};
     int64_t m_lastGridRefreshMs{0};

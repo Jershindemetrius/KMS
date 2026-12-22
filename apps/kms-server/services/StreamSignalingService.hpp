@@ -133,6 +133,11 @@ public:
         const std::string& requestingUserId,
         core::UserRole requestingRole);
 
+    // Internal (server-to-agent heartbeat) query: is a device currently in
+    // focus mode? No user auth needed because this is only used by the
+    // authenticated heartbeat handler.
+    [[nodiscard]] std::optional<FocusState> getFocusStateForDevice(const core::DeviceId& deviceId) const;
+
     // Record that the console polled for focus frames (used for idle-stop).
     [[nodiscard]] core::Result<void> recordFocusPoll(
         const core::DeviceId& deviceId,

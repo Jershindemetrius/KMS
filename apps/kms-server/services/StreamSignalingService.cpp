@@ -520,6 +520,26 @@ std::optional<StreamSignalingService::FocusState> StreamSignalingService::getFoc
     return state;
 }
 
+std::optional<StreamSignalingService::FocusState> StreamSignalingService::getFocusStateForDevice(
+    const core::DeviceId& deviceId) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto fit = m_focusStreams.find(deviceId);
+    if (fit == m_focusStreams.end()) {
+        return std::nullopt;
+    }
+    FocusState state;
+    state.active = true;
+    state.focusSessionId = fit->second.focusSessionId;
+    state.facultyId = fit->second.facultyId;
+    state.width = fit->second.width;
+    state.height = fit->second.height;
+    state.fps = fit->second.fps;
+    state.startedAtMs = fit->second.startedAtMs;
+    state.lastPolledMs = fit->second.lastPolledMs;
+    state.maxDurationMs = fit->second.maxDurationMs;
+    return state;
+}
+
 core::Result<void> StreamSignalingService::recordFocusPoll(
     const core::DeviceId& deviceId,
     const std::string& requestingUserId,

@@ -4,6 +4,7 @@
 #include "AgentRegistrationService.hpp"
 #include "AgentHeartbeatService.hpp"
 #include "core/common/Result.hpp"
+#include "core/networking/DirectScreenStream.hpp"
 #include "platform/interface/IScreenCapture.hpp"
 #include <string>
 #include <atomic>
@@ -91,6 +92,12 @@ private:
     int m_backoffMs{1000};
     mutable std::mutex m_serverMutex;
     core::DiscoveredServer m_activeServer;
+
+    // Direct peer-to-peer LAN screen stream (console connects straight to the
+    // agent; frames never traverse the central server).
+    core::networking::DirectScreenStreamServer m_directStream;
+    std::atomic<bool> m_directStreamStarted{false};
+    void ensureDirectStreamRunning();
 
     // Phase 9: idempotency — ignore duplicate commandId deliveries after
     // retries/reconnects. Bounded LRU-ish set (cap 1000, clear-oldest-half).

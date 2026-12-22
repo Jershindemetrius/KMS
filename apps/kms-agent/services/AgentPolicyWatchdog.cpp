@@ -108,11 +108,11 @@ void AgentPolicyWatchdog::applyPolicy(const core::LabSessionPolicy& policy) {
                     height = policy.screenMonitoringHeight > 0 ? policy.screenMonitoringHeight : core::constants::GRID_THUMBNAIL_HEIGHT;
                 }
                 if (fps < 1) fps = 1;
-                if (fps > 30) fps = 30;
+                if (fps > core::constants::FOCUS_FPS_MAX) fps = core::constants::FOCUS_FPS_MAX;
                 if (width < 160) width = 160;
-                if (width > 1920) width = 1920;
+                if (width > core::constants::FOCUS_WIDTH_MAX) width = core::constants::FOCUS_WIDTH_MAX;
                 if (height < 144) height = 144;
-                if (height > 1080) height = 1080;
+                if (height > core::constants::FOCUS_HEIGHT_MAX) height = core::constants::FOCUS_HEIGHT_MAX;
                 auto capRes = m_screenCapture->startCapture(fps, width, height);
                 if (!capRes.isOk()) {
                     KMS_LOG_WARN("Failed to start screen capture: " + capRes.error());

@@ -1,4 +1,5 @@
 #include "FrameRefreshManager.hpp"
+#include "core/common/Constants.hpp"
 #include "core/logging/Logger.hpp"
 #include <chrono>
 #include <algorithm>
@@ -66,6 +67,7 @@ void FrameRefreshManager::stop() {
     }
     m_workers.clear();
 
+    std::vector<std::unique_ptr<core::networking::DirectScreenStreamClient>> toStop;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         std::queue<FrameRequest> emptyQueue;
@@ -73,6 +75,15 @@ void FrameRefreshManager::stop() {
         m_pendingKeys.clear();
         m_gridDevices.clear();
         m_focusedDevice.clear();
+        for (auto& kv : m_directClients) {
+            if (kv.second) toStop.push_back(std::move(kv.second));
+        }
+        m_directClients.clear();
+        m_directEndpoints.clear();
+        m_directLastSeq.clear();
+    }
+    for (auto& c : toStop) {
+        if (c) c->stop();
     }
 
     KMS_LOG_INFO("FrameRefreshManager stopped safely; all worker threads joined.");
@@ -83,7 +94,7 @@ bool FrameRefreshManager::isRunning() const noexcept {
 }
 
 void FrameRefreshManager::setGridDevices(const std::vector<std::string>& deviceIds) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::unique_lock<std::mutex> lock(m_mutex);
     m_gridDevices = deviceIds;
 
     // Purge cache entries for devices no longer in grid (unless currently focused)
@@ -97,6 +108,12 @@ void FrameRefreshManager::setGridDevices(const std::vector<std::string>& deviceI
         if (validKeys.find(it->first) == validKeys.end()) {
             // Clear requestInFlight for evicted keys to prevent permanent fetch starvation
             m_pendingKeys.erase(it->first);
+            auto cit = m_directClients.find(it->first);
+            if (cit != m_directClients.end()) {
+                if (cit->second) m_directEvictionQueue.push_back(std::move(cit->second));
+                m_directClients.erase(cit);
+            }
+            m_directLastSeq.erase(it->first);
             it = m_cache.erase(it);
         } else {
             ++it;
@@ -115,6 +132,57 @@ void FrameRefreshManager::setGridDevices(const std::vector<std::string>& deviceI
         m_requestQueue.pop();
     }
     m_requestQueue = newQueue;
+
+    // Stop evicted clients outside the manager lock (join may block briefly).
+    if (!m_directEvictionQueue.empty()) {
+        std::vector<std::unique_ptr<core::networking::DirectScreenStreamClient>> toStop;
+        toStop.swap(m_directEvictionQueue);
+        lock.unlock();
+        for (auto& c : toStop) {
+            if (c) c->stop();
+        }
+    }
+}
+
+void FrameRefreshManager::setDirectEndpoint(const std::string& deviceId, const DirectEndpoint& ep) {
+    if (deviceId.empty() || ep.host.empty()) return;
+    std::unique_ptr<core::networking::DirectScreenStreamClient> oldClient;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto oldIt = m_directEndpoints.find(deviceId);
+        bool changed = oldIt == m_directEndpoints.end() ||
+                       oldIt->second.host != ep.host ||
+                       oldIt->second.port != ep.port ||
+                       oldIt->second.mac != ep.mac;
+        m_directEndpoints[deviceId] = ep;
+        if (changed) {
+            auto cit = m_directClients.find(deviceId);
+            if (cit != m_directClients.end()) {
+                oldClient = std::move(cit->second);
+                m_directClients.erase(cit);
+            }
+            m_directLastSeq.erase(deviceId);
+        }
+    }
+    // Join the worker outside the manager lock: the client may be blocked
+    // in connect() for up to ~2s and the scheduler must not stall on it.
+    if (oldClient) oldClient->stop();
+}
+
+void FrameRefreshManager::clearDirectEndpoints() {
+    std::vector<std::unique_ptr<core::networking::DirectScreenStreamClient>> toStop;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (auto& kv : m_directClients) {
+            if (kv.second) toStop.push_back(std::move(kv.second));
+        }
+        m_directClients.clear();
+        m_directEndpoints.clear();
+        m_directLastSeq.clear();
+    }
+    for (auto& c : toStop) {
+        if (c) c->stop();
+    }
 }
 
 void FrameRefreshManager::setFocusedDevice(const std::string& deviceId) {
@@ -133,12 +201,24 @@ void FrameRefreshManager::clearFocusedDevice() {
 }
 
 void FrameRefreshManager::clearAllFrames() {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_cache.clear();
-    m_pendingKeys.clear();
-    m_gridDevices.clear();
-    m_focusedDevice.clear();
-    m_focusGeneration++;
+    std::vector<std::unique_ptr<core::networking::DirectScreenStreamClient>> toStop;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_cache.clear();
+        m_pendingKeys.clear();
+        m_gridDevices.clear();
+        m_focusedDevice.clear();
+        m_focusGeneration++;
+        for (auto& kv : m_directClients) {
+            if (kv.second) toStop.push_back(std::move(kv.second));
+        }
+        m_directClients.clear();
+        m_directEndpoints.clear();
+        m_directLastSeq.clear();
+    }
+    for (auto& c : toStop) {
+        if (c) c->stop();
+    }
 }
 
 std::string FrameRefreshManager::getFocusedDevice() const {
@@ -391,7 +471,59 @@ void FrameRefreshManager::workerLoop(size_t /*workerIndex*/) {
 }
 
 void FrameRefreshManager::processRequest(const FrameRequest& req) {
-    // Perform non-blocking HTTP fetch on worker thread
+    const int64_t nowMs = getCurrentTimeMs();
+
+    // 1. Preferred path: peer-to-peer direct LAN stream from the agent.
+    //    Frames travel straight from the student workstation to this console
+    //    (Veyon-style); the central server is not in the frame path.
+    bool haveDirect = false;
+    core::networking::DirectScreenFrame directFrame;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto epIt = m_directEndpoints.find(req.deviceId);
+        if (epIt != m_directEndpoints.end() && !epIt->second.host.empty()) {
+            auto& clientPtr = m_directClients[req.deviceId];
+            if (!clientPtr) {
+                clientPtr = std::make_unique<core::networking::DirectScreenStreamClient>();
+                uint16_t port = epIt->second.port ? epIt->second.port
+                                                  : core::constants::getDirectStreamPort();
+                clientPtr->start(epIt->second.host, port, epIt->second.mac);
+            }
+            uint64_t seq = 0;
+            if (clientPtr->getLatestFrame(directFrame, seq)) {
+                int64_t ts = (directFrame.timestampMs > 0) ? static_cast<int64_t>(directFrame.timestampMs) : 0;
+                if (ts > 0 && (nowMs - ts) <= 3000) {
+                    haveDirect = true;
+                }
+            }
+        }
+    }
+
+    if (haveDirect) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_pendingKeys.erase(req.deviceId);
+        auto it = m_cache.find(req.deviceId);
+        if (it != m_cache.end()) {
+            it->second.requestInFlight = false;
+            if (req.focusGeneration != 0 && req.focusGeneration != m_focusGeneration) {
+                return;
+            }
+            it->second.data = std::move(directFrame.payload);
+            it->second.timestampMs = (directFrame.timestampMs > 0) ? static_cast<int64_t>(directFrame.timestampMs) : nowMs;
+            it->second.width = directFrame.width;
+            it->second.height = directFrame.height;
+            it->second.lastFetchedMs = nowMs;
+            it->second.state = FrameState::Live;
+            it->second.statusText = "LIVE (DIRECT)";
+            it->second.consecutiveNotFound = 0;
+            it->second.consecutiveTransportError = 0;
+            m_hasNewFrames = true;
+        }
+        return;
+    }
+
+    // 2. Fallback: server-hosted latest-frame cache (used while the direct
+    //    peer connection is still being established, or if LAN-blocked).
     auto res = KmsApiClient::instance().fetchScreenFrame(req.deviceId, req.isThumb,
                                                           req.lastTimestampMs, req.isThumb);
 

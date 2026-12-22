@@ -66,6 +66,11 @@ inline std::vector<uint8_t> downsampleBgra4x(const uint8_t* src, int srcW, int s
 
 inline std::vector<uint8_t> encodeQoi(const uint8_t* pixels, int width, int height, bool isBgra = true) {
     if (!pixels || width <= 0 || height <= 0) return {};
+    constexpr int MAX_QOI_DIM = 16384;
+    if (width > MAX_QOI_DIM || height > MAX_QOI_DIM) return {};
+    if (static_cast<size_t>(width) > SIZE_MAX / 4 / static_cast<size_t>(height)) return {};
+    const size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
+    if (pixelCount == 0 || pixelCount > SIZE_MAX / 4) return {};
 
     std::vector<uint8_t> out;
     out.reserve(pixelCount + 1024);

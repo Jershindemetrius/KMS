@@ -672,6 +672,13 @@ static DWORD WINAPI performInstallationThread(LPVOID /*param*/) {
         }
     }
 
+    // Direct LAN screen stream (agent listens on TCP 8555 for faculty consoles;
+    // frames bypass the central server — Veyon-style peer-to-peer).
+    if (g_configFirewall && (g_installRole == InstallRole::Full || g_installRole == InstallRole::Agent)) {
+        runNetshHidden(L"advfirewall firewall delete rule name=\"KMS Direct Screen Stream (TCP)\"");
+        runNetshHidden(L"advfirewall firewall add rule name=\"KMS Direct Screen Stream (TCP)\" dir=in action=allow protocol=TCP localport=8555");
+    }
+
     // Extract Uninstaller
     if (g_progressBar) SendMessageW(g_progressBar, PBM_SETPOS, 90, 0);
     g_statusText = L"Installing KMS Maintenance & Uninstaller Engine...";

@@ -65,20 +65,38 @@ inline int getRestrictionReleaseTimeoutSec() {
 }
 
 // Streaming Targets
-inline constexpr int GRID_FPS_DEFAULT = 2;
-inline constexpr int FOCUS_FPS_DEFAULT = 5;
-inline constexpr int GRID_THUMBNAIL_WIDTH = 320;
-inline constexpr int GRID_THUMBNAIL_HEIGHT = 180;
-inline constexpr int FOCUS_WIDTH_DEFAULT = 960;
-inline constexpr int FOCUS_HEIGHT_DEFAULT = 540;
-inline constexpr int FOCUS_WIDTH_MAX = 1920;
-inline constexpr int FOCUS_HEIGHT_MAX = 1080;
+inline constexpr int GRID_FPS_DEFAULT = 3;
+inline constexpr int FOCUS_FPS_DEFAULT = 10;
+inline constexpr int GRID_THUMBNAIL_WIDTH = 640;
+inline constexpr int GRID_THUMBNAIL_HEIGHT = 360;
+inline constexpr int FOCUS_WIDTH_DEFAULT = 1920;
+inline constexpr int FOCUS_HEIGHT_DEFAULT = 1080;
+inline constexpr int FOCUS_WIDTH_MAX = 3840;
+inline constexpr int FOCUS_HEIGHT_MAX = 2160;
 inline constexpr int FOCUS_FPS_MIN = 5;
-inline constexpr int FOCUS_FPS_MAX = 15;
+inline constexpr int FOCUS_FPS_MAX = 30;
 inline constexpr int FOCUS_MAX_DURATION_MIN = 30;
 inline constexpr int FOCUS_CONSOLE_IDLE_STOP_SEC = 15;
 inline constexpr int FOCUS_MAX_PER_FACULTY = 1;
 inline constexpr int FOCUS_GLOBAL_MAX_DEFAULT = 4;
+
+// Direct LAN screen-streaming port. Screen frames travel directly from the
+// student agent to the faculty console (Veyon-style peer-to-peer), never via
+// the central server. Overridable with KMS_DIRECT_STREAM_PORT.
+inline constexpr uint16_t DIRECT_STREAM_PORT = 8555;
+inline constexpr std::string_view DIRECT_STREAM_PORT_ENV = "KMS_DIRECT_STREAM_PORT";
+
+inline uint16_t getDirectStreamPort() {
+    if (const char* envPort = std::getenv(DIRECT_STREAM_PORT_ENV.data())) {
+        try {
+            int port = std::stoi(envPort);
+            if (port >= 1024 && port <= 65535) {
+                return static_cast<uint16_t>(port);
+            }
+        } catch (...) {}
+    }
+    return DIRECT_STREAM_PORT;
+}
 
 // Max Lab Scalability Target
 inline constexpr int MAX_CONCURRENT_LAB_PCS = 60;

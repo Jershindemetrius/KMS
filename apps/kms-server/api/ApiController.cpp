@@ -3267,6 +3267,20 @@ void ApiController::registerRoutes(HttpRouter& router) {
             resp["policy"] = pObj;
         }
 
+        // Focus view override: when a faculty member is actively focusing this
+        // workstation, tell the agent to capture at focus resolution/fps even
+        // if the session policy did not enable focus mode globally.
+        if (auto focusState = StreamSignalingService::instance().getFocusStateForDevice(deviceId)) {
+            if (!resp.hasKey("policy")) {
+                resp["policy"] = core::json::Value(core::json::Object{});
+            }
+            auto& pObj = resp["policy"];
+            pObj["focusModeEnabled"] = true;
+            pObj["focusWidth"] = focusState->width;
+            pObj["focusHeight"] = focusState->height;
+            pObj["focusFps"] = focusState->fps;
+        }
+
         // Deliver pending queued commands to this agent
         auto pendingCmds = DeviceRegistryService::instance().popPendingCommands(deviceId);
         core::json::Array cmdArr;
@@ -3395,6 +3409,9 @@ void ApiController::registerRoutes(HttpRouter& router) {
         // If missing, treat as application/octet-stream (legacy compatibility)
 
         constexpr size_t kMaxFrameBytes = 16 * 1024 * 1024;
+        // Optional: frames arriving from a direct LAN stream peer where the
+        // console connects to the agent directly. The frame is still validated
+        // and stored so the fallback HTTP path stays consistent.
         if (req.body.empty()) {
             return HttpResponse::error(400, "Screen frame payload is empty");
         }
@@ -3554,7 +3571,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
         int outH = frameH;
         bool isQoiPayload = false;
         // QOI thumbnail path: downscale + QOI encode when client requests it.
-        if (isThumb && wantQoi && frameW >= 320 && frameH >= 180 &&
+        if (isThumb && wantQoi && frameW >= 1280 && frameH >= 720 &&
             frameW % 4 == 0 && frameH % 4 == 0 &&
             static_cast<int64_t>(rawSize) >= static_cast<int64_t>(frameW) * frameH * 4) {
             auto thumbBgra = core::media::downsampleBgra4x(rawPixels, frameW, frameH);
@@ -3564,7 +3581,7 @@ void ApiController::registerRoutes(HttpRouter& router) {
             outH = frameH / 4;
         }
         // BMP thumbnail path: existing behavior unchanged.
-        else if (isThumb && !isBmpPayload && frameW >= 320 && frameH >= 180 &&
+        else if (isThumb && !isBmpPayload && frameW >= 1280 && frameH >= 720 &&
             frameW % 4 == 0 && frameH % 4 == 0 &&
             static_cast<int64_t>(rawSize) >= static_cast<int64_t>(frameW) * frameH * 4) {
             auto thumbBgra = core::media::downsampleBgra4x(rawPixels, frameW, frameH);
@@ -3762,6 +3779,15 @@ void ApiController::registerRoutes(HttpRouter& router) {
             return HttpResponse::error(code, res.error());
         }
 
+        // Immediately notify the agent to switch capture to focus resolution/fps.
+        {
+            core::json::Value fp(core::json::Object{});
+            fp["width"] = width;
+            fp["height"] = height;
+            fp["fps"] = fps;
+            DeviceRegistryService::instance().queueCommand(deviceId, "focus_start", fp.serialize());
+        }
+
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;
         resp["focusSessionId"] = res.value();
@@ -3787,6 +3813,9 @@ void ApiController::registerRoutes(HttpRouter& router) {
             int code = (res.error().find("Forbidden") != std::string::npos) ? 403 : 404;
             return HttpResponse::error(code, res.error());
         }
+
+        // Return the agent to normal grid capture resolution/fps.
+        DeviceRegistryService::instance().queueCommand(deviceId, "focus_stop", "{}");
 
         core::json::Value resp(core::json::Object{});
         resp["success"] = true;

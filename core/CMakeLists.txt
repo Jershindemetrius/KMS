@@ -17,6 +17,8 @@ add_library(kms_core STATIC
     networking/ProtocolMessages.hpp
     networking/SocketCompat.hpp
     networking/WinsockGuard.hpp
+    networking/DirectScreenStream.hpp
+    networking/DirectScreenStream.cpp
     authentication/IDeviceAuthenticator.hpp
     authentication/IUserAuthenticator.hpp
     authentication/UserRecord.hpp

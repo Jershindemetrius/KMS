@@ -447,14 +447,34 @@ AgentConnectionManager::AgentConnectionManager() {
                     if (pObj.hasKey("screenMonitoringWidth")) {
                         int w = pObj["screenMonitoringWidth"].asInt(policy.screenMonitoringWidth);
                         if (w < 160) w = 160;
-                        if (w > 1920) w = 1920;
+                        if (w > 3840) w = 3840;
                         policy.screenMonitoringWidth = w;
                     }
                     if (pObj.hasKey("screenMonitoringHeight")) {
                         int h = pObj["screenMonitoringHeight"].asInt(policy.screenMonitoringHeight);
                         if (h < 144) h = 144;
-                        if (h > 1080) h = 1080;
+                        if (h > 2160) h = 2160;
                         policy.screenMonitoringHeight = h;
+                    }
+                    // Focus view settings (drive per-student HD capture)
+                    if (pObj.hasKey("focusModeEnabled")) policy.focusModeEnabled = pObj["focusModeEnabled"].asBool(policy.focusModeEnabled);
+                    if (pObj.hasKey("focusWidth")) {
+                        int w = pObj["focusWidth"].asInt(policy.focusWidth);
+                        if (w < 160) w = 160;
+                        if (w > core::constants::FOCUS_WIDTH_MAX) w = core::constants::FOCUS_WIDTH_MAX;
+                        policy.focusWidth = w;
+                    }
+                    if (pObj.hasKey("focusHeight")) {
+                        int h = pObj["focusHeight"].asInt(policy.focusHeight);
+                        if (h < 144) h = 144;
+                        if (h > core::constants::FOCUS_HEIGHT_MAX) h = core::constants::FOCUS_HEIGHT_MAX;
+                        policy.focusHeight = h;
+                    }
+                    if (pObj.hasKey("focusFps")) {
+                        int f = pObj["focusFps"].asInt(policy.focusFps);
+                        if (f < core::constants::FOCUS_FPS_MIN) f = core::constants::FOCUS_FPS_MIN;
+                        if (f > core::constants::FOCUS_FPS_MAX) f = core::constants::FOCUS_FPS_MAX;
+                        policy.focusFps = f;
                     }
                     if (pObj.hasKey("clipboardAccess")) policy.clipboardAccess = (pObj["clipboardAccess"].asString() == "Deny") ? core::PolicyPermission::Deny : core::PolicyPermission::Allow;
                     if (pObj.hasKey("remoteControl")) policy.remoteControl = (pObj["remoteControl"].asString() == "Allow") ? core::PolicyPermission::Allow : core::PolicyPermission::Deny;
@@ -694,6 +714,34 @@ AgentConnectionManager::AgentConnectionManager() {
                                 } else { finish("REJECTED", "clipboard locked by policy or unavailable"); }
                             }
                             } catch (...) { finish("REJECTED", "malformed clipboard payload"); }
+                        } else if (action == "focus_start") {
+                            try {
+                            auto p = core::json::Value::parse(payload);
+                            int fw = p.hasKey("width") ? p["width"].asInt(core::constants::FOCUS_WIDTH_DEFAULT) : core::constants::FOCUS_WIDTH_DEFAULT;
+                            int fh = p.hasKey("height") ? p["height"].asInt(core::constants::FOCUS_HEIGHT_DEFAULT) : core::constants::FOCUS_HEIGHT_DEFAULT;
+                            int ff = p.hasKey("fps") ? p["fps"].asInt(core::constants::FOCUS_FPS_DEFAULT) : core::constants::FOCUS_FPS_DEFAULT;
+                            if (fw < 160) fw = 160;
+                            if (fw > core::constants::FOCUS_WIDTH_MAX) fw = core::constants::FOCUS_WIDTH_MAX;
+                            if (fh < 144) fh = 144;
+                            if (fh > core::constants::FOCUS_HEIGHT_MAX) fh = core::constants::FOCUS_HEIGHT_MAX;
+                            if (ff < core::constants::FOCUS_FPS_MIN) ff = core::constants::FOCUS_FPS_MIN;
+                            if (ff > core::constants::FOCUS_FPS_MAX) ff = core::constants::FOCUS_FPS_MAX;
+                            auto pol = AgentPolicyWatchdog::instance().getCurrentPolicy();
+                            pol.screenMonitoringEnabled = true;
+                            pol.focusModeEnabled = true;
+                            pol.focusWidth = fw;
+                            pol.focusHeight = fh;
+                            pol.focusFps = ff;
+                            AgentPolicyWatchdog::instance().applyPolicy(pol);
+                            finish("EXECUTED", "focus capture " + std::to_string(fw) + "x" + std::to_string(fh) + "@" + std::to_string(ff));
+                            } catch (...) { finish("REJECTED", "malformed focus_start payload"); }
+                        } else if (action == "focus_stop") {
+                            try {
+                            auto pol = AgentPolicyWatchdog::instance().getCurrentPolicy();
+                            pol.focusModeEnabled = false;
+                            AgentPolicyWatchdog::instance().applyPolicy(pol);
+                            finish("EXECUTED", "focus capture stopped");
+                            } catch (...) { finish("REJECTED", "focus_stop failed"); }
                         } else if (action == "message" || action == "broadcast") {
                             try {
                             auto p = core::json::Value::parse(payload);
@@ -837,6 +885,19 @@ AgentConnectionManager::AgentConnectionManager() {
     });
 }
 
+void AgentConnectionManager::ensureDirectStreamRunning() {
+    if (m_directStreamStarted.load()) return;
+    std::string mac;
+    try {
+        const auto& info = m_registrationService.getDeviceInfo();
+        mac = info.macAddress;
+        if (mac.empty() && !info.macAddresses.empty()) mac = info.macAddresses.front();
+    } catch (...) {}
+    if (m_directStream.start(mac)) {
+        m_directStreamStarted.store(true);
+    }
+}
+
 void AgentConnectionManager::enqueueFrameForUpload(const platform::CapturedFrame& frame) {
     if (m_state != AgentConnectionState::Online && m_state != AgentConnectionState::Registered) {
         return;
@@ -844,6 +905,15 @@ void AgentConnectionManager::enqueueFrameForUpload(const platform::CapturedFrame
     if (frame.buffer.empty() || frame.width <= 0 || frame.height <= 0) {
         return;
     }
+
+    // Primary path: push the frame directly to every connected faculty
+    // console over the LAN (Veyon-style peer-to-peer, no server relay).
+    ensureDirectStreamRunning();
+    if (m_directStreamStarted.load()) {
+        m_directStream.submitFrame(frame.buffer.data(), frame.width, frame.height,
+                                   frame.stride, frame.timestampMs, frame.sequenceNumber);
+    }
+
     {
         std::lock_guard<std::mutex> lock(m_frameQueueMutex);
         while (m_frameQueue.size() >= 2) {
@@ -1052,6 +1122,9 @@ void AgentConnectionManager::stop() {
     if (m_uploadThread.joinable()) {
         m_uploadThread.join();
     }
+    if (m_directStreamStarted.exchange(false)) {
+        m_directStream.stop();
+    }
     {
         std::lock_guard<std::mutex> lock(m_frameQueueMutex);
         m_frameQueue.clear();
@@ -1175,6 +1248,9 @@ void AgentConnectionManager::stateMachineLoop() {
                     setState(AgentConnectionState::Online);
                     m_backoffMs = 1000;
                     m_heartbeatService->start(core::constants::HEARTBEAT_INTERVAL_SECONDS);
+
+                    // Direct LAN stream server: consoles connect straight to this agent.
+                    ensureDirectStreamRunning();
 
                     // Automatically start HD screen capture pipeline on agent connection
                     core::LabSessionPolicy activePolicy{};

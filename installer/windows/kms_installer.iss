@@ -90,13 +90,14 @@ Name: "{autodesktop}\KMS Workstation Agent"; Filename: "{app}\bin\{#MyAgentExeNa
 [Tasks]
 Name: "desktopicon"; Description: "Create Desktop shortcuts for KMS Server & Faculty Console"; GroupDescription: "Additional Shortcuts:"; Components: server
 Name: "desktopiconagent"; Description: "Create Desktop shortcut for KMS Workstation Agent"; GroupDescription: "Additional Shortcuts:"; Components: agent; Flags: unchecked
-Name: "firewallrules"; Description: "Configure Windows Defender Firewall rules for Lab LAN (Ports TCP 8080, 8443, 8444 & UDP 5353)"; GroupDescription: "Network Configuration:"
+Name: "firewallrules"; Description: "Configure Windows Defender Firewall rules for Lab LAN (Ports TCP 8080, 8443, 8444, 8555 & UDP 5353)"; GroupDescription: "Network Configuration:"
 
 [Run]
 ; Firewall Rules Configuration
 Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""KMS Server API (TCP)"" dir=in action=allow protocol=TCP localport=8080,8443,8444"; Flags: runhidden; Tasks: firewallrules; Components: server
 Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""KMS Discovery Beacon (UDP)"" dir=in action=allow protocol=UDP localport=5353"; Flags: runhidden; Tasks: firewallrules
 Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""KMS Discovery Beacon (UDP Out)"" dir=out action=allow protocol=UDP localport=5353"; Flags: runhidden; Tasks: firewallrules
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""KMS Direct Screen Stream (TCP)"" dir=in action=allow protocol=TCP localport=8555"; Flags: runhidden; Tasks: firewallrules; Components: server agent
 
 ; Post-install launch option
 Filename: "{app}\bin\{#MyAppExeName}"; Description: "Launch Karunya Monitoring System Server now"; Flags: nowait postinstall skipifsilent; Components: server
@@ -106,3 +107,4 @@ Filename: "{app}\bin\{#MyAppExeName}"; Description: "Launch Karunya Monitoring S
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""KMS Server API (TCP)"""; Flags: runhidden
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""KMS Discovery Beacon (UDP)"""; Flags: runhidden
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""KMS Discovery Beacon (UDP Out)"""; Flags: runhidden
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""KMS Direct Screen Stream (TCP)"""; Flags: runhidden

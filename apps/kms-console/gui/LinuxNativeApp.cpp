@@ -39,6 +39,7 @@
 #include "core/security/CryptoUtils.hpp"
 #include "core/common/Uuid.hpp"
 #include "core/common/DateTime.hpp"
+#include "core/common/Constants.hpp"
 #include "core/logging/Logger.hpp"
 
 namespace kms::console::gui {
@@ -295,6 +296,25 @@ public:
             if (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastRefresh).count() > 12000) {
                 lastRefresh = now;
                 refreshDataAsync();
+            }
+
+            // Keep the server-side focus session alive while the modal is open
+            // (the reaper stops focus streams that see no console poll for 15s).
+            static auto lastFocusPoll = std::chrono::steady_clock::now();
+            if (m_focusModalActive && std::chrono::duration_cast<std::chrono::milliseconds>(now - lastFocusPoll).count() > 2000) {
+                lastFocusPoll = now;
+                std::string devId;
+                {
+                    std::lock_guard<std::mutex> lock(m_stateMutex);
+                    if (m_focusStationIndex >= 0 && m_focusStationIndex < static_cast<int>(m_stations.size())) {
+                        devId = m_stations[m_focusStationIndex].deviceId;
+                    }
+                }
+                if (!devId.empty()) {
+                    std::thread([devId]() {
+                        (void)KmsApiClient::instance().recordFocusPoll(devId);
+                    }).detach();
+                }
             }
 
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -630,6 +650,13 @@ private:
             card.isOnline = d.isOnline;
             card.isLocked = d.isLocked;
             card.handRaised = handRaised;
+            if (!card.deviceId.empty() && !card.ipAddress.empty()) {
+                kms::console::api::FrameRefreshManager::DirectEndpoint ep;
+                ep.host = card.ipAddress;
+                ep.port = core::constants::getDirectStreamPort();
+                ep.mac = card.macAddress;
+                kms::console::api::FrameRefreshManager::instance().setDirectEndpoint(card.deviceId, ep);
+            }
             fresh.push_back(card);
             gridDeviceIds.push_back(d.deviceId);
         }
@@ -2029,6 +2056,14 @@ private:
                 m_isRemoteControlActive = false;
                 m_leftDown = false; m_rightDown = false; m_middleDown = false;
                 kms::console::api::FrameRefreshManager::instance().clearFocusedDevice();
+                if (m_focusStationIndex >= 0 && m_focusStationIndex < static_cast<int>(m_stations.size())) {
+                    const std::string devId = m_stations[m_focusStationIndex].deviceId;
+                    if (!devId.empty()) {
+                        std::thread([devId]() {
+                            (void)KmsApiClient::instance().stopFocus(devId);
+                        }).detach();
+                    }
+                }
                 render();
                 return;
             }
@@ -2239,6 +2274,17 @@ private:
                         m_focusStationIndex = static_cast<int>(i);
                         m_focusModalActive = true;
                         kms::console::api::FrameRefreshManager::instance().setFocusedDevice(card.deviceId);
+                        // Authorise the focus session server-side (one per faculty)
+                        // so HD focus capture is enabled for this workstation.
+                        if (!card.deviceId.empty()) {
+                            std::string devId = card.deviceId;
+                            std::thread([devId]() {
+                                (void)KmsApiClient::instance().startFocus(devId,
+                                    core::constants::FOCUS_WIDTH_DEFAULT,
+                                    core::constants::FOCUS_HEIGHT_DEFAULT,
+                                    core::constants::FOCUS_FPS_DEFAULT);
+                            }).detach();
+                        }
                         render();
                         return;
                     }
